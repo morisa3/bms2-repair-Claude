@@ -396,7 +396,7 @@ class PageFetcher:
             # 若網站分頁為 JS 觸發或「輸入頁次」框，於目前結果頁點選下一頁並等待載入
             prev_html = content
             self.requests.append(f'{final}#page:{next_page}')
-            self.page.runJavaScript(f"""(() => {{
+            self.page.runJavaScript(rf"""(() => {{
                 const target = {json.dumps(str(next_page))};
                 // 只點分頁連結：網址含刪除／修改／送出等字樣的一律排除（唯讀）
                 const bad = /delete|update|_submit|\/add\/|insert|remove|save|edit/i;

@@ -157,13 +157,56 @@ def test_photo_plan_index_and_compare(tmp_path):
     photos.write_index(root, items)
     index = photos.read_index(root)
     assert len(index['by_der']['21']) == 2 and '22' not in index['by_der']
-    rows = compare.build(prior, latest, index['by_der'])
-    kinds = {(r.component, r.prior is not None, r.latest is not None) for r in rows}
-    assert any(p and l for _c, p, l in kinds)            # 主梁前後期配對
-    assert any(l and not p for _c, p, l in kinds)        # 護欄新增
-    page = compare.render_html(rows, '四湖N40', '2023-05-01', '2025-06-09')
-    assert 'file://' in page and '尚未下載' in page and '護欄' in page
-    assert '護欄' not in compare.render_html(rows, 'x', '', '', min_u=3).split('</h3>')[1]
+    model = compare.build_side_compare(prior, latest, index['by_der'], bridge_title='四湖N40')
+    assert model.stats['prior_defects'] >= 1 and model.stats['current_defects'] >= 2
+    assert model.stats['local_photos'] == 2 and model.stats['missing_photos'] >= 1
+    page = compare.render_side_compare_html(model)
+    assert 'photo://' in page and '[照片(2)]' in page and '未下載' in page and '護欄' in page
+    assert '前一期檢測紀錄' in page and '最新期檢測紀錄' in page
+    # 21 欄並排表頭
+    assert '劣化類型' in page and '維修工法' in page and '備註' in page
+    u3_page = compare.render_side_compare_html(model, min_u=3)
+    assert '護欄' not in u3_page.split('最新期檢測紀錄')[1]
+
+
+def test_create_workbook_and_manual_edits(tmp_path):
+    path = tmp_path / '新建待維修總表.xlsx'
+    repair_list.create_workbook(path, [
+        ('斗六待維修橋梁總表', ['鹿窟三號橋', '馬西橋']),
+        ('北港待維修橋梁總表', ['過港橋']),
+    ])
+    bridges, sheets = repair_list.read_workbook(path)
+    assert sheets == ['斗六待維修橋梁總表', '北港待維修橋梁總表']
+    assert [(b.sheet, b.item, b.name) for b in bridges] == [
+        ('斗六待維修橋梁總表', 1, '鹿窟三號橋'),
+        ('斗六待維修橋梁總表', 2, '馬西橋'),
+        ('北港待維修橋梁總表', 1, '過港橋'),
+    ]
+    assert len(bridges[0].headers) == len(repair_list.TEMPLATE_HEADERS)
+
+    # 編輯人工欄位與鎖定欄位並回存
+    changed = repair_list.save_manual_edits(
+        path, bridges[0],
+        {'girder_height': '1.25', 'girder_width': '0.5', 'prior2': '人工整理前期劣化'},
+        backup_dir=tmp_path / 'bk',
+    )
+    assert changed == 3
+    reloaded = repair_list.read_list(path)[0]
+    assert reloaded.values['girder_height'] == '1.25'
+    assert reloaded.values['girder_width'] == '0.5'
+    assert reloaded.values['prior2'] == '人工整理前期劣化'
+
+    # 後續程式自動 write_rows 不應覆蓋已人工編輯的鎖定欄 prior2
+    repair_list.write_rows(path, [(reloaded, {'prior2': '程式重算值', 'length': '20'})])
+    after = repair_list.read_list(path)[0]
+    assert after.values['prior2'] == '人工整理前期劣化'
+    assert after.values['length'] == '20'
+
+    # 新增一座橋到工作表
+    new_row = repair_list.append_bridge_row(path, '北港待維修橋梁總表', '福安橋')
+    assert new_row == 3
+    all_b = repair_list.read_list(path)
+    assert any(b.sheet == '北港待維修橋梁總表' and b.name == '福安橋' and b.item == 2 for b in all_b)
 
 
 def test_workspace_roundtrip(tmp_path):
@@ -177,12 +220,134 @@ def test_workspace_roundtrip(tmp_path):
     data = workspace.load(folder)
     assert data.inventory_id == '31132' and data.latest_date() == '2025-06-09' and data.prior_date() == '2023-05-01'
     assert data.repairs == []
-    cad_path = workspace.save_cad(data, '北港/14.椬梧橋')
+    cad_path = workspace.save_cad(data, '北港/14.椬梧橋', excel_values={'girder_height': '1.1', 'section': 'H=1.1m'})
     cad = json.loads(cad_path.read_text(encoding='utf-8'))
     assert cad['superstructure'] == '板橋'                 # RC版梁
     assert cad['dimensions']['full_width'] == '7.3' and cad['spans'][0]['girders'] == ['S1G1', 'S1G2']
+    assert cad['dimensions']['girder_height'] == '1.1' and cad['cad_geometry']['lower']['section_estimate'] == 'H=1.1m'
+    assert cad['cad_geometry']['upper']['railing_height'] == '0.95'
+    assert cad['cad_geometry']['lower']['bridge_type'] == '板橋'
     assert [t['no'] for t in cad['repair_targets']] == ['No.1', 'No.2'] and cad['repair_targets'][0]['u'] == 3
+    assert cad['repair_targets'][0]['caption'] == '混凝土剝落鋼筋外露'
+    assert cad['annotations']['target_notes'][0].startswith('No.1：')
     newer = dict(latest, header=dict(latest['header'], 檢測日期='2026-01-01'))
     workspace.save_scan(folder, '最新期', newer)
     assert workspace.load(folder).latest_date() == '2026-01-01'
     assert (folder / '02.brigdedata' / '舊-最新期_2025-06-09.json').is_file()
+
+
+def test_section_rules_pci_table_and_width_validation():
+    from bridgerepair.core import section
+
+    # 1. 實心板梁規則：主梁數量 = 0，大梁高度 = 0
+    b = basic()
+    b['values']['cad']['主梁型式'] = '實心板梁'
+    b['values']['cad']['主梁材質'] = '鋼筋混凝土'
+    b['values']['cad']['鄉鎮'] = '土庫鎮'
+    vals = summary.list_values('10', b, None, None, None)
+    assert vals['girder_count'] == '0' and vals['girder_height'] == '0'
+    assert vals['township'] == '土庫鎮' and vals['girder_material'] == '鋼筋混凝土'
+
+    # 2. 預力混凝土 I 型梁：依跨徑自動判讀表 4（Type I ~ VII）
+    assert section.max_span_from_text('1@35M+1@35.5M+2@35M') == 35.5
+    assert section.match_pci_type_by_span(20.0) == 'Type I'
+    assert section.match_pci_type_by_span(25.3) == 'Type II'
+    assert section.match_pci_type_by_span(30.0) == 'Type III'
+    assert section.match_pci_type_by_span(35.5) == 'Type IV'
+    assert section.match_pci_type_by_span(40.0) == 'Type V'
+    assert section.match_pci_type_by_span(45.0) == 'Type VI'
+
+    spec = section.build_pci_spec(35.5, 1.95)
+    assert spec['type'] == 'Type IV' and spec['GTF'] == 110 and spec['GBF'] == 67 and spec['GHT'] == 195.0
+    txt = section.format_pci_dimensions(spec)
+    parsed = section.parse_pci_dimensions(txt)
+    assert parsed is not None and parsed['type'] == 'Type IV' and parsed['GHT'] == 195.0 and parsed['F2'] == 23.5
+
+    # 3. 斷面寬度分配不得超過全寬檢核 ＋ 自動分配
+    over = section.compute_section_model({
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'full_width': '8.5', 'width_min': '7.5', 'girder_count': '3',
+        'girder_height': '1.2', 'girder_width': '0.5', 'cantilever_width': '1.5', 'inner_slab_width': '3.0',
+    })
+    assert over.exceeds_full_width and over.allocated_width == 10.5 and over.width_diff == 2.0
+
+    dist = section.auto_distribute_widths(8.5, 3, 0.5, cantilever_width=1.0)
+    assert dist == (1.0, 2.5)
+    ok = section.compute_section_model({
+        'girder_type': 'T型梁', 'full_width': '8.5', 'width_min': '7.5', 'girder_count': '3',
+        'girder_height': '1.2', 'girder_width': '0.5', 'cantilever_width': '1.0', 'inner_slab_width': '2.5',
+        't_haunch_height': '0.25',
+    })
+    assert not ok.exceeds_full_width and ok.allocated_width == 8.5 and ok.girder_spacing == 3.0
+
+    # 4. 鋼結構 I 型梁分類與主粱材質別名支援
+    steel = section.compute_section_model({
+        'girder_type': 'I型梁', 'girder_material': '鋼結構',
+        'full_width': '10', 'girder_count': '4', 'girder_height': '1.4',
+        'girder_width': '0.4', 'girder_spacing': '2.4', 'cantilever_width': '1.2',
+    })
+    assert steel.kind == section.KIND_STEEL_I and steel.inner_slab_width == 2.0 and not steel.exceeds_full_width
+
+    # 5. 使用者新版表頭（含「主粱材質」、經度在緯度前、參考地標、腐蝕等級、T梁斜板高換行）相容性
+    user_heads = [
+        '序號', '二代系統ID', '橋梁編號', '鄉鎮', '橋梁名稱', '橋頭GPS經度', '橋頭GPS緯度',
+        '跨越物體', '參考地標', '腐蝕等級(碳鋼)', '腐蝕等級(鋅)',
+        '主梁型式', '主粱材質', '主梁數量', '大梁高度(m)', '大梁寬度(m)',
+        '懸臂板寬(m)', '梁與梁間板寬(m)', 'T梁斜板高\n(假定為45度斜率)', '預力I梁尺寸資料',
+    ]
+    cmap = repair_list.column_map(user_heads)
+    assert cmap['lon'] == 6 and cmap['lat'] == 7 and cmap['crossover'] == 8 and cmap['landmark'] == 9
+    assert cmap['corrosion_steel'] == 10 and cmap['corrosion_zinc'] == 11
+    assert cmap['girder_material'] == 13 and cmap['t_haunch_height'] == 19 and cmap['pci_dimensions'] == 20
+    assert repair_list.column_map(['跨越物體', '所在地標', '腐蝕等級（碳鋼）', '腐蝕等級（鋅）']) == {
+        'crossover': 1, 'landmark': 2, 'corrosion_steel': 3, 'corrosion_zinc': 4,
+    }
+    idx_cross = repair_list.TEMPLATE_HEADERS.index('跨越物體')
+    assert repair_list.TEMPLATE_HEADERS[idx_cross + 1:idx_cross + 4] == (
+        '參考地標', '腐蝕等級(碳鋼)', '腐蝕等級(鋅)'
+    )
+
+    # 6. 參考地標與腐蝕等級自動讀取與 cad.json 同步
+    b_lm = basic()
+    b_lm['values']['cad']['參考地標'] = '台17線旁北港溪堤防'
+    b_lm['values']['cad']['腐蝕等級(碳鋼)'] = 'C4'
+    b_lm['values']['cad']['腐蝕等級(鋅)'] = 'C3'
+    v_lm = summary.list_values('10', b_lm, None, None, None)
+    assert v_lm['landmark'] == '台17線旁北港溪堤防'
+    assert v_lm['corrosion_steel'] == 'C4' and v_lm['corrosion_zinc'] == 'C3'
+    cad_lm = summary.cad_data(
+        '10', b_lm, None, None,
+        excel_values={'landmark': '人工補充地標', 'corrosion_steel': 'C5', 'corrosion_zinc': 'C4'},
+    )
+    assert cad_lm['bridge']['參考地標'] == '人工補充地標'
+    assert cad_lm['bridge']['腐蝕等級(碳鋼)'] == 'C5'
+    assert cad_lm['bridge']['腐蝕等級(鋅)'] == 'C4'
+
+    # 7. 條件式斷面輸出：T型梁不列 I 型梁資料、預力 I 型梁不列 T 梁斜板高、實心板梁除板厚外其餘大梁資料不輸出
+    cad_solid = summary.cad_data('10', b, None, None, excel_values={'deck': '0.4'})
+    assert cad_solid['dimensions']['deck'] == '0.4'
+    for omit in ('girder_count', 'girder_height', 'girder_width', 'girder_spacing',
+                 'cantilever_width', 'inner_slab_width', 't_haunch_height', 'pci_dimensions'):
+        assert omit not in cad_solid['dimensions']
+        assert omit not in cad_solid['cad_geometry']['lower']
+    assert 'pci_spec_cm' not in cad_solid['cad_geometry']['lower']
+    assert 'girder_width' not in cad_solid['cad_geometry']['section_model']
+
+    cad_t = summary.cad_data('10', basic(), None, None, excel_values={
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 't_haunch_height': '0.25',
+    })
+    assert 't_haunch_height' in cad_t['dimensions'] and 'pci_dimensions' not in cad_t['dimensions']
+    assert 'pci_spec_cm' not in cad_t['cad_geometry']['lower']
+    assert 'pci_spec_cm' not in cad_t['cad_geometry']['section_model']
+
+    cad_pci = summary.cad_data('10', basic(), None, None, excel_values={
+        'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'girder_height': '1.7',
+    })
+    assert 'pci_dimensions' in cad_pci['dimensions'] and 't_haunch_height' not in cad_pci['dimensions']
+    assert 't_haunch_height' not in cad_pci['cad_geometry']['lower']
+    assert 't_haunch_height' not in cad_pci['cad_geometry']['section_model']
+
+    cad_steel = summary.cad_data('10', basic(), None, None, excel_values={
+        'girder_type': 'I型梁', 'girder_material': '鋼結構', 'girder_height': '1.4',
+    })
+    assert 't_haunch_height' not in cad_steel['dimensions'] and 'pci_dimensions' not in cad_steel['dimensions']

@@ -99,21 +99,33 @@ def test_main_window_offline(tmp_path, profile):
     window = RepairWindow(settings, profile=profile, start_url=None)
     try:
         assert len(window.bridges) == 3
+        # 確認「基本資料／位置圖」分頁已移除，只保留 3 個精簡主分頁
+        tab_titles = [window.tabs.tabText(i) for i in range(window.tabs.count())]
+        assert len(tab_titles) == 3
+        assert all('基本資料' not in t for t in tab_titles)
+
         target = window.bridges[1]
         window.select_bridge(target)
         pump(300)
         assert window.data is not None and window.data.inventory_id == '31132'
-        assert window.overview.item(1, 8).text() == '有捷徑' and window.overview.item(1, 6).text() == '3 張'
-        assert len(window.own_photos.files) == 2
-        assert '本機照片 3 張' in window.compare.status.text()
+        assert window.overview_panel.bridge_list.item(1).text() == '四湖N40'
+        assert '本機照片 3 張' in window.compare.info_label.text()
+
+        # 檔案總管模式：初始停留在捷徑根資料夾（顯示「北港」資料夾，不直接進最底層照片）
+        assert any(e.name == '北港' and e.kind == 'folder' for e in window.own_explorer.entries)
+        window.jump_to_current_shortcut()
+        pump(300)
+        assert len(window.own_explorer.files) == 2
+
+        # 編輯總表欄位並回存
+        window.save_row_edits(target, {'girder_height': '1.35'})
         window.rewrite_list_row()
         from openpyxl import load_workbook
         ws = load_workbook(lst)['北港待維修橋梁總表']
-        assert ws.cell(3, 2).value == 31132 and ws.cell(3, 30).value == '2025-06-09'
+        assert ws.cell(3, 2).value == 31132 and ws.cell(3, 20).value == 1.35 and ws.cell(3, 30).value == '2025-06-09'
+
         window.select_bridge(window.bridges[0])
-        assert window.data is None and '尚未建檔' in window.info_status.text()
-        window.link_chosen(0)                       # 依捷徑切換橋梁
-        assert window.current.key == target.key
+        assert window.data is None and '尚未建檔' in window.overview_panel.detail_meta.text()
     finally:
         window.close()
 
@@ -178,6 +190,8 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
         assert (folder / '02.brigdedata' / '最新期_2025-06-09.json').is_file()
         assert (folder / '02.brigdedata' / '前一期_2023-05-01.json').is_file()
         assert (folder / '04.location' / '位置圖.png').is_file()
+        # 預設建表時不一次下載全部照片，改在步驟 4 針對繪圖橋梁按需下載
+        window.download_photos_for([window.bridges[1]])
         pics = sorted(p.name for p in (folder / '03.brigdePic').rglob('*.jpg'))
         assert len(pics) == 4
         cad = json.loads((folder / '01.brigdeFEdata' / 'cad.json').read_text(encoding='utf-8'))

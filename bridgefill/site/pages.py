@@ -779,11 +779,11 @@ def cad_summary(fields, values=None):
         '竣工年月': built, '竣工年': year[1] if year else (built or ''), '橋齡': age,
         '竣工/橋齡': f'{year[1]}/{age}' if year else (built or ''),
         '路線': values.get('route', '') or get('路線'), '道路等級': get('道路等級'),
-        '腐蝕等級(碳鋼)': get('腐蝕等級(碳鋼)'), '腐蝕等級(鋅)': get('腐蝕等級(鋅)'),
+        '腐蝕等級(碳鋼)': get('腐蝕等級(碳鋼)', '腐蝕等級（碳鋼）'), '腐蝕等級(鋅)': get('腐蝕等級(鋅)', '腐蝕等級（鋅）'),
         '跨越物體': get('跨越物體'), '管理機關': get('管理機關'), '轄下機關': get('轄下機關'),
         '橋頭GPS經度': get('橋頭GPS經度'), '橋頭GPS緯度': get('橋頭GPS緯度'),
         '橋尾GPS經度': get('橋尾GPS經度'), '橋尾GPS緯度': get('橋尾GPS緯度'),
-        '參考地標': get('參考地標'),
+        '參考地標': get('參考地標', '所在地標'),
     }
 
 

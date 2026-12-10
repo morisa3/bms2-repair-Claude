@@ -24,9 +24,11 @@ class Settings:
     gis_offset: int = 16                # 圖標本體置中（中心點往上偏移像素）
     gis_on_build: bool = True           # 建立總表時一併截取位置圖
     gis_review: bool = False            # 截圖前先手動確認範圍
-    photos_on_build: bool = True        # 建立總表時一併下載劣化照片
+    photos_on_build: bool = False       # 建立總表時預設不一次全下載照片（依繪圖橋梁在比對模式按需下載）
     deck_on_build: bool = True          # 建立總表時讀取橋面板厚（較慢）
     site_visible: bool = True
+    log_visible: bool = True
+    diagram_visible: bool = True
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
 

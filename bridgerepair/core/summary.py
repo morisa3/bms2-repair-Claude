@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_scans
 from bridgefill.site.pages import RepairRecord
 
+from .section import compute_section_model, hidden_section_fields, is_solid_slab
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
                       heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
                       roc_year, uninspected_lines, with_uninspected)
@@ -117,9 +118,12 @@ def list_values(inventory_id, basic, latest, prior=None, repairs=None, triggers=
     spans = values.get('spans') or cad.get('總橋孔數') or head.get('總橋孔數', '')
     prior_height = heights_value(prior_head.get('檢測員意見')) or \
         (basic.get('comment_heights') or {}).get(prior_head.get('檢測日期', ''), '')
+    girder_type = cad.get('主梁型式', '')
+    solid_slab = is_solid_slab(girder_type)
     out = {
         'id': str(inventory_id or ''),
         'code': cad.get('橋梁編號') or head.get('橋梁編號', ''),
+        'township': cad.get('鄉鎮') or head.get('鄉鎮') or '',
         'lat': cad.get('橋頭GPS緯度', ''), 'lon': cad.get('橋頭GPS經度', ''),
         'grade': values.get('road_lv') or cad.get('道路等級') or head.get('道路等級', ''),
         'route': values.get('route') or cad.get('路線', ''),
@@ -129,10 +133,29 @@ def list_values(inventory_id, basic, latest, prior=None, repairs=None, triggers=
         'width_min': values.get('width_min', ''), 'width_max': values.get('width_max', ''),
         'full_width': full_width(basic),
         'crossover': values.get('crossover') or cad.get('跨越物體', ''),
-        'girder_type': cad.get('主梁型式', ''),
-        'girder_count': girder_counts(basic),
+        'landmark': (
+            cad.get('參考地標')
+            or (values.get('site_fields') or {}).get('參考地標')
+            or (values.get('site_fields') or {}).get('所在地標')
+            or head.get('參考地標')
+            or prior_head.get('參考地標', '')
+        ),
+        'corrosion_steel': (
+            cad.get('腐蝕等級(碳鋼)')
+            or (values.get('site_fields') or {}).get('腐蝕等級(碳鋼)')
+            or (values.get('site_fields') or {}).get('腐蝕等級（碳鋼）', '')
+        ),
+        'corrosion_zinc': (
+            cad.get('腐蝕等級(鋅)')
+            or (values.get('site_fields') or {}).get('腐蝕等級(鋅)')
+            or (values.get('site_fields') or {}).get('腐蝕等級（鋅）', '')
+        ),
+        'girder_type': girder_type,
+        'girder_material': cad.get('主梁材質') or (values.get('site_fields') or {}).get('主梁材質', ''),
+        'girder_count': '0' if solid_slab else girder_counts(basic),
         'railing': railing_height(latest) or railing_height(prior),
         'deck': str(basic.get('deck') or ''),
+        'girder_height': '0' if solid_slab else '',
         'height_prior': prior_height or height_placeholder(spans),
         'height_now': heights_value(head.get('檢測員意見')),
         'latest_date': head.get('檢測日期', ''),
@@ -186,11 +209,20 @@ def defect_entries(scan: dict | None, period: str, photo_index: dict | None = No
 
 
 def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=None, *, location_image='', photo_index=None,
-             folder_label='') -> dict:
-    """CAD 腳本用 JSON：橋梁摘要、跨距與主梁、護欄與橋面板、維修對象劣化（最新期 U≧2）、位置圖路徑。"""
+             folder_label='', excel_values=None, location_meta=None) -> dict:
+    """CAD 腳本用 JSON：完整對應 CAD 匯入六步驟：
+    1. 導入位置圖（location_image, location_meta）
+    2. 導入劣化圖片與下方劣化類型文字（repair_targets[*].photo_items, caption）
+    3. 繪製基本橋梁尺寸—上構（護欄與橋面板：cad_geometry.upper）
+    4. 繪製基本橋梁尺寸—下構（依梁橋／板橋繪製：superstructure, cad_geometry.lower）
+    5. 標註維修位置（repair_targets[*].no / component / code / location）
+    6. 寫上說明文字（annotations, repair_targets[*].annotation_text）
+    """
     basic = basic or {}
     values = basic.get('values') or {}
     cad = dict(values.get('cad') or {})
+    site_fields = dict(values.get('site_fields') or {})
+    excel_vals = dict(excel_values or {})
     spans = []
     for st in basic.get('structures') or []:
         for s in st.get('spans') or []:
@@ -198,27 +230,131 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
                           'length': s.get('length', ''), 'net_width': s.get('net_width', ''),
                           'full_width': s.get('full_width', ''), 'girders': list(s.get('girders') or [])})
     table = list_values(inventory_id, basic, latest, prior, repairs, triggers)
+
+    def _pick(field_key: str) -> str:
+        ev = str(excel_vals.get(field_key, '') or '').strip()
+        if ev:
+            return ev
+        return str(table.get(field_key, '') or '').strip()
+
+    dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
+                                  'full_width', 'railing', 'deck', 'girder_type', 'girder_material', 'girder_count',
+                                  'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
+                                  'inner_slab_width', 't_haunch_height', 'pci_dimensions',
+                                  'section', 'height_prior', 'height_now')}
+    lm = _pick('landmark')
+    if lm:
+        cad['參考地標'] = lm
+    cs = _pick('corrosion_steel')
+    if cs:
+        cad['腐蝕等級(碳鋼)'] = cs
+    cz = _pick('corrosion_zinc')
+    if cz:
+        cad['腐蝕等級(鋅)'] = cz
+    cad_for_type = dict(cad)
+    if dims.get('girder_type'):
+        cad_for_type['主梁型式'] = dims['girder_type']
+    bridge_type = superstructure_kind(cad_for_type)
+    sec_model = compute_section_model(dims)
+
     latest_defects = defect_entries(latest, '最新期', photo_index)
     targets = sorted((d for d in latest_defects if d['u'] >= 2 and not d['repaired']),
                      key=lambda d: (-d['u'], d['component'], d['code']))
+    target_notes = []
     for n, d in enumerate(targets, 1):
         d['no'] = f'No.{n}'
+        det_label = d['deterioration'] or '劣化'
+        d['caption'] = det_label
+        d['photo_items'] = [
+            {
+                'path': p,
+                'kind': 'mark' if '_示意圖' in str(p) else 'real',
+                'caption': f"{d['no']} {d['code']}{d['component']} {det_label}".strip(),
+                'deterioration': det_label,
+            }
+            for p in (d.get('photos') or [])
+        ]
+        parts = [f"{d['no']}：{d['code']}{d['component']} {det_label}".strip()]
+        if d.get('remark'):
+            parts.append(d['remark'])
+        if d.get('method'):
+            qty = f"（{d['amount']}{d['unit']}）" if d.get('amount') else ''
+            parts.append(f"建議工法：{d['method']}{qty}")
+        d['annotation_text'] = '，'.join(parts)
+        target_notes.append(d['annotation_text'])
+
+    span_lengths = [str(x) for x in basic.get('distribution') or []]
+    hidden_dims = hidden_section_fields(sec_model.kind, sec_model.girder_type)
+    visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
+    lower_geom: dict = {
+        'bridge_type': bridge_type,
+        'section_kind': sec_model.kind,
+        'girder_type': dims['girder_type'],
+        'girder_material': dims['girder_material'],
+    }
+    for dim_key, out_key in (
+        ('girder_count', 'girder_count'),
+        ('girder_height', 'girder_height'),
+        ('girder_width', 'girder_width'),
+        ('girder_spacing', 'girder_spacing'),
+        ('cantilever_width', 'cantilever_width'),
+        ('inner_slab_width', 'inner_slab_width'),
+        ('t_haunch_height', 't_haunch_height'),
+        ('pci_dimensions', 'pci_dimensions'),
+        ('section', 'section_estimate'),
+    ):
+        if dim_key not in hidden_dims:
+            lower_geom[out_key] = dims[dim_key]
+    if 'pci_dimensions' not in hidden_dims:
+        lower_geom['pci_spec_cm'] = sec_model.pci_spec
+    lower_geom.update({
+        'clearance_prior': dims['height_prior'],
+        'clearance_now': dims['height_now'],
+        'abutment_type': cad.get('橋台型式') or site_fields.get('橋台型式', ''),
+        'pier_type': cad.get('橋墩型式') or site_fields.get('橋墩型式', ''),
+        'foundation_type': cad.get('基礎型式') or site_fields.get('基礎型式', ''),
+    })
+    cad_geometry = {
+        'upper': {
+            'railing_height': dims['railing'],
+            'deck_thickness': dims['deck'],
+            'full_width': dims['full_width'],
+            'width_min': dims['width_min'],
+            'width_max': dims['width_max'],
+            'total_length': dims['length'],
+            'span_count': dims['spans'],
+            'span_lengths': span_lengths,
+        },
+        'lower': lower_geom,
+        'section_model': sec_model.to_cad_dict(),
+    }
+    annotations = {
+        'prior2': _pick('prior2'),
+        'prior3': _pick('prior3'),
+        'new2': _pick('new2'),
+        'new3': _pick('new3'),
+        'repairs': _pick('repairs'),
+        'repaired': _pick('repaired'),
+        'target_notes': target_notes,
+    }
     return {
         'schema': 'bridgerepair.cad/1',
         'inventory_id': str(inventory_id or ''),
         'folder': folder_label,
         'bridge': cad,
-        'superstructure': superstructure_kind(cad),
-        'gps': {'lat': cad.get('橋頭GPS緯度', ''), 'lon': cad.get('橋頭GPS經度', ''),
+        'superstructure': bridge_type,
+        'gps': {'lat': _pick('lat') or cad.get('橋頭GPS緯度', ''), 'lon': _pick('lon') or cad.get('橋頭GPS經度', ''),
                 'end_lat': cad.get('橋尾GPS緯度', ''), 'end_lon': cad.get('橋尾GPS經度', '')},
-        'dimensions': {k: table.get(k, '') for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
-                                                       'full_width', 'railing', 'deck', 'girder_type', 'girder_count')},
+        'dimensions': visible_dims,
+        'cad_geometry': cad_geometry,
         'spans': spans,
-        'span_lengths': [str(x) for x in basic.get('distribution') or []],
+        'span_lengths': span_lengths,
         'inspections': {'latest': table.get('latest_date', ''), 'prior': table.get('prior_date', '')},
         'repair_targets': targets,
+        'annotations': annotations,
         'location_image': str(location_image or ''),
-        'site_fields': values.get('site_fields') or {},
+        'location_meta': dict(location_meta or {}),
+        'site_fields': site_fields,
     }
 
 

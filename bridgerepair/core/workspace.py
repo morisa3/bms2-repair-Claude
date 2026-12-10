@@ -134,11 +134,15 @@ def save_repairs(folder: Path, repairs) -> Path:
     return path
 
 
-def save_cad(data: BridgeData, label: str = '') -> Path:
+def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None) -> Path:
     index = data.photo_index().get('by_der', {})
     location = data.location_image if data.location_image.is_file() else ''
-    payload = cad_data(data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs, data.triggers,
-                       location_image=location, photo_index=index, folder_label=label)
+    location_meta = _read(data.location_image.with_suffix('.json')) or {} if location else {}
+    payload = cad_data(
+        data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs, data.triggers,
+        location_image=location, photo_index=index, folder_label=label,
+        excel_values=excel_values, location_meta=location_meta,
+    )
     path = data.folder / BASIC / CAD_FILE
     atomic_write_json(path, payload)
     return path
