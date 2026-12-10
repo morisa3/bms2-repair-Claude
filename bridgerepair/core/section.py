@@ -20,6 +20,16 @@ ORIGIN_LEFT = 'left'       # 由左而右連續編號（G1, G2, ...）
 ORIGIN_RIGHT = 'right'     # 由右而左連續編號（最右為 G1，往左遞增）
 ORIGIN_CUSTOM = 'custom'   # 各段自訂前綴、起始編號與方向（例：左擴段 擴G1~2、原橋 G1~3）
 
+# 擴建分段尺寸連動鎖定模式
+LOCK_SPACING = 'spacing'   # 鎖定梁間距：修改左／右懸臂或梁間距時，自動更新段寬（擴建分組預設）
+LOCK_WIDTH = 'width'       # 鎖定段寬：修改段寬或左／右懸臂時，自動以剩餘段寬換算梁間距
+
+# 欄杆／護欄型式
+RAILING_BLOCK = '塊狀護欄'        # 實心矩形混凝土牆式護欄
+RAILING_NEW_JERSEY = '紐澤西護欄'  # 紐澤西安全斜坡護欄
+RAILING_OPEN = '穿透式護欄'       # 底座緣石＋立柱＋水平欄杆之穿透式護欄
+RAILING_TYPES: tuple[str, ...] = (RAILING_BLOCK, RAILING_NEW_JERSEY, RAILING_OPEN)
+
 # 表 4 各類型 PCI 型梁標準尺寸表（跨徑為 m；其餘尺寸單位皆為 cm）
 PCI_TYPES: dict[str, dict[str, float]] = {
     'Type I':   {'span_m': 20, 'GTF': 42,  'GBF': 56, 'GHT': 115, 'TFT': 18, 'BFT': 18, 'GWB': 20,
@@ -75,6 +85,21 @@ def fmt_num(value: float | None, decimals: int = 2) -> str:
         return '0'
     text = f'{rounded:.{decimals}f}'.rstrip('0').rstrip('.')
     return text or '0'
+
+
+def normalize_railing_type(text: str | None) -> str:
+    """將欄杆／護欄型式正規化為三種標準樣式之一：塊狀護欄、紐澤西護欄、穿透式護欄。"""
+    raw = str(text or '').strip()
+    if not raw:
+        return RAILING_BLOCK
+    low = raw.lower()
+    if '紐澤西' in raw or 'new jersey' in low or re.search(r'\bnj\b', low):
+        return RAILING_NEW_JERSEY
+    if any(k in raw for k in ('穿透', '透空', '欄杆', '鋼管', '管式', '鐵管', '鋁')) or 'open' in low:
+        return RAILING_OPEN
+    if any(k in raw for k in ('塊狀', '實心', '牆式', '混凝土')) or 'block' in low:
+        return RAILING_BLOCK
+    return RAILING_BLOCK
 
 
 def is_solid_slab(girder_type: str) -> bool:
@@ -285,6 +310,47 @@ def spacing_from_cantilever(
     return spacing_from_cantilevers(full_width, girder_count, girder_width, cantilever_width, cantilever_width)
 
 
+def width_from_dimensions(
+    girder_count: int,
+    girder_width: float,
+    left_cantilever: float,
+    right_cantilever: float,
+    inner_slab_width: float = 0.0,
+) -> float | None:
+    """依主梁數、大梁寬、左右懸臂與梁間板寬推算段寬：W = c_L + c_R + N*b + (N-1)*s。
+    用於擴建分組「鎖定梁間距 → 自動推算段寬」模式，避免調整懸臂或梁間距時失鎖。
+    """
+    if girder_count <= 0 or girder_width <= 0 or left_cantilever < 0 or right_cantilever < 0 or inner_slab_width < 0:
+        return None
+    bays = max(0, girder_count - 1)
+    total = left_cantilever + right_cantilever + girder_count * girder_width + bays * inner_slab_width
+    return round(total, 3)
+
+
+def width_from_spacing(
+    girder_count: int,
+    girder_width: float,
+    left_cantilever: float,
+    right_cantilever: float,
+    girder_spacing: float = 0.0,
+) -> tuple[float, float] | None:
+    """依主梁數、大梁寬、左右懸臂與梁中心距推算 (段寬, 梁間板寬)。
+    - N == 1：無內梁間距，回傳 (c_L + c_R + b, 0.0)。
+    - N >= 2：s = S - b（須 S >= b），W = c_L + c_R + N*b + (N-1)*s。
+    """
+    if girder_count <= 0 or girder_width <= 0 or left_cantilever < 0 or right_cantilever < 0:
+        return None
+    if girder_count == 1:
+        return round(left_cantilever + right_cantilever + girder_width, 3), 0.0
+    if girder_spacing < girder_width - 1e-6:
+        return None
+    inner_w = round(max(0.0, girder_spacing - girder_width), 3)
+    seg_w = width_from_dimensions(girder_count, girder_width, left_cantilever, right_cantilever, inner_w)
+    if seg_w is None:
+        return None
+    return seg_w, inner_w
+
+
 def parse_section_group(text: str) -> list[int]:
     """解析「斷面分組」字串（例：'2+3'、'3+2'、'0+3'、'1+3+1'、'2＋3'），回傳各段主梁數。
     少於 2 段或格式不符時回傳空串列（代表單一斷面）。
@@ -487,7 +553,7 @@ def build_default_widened_spec(
                 seg_dict['girder_spacing'] = fmt_num(gw_f + iw, 3) if cnt > 1 else '0'
         segs.append(seg_dict)
 
-    spec = {'girder_origin': origin, 'joints': joints, 'segments': segs}
+    spec = {'girder_origin': origin, 'lock_mode': LOCK_SPACING, 'joints': joints, 'segments': segs}
     return apply_girder_numbering(spec, origin)
 
 
@@ -633,6 +699,7 @@ class SectionModel:
 
     full_width: float = 0.0
     net_width: float = 0.0
+    railing_type: str = RAILING_BLOCK
     railing_width: float = 0.0
     railing_height: float = 0.0
     deck_thickness: float = 0.0
@@ -762,6 +829,7 @@ class SectionModel:
             'span_m': self.span_m,
             'full_width': self.full_width,
             'net_width': self.net_width,
+            'railing_type': self.railing_type,
             'railing_width': round(self.railing_width, 3),
             'railing_height': self.railing_height,
             'deck_thickness': self.deck_thickness,
@@ -939,6 +1007,7 @@ def compute_section_model(values: dict) -> SectionModel:
     if full_w <= 0 and net_w > 0:
         full_w = net_w
     rail_w = max(0.0, (full_w - net_w) / 2.0) if (full_w > 0 and net_w > 0 and full_w >= net_w) else 0.0
+    rail_type = normalize_railing_type(values.get('railing_type'))
     rail_h = to_float(values.get('railing')) or 0.0
     deck_t = to_float(values.get('deck')) or 0.0
 
@@ -1006,6 +1075,7 @@ def compute_section_model(values: dict) -> SectionModel:
             span_m=span_m,
             full_width=full_w,
             net_width=net_w,
+            railing_type=rail_type,
             railing_width=rail_w,
             railing_height=rail_h,
             deck_thickness=deck_t,
@@ -1109,6 +1179,7 @@ def compute_section_model(values: dict) -> SectionModel:
         span_m=span_m,
         full_width=full_w,
         net_width=net_w,
+        railing_type=rail_type,
         railing_width=rail_w,
         railing_height=rail_h,
         deck_thickness=deck_t,

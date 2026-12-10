@@ -439,3 +439,23 @@ def test_widened_segmented_section_and_girder_origin():
     _, latest = scans()
     latest['rows'][0]['location'] = '左側擴建'
     assert summary.detect_widened_hints(latest)
+
+    # 4. 擴建分組「鎖定梁間距 → 推算段寬」核心公式與三種欄杆型式（塊狀／紐澤西／穿透式）
+    assert section.width_from_dimensions(2, 0.5, 0.6, 0.15, 1.7) == 3.45
+    assert section.width_from_spacing(2, 0.5, 0.6, 0.15, 2.2) == (3.45, 1.7)
+    assert section.width_from_spacing(1, 0.5, 0.6, 0.2, 0.0) == (1.3, 0.0)
+    assert section.width_from_spacing(2, 0.5, 0.6, 0.15, 0.3) is None  # 間距小於大梁寬
+
+    assert section.normalize_railing_type('') == section.RAILING_BLOCK
+    assert section.normalize_railing_type('紐澤西護欄') == section.RAILING_NEW_JERSEY
+    assert section.normalize_railing_type('NJ') == section.RAILING_NEW_JERSEY
+    assert section.normalize_railing_type('穿透式護欄') == section.RAILING_OPEN
+    assert section.normalize_railing_type('鋼管欄杆') == section.RAILING_OPEN
+    assert '欄杆型式' in repair_list.TEMPLATE_HEADERS
+    assert repair_list.column_map(['欄杆型式', '護欄高度(m)']) == {'railing_type': 1, 'railing': 2}
+
+    cad_nj = summary.cad_data('10', basic(), None, None, excel_values={
+        'full_width': '8.5', 'girder_type': 'T型梁', 'railing_type': '紐澤西護欄', 'railing': '1.05',
+    })
+    assert cad_nj['cad_geometry']['upper']['railing_type'] == '紐澤西護欄'
+    assert cad_nj['cad_geometry']['section_model']['railing_type'] == '紐澤西護欄'

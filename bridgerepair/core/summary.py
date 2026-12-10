@@ -238,7 +238,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         return str(table.get(field_key, '') or '').strip()
 
     dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
-                                  'full_width', 'railing', 'deck', 'girder_type', 'girder_material', 'girder_count',
+                                  'full_width', 'railing_type', 'railing', 'deck', 'girder_type', 'girder_material', 'girder_count',
                                   'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
                                   'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
                                   'section', 'height_prior', 'height_now')}
@@ -337,6 +337,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     })
     cad_geometry = {
         'upper': {
+            'railing_type': sec_model.railing_type,
             'railing_height': dims['railing'],
             'deck_thickness': dims['deck'],
             'full_width': dims['full_width'],

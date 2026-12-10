@@ -360,6 +360,7 @@ class ShortcutPhotoExplorer(QWidget):
         self.home_btn.clicked.connect(self.go_home)
         self.refresh_btn = QPushButton('↻')
         self.refresh_btn.setFixedWidth(30)
+        self.refresh_btn.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
         self.refresh_btn.setToolTip('重新整理目前資料夾')
         self.refresh_btn.clicked.connect(self.refresh_current)
 

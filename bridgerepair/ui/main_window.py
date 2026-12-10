@@ -50,6 +50,8 @@ from .photo_viewer import ShortcutPhotoExplorer
 from .settings import PROFILE_DIR, Settings
 
 APP_TITLE = '公路橋梁維修設計助手'
+MIN_SITE_WIDTH = 420        # 內嵌 BMS2 網站最小寬度（確保登入頁帳密與驗證碼完整可操作）
+DEFAULT_SITE_WIDTH = 480    # 內嵌 BMS2 網站預設寬度
 
 
 def name_variants(name: str) -> list[str]:
@@ -229,6 +231,7 @@ class RepairWindow(QMainWindow):
         self.busy = False
         self.stop_requested = False
         self._demolished = []
+        self._shown_once = False
         self.build_ui()
         self.reload_links()
         self.reload_list(quiet=True)
@@ -265,6 +268,8 @@ class RepairWindow(QMainWindow):
         prev_b, next_b = QPushButton('◀'), QPushButton('▶')
         prev_b.setFixedWidth(30)
         next_b.setFixedWidth(30)
+        prev_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
+        next_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
         prev_b.setToolTip('上一座（Ctrl+←）')
         next_b.setToolTip('下一座（Ctrl+→）')
         prev_b.clicked.connect(lambda: self.step_bridge(-1))
@@ -383,6 +388,7 @@ class RepairWindow(QMainWindow):
 
         # ── 左：內嵌網站（可隱藏）；右：三個精簡主分頁（已移除「基本資料／位置圖」）──
         self.site = SiteView(self.profile, self)
+        self.site.setMinimumWidth(MIN_SITE_WIDTH)
         self.site.loadFinished.connect(self.autofill_login)
         if self.start_url:
             self.site.open(self.start_url)
@@ -416,10 +422,9 @@ class RepairWindow(QMainWindow):
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.site)
         self.splitter.addWidget(self.tabs)
+        self.splitter.setCollapsible(0, False)
         self.splitter.setStretchFactor(0, 4)
         self.splitter.setStretchFactor(1, 6)
-        if len(self.settings.splitter) == 2:
-            self.splitter.setSizes(self.settings.splitter)
 
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
@@ -445,6 +450,23 @@ class RepairWindow(QMainWindow):
         self.site_toggle.setText('隱藏網站' if self.settings.site_visible else '顯示網站')
         self.update_paths()
         self.resize(1520, 920)
+        self._apply_site_splitter_sizes()
+
+    def _apply_site_splitter_sizes(self):
+        if not self.site.isVisible():
+            return
+        total = self.splitter.width() if self.splitter.width() > MIN_SITE_WIDTH + 480 else max(self.width(), 1520)
+        saved = self.settings.splitter
+        if len(saved) == 2 and saved[0] >= MIN_SITE_WIDTH and saved[1] >= 480:
+            self.splitter.setSizes(list(saved))
+        else:
+            self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._shown_once:
+            self._shown_once = True
+            self._apply_site_splitter_sizes()
 
     # ================================================================ 紀錄與狀態
     def log(self, text):
@@ -859,6 +881,11 @@ class RepairWindow(QMainWindow):
         self.site.setVisible(on)
         self.settings.site_visible = on
         self.site_toggle.setText('隱藏網站' if on else '顯示網站')
+        if on:
+            sizes = self.splitter.sizes()
+            if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
+                total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)
+                self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
 
     # ================================================================ 連網：查橋
     def ask_choice(self, wanted, bridges, reason=''):
@@ -1332,8 +1359,12 @@ class RepairWindow(QMainWindow):
         if not self.data or not self.current:
             QMessageBox.information(self, 'cad.json', '這座橋尚未建檔。')
             return
+        merged_vals = dict(self.current.values)
+        for k, v in self.overview_panel.current_form_values().items():
+            if v:
+                merged_vals[k] = v
         path = workspace.save_cad(self.data, f'{self.current.sheet}/{self.current.label}',
-                                  excel_values=self.current.values)
+                                  excel_values=merged_vals)
         self.log(f'已更新 {path}')
         theme.show_toast(self, f'✓ 已更新 cad.json', kind='info')
 
@@ -1352,7 +1383,10 @@ class RepairWindow(QMainWindow):
     def closeEvent(self, event):
         if self.busy:
             self.stop_requested = True
-        self.settings.splitter = self.splitter.sizes()
+        if self.site.isVisible():
+            sizes = self.splitter.sizes()
+            if len(sizes) == 2 and sizes[0] >= MIN_SITE_WIDTH:
+                self.settings.splitter = sizes
         try:
             self.settings.save()
         except OSError:

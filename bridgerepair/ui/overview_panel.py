@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -28,10 +29,10 @@ from bridgefill.ui import theme
 from ..core.repair_list import BridgeRow
 from ..core.section import (
     KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, ORIGIN_LEFT, ORIGIN_RIGHT,
-    PCI_TYPE_ORDER, SectionModel, auto_distribute_widths, build_default_widened_spec,
+    PCI_TYPE_ORDER, RAILING_TYPES, SectionModel, auto_distribute_widths, build_default_widened_spec,
     build_pci_spec, classify_section_kind, compute_section_model, fmt_num, format_pci_dimensions,
     format_widened_spec, hidden_section_fields, is_solid_slab, max_span_from_text,
-    parse_section_group, parse_widened_spec, spacing_from_cantilever, to_float,
+    normalize_railing_type, parse_section_group, parse_widened_spec, spacing_from_cantilever, to_float,
 )
 from ..core.summary import detect_widened_hints
 from .section_diagram import SectionDiagramWidget
@@ -39,9 +40,12 @@ from .widened_editor import WidenedSectionEditor
 
 # 多行輸入欄位
 MULTILINE_KEYS = {
-    'section', 'pci_dimensions', 'height_prior', 'height_now',
+    'section', 'pci_dimensions',
     'prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired',
 }
+
+# 梁下淨高欄位（置於前後期劣化群組內，並排 2 欄且依文字行數自動調高：單跨 1 行緊湊顯示、多跨自動展開）
+COMPACT_MULTILINE_KEYS = {'height_prior', 'height_now'}
 
 # 單一數字／短代碼欄位（縮減寬度、每列並排 3 欄）
 SHORT_NUMERIC_KEYS = {
@@ -54,7 +58,7 @@ SHORT_NUMERIC_KEYS = {
 MEDIUM_TEXT_KEYS = {
     'id', 'code', 'township', 'name', 'lon', 'lat', 'grade', 'route',
     'crossover', 'landmark', 'corrosion_steel', 'corrosion_zinc',
-    'distribution', 'girder_type', 'girder_material', 'latest_date', 'prior_date',
+    'distribution', 'girder_type', 'girder_material', 'railing_type', 'latest_date', 'prior_date',
 }
 
 # 分組順序定義
@@ -69,12 +73,12 @@ FIELD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         'railing', 'deck', 'girder_height',
         'girder_width', 'girder_spacing', 'cantilever_width',
         'inner_slab_width', 't_haunch_height',
-        'distribution', 'girder_type', 'girder_material',
+        'distribution', 'girder_type', 'girder_material', 'railing_type',
         'pci_dimensions', 'section',
-        'height_prior', 'height_now',
     )),
-    ('前後期劣化與維修紀錄', (
+    ('前後期劣化、梁下淨高與維修紀錄', (
         'latest_date', 'prior_date',
+        'height_prior', 'height_now',
         'prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired',
     )),
 )
@@ -104,6 +108,7 @@ SHORT_LABELS: dict[str, str] = {
     'girder_material': '主梁材質',
     'girder_count': '主梁數量',
     'section_group': '斷面分組',
+    'railing_type': '欄杆型式',
     'railing': '欄杆高(m)',
     'deck': '面板厚(m)',
     'girder_height': '大梁高(m)',
@@ -114,7 +119,74 @@ SHORT_LABELS: dict[str, str] = {
     't_haunch_height': 'T梁斜板高(m)',
     'pci_dimensions': '預力I梁尺寸資料',
     'widened_section': '擴建斷面資料',
+    'height_prior': '前期梁下淨高(m)',
+    'height_now': '本期梁下淨高(m)',
 }
+
+
+class _AutoHeightPlainTextEdit(QPlainTextEdit):
+    """依文字行數與換行高度自動調整框高的多行輸入框（單行文字僅佔 1 行高，長文自動展開至上限）。"""
+
+    def __init__(self, *, min_lines: int = 1, max_height: int = 360, parent=None):
+        super().__init__(parent)
+        self._min_lines = max(1, int(min_lines))
+        self._max_height = max(48, int(max_height))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.textChanged.connect(self.adjust_height)
+        self.document().documentLayout().documentSizeChanged.connect(lambda _s: self.adjust_height())
+        self.adjust_height()
+
+    def setPlainText(self, text: str):
+        super().setPlainText(text)
+        self.adjust_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.adjust_height()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.adjust_height()
+
+    def _visual_line_count(self) -> int:
+        doc = self.document()
+        fm = self.fontMetrics()
+        vp_w = self.viewport().width() if self.viewport() is not None else 0
+        avail_w = max(80, vp_w - int(doc.documentMargin() * 2) - 6) if vp_w > 40 else 360
+        total = 0
+        block = doc.begin()
+        while block.isValid():
+            layout = block.layout()
+            lc = layout.lineCount() if layout is not None else 0
+            if lc > 0 and vp_w > 40:
+                total += lc
+            else:
+                txt = block.text()
+                if txt:
+                    total += max(1, math.ceil(fm.horizontalAdvance(txt) / avail_w))
+                else:
+                    total += 1
+            block = block.next()
+        return max(self._min_lines, total)
+
+    def adjust_height(self):
+        fm = self.fontMetrics()
+        line_h = max(16, fm.lineSpacing())
+        lines = self._visual_line_count()
+        margins = self.contentsMargins()
+        doc_margin = int(round(self.document().documentMargin()))
+        chrome = margins.top() + margins.bottom() + self.frameWidth() * 2 + doc_margin * 2 + 8
+        min_h = self._min_lines * line_h + chrome
+        target = lines * line_h + chrome
+        clamped = max(min_h, min(self._max_height, target))
+        if self.minimumHeight() != clamped or self.maximumHeight() != clamped:
+            self.setFixedHeight(clamped)
+            self.updateGeometry()
+        need_scroll = target > self._max_height
+        self.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded if need_scroll else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
 
 
 class _LocationPreviewDialog(QDialog):
@@ -293,8 +365,9 @@ class OverviewPanel(QWidget):
         self.filter_edit.setPlaceholderText('篩選橋名…')
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._rebuild_bridge_list)
-        self.add_bridge_btn = QPushButton('＋')
-        self.add_bridge_btn.setFixedWidth(28)
+        self.add_bridge_btn = QPushButton('＋ 新增')
+        self.add_bridge_btn.setStyleSheet('QPushButton{padding: 3px 8px; min-width: 0px;}')
+        self.add_bridge_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.add_bridge_btn.setToolTip('在目前工作表新增一座橋梁')
         self.add_bridge_btn.clicked.connect(self._emit_add_bridge)
         filter_row.addWidget(self.filter_edit, 1)
@@ -651,6 +724,9 @@ class OverviewPanel(QWidget):
                 elif k == 'girder_spacing' and ('girder_width' in by_key or 'inner_slab_width' in by_key):
                     # 若舊 Excel 尚未新增「梁與梁間距」欄，仍提供同步計算欄（寫入時自動換算回梁與梁間板寬）
                     items.append((0, 'girder_spacing', SHORT_LABELS['girder_spacing']))
+                elif k == 'railing_type' and ('railing' in by_key or 'full_width' in by_key):
+                    # 若舊 Excel 尚未新增「欄杆型式」欄，仍提供下拉選擇供即時斷面製圖與 cad.json 使用
+                    items.append((0, 'railing_type', SHORT_LABELS['railing_type']))
             if items:
                 is_section_group = '斷面尺寸' in group_title
                 self._add_group(
@@ -790,9 +866,13 @@ class OverviewPanel(QWidget):
             pl.addStretch()
             outer.addWidget(self._pci_row_widget)
 
-        # 三類排版：1) 3欄緊湊短數字網格  2) 2欄中等文字網格  3) 全寬多行文字
+        # 四類排版：1) 3欄緊湊短數字  2) 2欄中等文字／下拉  3) 2欄精簡自動高度（梁下淨高）  4) 全寬自動高度多行文字
         short_items = [it for it in items if it[1] in SHORT_NUMERIC_KEYS]
-        med_items = [it for it in items if it[1] not in SHORT_NUMERIC_KEYS and it[1] not in MULTILINE_KEYS]
+        med_items = [
+            it for it in items
+            if it[1] not in SHORT_NUMERIC_KEYS and it[1] not in MULTILINE_KEYS and it[1] not in COMPACT_MULTILINE_KEYS
+        ]
+        compact_multi_items = [it for it in items if it[1] in COMPACT_MULTILINE_KEYS]
         multi_items = [it for it in items if it[1] in MULTILINE_KEYS]
 
         if short_items:
@@ -843,21 +923,32 @@ class OverviewPanel(QWidget):
             for idx, (col, key, label) in enumerate(med_items):
                 r, c = divmod(idx, 2)
                 value = val_fn(col, key)
-                if col > 0:
-                    self._original_values[col] = value
                 lbl = QLabel(label)
                 lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                ed = QLineEdit(value)
-                if key == 'girder_material':
-                    ed.setPlaceholderText('預力混凝土／鋼筋混凝土／鋼結構')
-                    comp = QCompleter(['預力混凝土', '鋼筋混凝土', '鋼結構'], ed)
-                    comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-                    ed.setCompleter(comp)
-                elif key == 'girder_type':
-                    comp = QCompleter(['實心板梁', 'I型梁', 'T型梁', '箱型梁'], ed)
-                    ed.setCompleter(comp)
-                ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
+                if key == 'railing_type':
+                    ed = QComboBox()
+                    ed.addItems(list(RAILING_TYPES))
+                    ed.setToolTip('選擇護欄樣式（塊狀護欄／紐澤西護欄／穿透式護欄），即時反映於右側橫斷面圖與 cad.json')
+                    norm_v = normalize_railing_type(value)
+                    idx_r = ed.findText(norm_v)
+                    ed.setCurrentIndex(idx_r if idx_r >= 0 else 0)
+                    if col > 0:
+                        self._original_values[col] = norm_v
+                    ed.currentTextChanged.connect(lambda _t, k=key: self._on_field_changed(k))
+                else:
+                    if col > 0:
+                        self._original_values[col] = value
+                    ed = QLineEdit(value)
+                    if key == 'girder_material':
+                        ed.setPlaceholderText('預力混凝土／鋼筋混凝土／鋼結構')
+                        comp = QCompleter(['預力混凝土', '鋼筋混凝土', '鋼結構'], ed)
+                        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+                        ed.setCompleter(comp)
+                    elif key == 'girder_type':
+                        comp = QCompleter(['實心板梁', 'I型梁', 'T型梁', '箱型梁'], ed)
+                        ed.setCompleter(comp)
+                    ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
                 g2.addWidget(lbl, r, c * 2)
                 g2.addWidget(ed, r, c * 2 + 1)
                 if col > 0:
@@ -866,6 +957,30 @@ class OverviewPanel(QWidget):
             g2.setColumnStretch(1, 1)
             g2.setColumnStretch(3, 1)
             outer.addLayout(g2)
+
+        if compact_multi_items:
+            gh = QGridLayout()
+            gh.setHorizontalSpacing(8)
+            gh.setVerticalSpacing(4)
+            for idx, (col, key, label) in enumerate(compact_multi_items):
+                r, c = divmod(idx, 2)
+                value = val_fn(col, key)
+                if col > 0:
+                    self._original_values[col] = value
+                lbl = QLabel(label)
+                lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
+                lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=110)
+                ed.setPlainText(value)
+                ed.textChanged.connect(lambda k=key: self._on_field_changed(k))
+                gh.addWidget(lbl, r, c * 2)
+                gh.addWidget(ed, r, c * 2 + 1)
+                if col > 0:
+                    self._editors[col] = (key, ed)
+                self._by_key[key] = ed
+            gh.setColumnStretch(1, 1)
+            gh.setColumnStretch(3, 1)
+            outer.addLayout(gh)
 
         if multi_items:
             gm = QGridLayout()
@@ -878,16 +993,9 @@ class OverviewPanel(QWidget):
                 lbl = QLabel(label)
                 lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-                ed = QPlainTextEdit()
+                max_h = 110 if key in ('pci_dimensions', 'section') else 360
+                ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=max_h)
                 ed.setPlainText(value)
-                if key in ('height_prior', 'height_now', 'pci_dimensions', 'section'):
-                    lines = max(2, min(4, value.count('\n') + 1))
-                    ed.setMinimumHeight(lines * 20 + 16)
-                    ed.setMaximumHeight(96)
-                else:
-                    lines = max(2, min(5, value.count('\n') + 2))
-                    ed.setMinimumHeight(lines * 20 + 14)
-                    ed.setMaximumHeight(160)
                 ed.textChanged.connect(lambda k=key: self._on_field_changed(k))
                 gm.addWidget(lbl, r, 0)
                 gm.addWidget(ed, r, 1)
@@ -918,10 +1026,20 @@ class OverviewPanel(QWidget):
         try:
             if isinstance(w, QPlainTextEdit):
                 w.setPlainText(text)
+            elif isinstance(w, QComboBox):
+                idx = w.findText(text)
+                if idx >= 0:
+                    w.setCurrentIndex(idx)
+                elif w.isEditable():
+                    w.setCurrentText(text)
             elif isinstance(w, QLineEdit):
                 w.setText(text)
         finally:
             self._syncing_fields = prev
+
+    def current_form_values(self) -> dict[str, str]:
+        """回傳目前畫面所有欄位的即時值（供 cad.json 等使用）。"""
+        return self._current_form_values()
 
     def _current_form_values(self) -> dict[str, str]:
         vals = {k: self._widget_text(w) for k, w in self._by_key.items()}
@@ -1273,6 +1391,8 @@ class OverviewPanel(QWidget):
     def _widget_text(self, widget: QWidget) -> str:
         if isinstance(widget, QPlainTextEdit):
             return widget.toPlainText().strip()
+        if isinstance(widget, QComboBox):
+            return widget.currentText().strip()
         if isinstance(widget, QLineEdit):
             return widget.text().strip()
         return ''
@@ -1358,6 +1478,12 @@ class OverviewPanel(QWidget):
             val = self._original_values.get(col, '')
             if isinstance(w, QPlainTextEdit):
                 w.setPlainText(val)
+            elif isinstance(w, QComboBox):
+                idx = w.findText(val)
+                if idx >= 0:
+                    w.setCurrentIndex(idx)
+                elif w.isEditable():
+                    w.setCurrentText(val)
             elif isinstance(w, QLineEdit):
                 w.setText(val)
         self._loading_form = False

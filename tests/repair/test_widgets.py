@@ -274,22 +274,47 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert panel._by_key['girder_height'].isHidden()  # 單一斷面細部欄位應自動隱藏
     assert not panel.section_diagram.detail_seg_box.isHidden()
 
-    # 進度表：初始建置已自動帶入段寬與預設懸臂，段寬配平且進度條 > 0
+    # 進度表：初始建置已自動帶入段寬與預設懸臂，段寬配平且進度條 > 0；預設採「鎖定梁間距 → 自動調段寬」
     assert panel._widened_editor.progress_bar.value() >= 45
+    assert panel._widened_editor.lock_mode_box.currentData() == 'spacing'
 
-    # 在段1輸入段寬 3.45m、梁寬 0.5m、左懸臂 0.6m、右懸臂(靠縫) 0.15m → 剩餘 3.45 - 0.6 - 0.15 - 1.0 = 1.7m
+    # 預設鎖定梁間距模式：設定左懸臂 0.6、右懸臂 0.15、梁寬 0.5、梁間距 2.2 → 段寬自動算為 3.45m（不失鎖）
     t0 = panel._widened_editor._tabs_list[0]
     t1 = panel._widened_editor._tabs_list[1]
-    t0.edits['width'].setText('3.45')
-    t1.edits['width'].setText('5.0')  # 3.45 + 0.05 + 5.0 = 8.50m
     t0.edits['girder_width'].setText('0.5')
     t0.edits['left_cantilever'].setText('0.6')
     t0.edits['right_cantilever'].setText('0.15')
+    t0.edits['girder_spacing'].setText('2.2')
     assert t0.edits['inner_slab_width'].text() == '1.7'
+    assert t0.edits['width'].text() == '3.45'
+
+    # 再修改左懸臂為 0.8 → 梁間距維持鎖定 2.2，段寬自動更新為 3.65m
+    t0.edits['left_cantilever'].setText('0.8')
     assert t0.edits['girder_spacing'].text() == '2.2'
+    assert t0.edits['width'].text() == '3.65'
+
+    # 還原左懸臂 0.6 → 段寬回到 3.45；在段2按「餘寬填入本段」→ 自動填入 8.5 - 3.45 - 0.05 = 5.0m
+    t0.edits['left_cantilever'].setText('0.6')
+    assert t0.edits['width'].text() == '3.45'
+    t1.fill_rest_btn.click()
+    assert t1.edits['width'].text() == '5'
     assert not panel._section_model.exceeds_full_width
     assert panel._widened_editor.progress_bar.value() == 100
     assert '全部區段設定與主梁起算標註已完成' in panel._widened_editor.progress_next_lbl.text()
+
+    # 切換到「鎖定段寬」模式：改左懸臂重算梁間距；手動改梁間距時仍同步調段寬不失鎖
+    panel._widened_editor.lock_mode_box.setCurrentIndex(1)
+    t0.edits['left_cantilever'].setText('0.7')  # 3.45 - 0.7 - 0.15 - 1.0 = 1.6 -> spacing 2.1
+    assert t0.edits['width'].text() == '3.45'
+    assert t0.edits['inner_slab_width'].text() == '1.6'
+    assert t0.edits['girder_spacing'].text() == '2.1'
+    t0.edits['girder_spacing'].setText('2.2')   # 改梁間距同步更新段寬 = 3.55（鎖定不失效）
+    assert t0.edits['width'].text() == '3.55'
+
+    # 切回鎖定梁間距模式並恢復段寬配平，驗證右起標註
+    panel._widened_editor.lock_mode_box.setCurrentIndex(0)
+    t0.edits['left_cantilever'].setText('0.6')
+    assert t0.edits['width'].text() == '3.45'
 
     # 切換「主梁起算」為由右而左，驗證標註即時更新為 G5,G4 | G3,G2,G1
     panel._widened_editor.origin_box.setCurrentIndex(1)
@@ -301,16 +326,72 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert t0.edits['girder_height'].isHidden() and t0.num_frame.isHidden()
 
     # 驗證 T 梁多邊形：懸臂側為垂直線（5 點），雙側內梁為 6 點
-    from bridgerepair.ui.section_diagram import _t_girder_polygon_points
+    from bridgerepair.ui.section_diagram import _new_jersey_railing_points, _t_girder_polygon_points
     pts_edge_l = _t_girder_polygon_points(100, 50, 0.5, 1.2, 0.25, 100, left_haunch=False, right_haunch=True)
     pts_inner = _t_girder_polygon_points(100, 50, 0.5, 1.2, 0.25, 100, left_haunch=True, right_haunch=True)
     assert len(pts_edge_l) == 5 and abs(pts_edge_l[0][0] - pts_edge_l[4][0]) < 1e-6  # 左懸臂側垂直
     assert len(pts_inner) == 6  # 內梁雙側 45° 斜板
 
-    # 驗證擴建分段向量畫布渲染不報錯
-    img_w = QImage(700, 440, QImage.Format.Format_ARGB32)
-    pw = QPainter(img_w)
-    panel.section_diagram.bridge_canvas.render_to(pw, img_w.rect())
-    panel.section_diagram.detail_canvas.render_to(pw, img_w.rect())
-    pw.end()
+    # 驗證紐澤西護欄幾何點與三種欄杆型式即時切換與繪圖
+    nj_l = _new_jersey_railing_points(0, 100, 40, 100, 'left')
+    nj_r = _new_jersey_railing_points(200, 100, 40, 100, 'right')
+    assert len(nj_l) == 6 and nj_l[0][0] == 0 and nj_l[5][0] == 40
+    assert len(nj_r) == 6 and nj_r[0][0] == 240 and nj_r[5][0] == 200
+    rail_box = panel._by_key['railing_type']
+    for rtype in ('塊狀護欄', '紐澤西護欄', '穿透式護欄'):
+        rail_box.setCurrentText(rtype)
+        assert panel._section_model.railing_type == rtype
+        img_r = QImage(700, 440, QImage.Format.Format_ARGB32)
+        pr = QPainter(img_r)
+        panel.section_diagram.bridge_canvas.render_to(pr, img_r.rect())
+        panel.section_diagram.detail_canvas.render_to(pr, img_r.rect())
+        pr.end()
+
+
+def test_overview_ux_adjustments_v13(tmp_path):
+    """v1.3 UX 調整：淨高移入前後期劣化群組且精簡單行、劣化紀錄依字數自動調高、篩選旁新增鈕不被擠壓。"""
+    from PySide6.QtWidgets import QGroupBox
+
+    lst = tmp_path / 'ux_test.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['馬西橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    long_defects = '\n'.join(f'{i}.S1主梁混凝土剝落鋼筋外露(114年)' for i in range(1, 9))
+    repair_list.save_manual_edits(lst, b0, {
+        'height_prior': '1.8',
+        'height_now': '1.8',
+        'prior2': '無',
+        'new2': long_defects,
+        'railing_type': '紐澤西護欄',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1200, 760)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+
+    # 1. 篩選橋名旁新增鈕文字清楚、不被強制壓縮成 28px
+    assert '新增' in panel.add_bridge_btn.text()
+    assert panel.add_bridge_btn.sizeHint().width() >= 48
+
+    # 2. 梁下淨高已移入「前後期劣化、梁下淨高與維修紀錄」群組，且單跨數字僅佔精簡單行高度（< 52px）
+    groups = panel.form_host.findChildren(QGroupBox)
+    det_group = next(g for g in groups if '前後期劣化、梁下淨高與維修紀錄' in g.title())
+    assert panel._by_key['height_prior'].parentWidget() is det_group
+    assert panel._by_key['height_now'].parentWidget() is det_group
+    assert panel._by_key['height_prior'].height() < 52
+    assert panel._by_key['height_now'].height() < 52
+
+    # 3. 欄杆型式從總表正確載入（不誤判未儲存修改），切換後立即標記未儲存並更新斷面模型
+    assert panel._text_of_key('railing_type') == '紐澤西護欄'
+    assert not panel._dirty
+    panel._by_key['railing_type'].setCurrentText('穿透式護欄')
+    assert panel._dirty and panel._section_model.railing_type == '穿透式護欄'
+
+    # 4. 前後期劣化與維修紀錄依文字多寡自動調整高度（8 行遠高於 1 行，且動態編輯立即縮放）
+    h_short = panel._by_key['prior2'].height()
+    h_long = panel._by_key['new2'].height()
+    assert h_short < 52
+    assert h_long > h_short + 80
+    panel._by_key['prior2'].setPlainText('1.A1橋台裂縫\n2.S1主梁剝落\n3.P1帽梁滲水\n4.R1護欄破損')
+    assert panel._by_key['prior2'].height() > h_short + 30
 

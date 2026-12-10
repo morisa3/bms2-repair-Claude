@@ -8,11 +8,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.section import (
-    KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, ORIGIN_CUSTOM, ORIGIN_LEFT, ORIGIN_RIGHT,
-    PCI_TYPE_ORDER, apply_girder_numbering, auto_distribute_asymmetric_widths,
-    auto_distribute_segment_widths, build_pci_spec, classify_section_kind, fmt_num,
-    format_pci_dimensions, hidden_section_fields, is_solid_slab, segment_girder_labels,
-    spacing_from_cantilevers, to_float,
+    KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, LOCK_SPACING, LOCK_WIDTH,
+    ORIGIN_CUSTOM, ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, apply_girder_numbering,
+    auto_distribute_asymmetric_widths, auto_distribute_segment_widths, build_pci_spec,
+    classify_section_kind, fmt_num, format_pci_dimensions, hidden_section_fields,
+    is_solid_slab, segment_girder_labels, spacing_from_cantilevers, to_float,
+    width_from_dimensions, width_from_spacing,
 )
 
 
@@ -29,6 +30,8 @@ class _SegmentTab(QWidget):
         self.total_segments = total_segments
         self._loading = False
         self._span_m: float | None = None
+        self._lock_mode: str = LOCK_SPACING
+        self._exceeds: bool = False
         self._last_visible_keys: tuple[str, ...] | None = None
 
         root = QVBoxLayout(self)
@@ -48,6 +51,11 @@ class _SegmentTab(QWidget):
         self.copy_prev_btn.setVisible(index > 0)
         self.copy_prev_btn.clicked.connect(lambda: self.copy_prev_requested.emit(self.index))
         top_bar.addWidget(self.copy_prev_btn)
+
+        self.fill_rest_btn = QPushButton('📐 餘寬填入本段')
+        self.fill_rest_btn.setToolTip('將全寬扣除其他區段寬度與接縫寬後的剩餘寬度填入本段段寬，並重算本段梁間距')
+        self.fill_rest_btn.clicked.connect(lambda: self.fill_rest_requested.emit(self.index))
+        top_bar.addWidget(self.fill_rest_btn)
 
         self.auto_dist_btn = QPushButton('⚡ 依段寬配懸臂/間距')
         self.auto_dist_btn.setToolTip('依本段寬度、主梁數與大梁寬自動配內／外懸臂與梁間板寬')
@@ -113,15 +121,15 @@ class _SegmentTab(QWidget):
         self._short_pairs: list[tuple[str, QLabel, QLineEdit]] = []
 
         field_defs = [
-            ('width', '段寬(m)', '本段橋面寬度 (m)'),
+            ('width', '段寬(m)', '本段橋面寬度 (m)；鎖定梁間距模式時會依懸臂與梁間距自動推算，直接修改段寬則反推梁間距'),
             ('girder_count', '主梁數', '本段主梁根數（實心板梁為 0）'),
             ('deck', '面板厚(m)', '留空則沿用全橋面板厚'),
             ('girder_height', '大梁高(m)', '本段大梁高度 (m)'),
             ('girder_width', '大梁寬(m)', '本段大梁寬度 (m)'),
-            ('left_cantilever', '左懸臂(m)', '本段左側懸臂板寬；輸入後自動以剩餘寬度換算本段梁間距'),
-            ('right_cantilever', '右懸臂(m)', '本段右側懸臂板寬；靠擴建接縫側通常較窄，輸入後自動換算本段梁間距'),
-            ('girder_spacing', '梁間距(m)', '本段梁中心距 = 大梁寬 + 梁間板寬'),
-            ('inner_slab_width', '梁間板寬(m)', '本段相鄰兩支大梁間淨板寬'),
+            ('left_cantilever', '左懸臂(m)', '本段左側懸臂板寬；鎖定梁間距模式時自動更新段寬，固定段寬模式時重算梁間距'),
+            ('right_cantilever', '右懸臂(m)', '本段右側懸臂板寬；靠擴建接縫側通常較窄，鎖定梁間距模式時自動更新段寬'),
+            ('girder_spacing', '梁間距(m)', '本段梁中心距 = 大梁寬 + 梁間板寬；修改後自動同步更新段寬以維持左右懸臂鎖定'),
+            ('inner_slab_width', '梁間板寬(m)', '本段相鄰兩支大梁間淨板寬；修改後自動同步更新梁間距與段寬'),
             ('t_haunch_height', 'T梁斜板高(m)', 'T 梁 45° 斜板高 (m)'),
         ]
         for key, label, tip in field_defs:
@@ -213,10 +221,30 @@ class _SegmentTab(QWidget):
         self.edits['width'].setText(text)
         self._loading = prev
 
+    def set_lock_mode(self, mode: str):
+        self._lock_mode = LOCK_WIDTH if mode == LOCK_WIDTH else LOCK_SPACING
+        self._apply_field_highlights()
+        self._refresh_visibility_and_preview()
+
     def set_overflow_highlight(self, exceeds: bool):
-        st = 'border:1.5px solid #dc2626; background:#fff5f5;' if exceeds else ''
+        self._exceeds = bool(exceeds)
+        self._apply_field_highlights()
+
+    def _apply_field_highlights(self):
+        if self._exceeds:
+            st = 'border:1.5px solid #dc2626; background:#fff5f5;'
+            for k in ('width', 'girder_width', 'left_cantilever', 'right_cantilever', 'girder_spacing', 'inner_slab_width'):
+                self.edits[k].setStyleSheet(st)
+            return
+        auto_st = 'background:#f0f9ff; border:1px solid #7dd3fc;'
+        is_solid = self._kind() == KIND_SOLID_SLAB
         for k in ('width', 'girder_width', 'left_cantilever', 'right_cantilever', 'girder_spacing', 'inner_slab_width'):
-            self.edits[k].setStyleSheet(st)
+            if not is_solid and self._lock_mode == LOCK_SPACING and k == 'width':
+                self.edits[k].setStyleSheet(auto_st)
+            elif not is_solid and self._lock_mode == LOCK_WIDTH and k in ('girder_spacing', 'inner_slab_width'):
+                self.edits[k].setStyleSheet(auto_st)
+            else:
+                self.edits[k].setStyleSheet('')
 
     def _kind(self) -> str:
         return classify_section_kind(self.gt_box.currentText().strip(), self.gm_box.currentText().strip())
@@ -265,6 +293,44 @@ class _SegmentTab(QWidget):
         self._set_edit('inner_slab_width', fmt_num(iw, 3))
         self._set_edit('girder_spacing', fmt_num(sp, 3))
 
+    def _sync_width_from_dimensions(self) -> bool:
+        """鎖定梁間距／左右懸臂：依左、右懸臂與梁間距（或梁間板寬）自動計算並更新段寬，避免幾何失鎖。"""
+        cnt = int(round(to_float(self.edits['girder_count'].text()) or 0))
+        gw = to_float(self.edits['girder_width'].text()) or 0.0
+        if cnt <= 0 or gw <= 0:
+            return False
+        lc = to_float(self.edits['left_cantilever'].text())
+        rc = to_float(self.edits['right_cantilever'].text())
+        if lc is None and rc is None:
+            return False
+        lc_v = max(0.0, lc or 0.0)
+        rc_v = max(0.0, rc or 0.0)
+        if cnt == 1:
+            self._set_edit('inner_slab_width', '0')
+            self._set_edit('girder_spacing', '0')
+            new_w = width_from_dimensions(1, gw, lc_v, rc_v, 0.0)
+            if new_w is not None:
+                self._set_edit('width', fmt_num(new_w, 3))
+                return True
+            return False
+        sp = to_float(self.edits['girder_spacing'].text())
+        iw = to_float(self.edits['inner_slab_width'].text())
+        if iw is not None and iw >= 0:
+            self._set_edit('girder_spacing', fmt_num(gw + iw, 3))
+            new_w = width_from_dimensions(cnt, gw, lc_v, rc_v, iw)
+        elif sp is not None and sp >= gw:
+            res = width_from_spacing(cnt, gw, lc_v, rc_v, sp)
+            if res is None:
+                return False
+            new_w, calc_iw = res
+            self._set_edit('inner_slab_width', fmt_num(calc_iw, 3))
+        else:
+            return False
+        if new_w is not None:
+            self._set_edit('width', fmt_num(new_w, 3))
+            return True
+        return False
+
     def _sync_spacing_and_slab(self, key: str):
         gw = to_float(self.edits['girder_width'].text())
         if gw is None or gw <= 0:
@@ -273,6 +339,13 @@ class _SegmentTab(QWidget):
             sp = to_float(self.edits['girder_spacing'].text())
             if sp is not None and sp >= gw:
                 self._set_edit('inner_slab_width', fmt_num(sp - gw, 3))
+        elif key == 'girder_width':
+            sp = to_float(self.edits['girder_spacing'].text())
+            iw = to_float(self.edits['inner_slab_width'].text())
+            if sp is not None and sp >= gw:
+                self._set_edit('inner_slab_width', fmt_num(sp - gw, 3))
+            elif iw is not None and iw >= 0:
+                self._set_edit('girder_spacing', fmt_num(gw + iw, 3))
         else:
             iw = to_float(self.edits['inner_slab_width'].text())
             if iw is not None and iw >= 0:
@@ -301,8 +374,11 @@ class _SegmentTab(QWidget):
         self.pci_edit.setPlainText(format_pci_dimensions(spec))
         self.edits['girder_width'].setText(fmt_num(float(spec['GTF']) / 100.0, 2))
         self._loading = prev
-        if (self.edits['left_cantilever'].text().strip() or self.edits['right_cantilever'].text().strip()) and \
-                not self.edits['inner_slab_width'].text().strip():
+        if self._lock_mode == LOCK_SPACING:
+            self._sync_spacing_and_slab('girder_width')
+            if not self._sync_width_from_dimensions():
+                self._sync_from_cantilevers()
+        elif self.edits['left_cantilever'].text().strip() or self.edits['right_cantilever'].text().strip():
             self._sync_from_cantilevers()
         if force:
             self._refresh_visibility_and_preview()
@@ -339,17 +415,35 @@ class _SegmentTab(QWidget):
         if key in ('girder_height', 'girder_material') and self._kind() == KIND_PCI:
             if to_float(self.edits['girder_height'].text()):
                 self._apply_pci(force=False)
+
         if key in ('left_cantilever', 'right_cantilever'):
-            self._sync_from_cantilevers()
-        elif key == 'girder_width':
-            if (self.edits['left_cantilever'].text().strip() or self.edits['right_cantilever'].text().strip()) and \
-                    not self.edits['inner_slab_width'].text().strip():
-                self._sync_from_cantilevers()
+            if self._lock_mode == LOCK_SPACING:
+                if not self._sync_width_from_dimensions():
+                    self._sync_from_cantilevers()
             else:
-                self._sync_spacing_and_slab(key)
+                self._sync_from_cantilevers()
         elif key in ('girder_spacing', 'inner_slab_width'):
             self._sync_spacing_and_slab(key)
+            # 修改梁間距或梁間板寬時，以左右懸臂與新間距同步推算段寬，避免幾何鎖定失效
+            self._sync_width_from_dimensions()
+        elif key == 'girder_width':
+            if self._lock_mode == LOCK_SPACING:
+                self._sync_spacing_and_slab('girder_width')
+                if not self._sync_width_from_dimensions():
+                    self._sync_from_cantilevers()
+            else:
+                if self.edits['left_cantilever'].text().strip() or self.edits['right_cantilever'].text().strip():
+                    self._sync_from_cantilevers()
+                else:
+                    self._sync_spacing_and_slab(key)
+        elif key == 'girder_count':
+            if self._lock_mode == LOCK_SPACING:
+                if not self._sync_width_from_dimensions():
+                    self._sync_from_cantilevers()
+            else:
+                self._sync_from_cantilevers()
         elif key == 'width':
+            # 使用者直接輸入段寬時，依左右懸臂與新段寬反推梁間距（維持幾何閉合）
             if self.edits['left_cantilever'].text().strip() or self.edits['right_cantilever'].text().strip():
                 self._sync_from_cantilevers()
         self._refresh_visibility_and_preview()
@@ -392,16 +486,18 @@ class _SegmentTab(QWidget):
             finally:
                 self.setUpdatesEnabled(True)
 
+        mode_note = '改左右懸臂／梁間距→自動更新段寬（改段寬則反推梁間距）' if self._lock_mode == LOCK_SPACING else '固定段寬→改左右懸臂換算梁間距（改梁間距同步調段寬）'
         if kind == KIND_SOLID_SLAB:
             self.rule_lbl.setText('實心板梁區段：僅需填段寬與板厚（主梁數=0）')
         elif kind == KIND_PCI:
-            self.rule_lbl.setText('預力 I 梁區段：輸入大梁高自動帶入表 4 尺寸；填左／右懸臂自動算梁間距')
+            self.rule_lbl.setText(f'預力 I 梁區段：輸入大梁高自動帶入表 4；{mode_note}')
         elif kind == KIND_T_GIRDER:
-            self.rule_lbl.setText('T 型梁區段：靠接縫側懸臂通常較窄；輸入左／右懸臂自動算梁間距')
+            self.rule_lbl.setText(f'T 型梁區段：{mode_note}')
         elif kind == KIND_STEEL_I:
-            self.rule_lbl.setText('鋼結構 I 梁區段：輸入大梁高／寬與左／右懸臂自動算梁間距')
+            self.rule_lbl.setText(f'鋼結構 I 梁區段：{mode_note}')
         else:
-            self.rule_lbl.setText('輸入本段尺寸與左／右懸臂，自動以剩餘段寬換算梁間距')
+            self.rule_lbl.setText(f'本段連動：{mode_note}')
+        self._apply_field_highlights()
         self._update_label_preview()
 
 
@@ -488,6 +584,23 @@ class WidenedSectionEditor(QFrame):
         row1.addWidget(self.auto_seg_w_btn)
         root.addLayout(row1)
 
+        # ── 第 1.5 列：分段尺寸連動鎖定模式（預設鎖定梁間距、自動調整段寬）──
+        lock_row = QHBoxLayout()
+        lock_row.setSpacing(6)
+        lbl_lock = QLabel('尺寸連動：')
+        lbl_lock.setStyleSheet('font-weight:bold; color:#0f2c4c;')
+        self.lock_mode_box = QComboBox()
+        self.lock_mode_box.addItem('🔒 鎖定梁間距 → 改懸臂／間距自動調整段寬', LOCK_SPACING)
+        self.lock_mode_box.addItem('🔒 鎖定段寬 → 改左右懸臂推算梁間距', LOCK_WIDTH)
+        self.lock_mode_box.setToolTip(
+            '擴建分段建議使用「鎖定梁間距」：修改左／右懸臂或梁間距時自動更新段寬，不失鎖；\n'
+            '直接修改「段寬」仍會即時反推梁間距，或按各段「📐 餘寬填入本段」快速配平全寬。'
+        )
+        self.lock_mode_box.currentIndexChanged.connect(self._on_lock_mode_changed)
+        lock_row.addWidget(lbl_lock)
+        lock_row.addWidget(self.lock_mode_box, 1)
+        root.addLayout(lock_row)
+
         # ── 第 2 列：各擴建接縫寬度 ＋ 總寬即時統計 ──
         self.joint_row = QHBoxLayout()
         self.joint_row.setSpacing(6)
@@ -525,6 +638,12 @@ class WidenedSectionEditor(QFrame):
             oidx = self.origin_box.findData(origin)
             self.origin_box.setCurrentIndex(oidx if oidx >= 0 else 0)
 
+            lock_mode = str(spec.get('lock_mode') or LOCK_SPACING)
+            if lock_mode not in (LOCK_SPACING, LOCK_WIDTH):
+                lock_mode = LOCK_SPACING
+            lidx = self.lock_mode_box.findData(lock_mode)
+            self.lock_mode_box.setCurrentIndex(lidx if lidx >= 0 else 0)
+
             # 重建接縫寬度輸入
             while self.joint_host_lay.count():
                 item = self.joint_host_lay.takeAt(0)
@@ -553,9 +672,11 @@ class WidenedSectionEditor(QFrame):
             pos_tags = self._pos_tags(len(segs))
             for idx, sdata in enumerate(segs):
                 tab = _SegmentTab(idx, len(segs))
+                tab.set_lock_mode(lock_mode)
                 tab.load_dict(sdata, span_m=span_m)
                 tab.changed.connect(self._on_tab_changed)
                 tab.copy_prev_requested.connect(self._copy_from_prev_segment)
+                tab.fill_rest_requested.connect(self._fill_remaining_width)
                 self._tabs_list.append(tab)
                 cnt = int(round(to_float(sdata.get('girder_count')) or 0))
                 title = f'段{idx + 1} ({cnt}支·{pos_tags[idx]})' if cnt > 0 else f'段{idx + 1} (板·{pos_tags[idx]})'
@@ -578,9 +699,10 @@ class WidenedSectionEditor(QFrame):
 
     def current_spec(self) -> dict:
         origin = str(self.origin_box.currentData() or ORIGIN_LEFT)
+        lock_mode = str(self.lock_mode_box.currentData() or LOCK_SPACING)
         joints = [max(0.0, to_float(ed.text()) or 0.0) for ed in self._joint_edits]
         segs = [tab.to_dict() for tab in self._tabs_list]
-        return {'girder_origin': origin, 'joints': joints, 'segments': segs}
+        return {'girder_origin': origin, 'lock_mode': lock_mode, 'joints': joints, 'segments': segs}
 
     def update_overflow_states(self, seg_exceeds: list[bool], total_exceeds: bool):
         for tab, ex in zip(self._tabs_list, seg_exceeds):
@@ -801,6 +923,54 @@ class WidenedSectionEditor(QFrame):
             title = f'段{idx + 1} ({cnt}支·{pos_tags[idx]})' if cnt > 0 else f'段{idx + 1} (板·{pos_tags[idx]})'
             self.tab_widget.setTabText(idx, title)
 
+    def _on_lock_mode_changed(self):
+        if self._loading:
+            return
+        mode = str(self.lock_mode_box.currentData() or LOCK_SPACING)
+        for tab in self._tabs_list:
+            tab.set_lock_mode(mode)
+        self.spec_changed.emit(self.current_spec())
+
+    def _fill_remaining_width(self, idx: int):
+        if not (0 <= idx < len(self._tabs_list)):
+            return
+        if self._full_width <= 0:
+            QMessageBox.information(self, '餘寬填入本段', '請先確認上方「全寬」大於 0。')
+            return
+        spec = self.current_spec()
+        other_sum = sum(
+            to_float(s.get('width')) or 0.0
+            for i, s in enumerate(spec['segments']) if i != idx
+        )
+        j_sum = sum(spec['joints'])
+        rem = round(self._full_width - other_sum - j_sum, 3)
+        if rem <= 0:
+            QMessageBox.warning(
+                self, '餘寬填入本段',
+                f'其他區段寬度 ({other_sum:.2f} m) ＋ 接縫 ({j_sum:.2f} m) 已達或超過全寬 ({self._full_width:.2f} m)，無剩餘寬度可填入。',
+            )
+            return
+        tab = self._tabs_list[idx]
+        tab.set_width_text(fmt_num(rem, 3))
+        if tab._kind() != KIND_SOLID_SLAB:
+            if tab.edits['left_cantilever'].text().strip() or tab.edits['right_cantilever'].text().strip():
+                tab._sync_from_cantilevers()
+            else:
+                cnt = int(round(to_float(tab.edits['girder_count'].text()) or 0))
+                gw = to_float(tab.edits['girder_width'].text()) or 0.0
+                dist = auto_distribute_asymmetric_widths(
+                    rem, cnt, gw,
+                    is_left_outer=(idx == 0),
+                    is_right_outer=(idx == len(self._tabs_list) - 1),
+                )
+                if dist is not None:
+                    lc, rc, iw = dist
+                    tab._set_edit('left_cantilever', fmt_num(lc, 3))
+                    tab._set_edit('right_cantilever', fmt_num(rc, 3))
+                    tab._set_edit('inner_slab_width', fmt_num(iw, 3))
+                    tab._set_edit('girder_spacing', fmt_num(gw + iw, 3) if cnt > 1 else '0')
+        self._on_tab_changed()
+
     def _copy_from_prev_segment(self, idx: int):
         if idx <= 0 or idx >= len(self._tabs_list):
             return
@@ -811,7 +981,11 @@ class WidenedSectionEditor(QFrame):
                   't_haunch_height', 'pci_dimensions'):
             dst[k] = src.get(k, '')
         dst_tab.load_dict(dst, span_m=self._span_m)
-        if dst_tab.edits['left_cantilever'].text().strip() or dst_tab.edits['right_cantilever'].text().strip():
+        if dst_tab._lock_mode == LOCK_SPACING:
+            dst_tab._sync_spacing_and_slab('girder_width')
+            if not dst_tab._sync_width_from_dimensions():
+                dst_tab._sync_from_cantilevers()
+        elif dst_tab.edits['left_cantilever'].text().strip() or dst_tab.edits['right_cantilever'].text().strip():
             dst_tab._sync_from_cantilevers()
         self._on_tab_changed()
 
@@ -827,4 +1001,5 @@ class WidenedSectionEditor(QFrame):
             if tab.edits['left_cantilever'].text().strip() or tab.edits['right_cantilever'].text().strip():
                 tab._sync_from_cantilevers()
         self._update_total_badge()
+        self._update_progress_table()
         self.spec_changed.emit(self.current_spec())

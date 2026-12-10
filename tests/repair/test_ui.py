@@ -94,10 +94,16 @@ def test_main_window_offline(tmp_path, profile):
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(own / 'IMG_0.jpg', path)
     photos.write_index(folder / folders.PHOTOS, items)
-    settings = Settings(list_path=str(lst), work_root=str(root), shortcut_root=str(tmp_path / 'links'))
+    settings = Settings(list_path=str(lst), work_root=str(root), shortcut_root=str(tmp_path / 'links'),
+                        splitter=[98, 1406])  # 模擬舊設定把網站壓得過窄
     settings.save = lambda *a, **k: None
     window = RepairWindow(settings, profile=profile, start_url=None)
     try:
+        from bridgerepair.ui.main_window import MIN_SITE_WIDTH
+        window.show()
+        pump(80)
+        assert window.site.minimumWidth() >= MIN_SITE_WIDTH
+        assert window.splitter.sizes()[0] >= MIN_SITE_WIDTH
         assert len(window.bridges) == 3
         # 確認「基本資料／位置圖」分頁已移除，只保留 3 個精簡主分頁
         tab_titles = [window.tabs.tabText(i) for i in range(window.tabs.count())]

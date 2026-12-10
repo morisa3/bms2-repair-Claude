@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..core.section import (
     KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, ORIGIN_CUSTOM, ORIGIN_RIGHT,
-    PCI_TYPES, SectionModel, SegmentModel, fmt_num,
+    PCI_TYPES, RAILING_BLOCK, RAILING_NEW_JERSEY, RAILING_OPEN, SectionModel, SegmentModel, fmt_num,
 )
 
 # 繪圖色票（工程藍圖清爽風格）
@@ -193,13 +193,75 @@ def _steel_i_polygon_points(cx: float, top_y: float, bw_m: float, gh_m: float, s
     return [(cx + x * scale, top_y + y * scale) for x, y in pts_m]
 
 
+def _new_jersey_railing_points(x_left: float, deck_top_y: float, w_px: float, h_px: float, side: str) -> list[tuple[float, float]]:
+    """紐澤西護欄橫斷面 6 點多邊形：外側垂直，臨車道內側具底部垂直趾部、下段急斜坡與上段緩斜坡。"""
+    # (u: 0=橋梁外側緣 -> 1=臨車道內側緣, v: 0=橋面底 -> 1=護欄頂)
+    profile = (
+        (0.0, 0.0),
+        (0.0, 1.0),
+        (0.42, 1.0),
+        (0.58, 0.34),
+        (1.0, 0.12),
+        (1.0, 0.0),
+    )
+    pts: list[tuple[float, float]] = []
+    for u, v in profile:
+        x = (x_left + u * w_px) if side == 'left' else (x_left + (1.0 - u) * w_px)
+        y = deck_top_y - v * h_px
+        pts.append((x, y))
+    return pts
+
+
+def _draw_railing(
+    p: QPainter, x_left: float, deck_top_y: float, w_px: float, h_px: float,
+    railing_type: str, *, side: str = 'left',
+):
+    """依欄杆型式（塊狀護欄／紐澤西護欄／穿透式護欄）繪製單側護欄橫斷面。"""
+    if w_px <= 0.5 or h_px <= 0.5:
+        return
+    p.save()
+    y_top = deck_top_y - h_px
+    if railing_type == RAILING_NEW_JERSEY:
+        pts = _new_jersey_railing_points(x_left, deck_top_y, w_px, h_px, side)
+        p.setPen(QPen(_OUTLINE, 1.3))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+    elif railing_type == RAILING_OPEN:
+        # 穿透式護欄：下方矮緣石（約 28% 高）＋ 中央立柱 ＋ 上／中層橫桿
+        curb_h = max(3.0, h_px * 0.28)
+        curb_top_y = deck_top_y - curb_h
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawRect(QRectF(x_left, curb_top_y, w_px, curb_h))
+
+        cx = x_left + w_px / 2.0
+        post_w = max(2.2, min(w_px * 0.26, 6.0))
+        p.setPen(QPen(_STEEL_OUTLINE, 1.1))
+        p.setBrush(QBrush(_STEEL_FILL))
+        p.drawRect(QRectF(cx - post_w / 2.0, y_top, post_w, max(1.0, h_px - curb_h)))
+
+        # 上層扶手與中層橫桿（凸出於立柱以清楚呈現穿透式欄杆特徵）
+        bar_w = max(post_w + 3.0, w_px * 0.78)
+        bar_h = max(2.2, min(h_px * 0.085, 5.0))
+        open_h = max(1.0, h_px - curb_h)
+        for frac in (0.0, 0.46):
+            by = y_top + open_h * frac
+            p.drawRect(QRectF(cx - bar_w / 2.0, by, bar_w, bar_h))
+    else:
+        # 塊狀護欄（預設）：實心矩形護欄
+        p.setPen(QPen(_OUTLINE, 1.3))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawRect(QRectF(x_left, y_top, w_px, h_px))
+    p.restore()
+
+
 class _BridgeCrossSectionCanvas(QWidget):
     """全橋橫斷面即時繪圖畫布。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = SectionModel()
-        self.setMinimumSize(320, 210)
+        self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_model(self, model: SectionModel):
@@ -265,15 +327,12 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         deck_bot_y = deck_top_y + deck_t * scale
 
-        # 1. 左右護欄
-        p.setPen(QPen(_OUTLINE, 1.3))
-        p.setBrush(QBrush(_RAIL_FILL))
-        left_rail = QRectF(origin_x, deck_top_y - rail_h * scale, rail_w * scale, rail_h * scale)
-        right_rail = QRectF(origin_x + (full_w - rail_w) * scale, deck_top_y - rail_h * scale, rail_w * scale, rail_h * scale)
-        p.drawRect(left_rail)
-        p.drawRect(right_rail)
+        # 1. 左右護欄（依欄杆型式：塊狀／紐澤西／穿透式）
+        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left')
+        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right')
 
         # 2. 橋面板
+        p.setPen(QPen(_OUTLINE, 1.3))
         p.setBrush(QBrush(_CONCRETE_FILL))
         deck_rect = QRectF(origin_x, deck_top_y, full_w * scale, deck_t * scale)
         p.drawRect(deck_rect)
@@ -332,10 +391,11 @@ class _BridgeCrossSectionCanvas(QWidget):
         if g_cnt > 0:
             self._draw_origin_badge(p, rect, m.girder_origin)
 
-        # 5. 左／右側高度標註（欄杆高、板厚、大梁高）
+        # 5. 左／右側高度標註（欄杆型式與高、板厚、大梁高）
+        rail_short = m.railing_type.replace('護欄', '') if m.railing_type else '欄杆'
         if m.railing_height > 0:
             _draw_vdim(p, origin_x - 16, top_y_rail, deck_top_y,
-                       f'欄杆 {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
+                       f'{rail_short} {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
         _draw_vdim(p, origin_x + full_w * scale + 14, deck_top_y, deck_bot_y,
                    f'板厚 {fmt_num(m.deck_thickness or deck_t, 2)}m', ext_from_x=origin_x + full_w * scale, right_side=True)
         if g_cnt > 0 and g_h > 0:
@@ -469,11 +529,9 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         top_y_rail = deck_top_y - rail_h * scale
 
-        # 1. 最左／最右側護欄
-        p.setPen(QPen(_OUTLINE, 1.3))
-        p.setBrush(QBrush(_RAIL_FILL))
-        p.drawRect(QRectF(origin_x, top_y_rail, rail_w * scale, rail_h * scale))
-        p.drawRect(QRectF(origin_x + (full_w - rail_w) * scale, top_y_rail, rail_w * scale, rail_h * scale))
+        # 1. 最左／最右側護欄（依欄杆型式：塊狀／紐澤西／穿透式）
+        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left')
+        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right')
 
         # 2. 逐段繪製獨立橋面板、大梁與主梁編號
         max_bot_y = deck_top_y + max_deck * scale + max_gh * scale
@@ -584,9 +642,10 @@ class _BridgeCrossSectionCanvas(QWidget):
                    f'全寬 {fmt_num(full_w, 2)} m', ext_from_y=top_y_rail)
         self._draw_origin_badge(p, rect, m.girder_origin)
 
+        rail_short = m.railing_type.replace('護欄', '') if m.railing_type else '欄杆'
         if m.railing_height > 0:
             _draw_vdim(p, origin_x - 16, top_y_rail, deck_top_y,
-                       f'欄杆 {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
+                       f'{rail_short} {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
         _draw_vdim(p, origin_x + full_w * scale + 14, deck_top_y, deck_top_y + max_deck * scale,
                    f'板厚 {fmt_num(max_deck, 2)}m', ext_from_x=origin_x + full_w * scale, right_side=True)
         if max_gh > 0:
@@ -601,7 +660,7 @@ class _GirderDetailCanvas(QWidget):
         super().__init__(parent)
         self._model = SectionModel()
         self._segment_index = 0
-        self.setMinimumSize(320, 210)
+        self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_model(self, model: SectionModel, segment_index: int = 0):
@@ -622,6 +681,7 @@ class _GirderDetailCanvas(QWidget):
             span_m=m.span_m,
             full_width=seg.width,
             net_width=seg.width,
+            railing_type=m.railing_type,
             railing_height=m.railing_height,
             deck_thickness=seg.deck_thickness or m.deck_thickness,
             girder_count=seg.girder_count,
@@ -877,7 +937,7 @@ class _GirderDetailCanvas(QWidget):
             f'橋型判定：實心板梁（板橋）',
             f'主梁數量：0（自動規則）　｜　大梁高度：0 m（自動規則）',
             f'全寬：{fmt_num(m.full_width, 2) or "—"} m　｜　淨寬：{fmt_num(m.net_width, 2) or "—"} m',
-            f'橋面板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　欄杆高度：{fmt_num(m.railing_height, 2) or "—"} m',
+            f'橋面板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　欄杆：{m.railing_type}（{fmt_num(m.railing_height, 2) or "—"} m）',
         ]
         p.setPen(_OUTLINE)
         p.setFont(QFont('Microsoft JhengHei', 9.5))
