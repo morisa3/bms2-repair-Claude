@@ -2,13 +2,33 @@
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from bridgefill.core.matching import KIND_NEW, defects_from_scan, match_scans
-from bridgefill.core.side_compare import component_sort_key
+from bridgefill.core.config import COMPONENTS
 
 from .summary import _u
+
+ALIASES = {'引道路堤保護措施': '引道道路堤保護措施', '橋面版': '橋面板', '拱肋(拱圈)': '拱肋', '拱圈': '拱肋',
+           '橋墩墩體／帽梁': '墩柱與帽梁', '橋墩／帽梁': '墩柱與帽梁', '橋墩或橋基保護設施': '橋墩／橋基保護設施',
+           '翼牆或擋土牆': '翼牆／擋土牆'}
+
+
+def _canon(name: str) -> str:
+    raw = re.sub(r'\s+', '', str(name or '')).replace('/', '／').replace('（', '(').replace('）', ')')
+    raw = re.sub(r'^(其他)\(.*\)$', r'\1', raw)
+    return ALIASES.get(raw, raw)
+
+
+ORDER = {_canon(k): i for i, k in enumerate(COMPONENTS.keys())}
+
+
+def component_sort_key(component: str):
+    """依網站缺失主頁面的構件順序（引道路堤 → … → 其他）；未知構件排最後。"""
+    canon = _canon(component)
+    return (ORDER.get(canon, 999), canon)
 
 
 @dataclass

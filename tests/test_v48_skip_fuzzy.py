@@ -2,7 +2,7 @@
 import unittest
 
 from bridgefill.core.matching import (
-    Defect, KIND_MISSING, KIND_NEW, Pair, audit_current_defects, match, match_fuzzy,
+    Defect, KIND_MISSING, KIND_NEW, match_fuzzy,
 )
 
 
@@ -17,23 +17,6 @@ def _defect(period, row, comp, label, deru, det, remark, loc='', method='持續�
 
 
 class SkipFixAuditAndFuzzyTest(unittest.TestCase):
-    def test_audit_current_defects_detects_missing_and_allows_generic_zero_price(self):
-        good = _defect('本期', ('girder', '1'), '主梁', 'S1/1G1', '2122', '混凝土裂縫', '1G1-1 混凝土裂縫(0.2mm*1m)',
-                       loc='1G1-1', method='持續追蹤', amount='1', unit='公尺', price='0', mid='m1')
-        bad = _defect('本期', ('abutment', '1'), '橋台', 'A1', '212', '', '',
-                      loc='', method='', amount='0', unit='', price='', mid='m2')
-        zero_paid = _defect('本期', ('deck', '1'), '橋面板', 'S1', '3223', '混凝土剝落', 'S1-1 混凝土剝落(1m*1m)',
-                            loc='S1-1', method='混凝土修復，蜂窩及剝落修補', amount='1', unit='平方公尺', price='0', mid='m3')
-
-        issues = audit_current_defects([Pair('沿用', current=good), Pair('新增', current=bad), Pair('新增', current=zero_paid)])
-        self.assertEqual(len(issues), 2)
-        self.assertEqual(issues[0].method_id, 'm2')
-        joined = '、'.join(issues[0].missing)
-        for expect in ('DERU 缺 U', '劣化類型空白', '損壞位置空白', '維修工法空白', '數量為 0', '單位空白', '單價空白', '備註空白'):
-            self.assertIn(expect, joined)
-        self.assertEqual(issues[1].method_id, 'm3')
-        self.assertEqual(issues[1].missing, ['單價為 0'])
-
     def test_match_fuzzy_rescues_loose_same_row_and_cross_row_while_respecting_exclusives(self):
         # 1. 同構件列但位置寫法與字詞差異大（一般 match 可能拆成新增+漏建，fuzzy 應盡量配對）
         p1 = _defect('前期', ('girder', '1'), '主梁', 'S1/1G1', '2122', '混凝土表面龜裂', '1G1-南側 局部細微龜裂(1m)',

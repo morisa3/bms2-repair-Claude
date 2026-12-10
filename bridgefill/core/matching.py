@@ -250,7 +250,7 @@ def location(defect):
 
 def score(prior, current):
     """回傳 (分數, 理由)；互斥時回傳 None。"""
-    from .excel_config import exclusive_pairs, same_deterioration
+    from .match_rules import exclusive_pairs, same_deterioration
     pa, pc = clean_pattern(prior.fields), clean_pattern(current.fields)
     for x, y in exclusive_pairs():
         if (x in pa and y in pc) or (y in pa and x in pc):
@@ -398,7 +398,7 @@ def match_rows(priors, currents):
 
 def no_description(defect):
     """本期備註沒有敘述（空白，或只有尺寸／位置＋尺寸）。"""
-    from .prior_merge import only_size
+    from .match_rules import only_size
     remark = defect.remark.strip()
     return not remark or only_size(remark) is not None
 
@@ -508,7 +508,7 @@ def codes(defect):
 
 def related(a, b, text_a='', text_b=''):
     """兩個構件是否屬於「跨構件對應」中的同一組，且樣態符合該組關鍵字。"""
-    from .excel_config import related_groups
+    from .match_rules import related_groups
     for left, right, words in related_groups():
         if (a in left and b in right) or (a in right and b in left):
             if not words or any(w in text_a and w in text_b for w in words):
@@ -599,53 +599,6 @@ class BlankIssue:
     method_id: str = ''
 
 
-def audit_current_defects(pairs, review=None):
-    """檢核本期所有缺失是否有漏填或空白欄位（DERU、類型、位置、工法、數量、單位、單價、備註）。
-    不阻擋認可流程，只回傳缺失清單讓使用者確認或回頭補填。"""
-    from .review import site_value
-    issues = []
-    for pair in pairs:
-        if pair.current is None:
-            continue
-        cur = pair.current
-        val = (lambda k: str(review.value(pair, k) or '').strip()) if review is not None else (
-            lambda k: str(site_value(cur, k) or '').strip()
-        )
-        missing = []
-        bad_deru = [k.upper() for k in ('d', 'e', 'r', 'u') if not val(k).isdigit()]
-        if bad_deru:
-            missing.append(f"DERU 缺 {'/'.join(bad_deru)}")
-        if not val('deterioration'):
-            missing.append('劣化類型空白')
-        if not val('d_location'):
-            missing.append('損壞位置空白')
-        method = val('method')
-        if not method:
-            missing.append('維修工法空白')
-        amt_raw = val('amount')
-        amt_num = number(amt_raw)
-        if not amt_raw:
-            missing.append('數量空白')
-        elif amt_num is not None and amt_num <= 0 and method not in GENERIC_METHODS:
-            missing.append('數量為 0')
-        if not val('unit'):
-            missing.append('單位空白')
-        price_raw = val('price')
-        price_num = number(price_raw)
-        if not price_raw:
-            missing.append('單價空白')
-        elif price_num is not None and price_num <= 0 and method not in GENERIC_METHODS:
-            missing.append('單價為 0')
-        remark = val('remark')
-        if not remark:
-            missing.append('備註空白')
-        elif no_description(cur) and remark == str(cur.remark or '').strip():
-            missing.append('備註無劣化描述')
-        if missing:
-            issues.append(BlankIssue(pair, pair.display, pair.code, remark, missing, cur.method_id))
-    return issues
-
-
 def _char_jaccard(a, b):
     sa, sb = set(re.findall(r'[\u4e00-\u9fff]', a or '')), set(re.findall(r'[\u4e00-\u9fff]', b or ''))
     if not sa or not sb:
@@ -662,7 +615,7 @@ def _same_category(a, b):
 
 def _fuzzy_score(prior, current):
     """最大化模糊比對計分（放寬位置寫法與字詞差異，仍嚴格遵守互斥樣態）。互斥時回傳 None。"""
-    from .excel_config import exclusive_pairs, same_deterioration
+    from .match_rules import exclusive_pairs, same_deterioration
     pa, pc = clean_pattern(prior.fields), clean_pattern(current.fields)
     for x, y in exclusive_pairs():
         if (x in pa and y in pc) or (y in pa and x in pc):

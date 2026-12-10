@@ -12,10 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from bridgefill.core.storage import atomic_write_json
-
 from . import folders
-from .folders import BASIC, DEFECTS, LOCATION, OTHER, PHOTOS
+from .folders import BASIC, DEFECTS, LOCATION, OTHER, PHOTOS, atomic_write_json
 from .photos import read_index
 from .summary import cad_data, list_values, to_plain
 
@@ -94,7 +92,7 @@ def save_meta(folder: Path, **values) -> dict:
     meta = _read(folder / META) or {}
     meta.update({k: v for k, v in values.items() if v not in (None, '')})
     meta['updated_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    atomic_write_json(folder / META, meta, indent=2, ensure_ascii=False)
+    atomic_write_json(folder / META, meta)
     return meta
 
 
@@ -102,7 +100,7 @@ def save_basic(folder: Path, inventory_id, header: dict, basic: dict, record: di
     path = folder / BASIC / BASIC_FILE
     payload = {'inventory_id': str(inventory_id), 'saved_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                'header': header or {}, 'record': record or {}, 'basic': to_plain(basic)}
-    atomic_write_json(path, payload, indent=2, ensure_ascii=False)
+    atomic_write_json(path, payload)
     return path
 
 
@@ -113,14 +111,14 @@ def save_scan(folder: Path, period: str, scan: dict) -> Path:
         if old.name != f'{period}_{date}.json':
             old.replace(old.with_name(f'舊-{old.name}'))
     path = target / f'{period}_{date}.json'
-    atomic_write_json(path, to_plain(scan), indent=2, ensure_ascii=False)
+    atomic_write_json(path, to_plain(scan))
     return path
 
 
 def save_repairs(folder: Path, repairs) -> Path:
     path = folder / DEFECTS / REPAIR_FILE
     atomic_write_json(path, {'saved_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                             'repairs': to_plain(list(repairs or []))}, indent=2, ensure_ascii=False)
+                             'repairs': to_plain(list(repairs or []))})
     return path
 
 
@@ -130,5 +128,5 @@ def save_cad(data: BridgeData, label: str = '') -> Path:
     payload = cad_data(data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs,
                        location_image=location, photo_index=index, folder_label=label)
     path = data.folder / BASIC / CAD_FILE
-    atomic_write_json(path, payload, indent=2, ensure_ascii=False)
+    atomic_write_json(path, payload)
     return path

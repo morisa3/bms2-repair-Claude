@@ -23,5 +23,5 @@ if errorlevel 1 (
     exit /b 1
 )
 
-".venv\Scripts\python.exe" packaging\repair_entry.py %*
+".venv\Scripts\python.exe" packaging\entry.py %*
 if errorlevel 1 pause

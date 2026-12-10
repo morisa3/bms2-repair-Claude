@@ -10,15 +10,32 @@ layout='joined' 時總表名稱與工作表名稱合成一層：{總表名稱}{�
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
-from bridgefill.core.bridge_photos import government
 
 BASIC, DEFECTS, PHOTOS, LOCATION, OTHER = '01.brigdeFEdata', '02.brigdedata', '03.brigdePic', '04.location', '05.otherPic'
 SUBFOLDERS = (BASIC, DEFECTS, PHOTOS, LOCATION, OTHER)
 DEFAULT_COUNTY = '未分縣市'
 LAYOUTS = ('nested', 'joined')
+
+
+def government(text) -> str:
+    """管理機關或所在地 → 縣市政府名稱（雲林縣莿桐鄉公所、雲林縣 → 雲林縣政府）；判斷不出縣市時原樣回傳。"""
+    text = str(text or '').strip()
+    found = re.match(r'^(\S{2}[縣市])', text)
+    return found[1].replace('台', '臺') + '政府' if found else text
+
+
+def atomic_write_json(path, payload, indent=2) -> Path:
+    """先寫暫存檔再取代，寫到一半當機也不會留下壞掉的 JSON。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=indent), encoding='utf-8')
+    tmp.replace(path)
+    return path
 
 
 def safe(name) -> str:

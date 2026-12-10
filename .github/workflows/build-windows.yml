@@ -1,6 +1,6 @@
-name: 建置 Windows 單一執行檔
+name: 建置 Windows 單一執行檔（維修助手）
 
-# 只在需要正式封裝時手動執行（使用者指示：不要每次修改都打包）
+# 只在需要正式封裝時手動執行
 on:
   workflow_dispatch:
 
@@ -20,37 +20,34 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller pytest
 
-      - name: 核心與邏輯測試（不需瀏覽器）
+      - name: 核心測試（不需瀏覽器）
         run: >
           python -m pytest -q
-          --ignore=tests/test_main_window.py
           --ignore=tests/test_browser_behavior.py
-          --ignore=tests/test_filler.py
-          --ignore=tests/test_login_window.py
-          --ignore=tests/test_scan_window.py
+          --ignore=tests/repair/test_ui.py
 
       - name: 產生 Windows 版本資訊並打包（--onedir --noupx）
         shell: pwsh
         run: |
-          $v = python -c "from bridgefill.version import VERSION; print(VERSION)"
+          $v = python -c "from bridgerepair.version import VERSION; print(VERSION)"
           "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           python packaging/make_version_info.py
           pyinstaller --noconfirm --clean --onedir --noupx --windowed `
-            --name "公路橋梁填報助手-v$v" `
+            --name "公路橋梁維修助手-v$v" `
             --version-file packaging/version_info.txt `
             --paths . `
-            --add-data "templates/rules/劣化說明與維修單價v3.xlsx;templates/rules" `
             --collect-submodules bridgefill `
+            --collect-submodules bridgerepair `
             --collect-data docx `
             packaging/entry.py
 
       - name: 自我測試（內嵌瀏覽器能啟動）
         shell: pwsh
         run: |
-          $exe = "dist\公路橋梁填報助手-v$env:APP_VERSION\公路橋梁填報助手-v$env:APP_VERSION.exe"
+          $exe = "dist\公路橋梁維修助手-v$env:APP_VERSION\公路橋梁維修助手-v$env:APP_VERSION.exe"
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test" -Wait -PassThru
           if ($p.ExitCode -ne 0) {
-            $log = "dist\公路橋梁填報助手-v$env:APP_VERSION\user_data\log\錯誤紀錄.txt"
+            $log = "dist\公路橋梁維修助手-v$env:APP_VERSION\user_data\log\錯誤紀錄.txt"
             if (Test-Path $log) { Get-Content $log -Encoding utf8 }
             throw "自我測試失敗：$($p.ExitCode)"
           }
@@ -58,33 +55,17 @@ jobs:
       - name: 整理發佈檔案
         shell: pwsh
         run: |
-          # 下載的壓縮檔內最外層是「公路橋梁填報助手-v版本號」資料夾（與手動壓縮的版本相同），裡面才是
-          # exe、_internal 與四大使用者分區：templates（套用文件）、workspace（建立資料）、output（輸出資料）、user_data（使用者資料）
-          $root = "release\公路橋梁填報助手-v$env:APP_VERSION"
+          $root = "release\公路橋梁維修助手-v$env:APP_VERSION"
           New-Item -ItemType Directory -Force $root | Out-Null
-          Copy-Item -Recurse -Force "dist\公路橋梁填報助手-v$env:APP_VERSION\*" "$root\"
-          # 自我測試會在 user_data 留下瀏覽器設定檔與紀錄：發佈前清掉，只留空的 keys、schedule
+          Copy-Item -Recurse -Force "dist\公路橋梁維修助手-v$env:APP_VERSION\*" "$root\"
+          # 自我測試會在 user_data 留下瀏覽器設定檔與紀錄：發佈前清掉
           if (Test-Path "$root\user_data") { Remove-Item -Recurse -Force "$root\user_data" }
-          New-Item -ItemType Directory -Force "$root\user_data\keys" | Out-Null
-          New-Item -ItemType Directory -Force "$root\user_data\schedule" | Out-Null
-          New-Item -ItemType Directory -Force "$root\templates\rules" | Out-Null
-          New-Item -ItemType Directory -Force "$root\templates\sheets" | Out-Null
-          New-Item -ItemType Directory -Force "$root\templates\scripts" | Out-Null
+          New-Item -ItemType Directory -Force "$root\user_data" | Out-Null
           New-Item -ItemType Directory -Force "$root\templates\docs" | Out-Null
-          Copy-Item "templates\rules\劣化說明與維修單價v3.xlsx" "$root\templates\rules\"
-          Copy-Item "templates\scripts\Code.gs" "$root\templates\scripts\"
-          Copy-Item "templates\scripts\RulesCode.gs" "$root\templates\scripts\"
-          Copy-Item "templates\scripts\橋梁劣化新規則管理表範本.xlsx" "$root\templates\scripts\"
-          Copy-Item "templates\sheets\*.xlsx" "$root\templates\sheets\"
-          Copy-Item "templates\docs\版本紀錄.md" "$root\templates\docs\"
-          Copy-Item "templates\docs\操作說明*.md" "$root\templates\docs\"
-          Copy-Item "templates\docs\操作說明*.pdf" "$root\templates\docs\" -ErrorAction SilentlyContinue
-          Copy-Item "templates\docs\Google試算表同步設定.md" "$root\templates\docs\"
-          Copy-Item "templates\docs\規則表雲端同步設定.md" "$root\templates\docs\"
-          Get-ChildItem -Recurse $root -Directory | Select-Object -First 40 | ForEach-Object { $_.FullName }
+          Copy-Item "templates\docs\*.md" "$root\templates\docs\"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 公路橋梁填報助手-v${{ env.APP_VERSION }}
+          name: 公路橋梁維修助手-v${{ env.APP_VERSION }}
           path: release/
           retention-days: 30

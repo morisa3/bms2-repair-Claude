@@ -15,10 +15,11 @@ from collections import Counter
 from dataclasses import asdict, is_dataclass
 from decimal import Decimal, InvalidOperation
 
-from bridgefill.core.list_fields import (defect_lines, entry_of, heights_value, member_lines, railing_height,
-                                         repair_text, roc_year)
 from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_scans
 from bridgefill.site.pages import RepairRecord
+
+from .wording import (defect_lines, entry_of, heights_value, member_lines, railing_height, repair_text,
+                      roc_year)
 
 NONE_TEXT = '無'
 

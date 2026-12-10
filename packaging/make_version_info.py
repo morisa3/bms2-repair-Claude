@@ -1,4 +1,4 @@
-"""依 bridgefill/version.py 產生 PyInstaller Windows 版本資訊檔（packaging/version_info.txt）。"""
+"""依 bridgerepair/version.py 產生 PyInstaller Windows 版本資訊檔（packaging/version_info.txt）。"""
 from pathlib import Path
 import sys
 
@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bridgefill.version import VERSION
+from bridgerepair.version import VERSION
 
 
 def build_version_info(version: str = VERSION) -> str:
@@ -15,7 +15,7 @@ def build_version_info(version: str = VERSION) -> str:
         nums.append(0)
     ver_tuple = tuple(nums[:4])
     ver_str = '.'.join(str(n) for n in ver_tuple)
-    exe_name = f'公路橋梁填報助手-v{version}.exe'
+    exe_name = f'公路橋梁維修助手-v{version}.exe'
     return f"""# UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
@@ -35,12 +35,12 @@ VSVersionInfo(
           '040404B0',
           [
             StringStruct('CompanyName', '公路橋梁檢測填報專案'),
-            StringStruct('FileDescription', '公路橋梁填報助手（BMS2 定期檢測核對與前期建檔工具）'),
+            StringStruct('FileDescription', '公路橋梁維修設計助手（BMS2 維修資料搜尋建立）'),
             StringStruct('FileVersion', '{ver_str}'),
-            StringStruct('InternalName', 'BridgeFill'),
+            StringStruct('InternalName', 'BridgeRepair'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 BridgeFill'),
             StringStruct('OriginalFilename', '{exe_name}'),
-            StringStruct('ProductName', '公路橋梁填報助手'),
+            StringStruct('ProductName', '公路橋梁維修設計助手'),
             StringStruct('ProductVersion', '{ver_str}')
           ]
         )
