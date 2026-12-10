@@ -1,0 +1,187 @@
+"""維修設計助手畫面測試（offscreen；不連網站）。"""
+import json
+import shutil
+
+import pytest
+
+pytest.importorskip('PySide6.QtWebEngineWidgets')
+
+from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402,F401  必須在 QApplication 之前匯入
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from repair.samples import basic, lnk_bytes, make_list, scans  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+FAKE_BASIC = """<html><body><form id="gis_form" action="gis/gis.html"><input id="gis_id" value="1"></form>
+<script>function toGis(t){ var f=document.getElementById('gis_form'); f.submit(); }</script></body></html>"""
+# 假的 GIS 頁：google.maps 最小替身；地圖中心畫一個紅點（橋梁圖標位置），其餘綠色
+FAKE_GIS = """<html><head><style>#map-canvas{background:#0a0}</style></head><body style="margin:0">
+<div id="map-canvas" style="width:300px;height:200px">
+<div id="dot" style="position:absolute;width:10px;height:10px;background:#f00"></div></div><script>
+var bms_center=[['測試橋',23.65,120.25]];
+var google={maps:{LatLng:function(a,b){this.a=a;this.b=b;},event:{trigger:function(){},
+  addListenerOnce:function(m,e,cb){setTimeout(cb,50);}}}};
+var map={zoom:8,setOptions:function(){},setZoom:function(z){this.zoom=z;},getCenter:function(){},
+  setCenter:function(){var d=document.getElementById('dot');d.style.left=(innerWidth/2-5)+'px';d.style.top=(innerHeight/2-5)+'px';}};
+</script></body></html>"""
+
+
+def pump(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+@pytest.fixture
+def profile(tmp_path):
+    from bridgefill.ui.browser import make_profile
+    return make_profile(tmp_path / 'profile')
+
+
+def test_gis_capture_centers_and_crops(tmp_path, profile):
+    from bridgerepair.ui.gis_capture import GisCaptureDialog
+    (tmp_path / 'basic.html').write_text(FAKE_BASIC, encoding='utf-8')
+    (tmp_path / 'gis').mkdir()
+    (tmp_path / 'gis' / 'gis.html').write_text(FAKE_GIS, encoding='utf-8')
+    dest = tmp_path / 'loc' / '位置圖.png'
+    url = (tmp_path / 'basic.html').as_uri().replace('basic.html', 'basic.html?{id}')
+    dialog = GisCaptureDialog(profile, '31132', dest, width=200, height=150, zoom=16, offset=0, margin=(40, 30),
+                              settle_ms=100, timeout_ms=15000, urls=(url,))
+    import bridgerepair.ui.gis_capture as module
+    saved = dialog.capture(auto=True)
+    assert saved == dest and dest.is_file()
+    image = QImage(str(dest))
+    assert (image.width(), image.height()) == (200, 150)
+    center = QColor(image.pixel(100, 75))
+    corner = QColor(image.pixel(5, 5))
+    assert center.red() > 200 and center.green() < 80           # 橋梁圖標在正中央
+    assert corner.green() > 120 and corner.red() < 80
+    meta = json.loads(dest.with_suffix('.json').read_text(encoding='utf-8'))
+    assert meta['zoom'] == 16 and meta['name'] == '測試橋'
+    assert module.BASIC_VIEW.startswith('https://bms2.iot.gov.tw/bms3/basic/inventory/view/')
+
+
+def test_main_window_offline(tmp_path, profile):
+    from bridgerepair.core import folders, photos, workspace
+    from bridgerepair.ui.main_window import RepairWindow, name_variants
+    from bridgerepair.ui.settings import Settings
+    assert name_variants('蔦松橋(-2)') == ['蔦松橋(-2)', '蔦松橋']
+    assert name_variants('三和橋-631') == ['三和橋-631', '三和橋']
+    lst = tmp_path / '115年待維修橋梁總表.xlsx'
+    make_list(lst)
+    own = tmp_path / 'own'
+    own.mkdir()
+    for i, color in enumerate(('red', 'blue')):
+        img = QImage(64, 48, QImage.Format.Format_RGB32)
+        img.fill(QColor(color))
+        img.save(str(own / f'IMG_{i}.jpg'))
+    links = tmp_path / 'links' / '北港'
+    links.mkdir(parents=True)
+    (links / '02. 19-053 四湖N40 1150119 0219.lnk').write_bytes(lnk_bytes(str(own)))
+    root = tmp_path / 'work'
+    folder = folders.ensure(folders.bridge_folder(root, '雲林縣政府', lst.stem, '北港待維修橋梁總表', 2, '四湖N40'))
+    prior, latest = scans()
+    workspace.save_meta(folder, inventory_id='31132', county='雲林縣政府')
+    workspace.save_basic(folder, '31132', latest['header'], basic())
+    workspace.save_scan(folder, '最新期', latest)
+    workspace.save_scan(folder, '前一期', prior)
+    items = photos.plan(latest, '最新期')
+    for item in items:
+        path = folder / folders.PHOTOS / item.file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(own / 'IMG_0.jpg', path)
+    photos.write_index(folder / folders.PHOTOS, items)
+    settings = Settings(list_path=str(lst), work_root=str(root), shortcut_root=str(tmp_path / 'links'))
+    settings.save = lambda *a, **k: None
+    window = RepairWindow(settings, profile=profile, start_url=None)
+    try:
+        assert len(window.bridges) == 3
+        target = window.bridges[1]
+        window.select_bridge(target)
+        pump(300)
+        assert window.data is not None and window.data.inventory_id == '31132'
+        assert window.overview.item(1, 8).text() == '有捷徑' and window.overview.item(1, 6).text() == '3 張'
+        assert len(window.own_photos.files) == 2
+        assert '本機照片 3 張' in window.compare.status.text()
+        window.rewrite_list_row()
+        from openpyxl import load_workbook
+        ws = load_workbook(lst)['北港待維修橋梁總表']
+        assert ws.cell(3, 2).value == 31132 and ws.cell(3, 30).value == '2025-06-09'
+        window.select_bridge(window.bridges[0])
+        assert window.data is None and '尚未建檔' in window.info_status.text()
+        window.link_chosen(0)                       # 依捷徑切換橋梁
+        assert window.current.key == target.key
+    finally:
+        window.close()
+
+
+class FakeScan:
+    def __init__(self, data):
+        self.data = data
+
+    def to_dict(self):
+        return self.data
+
+
+def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
+    """建立總表整段流程（網站讀取以假資料替換）：查橋 → 掃描兩期 → 基本資料 → 照片 → 位置圖 → 存檔 → 寫回總表。"""
+    from bridgefill.site.pages import BridgeMatch, InspectionRecord
+    import bridgerepair.ui.main_window as mw
+    from bridgerepair.ui.settings import Settings
+    prior, latest = scans()
+    rec = lambda date, iid: InspectionRecord(iid, '31132', date, '某檢測公司', '', f'https://bms2.iot.gov.tw/x/{iid}', '',  # noqa: E731
+                                             '四湖N40', '19-053', '雲林縣四湖鄉公所', '雲林縣四湖鄉', '四湖')
+    history = [rec('2025-06-09', '901'), rec('2023-05-01', '900')]
+    searched = []
+    monkeypatch.setattr(mw, 'parse_history', lambda html: history)
+    monkeypatch.setattr(mw, 'group_bridges', lambda records: [BridgeMatch('31132', '四湖N40', '雲林縣四湖鄉公所', '雲林縣', history)])
+    monkeypatch.setattr(mw, 'scan_record', lambda record, fetch, **o: FakeScan(latest if record.inspect_id == '901' else prior))
+    monkeypatch.setattr(mw, 'scan_basic', lambda *a, **k: basic())
+    monkeypatch.setattr(mw, 'deck_thickness', lambda *a, **k: {'value': '0.25', 'spans': {'S1': '0.25'}})
+    monkeypatch.setattr(mw, 'parse_repairs', lambda html: [])
+
+    def fake_capture(profile_, inventory, dest, **options):
+        img = QImage(options['width'], options['height'], QImage.Format.Format_RGB32)
+        img.fill(QColor('green'))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        img.save(str(dest))
+        return dest
+    monkeypatch.setattr(mw, 'capture_location', fake_capture)
+    lst = tmp_path / '115年待維修橋梁總表.xlsx'
+    make_list(lst)
+    settings = Settings(list_path=str(lst), work_root=str(tmp_path / 'work'))
+    settings.save = lambda *a, **k: None
+    window = mw.RepairWindow(settings, profile=profile, start_url=None)
+    monkeypatch.setattr(mw, 'BACKUP_DIR', tmp_path / 'backup')
+    window.fetcher.get = lambda url: ''
+    window.fetcher.search = lambda name: searched.append(name) or ''
+    window.fetcher.pause = lambda ms: None
+
+    def download(url, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b'jpg')
+        return dest
+    window.fetcher.download_file = download
+    try:
+        bridge = window.bridges[1]
+        assert window.build_one(bridge)
+        assert searched == ['四湖N40']
+        folder = tmp_path / 'work' / '雲林縣政府' / lst.stem / '北港待維修橋梁總表' / '02.四湖N40'
+        assert (folder / 'bridge.json').is_file()
+        assert (folder / '01.brigdeFEdata' / '基本資料.json').is_file()
+        assert (folder / '02.brigdedata' / '最新期_2025-06-09.json').is_file()
+        assert (folder / '02.brigdedata' / '前一期_2023-05-01.json').is_file()
+        assert (folder / '04.location' / '位置圖.png').is_file()
+        pics = sorted(p.name for p in (folder / '03.brigdePic').rglob('*.jpg'))
+        assert len(pics) == 4
+        cad = json.loads((folder / '01.brigdeFEdata' / 'cad.json').read_text(encoding='utf-8'))
+        assert cad['location_image'].endswith('位置圖.png') and cad['repair_targets'][0]['photos']
+        from openpyxl import load_workbook
+        ws = load_workbook(lst)['北港待維修橋梁總表']
+        assert ws.cell(3, 2).value == 31132 and ws.cell(3, 19).value == 0.25 and ws.cell(3, 31).value == '2023-05-01'
+        assert list((tmp_path / 'backup' / 'repair_list').iterdir())
+    finally:
+        window.close()
