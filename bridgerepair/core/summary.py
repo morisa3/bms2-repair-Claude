@@ -5,8 +5,10 @@
   latest  最新一期掃描（ScanResult.to_dict）
   prior   前一期掃描（沒有時 None）
   repairs 過去維修紀錄 [pages.RepairRecord 或其 dict]
-前期觀測劣化：前一期已有、最新期仍存在的劣化（敘述與 U 依最新期）；本期新增劣化：最新期才出現的劣化。
-已維修構件狀況：前一期有、最新期標「已維修」或已不存在的劣化。
+總表寫法同填報助手「⑥ 同步橋梁總表」（前一期＝前期、最新期＝本期）：
+前期觀測劣化：前一期已有、最新期仍存在的劣化（敘述、U、年份依前一期），加前期漏檢提醒（紅色粗體）；
+本期新增劣化：最新期才出現的劣化（沒有 U=2 時寫「本期無新增劣化」）；
+過去維修紀錄：網站維修紀錄＋本期判定已維修的前期缺失；已維修構件狀況：更早的維修，原構件之後又出現劣化。
 """
 from __future__ import annotations
 
@@ -18,8 +20,9 @@ from decimal import Decimal, InvalidOperation
 from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_scans
 from bridgefill.site.pages import RepairRecord
 
-from .wording import (defect_lines, entry_of, heights_value, member_lines, railing_height, repair_text,
-                      roc_year)
+from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
+                      heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
+                      roc_year, uninspected_lines, with_uninspected)
 
 NONE_TEXT = '無'
 
@@ -83,14 +86,14 @@ def superstructure_kind(cad: dict) -> str:
 
 
 def classify(prior: dict | None, latest: dict | None):
-    """回傳 (前期仍存在 [Defect 最新期], 本期新增 [Defect], 已維修 [Defect 前期])。"""
+    """前後期配對（同填報助手）。回傳 (前期仍存在 [Defect 前期], 本期新增 [Defect 本期], 本期判定已維修 [Defect 前期])。"""
     latest = latest or {'rows': []}
     if not prior:
         return [], defects_from_scan(latest, '本期'), []
     still, new, repaired = [], [], []
     for pair in match_scans(prior, latest).pairs:
         if pair.current is not None and pair.prior is not None:
-            still.append(pair.current)
+            still.append(pair.prior)              # 前期觀測劣化以前期為主：前期敘述、前期 U、前期年份
         elif pair.current is not None:
             new.append(pair.current)
         elif pair.prior is not None and (pair.kind == KIND_REPAIRED or pair.prior.repaired):
@@ -98,27 +101,29 @@ def classify(prior: dict | None, latest: dict | None):
     return still, new, repaired
 
 
-def _lines(defects, year, bucket):
-    items = [(entry_of(d), year) for d in defects if (_u(d) >= 3) == (bucket == 3) and _u(d) >= 2]
-    return defect_lines(items)[bucket] if items else NONE_TEXT
-
-
-def list_values(inventory_id, basic, latest, prior=None, repairs=None) -> dict:
-    """總表欄位值（程式欄位名稱 → 值，對應 repair_list.COLUMNS）。"""
+def list_values(inventory_id, basic, latest, prior=None, repairs=None, triggers=None) -> dict:
+    """總表欄位值（程式欄位名稱 → 值，對應 repair_list.COLUMNS），寫法同填報助手「⑥ 同步橋梁總表」：
+    前一期＝前期、最新期＝本期。另回傳 '_red'（要標紅色粗體的行）與 '_notes'（紀錄用提示）。
+    triggers：{維修前檢測日期: 掃描 dict}（更早的維修，找原本的位置）。"""
     basic = basic or {}
     values = basic.get('values') or {}
     cad = values.get('cad') or {}
-    head = (latest or {}).get('header') or {}
+    head = (latest or prior or {}).get('header') or {}
     prior_head = (prior or {}).get('header') or {}
+    if not latest:
+        head = {}
     latest_year, prior_year = roc_year(head.get('檢測日期')), roc_year(prior_head.get('檢測日期'))
     still, new, repaired = classify(prior, latest)
+    spans = values.get('spans') or cad.get('總橋孔數') or head.get('總橋孔數', '')
+    prior_height = heights_value(prior_head.get('檢測員意見')) or \
+        (basic.get('comment_heights') or {}).get(prior_head.get('檢測日期', ''), '')
     out = {
         'id': str(inventory_id or ''),
         'code': cad.get('橋梁編號') or head.get('橋梁編號', ''),
         'lat': cad.get('橋頭GPS緯度', ''), 'lon': cad.get('橋頭GPS經度', ''),
         'grade': values.get('road_lv') or cad.get('道路等級') or head.get('道路等級', ''),
         'route': values.get('route') or cad.get('路線', ''),
-        'spans': values.get('spans') or cad.get('總橋孔數') or head.get('總橋孔數', ''),
+        'spans': spans,
         'length': values.get('total_length') or cad.get('橋梁總長(M)', ''),
         'distribution': values.get('distribution') or cad.get('跨距分配', ''),
         'width_min': values.get('width_min', ''), 'width_max': values.get('width_max', ''),
@@ -128,18 +133,39 @@ def list_values(inventory_id, basic, latest, prior=None, repairs=None) -> dict:
         'girder_count': girder_counts(basic),
         'railing': railing_height(latest) or railing_height(prior),
         'deck': str(basic.get('deck') or ''),
-        'height_prior': heights_value(prior_head.get('檢測員意見')),
+        'height_prior': prior_height or height_placeholder(spans),
         'height_now': heights_value(head.get('檢測員意見')),
         'latest_date': head.get('檢測日期', ''),
         'prior_date': prior_head.get('檢測日期', ''),
+        '_red': {}, '_notes': [],
     }
+    if prior:
+        items = [(entry_of(d), prior_year) for d in still if not repaired_mark(d)]
+        lines = defect_lines(items)
+        out['prior2'], out['prior3'] = lines[2], lines[3]
+        red = uninspected_lines(prior, prior_year)
+        if red:
+            out['prior2'] = with_uninspected(out['prior2'], red)
+            out['_red']['prior2'] = red
+            out['_notes'] += [f'前期提醒：{line}（寫入前期觀測劣化 U=2，紅色粗體）' for line in red]
+    elif latest or basic:
+        out['prior2'] = out['prior3'] = NEW_BRIDGE_TEXT
+        out['_notes'].append(f'沒有前期檢測紀錄，前期觀測劣化寫「{NEW_BRIDGE_TEXT}」')
     if latest:
-        out.update({'prior2': _lines(still, prior_year, 2), 'prior3': _lines(still, prior_year, 3),
-                    'new2': _lines(new, latest_year, 2), 'new3': _lines(new, latest_year, 3)})
-        out['repaired'] = '\n'.join(f'{i}.{line}（{latest_year}年已維修）' for i, line in
-                                    enumerate(dict.fromkeys(member_lines([entry_of(d) for d in repaired])), 1)) or NONE_TEXT
+        lines = defect_lines([(entry_of(d), latest_year) for d in new])
+        out['new2'], out['new3'] = lines[2], lines[3]
+        if out['new2'].strip() in ('', NONE_TEXT):
+            out['new2'] = NO_NEW_DEFECT_TEXT
     if repairs is not None:
-        out['repairs'] = repair_text(repair_records(repairs))
+        records = repair_records(repairs)
+        repaired_now = [(latest_year, f'{line}（{latest_year}年{repaired_note(d)}）')
+                        for d in repaired for line in member_lines([entry_of(d)])]
+        out['repairs'] = repair_text(records, repaired_now)
+        later = [(prior_year, d) for d in defects_from_scan(prior or {'rows': []}, '前期')] + \
+                [(latest_year, d) for d in defects_from_scan(latest or {'rows': []}, '本期')]
+        found = {date: defects_from_scan(scan, '維修前') for date, scan in (triggers or {}).items()}
+        out['repaired'], notes = reappeared(records, later, prior_year or latest_year, found)
+        out['_notes'] += notes
     return out
 
 
@@ -159,7 +185,7 @@ def defect_entries(scan: dict | None, period: str, photo_index: dict | None = No
     return out
 
 
-def cad_data(inventory_id, basic, latest, prior=None, repairs=None, *, location_image='', photo_index=None,
+def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=None, *, location_image='', photo_index=None,
              folder_label='') -> dict:
     """CAD 腳本用 JSON：橋梁摘要、跨距與主梁、護欄與橋面板、維修對象劣化（最新期 U≧2）、位置圖路徑。"""
     basic = basic or {}
@@ -171,7 +197,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, *, location_
             spans.append({'structure': st.get('extended_id', ''), 'code': s.get('code', ''),
                           'length': s.get('length', ''), 'net_width': s.get('net_width', ''),
                           'full_width': s.get('full_width', ''), 'girders': list(s.get('girders') or [])})
-    table = list_values(inventory_id, basic, latest, prior, repairs)
+    table = list_values(inventory_id, basic, latest, prior, repairs, triggers)
     latest_defects = defect_entries(latest, '最新期', photo_index)
     targets = sorted((d for d in latest_defects if d['u'] >= 2 and not d['repaired']),
                      key=lambda d: (-d['u'], d['component'], d['code']))

@@ -142,6 +142,9 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
     monkeypatch.setattr(mw, 'scan_basic', lambda *a, **k: basic())
     monkeypatch.setattr(mw, 'deck_thickness', lambda *a, **k: {'value': '0.25', 'spans': {'S1': '0.25'}})
     monkeypatch.setattr(mw, 'parse_repairs', lambda html: [])
+    messages = []
+    for kind in ('information', 'warning'):
+        monkeypatch.setattr(mw.QMessageBox, kind, staticmethod(lambda *a, **k: messages.append(a[1:3])))
 
     def fake_capture(profile_, inventory, dest, **options):
         img = QImage(options['width'], options['height'], QImage.Format.Format_RGB32)
@@ -167,7 +170,7 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
     window.fetcher.download_file = download
     try:
         bridge = window.bridges[1]
-        assert window.build_one(bridge)
+        window.build_bridges([bridge])
         assert searched == ['四湖N40']
         folder = tmp_path / 'work' / '雲林縣政府' / lst.stem / '北港待維修橋梁總表' / '02.四湖N40'
         assert (folder / 'bridge.json').is_file()
@@ -183,8 +186,47 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
         ws = load_workbook(lst)['北港待維修橋梁總表']
         assert ws.cell(3, 2).value == 31132 and ws.cell(3, 19).value == 0.25 and ws.cell(3, 31).value == '2023-05-01'
         assert list((tmp_path / 'backup' / 'repair_list').iterdir())
+        assert ws.cell(3, 1).fill.fgColor.rgb.endswith('92D050')            # 序號綠色＝已建檔
+        assert window.bridges[1].done and window.bridges[1].inventory_id == '31132'
+
+        # 再建一次：已建檔的兩期沿用，不重新掃描（同填報助手）
+        scanned = []
+        monkeypatch.setattr(mw, 'scan_record', lambda record, fetch, **o: scanned.append(record) or FakeScan(latest))
+        window.build_bridges([window.bridges[1]])
+        assert scanned == []
+        window.build_bridges([window.bridges[1]], rescan=True)              # 重新掃描：不沿用
+        assert len(scanned) == 2
+
+        # 批次：沒有 ID、網站查到兩座同名橋 → 批次結束後手動配對；掃描不完整 → 不寫總表、序號黃色
+        twins = [BridgeMatch('1001', '過港橋', '雲林縣', '雲林縣北港鎮', history),
+                 BridgeMatch('1002', '過港橋', '嘉義縣', '嘉義縣東石鄉', history)]
+        monkeypatch.setattr(mw, 'group_bridges', lambda records: twins)
+        asked = []
+        monkeypatch.setattr(window, 'ask_choice', lambda wanted, bridges, reason='': asked.append((wanted, reason)) or bridges[1])
+        broken = {'header': {'橋梁名稱': '過港橋'}, 'rows': []}           # 缺檢測日期
+        monkeypatch.setattr(mw, 'scan_record', lambda record, fetch, **o: FakeScan(broken))
+        window.build_bridges([window.bridges[0], window.bridges[2]], confirm=False)
+        # 過港橋在北港工作表：依工作表鄉鎮（北港）自動分流，不用手動配對；但掃描不完整 → 失敗
+        ws = load_workbook(lst)['北港待維修橋梁總表']
+        assert ws.cell(2, 2).value is None and ws.cell(2, 1).fill.fgColor.rgb.endswith('FFFF00')
+        # 鹿窟三號橋（斗六）：兩座都不在斗六 → 待配對，批次結束後手動配對
+        assert asked and asked[0][0] == '鹿窟三號橋'
     finally:
         window.close()
+
+
+def test_disambiguate_rules():
+    from bridgefill.site.pages import BridgeMatch, InspectionRecord
+    from bridgerepair.core.matching_bridge import disambiguate, township_of
+    assert township_of('斗六待維修橋梁總表') == '斗六' and township_of('雲林縣北港鎮(115)') == '北港'
+    rec = lambda date: InspectionRecord('1', '1', date, '', '', 'u', '', 'x', '', '', '', '')  # noqa: E731
+    a = BridgeMatch('1', '中興橋', '雲林縣', '雲林縣斗六市', [rec('2025-01-01')])
+    b = BridgeMatch('2', '中興橋(已拆除)', '雲林縣', '雲林縣斗六市', [rec('2019-01-01')])
+    c = BridgeMatch('3', '中興橋', '雲林縣', '雲林縣北港鎮', [rec('2025-01-01')])
+    assert disambiguate([a, b], '中興橋').bridge is a                          # 排除已拆除
+    assert disambiguate([a, c], '中興橋', township='北港待維修橋梁總表').bridge is c   # 依工作表鄉鎮
+    assert disambiguate([a, c], '中興橋').ambiguous                            # 分不出來：人工確認
+    assert disambiguate([b], '中興橋(已拆除)').ambiguous
 
 
 def test_remembered_login_is_filled(tmp_path, profile):

@@ -2,7 +2,7 @@
 
 01.brigdeFEdata\\基本資料.json   網站基本資料（全部欄位、跨距、主梁、橋面板厚）＋檢測表頭
 01.brigdeFEdata\\cad.json        CAD 腳本用整理資料（summary.cad_data）
-02.brigdedata\\最新期_{日期}.json、前一期_{日期}.json、維修紀錄.json
+02.brigdedata\\最新期_{日期}.json、前一期_{日期}.json、維修紀錄.json、維修前\\{日期}.json（更早維修前那次檢測）
 bridge.json（橋梁資料夾根目錄）  系統ID、縣市、總表／工作表／項次、建檔時間
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ META = 'bridge.json'
 BASIC_FILE = '基本資料.json'
 CAD_FILE = 'cad.json'
 REPAIR_FILE = '維修紀錄.json'
+TRIGGER_DIR = '維修前'
 LOCATION_FILE = '位置圖.png'
 
 
@@ -32,6 +33,7 @@ class BridgeData:
     latest: dict | None = None
     prior: dict | None = None
     repairs: list | None = None
+    triggers: dict = field(default_factory=dict)       # {維修前檢測日期: 掃描 dict}
 
     @property
     def inventory_id(self) -> str:
@@ -57,7 +59,7 @@ class BridgeData:
         return read_index(self.photo_root)
 
     def list_values(self) -> dict:
-        return list_values(self.inventory_id, self.scan_basic, self.latest, self.prior, self.repairs)
+        return list_values(self.inventory_id, self.scan_basic, self.latest, self.prior, self.repairs, self.triggers)
 
     def latest_date(self) -> str:
         return ((self.latest or {}).get('header') or {}).get('檢測日期', '')
@@ -85,7 +87,17 @@ def load(folder) -> BridgeData:
     data.prior = _read(prior) if prior else None
     repairs = _read(folder / DEFECTS / REPAIR_FILE)
     data.repairs = repairs.get('repairs') if isinstance(repairs, dict) else None
+    for path in sorted((folder / DEFECTS / TRIGGER_DIR).glob('*.json')):
+        scan = _read(path)
+        if isinstance(scan, dict):
+            data.triggers[path.stem] = scan
     return data
+
+
+def save_trigger(folder: Path, date: str, scan: dict) -> Path:
+    path = folder / DEFECTS / TRIGGER_DIR / f'{date}.json'
+    atomic_write_json(path, to_plain(scan))
+    return path
 
 
 def save_meta(folder: Path, **values) -> dict:
@@ -125,7 +137,7 @@ def save_repairs(folder: Path, repairs) -> Path:
 def save_cad(data: BridgeData, label: str = '') -> Path:
     index = data.photo_index().get('by_der', {})
     location = data.location_image if data.location_image.is_file() else ''
-    payload = cad_data(data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs,
+    payload = cad_data(data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs, data.triggers,
                        location_image=location, photo_index=index, folder_label=label)
     path = data.folder / BASIC / CAD_FILE
     atomic_write_json(path, payload)

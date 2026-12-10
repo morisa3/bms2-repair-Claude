@@ -5,7 +5,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from bridgerepair.core import compare, folders, lnk, photos, repair_list, shortcuts, summary, workspace
-from repair.samples import HEADS, basic, lnk_bytes, make_list, scans
+from repair.samples import HEADS, basic, lnk_bytes, make_list, row, scans
 
 def test_read_list_and_columns(tmp_path):
     path = tmp_path / '115年待維修橋梁總表.xlsx'
@@ -28,11 +28,13 @@ def test_summary_and_write_back(tmp_path):
     assert values['full_width'] == '7.3' and values['girder_count'] == '2' and values['deck'] == '0.25'
     assert values['railing'] == '0.95'
     assert values['latest_date'] == '2025-06-09' and values['prior_date'] == '2023-05-01'
-    assert '主梁' in values['prior3'] or 'G1' in values['prior3']         # 前期仍存在，最新期 U=3
-    assert values['prior2'] == '無'
+    # 同填報助手：前期觀測劣化以前期為主（前期敘述、前期 U=2、前期年份 112）
+    assert 'S1主梁' in values['prior2'] or '主梁' in values['prior2']
+    assert '(112年)' in values['prior2'] and values['prior3'] == '無'
     assert '護欄' in values['new2'] and values['new3'] == '無'
     assert '110' in values['repairs']
-    assert values['height_now'] and values['height_prior']
+    assert values['repaired'].startswith('1.110年維修')                  # 更早的維修，原構件之後又出現劣化
+    assert values['height_now'] == '2.45' and values['height_prior'] == '2.50'
     path = tmp_path / 'list.xlsx'
     make_list(path)
     bridge = repair_list.read_list(path)[1]
@@ -43,6 +45,41 @@ def test_summary_and_write_back(tmp_path):
     assert ws.cell(3, 10).value == 12 and ws.cell(3, 14).value == 7.3
     assert ws.cell(3, 21).value == '人工值'                    # 人工欄位不覆蓋
     assert ws.cell(3, 30).value == '2025-06-09'
+    assert ws.cell(3, 1).fill.fgColor.rgb.endswith('92D050')     # 序號綠色＝已建檔
+    assert repair_list.read_list(path)[1].done
+
+
+def test_write_rules_same_as_fill_system(tmp_path):
+    """寫入規則同填報助手：系統資料不同標橘底不覆寫；前期欄人工修改後不覆寫；漏檢提醒紅色粗體；新橋、無新增。"""
+    prior, latest = scans()
+    prior['rows'].append(dict(row('護欄', 'R2', [], 'A2'), uninspected=True))
+    values = summary.list_values('31132', basic(), latest, prior, [])
+    assert '未有檢測紀錄(112年)' in values['prior2'] and values['_red']['prior2']
+    assert values['repaired'] == '無'
+    path = tmp_path / 'list.xlsx'
+    make_list(path)
+    wb = load_workbook(path)
+    wb['北港待維修橋梁總表'].cell(3, 10).value = 13          # 總表橋長與系統不同
+    wb.save(path)
+    bridge = repair_list.read_list(path)[1]
+    report = repair_list.write_rows(path, [(bridge, values)])
+    assert '與系統不同 1 欄' in report[0]
+    ws = load_workbook(path, rich_text=True)['北港待維修橋梁總表']
+    cell = ws.cell(3, 10)
+    assert cell.value == 13 and cell.fill.fgColor.rgb.endswith('F8CBAD') and '系統值：12' in cell.comment.text
+    prior2 = ws.cell(3, 24)
+    assert '維修助手產生' in prior2.comment.text and 'TextBlock' in repr(prior2.value)
+    prior2.value = '人工改過'
+    ws.parent.save(path)
+    repair_list.write_rows(path, [(bridge, values)])
+    assert load_workbook(path)['北港待維修橋梁總表'].cell(3, 24).value == '人工改過'
+    fresh = summary.list_values('1', basic(), latest, None, None)
+    assert fresh['prior2'] == fresh['prior3'] == summary.NEW_BRIDGE_TEXT
+    _, clean = scans()
+    clean['rows'] = clean['rows'][:1]
+    assert summary.list_values('1', basic(), clean, prior, None)['new2'] == '本期無新增劣化'
+    repair_list.mark_rows(path, [bridge], False)
+    assert not repair_list.read_list(path)[1].done
 
 
 def test_write_refuses_shifted_rows(tmp_path):

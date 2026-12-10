@@ -28,14 +28,18 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from bridgefill.core.local_files import BACKUP_DIR, LOG_DIR
-from bridgefill.site.pages import group_bridges, parse_history, parse_repairs, previous_inspection
-from bridgefill.site.scan import Stopped, deck_thickness, history_url, repair_url, scan_basic, scan_record
+from bridgefill.site.pages import (comment_list_url, group_bridges, parse_comment_list, parse_history, parse_repairs,
+                                  previous_inspection)
+from bridgefill.site.scan import (Stopped, deck_thickness, history_url, repair_url, scan_basic, scan_record,
+                                 validate_prior_scan)
+from bridgefill.site.session import LOGIN_URL
 from bridgefill.ui import credentials, theme
 from bridgefill.ui.browser import SITE, SiteView, make_profile
 from bridgefill.ui.fetcher import FetchError, PageFetcher, SessionExpiredError
 
-from ..core import folders, photos, repair_list, shortcuts, workspace
+from ..core import folders, matching_bridge, photos, repair_list, shortcuts, workspace
 from ..core.repair_list import BridgeRow, RepairListError
+from ..core.wording import heights_value, roc_year
 from ..version import BASE_VERSION, VERSION
 from .compare_view import CompareView
 from .gis_capture import GisError, capture_location
@@ -67,36 +71,70 @@ def name_variants(name: str) -> list[str]:
 class ChooseBridgeDialog(QDialog):
     """網站查到多座橋（或橋名不同）時請使用者選擇。"""
 
-    def __init__(self, wanted, bridges, parent=None):
+    def __init__(self, wanted, bridges, parent=None, search=None, reason=''):
         super().__init__(parent)
         self.setWindowTitle(f'選擇橋梁：{wanted}')
-        self.resize(820, 360)
-        self.bridges = bridges
-        self.table = QTableWidget(len(bridges), 5)
+        self.resize(860, 380)
+        self.search = search
+        self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(['橋梁名稱', '系統ID', '管理機關', '所在地', '最新檢測日期'])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for r, b in enumerate(bridges):
+        self.table.doubleClicked.connect(lambda _i: self.accept())
+        self.title = QLabel()
+        self.title.setWordWrap(True)
+        self.wanted, self.reason = wanted, reason
+        self.fill(bridges)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('使用這座橋')
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('略過')
+        if search is not None:
+            again = buttons.addButton('重新查詢…', QDialogButtonBox.ButtonRole.ActionRole)
+            again.clicked.connect(self.research)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.title)
+        layout.addWidget(self.table)
+        layout.addWidget(buttons)
+
+    def fill(self, bridges):
+        self.bridges = list(bridges)
+        self.table.setRowCount(len(self.bridges))
+        for r, b in enumerate(self.bridges):
             latest = b.latest
             for c, value in enumerate((b.name, b.inventory_id, b.agency, b.place, latest.date if latest else '')):
                 self.table.setItem(r, c, QTableWidgetItem(str(value or '')))
         self.table.resizeColumnsToContents()
-        self.table.selectRow(0)
-        self.table.doubleClicked.connect(lambda _i: self.accept())
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('使用這座橋')
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('略過')
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(f'網站查詢「{wanted}」找到 {len(bridges)} 座橋，請選擇總表上的這座橋（雙擊選取）：'))
-        layout.addWidget(self.table)
-        layout.addWidget(buttons)
+        if self.bridges:
+            self.table.selectRow(0)
+        self.title.setText((f'{self.reason}\n' if self.reason else '') +
+                           f'網站查詢「{self.wanted}」找到 {len(self.bridges)} 座橋，請選擇總表上的這座橋（雙擊選取）；'
+                           '選定後二代系統ID 會寫回總表，下次不用再選。')
+
+    def research(self):
+        from PySide6.QtWidgets import QInputDialog
+        word, ok = QInputDialog.getText(self, '重新查詢', f'「{self.wanted}」改用哪個關鍵字查詢（例：部分橋名）：',
+                                        text=self.wanted)
+        if not ok or not word.strip():
+            return
+        try:
+            self.fill(self.search(word.strip()))
+        except (FetchError, PermissionError, ValueError) as error:
+            QMessageBox.warning(self, '重新查詢', str(error))
 
     def chosen(self):
         row = self.table.currentRow()
         return self.bridges[row] if 0 <= row < len(self.bridges) else None
+
+
+class BridgeChoice(Exception):
+    """沒有二代系統ID、網站查到多座或查無：批次結束後手動配對。"""
+
+    def __init__(self, reason, bridges):
+        super().__init__(reason)
+        self.bridges = list(bridges or [])
 
 
 class SettingsDialog(QDialog):
@@ -164,7 +202,7 @@ class RepairWindow(QMainWindow):
         self.data: workspace.BridgeData | None = None
         self.busy = False
         self.stop_requested = False
-        self._list_backup_done = False
+        self._demolished = []
         self.build_ui()
         self.reload_links()
         self.reload_list(quiet=True)
@@ -234,16 +272,18 @@ class RepairWindow(QMainWindow):
         build = QToolButton()
         build.setText('① 建立總表')
         build.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        build.setToolTip('掃描這座橋的基本資料與最新期／前一期劣化，存入資料夾並寫回總表（需登入）')
+        build.setToolTip('比對橋梁ID與基本資料、建立最新期／前一期劣化資料並寫回總表（同填報助手建立總表；需登入）')
         build.clicked.connect(lambda: self.build_bridges([self.current] if self.current else []))
         menu = QMenu(build)
         menu.addAction('目前這座橋', lambda: self.build_bridges([self.current] if self.current else []))
         menu.addAction('總覽表選取的橋', lambda: self.build_bridges(self.selected_bridges()))
-        menu.addAction('這張工作表全部', lambda: self.build_bridges(
-            [b for b in self.bridges if self.current and b.sheet == self.current.sheet]))
-        menu.addAction('總表全部（未建檔的）', lambda: self.build_bridges(
-            [b for b in self.bridges if not self.folder_of(b)]))
-        menu.addAction('總表全部（重新建檔）', lambda: self.build_bridges(list(self.bridges)))
+        menu.addAction('這張工作表…（接續／全部重新）', lambda: self.build_batch(
+            [b for b in self.bridges if self.current and b.sheet == self.current.sheet],
+            self.current.sheet if self.current else ''))
+        menu.addAction('總表全部…（接續／全部重新）', lambda: self.build_batch(list(self.bridges), '總表全部'))
+        menu.addSeparator()
+        menu.addAction('重新掃描目前這座橋（不沿用已建檔的劣化資料）',
+                       lambda: self.build_bridges([self.current] if self.current else [], rescan=True))
         build.setMenu(menu)
         self.buttons['build'] = build
         self.buttons['search'] = QPushButton('② 搜尋網站')
@@ -820,36 +860,41 @@ class RepairWindow(QMainWindow):
         self.site_toggle.setText('隱藏網站' if on else '顯示網站')
 
     # ================================================================ 連網：查橋
-    def ask_choice(self, wanted, bridges):
-        dialog = ChooseBridgeDialog(wanted, bridges, self)
+    def ask_choice(self, wanted, bridges, reason=''):
+        dialog = ChooseBridgeDialog(wanted, bridges, self, search=self.search_bridges, reason=reason)
         return dialog.chosen() if dialog.exec() else None
 
-    def resolve_inventory(self, bridge: BridgeRow, interactive=True):
-        """總表有系統ID 直接使用；否則以橋名查詢網站（依序嘗試去掉括號與「-xxx」註記的寫法）。回傳 (系統ID, 檢測紀錄或 None)。"""
-        if re.fullmatch(r'\d+', bridge.inventory_id or ''):
-            return bridge.inventory_id, None
+    def search_bridges(self, word):
+        """網站查詢（依序嘗試去掉括號與「-xxx」註記的寫法）→ [BridgeMatch]。"""
         found = []
-        for name in name_variants(bridge.name):
-            self.log(f'{bridge.label}：查詢網站「{name}」')
+        for name in name_variants(word):
             found = group_bridges(parse_history(self.fetcher.search(name)))
             if found:
                 break
-        if not found:
-            self.log(f'{bridge.label}：網站查無此橋（請在總表填入二代系統ID 後再建檔）')
-            return '', None
-        exact = [b for b in found if shortcuts.norm(b.name) == shortcuts.norm(bridge.name)]
-        if len(exact) == 1:
-            chosen = exact[0]
-        elif len(found) == 1 and not interactive:
-            chosen = found[0]
-        else:
-            chosen = self.ask_choice(bridge.name, exact or found)
+        return found
+
+    def resolve_inventory(self, bridge: BridgeRow, interactive=True):
+        """比對橋梁ID（同填報助手）：總表有二代系統ID 直接使用；沒有時以橋名查詢網站，依「排除已拆除 → 工作表鄉鎮 →
+        2 年一檢週期」分流。分不出來時：互動模式跳出選單（可重新查詢），批次模式丟出 BridgeChoice（批次結束後手動配對）。
+        回傳系統ID；略過回傳空白。"""
+        target = matching_bridge.clean_id(bridge.inventory_id)
+        if target:
+            return target
+        self.log(f'{bridge.label}：總表沒有二代系統ID，查詢網站「{bridge.name}」')
+        found = self.search_bridges(bridge.name)
+        res = matching_bridge.disambiguate(found, bridge.name, '', bridge.sheet)
+        if res.bridge is not None and not res.ambiguous and (not interactive or res.method in ('exact', 'id')):
+            if res.method not in ('exact', 'id') or res.bridge.name != bridge.name:
+                self.log(f'{bridge.label}：自動分流 → {res.bridge.name}（系統ID {res.bridge.inventory_id}）：{res.reason}')
+            return res.bridge.inventory_id
+        if not interactive:
+            raise BridgeChoice(res.reason, found)
+        chosen = self.ask_choice(bridge.name, found, res.reason)
         if chosen is None:
             self.log(f'{bridge.label}：已略過（未選擇網站上的橋）')
-            return '', None
-        if shortcuts.norm(chosen.name) != shortcuts.norm(bridge.name):
-            self.log(f'{bridge.label}：使用網站橋名「{chosen.name}」（系統ID {chosen.inventory_id}）')
-        return chosen.inventory_id, chosen.latest
+            return ''
+        self.log(f'{bridge.label}：手動配對 → {chosen.name}（系統ID {chosen.inventory_id}）')
+        return chosen.inventory_id
 
     def search_site(self):
         name = self.search_box.text().strip() or (self.current.name if self.current else '')
@@ -857,11 +902,7 @@ class RepairWindow(QMainWindow):
             return
         self.set_busy(True)
         try:
-            found = []
-            for variant in name_variants(name):
-                found = group_bridges(parse_history(self.fetcher.search(variant)))
-                if found:
-                    break
+            found = self.search_bridges(name)
             if not found:
                 QMessageBox.information(self, '搜尋網站', f'網站查無「{name}」')
                 return
@@ -884,74 +925,253 @@ class RepairWindow(QMainWindow):
             self.set_busy(False)
 
     # ================================================================ 連網：建立總表
-    def build_bridges(self, bridges):
+    def build_batch(self, bridges, title):
+        """工作表／總表全部：接續（序號不是綠色的）或全部重新（同填報助手「建立前期劣化資料」）。"""
+        if not bridges or self.busy:
+            return
+        done = sum(1 for b in bridges if b.done)
+        box = QMessageBox(self)
+        box.setWindowTitle('建立總表')
+        box.setText(f'「{title}」共 {len(bridges)} 座橋，序號綠色（已建檔）{done} 座。\n'
+                    '逐座比對橋梁ID與基本資料、讀取最新期與前一期劣化與維修紀錄（唯讀）後寫入總表；'
+                    '完成的序號標綠色、未完成標黃色，中斷後選「接續」會從未完成的開始。已建檔的劣化資料會沿用（不重新掃描）。\n'
+                    '期間請勿以 Excel 開啟總表檔。')
+        go = None
+        if done < len(bridges):
+            go = box.addButton(f'接續（{len(bridges) - done} 座）', QMessageBox.ButtonRole.AcceptRole)
+        again = box.addButton(f'全部重新（{len(bridges)} 座）', QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() not in (go, again) or box.clickedButton() is None:
+            return
+        jobs = bridges if box.clickedButton() is again else [b for b in bridges if not b.done]
+        self.build_bridges(jobs, confirm=False)
+
+    def build_bridges(self, bridges, rescan=False, confirm=True):
+        """建立總表（同填報助手「1. 比對橋梁ID與基本資料」＋「2. 建立前期劣化資料」，一次完成）：
+        開始前備份總表；逐座寫入（單座失敗不影響其他座，序號標黃）；沒有 ID 且分不出來的批次結束後手動配對；
+        登入逾時立即停止（已完成的保留，重新登入後「接續」）；系統標示已拆除的最後警告。"""
         bridges = [b for b in bridges if b]
         if not bridges or self.busy:
             return
-        if not self.settings.list_path:
+        path = self.settings.list_path
+        if not path:
             QMessageBox.information(self, '建立總表', '請先選擇待維修橋梁總表。')
             return
-        if len(bridges) > 1 and QMessageBox.question(
+        if confirm and len(bridges) > 1 and QMessageBox.question(
                 self, '建立總表', f'要建立 {len(bridges)} 座橋的資料嗎？\n（每座需讀取網站多個頁面，可隨時按「停止」）') != \
                 QMessageBox.StandardButton.Yes:
             return
+        try:
+            with open(path, 'r+b'):
+                pass
+            repair_list.backup(path, BACKUP_DIR / 'repair_list')
+        except OSError as error:
+            QMessageBox.warning(self, '建立總表', f'總表無法寫入（Excel 開著？）：{error}')
+            return
+        interactive = len(bridges) == 1
         self.set_busy(True)
-        self._list_backup_done = False
-        done, failed = [], []
+        self._demolished = []
+        results, unmatched, expired = {}, [], False
         try:
             for n, bridge in enumerate(bridges, 1):
                 if self.stopped():
-                    self.log(f'已停止：完成 {len(done)}／{len(bridges)} 座')
                     break
                 self.log(f'===== 建立總表 {n}／{len(bridges)}：{bridge.sheet} {bridge.label} =====')
+                self.statusBar().showMessage(f'建立總表 {n}／{len(bridges)}：{bridge.label}')
                 try:
-                    if self.build_one(bridge):
-                        done.append(bridge)
-                    else:
-                        failed.append((bridge, '已略過'))
+                    inventory = self.resolve_inventory(bridge, interactive)
+                    if not inventory:
+                        results[bridge.key] = (bridge, '已略過')
+                        self.mark_failed(bridge)
+                        continue
+                    self.build_one(bridge, inventory, rescan)
+                    results[bridge.key] = (bridge, '完成')
+                except BridgeChoice as choice:
+                    unmatched.append((bridge, choice))
+                    results[bridge.key] = (bridge, f'待配對：{choice}')
+                    self.log(f'{bridge.label}：{choice}（批次結束後手動配對）')
+                    self.mark_failed(bridge)
                 except SessionExpiredError as error:
-                    failed.append((bridge, str(error)))
-                    QMessageBox.warning(self, '建立總表', f'{error}\n\n請在左側網站重新登入後，再對未完成的橋建檔。')
+                    expired = True
+                    results[bridge.key] = (bridge, str(error))
+                    self.log(f'建立總表：BMS2 登入已逾時，停在第 {n}／{len(bridges)} 座（已完成的已寫入總表）')
                     break
                 except Stopped as error:
-                    failed.append((bridge, str(error)))
+                    results[bridge.key] = (bridge, str(error) or '已停止')
+                    self.mark_failed(bridge)
                     break
                 except (FetchError, PermissionError, ValueError, OSError, RepairListError) as error:
-                    failed.append((bridge, str(error)))
+                    results[bridge.key] = (bridge, f'失敗：{error}')
                     self.log(f'{bridge.label}：建檔失敗：{error}')
+                    self.mark_failed(bridge)
                 except Exception as error:      # noqa: BLE001  單座橋程式錯誤不中斷整批
-                    failed.append((bridge, f'程式錯誤：{error}'))
+                    results[bridge.key] = (bridge, f'失敗（程式錯誤）：{error}')
                     self.log(f'{bridge.label}：程式錯誤：{traceback.format_exc()}')
+                    self.mark_failed(bridge)
+            if unmatched and not expired and not self.stop_requested:
+                for bridge, inventory in self.match_by_hand(unmatched):
+                    try:
+                        self.build_one(bridge, inventory, rescan)
+                        results[bridge.key] = (bridge, '完成')
+                    except SessionExpiredError as error:
+                        expired = True
+                        results[bridge.key] = (bridge, str(error))
+                        break
+                    except (Stopped, FetchError, PermissionError, ValueError, OSError, RepairListError) as error:
+                        results[bridge.key] = (bridge, f'失敗：{error}')
+                        self.log(f'{bridge.label}：建檔失敗：{error}')
         finally:
             self.set_busy(False)
             self.reload_list(quiet=True)
-        summary = f'完成 {len(done)} 座' + (f'，未完成 {len(failed)} 座' if failed else '')
-        self.log(f'建立總表：{summary}')
-        if failed:
-            QMessageBox.information(self, '建立總表', summary + '：\n' + '\n'.join(f'・{b.label}：{why}' for b, why in failed[:20]))
+        done = [b for b, why in results.values() if why == '完成']
+        failed = [(b, why) for b, why in results.values() if why != '完成']
+        summary = f'建立總表：完成 {len(done)}／{len(bridges)} 座'
+        self.log(summary + ''.join(f'；{b.label}：{why}' for b, why in failed))
+        if expired:
+            if not self.site.isVisible():
+                self.toggle_site()
+            self.site.open(LOGIN_URL)
+            QMessageBox.warning(self, '網站登入已逾時（已保存進度）',
+                                f'{summary}\n\nBMS2 網站登入已逾時，已完成的橋已寫入總表（序號綠色）。\n'
+                                '請在左側重新登入後，再選同一項並按「接續」即可從未完成的橋接續。')
+        elif failed:
+            QMessageBox.information(self, '建立總表', summary + '\n\n未完成（序號已標黃色，下次可接續）：\n' +
+                                    '\n'.join(f'・{b.label}：{why}' for b, why in failed[:20]))
         else:
-            self.statusBar().showMessage(f'建立總表：{summary}', 10000)
+            self.statusBar().showMessage(summary, 10000)
+        if self._demolished and not expired:
+            self.review_demolished(rescan)
 
-    def build_one(self, bridge: BridgeRow) -> bool:
-        inventory, _record = self.resolve_inventory(bridge)
-        if not inventory:
-            return False
-        history = parse_history(self.fetcher.get(history_url(inventory)))
-        if not history:
-            raise ValueError(f'系統ID {inventory} 沒有定期檢測紀錄')
-        latest_rec = history[0]
-        prior_rec = previous_inspection(history, latest_rec.inspect_id, latest_rec.date)
-        self.log(f'{bridge.label}：最新期 {latest_rec.date}' + (f'、前一期 {prior_rec.date}' if prior_rec else '（沒有前一期）'))
-        latest = scan_record(latest_rec, self.fetcher, progress=self.progress(f'{bridge.name} 最新期'),
-                             stopped=self.stopped).to_dict()
-        prior = None
-        if prior_rec:
+    def mark_failed(self, bridge):
+        try:
+            repair_list.mark_rows(self.settings.list_path, [bridge], False)
+        except RepairListError as error:
+            self.log(f'{bridge.label}：序號標色失敗：{error}')
+
+    def match_by_hand(self, unmatched):
+        """手動配對：沒有 ID 且網站查到多座（或查無）的橋，逐座選擇（可重新查詢）。回傳 [(橋, 系統ID)]。"""
+        chosen = []
+        for bridge, choice in unmatched:
+            picked = self.ask_choice(bridge.name, choice.bridges, f'{bridge.sheet} {bridge.label}：{choice}')
+            if picked is None:
+                self.log(f'{bridge.label}：手動配對略過')
+                continue
+            self.log(f'{bridge.label}：手動配對 → {picked.name}（系統ID {picked.inventory_id}）')
+            chosen.append((bridge, picked.inventory_id))
+        return chosen
+
+    def review_demolished(self, rescan=False):
+        """系統標示「已拆除」的橋：請使用者在總表確認、修正（更正二代系統ID、橋名）後存檔關閉；
+        按「重新掃描異動」只重新建檔 ID 或橋名有改過的橋。"""
+        items = self._demolished
+        lines = '\n'.join(f"・{d['bridge'].sheet} 第 {d['bridge'].row} 列：{d['bridge'].name}（ID {d['id']}；系統名稱：{d['site']}）"
+                          for d in items)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle('已拆除的橋梁')
+        box.setText(f'以下 {len(items)} 座橋在系統中標示為「已拆除」，可能是二代系統ID 填錯或已改建新橋：\n\n{lines}\n\n'
+                    '請用 Excel 開啟總表確認並修正（更正「二代系統ID」或橋名），存檔並關閉 Excel 後按「重新掃描異動」：'
+                    '只重新建檔 ID 或橋名有改過的橋。')
+        again = box.addButton('重新掃描異動', QMessageBox.ButtonRole.AcceptRole)
+        box.addButton('不用，維持現狀', QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not again:
+            return
+        self.reload_list(quiet=True)
+        jobs = []
+        for d in items:
+            old = d['bridge']
+            now = next((b for b in self.bridges if b.sheet == old.sheet and b.row == old.row), None)
+            if now is None or (now.inventory_id == d['id'] and now.name == old.name):
+                self.log(f'已拆除檢核：{old.sheet} {old.label} 的 ID 與橋名都沒有改變，未重新掃描')
+                continue
+            jobs.append(now)
+        if not jobs:
+            QMessageBox.information(self, '已拆除的橋梁', '總表中這些橋的二代系統ID 與橋名都沒有改變，未重新掃描。')
+            return
+        self.build_bridges(jobs, rescan=rescan, confirm=False)
+
+    def period_scan(self, record, inventory, cached, label, bridge):
+        """一期檢測的唯讀掃描（同填報助手）：已建檔且檢核通過就沿用；否則掃描，檢核完整後才使用（不完整丟出錯誤，
+        不存檔、不寫總表，讀取失敗的網頁存到 user_data\\log 供診斷）。"""
+        if cached and (cached.get('header') or {}).get('檢測日期') == record.date and \
+                validate_prior_scan(cached, expected_inventory_id=inventory)[0]:
+            self.log(f'{bridge.label}：{label} {record.date} 已建檔，不重新掃描')
+            return cached
+        scan = scan_record(record, self.fetcher, progress=self.progress(f'{bridge.name} {label}'),
+                           stopped=self.stopped).to_dict()
+        for key, value in (('管理機關', getattr(record, 'agency', '')), ('所在地', getattr(record, 'place', ''))):
+            if value and not scan['header'].get(key):
+                scan['header'][key] = value
+        ok, reason = validate_prior_scan(scan, expected_inventory_id=getattr(record, 'inventory_id', '') or inventory)
+        if not ok:
+            saved = self.dump_failed_pages(scan, bridge, f'{label}-{record.date}')
+            raise FetchError(f'{label} {record.date} 掃描不完整（{reason}），未存檔且未寫入總表，請重新建檔'
+                             + (f'；網頁已存供診斷：{saved}' if saved else ''))
+        defects = sum(len(r.get('defects', [])) for r in scan.get('rows', []))
+        self.log(f'{bridge.label}：{label} {record.date} 建檔完成（缺失 {defects} 筆）')
+        return scan
+
+    def dump_failed_pages(self, scan, bridge, tag):
+        """掃描不完整時，把讀取失敗那幾列的網頁原始碼存到 user_data\\log\\（只存檔，不送出任何資料）。"""
+        pages = getattr(self.fetcher, 'pages', {}) or {}
+        urls = [r.get('detail_url') for r in scan.get('rows', []) if isinstance(r, dict) and r.get('ok') is False]
+        saved = []
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            for n, url in enumerate(u for u in urls if u in pages):
+                target = LOG_DIR / folders.safe(f'診斷-{tag}-{bridge.name}-第一級-{n + 1}.html')
+                target.write_text(f'<!-- {url} -->\n' + str(pages[url][1]), encoding='utf-8')
+                saved.append(target.name)
+        except OSError:
+            pass
+        return '、'.join(saved)
+
+    def comment_heights(self, inventory, bridge):
+        """基本資料 →「歷年檢測員意見」（一頁，唯讀）：{檢測日期: 淨高}（前期淨高的備用來源）。讀不到回傳 {}。"""
+        try:
+            rows = parse_comment_list(self.fetcher.get(comment_list_url(inventory)))
+        except (Stopped, SessionExpiredError):
+            raise
+        except Exception as error:      # noqa: BLE001  讀不到只是沒有備用淨高，不影響其他欄位
+            self.log(f'{bridge.label}：歷年檢測員意見讀取失敗：{error}')
+            return {}
+        return {r['date']: h for r in rows if (h := heights_value(r.get('opinion')))}
+
+    def repair_triggers(self, history, repairs, before_year, cached, inventory, bridge):
+        """更早的維修（維修年度早於前期）：讀取維修前那次檢測（已建檔沿用），用來找原本的位置。回傳 {檢測日期: 掃描}。"""
+        found = {}
+        for record in repairs or []:
+            if record.year is None or not before_year or record.year >= before_year or record.inspect_date in found:
+                continue
+            target = next((r for r in history if r.date == record.inspect_date and r.edit_url), None)
+            if target is None:
+                continue
             try:
-                prior = scan_record(prior_rec, self.fetcher, progress=self.progress(f'{bridge.name} 前一期'),
-                                    stopped=self.stopped).to_dict()
-            except (ValueError, PermissionError) as error:
-                self.log(f'{bridge.label}：前一期無法讀取：{error}')
-        spans = re.sub(r'\D', '', str(latest.get('header', {}).get('總橋孔數', '')))
+                found[record.inspect_date] = self.period_scan(target, inventory, cached.get(record.inspect_date),
+                                                              f'{record.year}年維修前檢測', bridge)
+            except (FetchError, PermissionError, ValueError) as error:
+                self.log(f'{bridge.label}：{record.year}年維修前的檢測 {target.date} 讀取失敗：{error}')
+        return found
+
+    def build_one(self, bridge: BridgeRow, inventory: str, rescan=False) -> bool:
+        """一座橋：比對基本資料＋讀取最新期／前一期（＋更早維修前那次）劣化與維修紀錄 → 存資料夾 → 照片、位置圖 → 寫總表。"""
+        history = parse_history(self.fetcher.get(history_url(inventory)))
+        latest_rec = history[0] if history else None
+        prior_rec = previous_inspection(history, latest_rec.inspect_id, latest_rec.date) if latest_rec else None
+        if latest_rec:
+            self.log(f'{bridge.label}：最新期 {latest_rec.date}' + (f'、前一期 {prior_rec.date}' if prior_rec else '（沒有前一期）'))
+        else:
+            self.log(f'{bridge.label}：系統ID {inventory} 沒有定期檢測紀錄（新建橋梁），只比對基本資料')
+        old_folder = self.folder_of(bridge)
+        cached = workspace.load(old_folder) if old_folder and not rescan else None
+        latest = self.period_scan(latest_rec, inventory, cached.latest if cached else None, '最新期', bridge) \
+            if latest_rec else None
+        prior = self.period_scan(prior_rec, inventory, cached.prior if cached else None, '前一期', bridge) \
+            if prior_rec else None
+        head = (latest or {}).get('header') or {}
+        spans = re.sub(r'\D', '', str(head.get('總橋孔數', '')))
         self.statusBar().showMessage(f'{bridge.name}：讀取基本資料…')
         basic = scan_basic(inventory, self.fetcher.get, self.fetcher.call, int(spans) if spans else None)
         if self.settings.deck_on_build:
@@ -959,38 +1179,54 @@ class RepairWindow(QMainWindow):
                 deck = deck_thickness(inventory, self.fetcher.get, self.fetcher.call)
                 basic['deck'] = deck.get('value', '')
                 basic['deck_spans'] = deck.get('spans', {})
-            except (FetchError, PermissionError, ValueError) as error:
+                for problem in deck.get('problems') or []:
+                    self.log(f'{bridge.label}：橋面板厚：{problem}')
+                if len(set(deck.get('spans', {}).values())) > 1:
+                    self.log(f"{bridge.label}：各孔橋面板厚不同（" + '、'.join(f'{k}={v}' for k, v in deck['spans'].items())
+                             + f"），總表填最多孔的 {deck.get('value', '')} m")
+            except (Stopped, SessionExpiredError):
+                raise
+            except Exception as error:      # noqa: BLE001  讀不到橋面板厚不影響其他欄位
                 self.log(f'{bridge.label}：橋面板厚讀取失敗：{error}')
+        basic['comment_heights'] = self.comment_heights(inventory, bridge)
         try:
             repairs = parse_repairs(self.fetcher.get(repair_url(inventory)))
+        except (Stopped, SessionExpiredError):
+            raise
         except (FetchError, PermissionError, ValueError) as error:
             repairs = None
-            self.log(f'{bridge.label}：過去維修紀錄讀取失敗：{error}')
-        cad = (basic.get('values') or {}).get('cad') or {}
-        head = latest.get('header') or {}
-        county = folders.county_of(latest_rec.agency, cad.get('管理機關'), head.get('管理機關'), cad.get('所在縣市'),
-                                   head.get('所在縣市'))
-        folder = self.folder_of(bridge)
+            self.log(f'{bridge.label}：過去維修紀錄讀取失敗（{error}），過去維修紀錄不更新')
+        before = roc_year((prior or latest or {}).get('header', {}).get('檢測日期'))
+        triggers = self.repair_triggers(history, repairs, before, cached.triggers if cached else {}, inventory,
+                                        bridge) if repairs else {}
+        values = basic.get('values') or {}
+        cad = values.get('cad') or {}
+        county = folders.county_of(latest_rec.agency if latest_rec else '', cad.get('管理機關'), head.get('管理機關'),
+                                   cad.get('所在縣市'), head.get('所在縣市'), values.get('county'))
         expected = folders.bridge_folder(self.settings.work_root, county, bridge.book, bridge.sheet, bridge.item,
                                          bridge.name, self.settings.layout)
-        if folder and folder != expected and not expected.exists() and \
-                folder.relative_to(self.settings.work_root).parts[0] == folders.DEFAULT_COUNTY:
+        if old_folder and old_folder != expected and not expected.exists() and \
+                old_folder.relative_to(self.settings.work_root).parts[0] == folders.DEFAULT_COUNTY:
             expected.parent.mkdir(parents=True, exist_ok=True)
-            folder.replace(expected)                    # 之前判斷不出縣市（例：先截了位置圖）：搬到正確的縣市資料夾
+            old_folder.replace(expected)                # 之前判斷不出縣市（例：先截了位置圖）：搬到正確的縣市資料夾
         folder = folders.ensure(expected)
+        site_name = head.get('橋梁名稱', '') or values.get('bridge_name', '')
         workspace.save_meta(folder, inventory_id=inventory, county=county, book=bridge.book, sheet=bridge.sheet,
-                            item=bridge.item, name=bridge.name, site_name=head.get('橋梁名稱', ''),
-                            code=head.get('橋梁編號', ''), agency=latest_rec.agency)
-        workspace.save_basic(folder, inventory, head, basic, asdict(latest_rec))
-        workspace.save_scan(folder, '最新期', latest)
+                            item=bridge.item, name=bridge.name, site_name=site_name,
+                            code=head.get('橋梁編號', ''), agency=latest_rec.agency if latest_rec else '')
+        workspace.save_basic(folder, inventory, head, basic, asdict(latest_rec) if latest_rec else None)
+        if latest:
+            workspace.save_scan(folder, '最新期', latest)
         if prior:
             workspace.save_scan(folder, '前一期', prior)
         if repairs is not None:
             workspace.save_repairs(folder, repairs)
-        problems = [f'最新期：{p}' for p in latest.get('problems') or []] + list(basic.get('problems') or [])
+        for date, scan in triggers.items():
+            workspace.save_trigger(folder, date, scan)
+        problems = [f'最新期：{p}' for p in (latest or {}).get('problems') or []] + list(basic.get('problems') or [])
         for p in problems[:10]:
             self.log(f'{bridge.label}：讀取提醒：{p}')
-        if self.settings.photos_on_build and not self.stopped():
+        if self.settings.photos_on_build and latest and not self.stopped():
             self.download_photos(bridge, folder)
         if self.settings.gis_on_build and not self.stopped():
             try:
@@ -1000,15 +1236,18 @@ class RepairWindow(QMainWindow):
         data = workspace.load(folder)
         workspace.save_cad(data, f'{bridge.sheet}/{bridge.label}')
         self.write_list(bridge, data)
+        if matching_bridge.is_demolished(f'{site_name} {bridge.name}'):
+            self._demolished.append({'bridge': bridge, 'id': inventory, 'site': site_name})
         self.log(f'{bridge.label}：建檔完成 → {folder}')
         if bridge is self.current or (self.current and bridge.key == self.current.key):
             self.show_bridge()
         return True
 
-    def write_list(self, bridge, data):
-        backup = None if self._list_backup_done else BACKUP_DIR / 'repair_list'
-        report = repair_list.write_rows(self.settings.list_path, [(bridge, data.list_values())], backup_dir=backup)
-        self._list_backup_done = True
+    def write_list(self, bridge, data, backup_dir=None):
+        values = data.list_values()
+        for note in values.get('_notes') or []:
+            self.log(f'{bridge.label}：{note}')
+        report = repair_list.write_rows(self.settings.list_path, [(bridge, values)], backup_dir=backup_dir)
         for line in report:
             self.log(f'總表：{line}')
 
@@ -1110,8 +1349,7 @@ class RepairWindow(QMainWindow):
             QMessageBox.information(self, '寫回總表', '這座橋尚未建檔。')
             return
         try:
-            self._list_backup_done = False
-            self.write_list(self.current, self.data)
+            self.write_list(self.current, self.data, backup_dir=BACKUP_DIR / 'repair_list')
         except RepairListError as error:
             QMessageBox.warning(self, '寫回總表', str(error))
             return
