@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import traceback
@@ -22,14 +23,14 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTableWidget,
+                               QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTableWidget,
                                QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from bridgefill.core.local_files import BACKUP_DIR, LOG_DIR
 from bridgefill.site.pages import group_bridges, parse_history, parse_repairs, previous_inspection
 from bridgefill.site.scan import Stopped, deck_thickness, history_url, repair_url, scan_basic, scan_record
-from bridgefill.ui import theme
+from bridgefill.ui import credentials, theme
 from bridgefill.ui.browser import SITE, SiteView, make_profile
 from bridgefill.ui.fetcher import FetchError, PageFetcher, SessionExpiredError
 
@@ -187,6 +188,15 @@ class RepairWindow(QMainWindow):
         pick_links.clicked.connect(self.pick_links)
         settings = QPushButton('設定…')
         settings.clicked.connect(self.edit_settings)
+        account = QToolButton()
+        account.setText('帳號')
+        account.setToolTip('記住網站帳號密碼（存在 Windows 認證管理員），登入頁自動填入')
+        account.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        account_menu = QMenu(account)
+        account_menu.addAction('記住帳號密碼…', self.login_dialog)
+        self.account_menu = account_menu.addMenu('登入頁填入帳號')
+        self.account_menu.aboutToShow.connect(self.fill_account_menu)
+        account.setMenu(account_menu)
         row1 = QHBoxLayout()
         row1.addWidget(QLabel('總表：'))
         row1.addWidget(self.list_label, 3)
@@ -201,6 +211,7 @@ class RepairWindow(QMainWindow):
         row1.addWidget(self.link_label, 2)
         row1.addWidget(pick_links)
         row1.addWidget(settings)
+        row1.addWidget(account)
 
         self.bridge_box = QComboBox()
         self.bridge_box.setMinimumWidth(320)
@@ -264,6 +275,7 @@ class RepairWindow(QMainWindow):
 
         # 左：網站；右：分頁
         self.site = SiteView(self.profile, self)
+        self.site.loadFinished.connect(self.autofill_login)
         if self.start_url:
             self.site.open(self.start_url)
         self.tabs = QTabWidget()
@@ -671,6 +683,135 @@ class RepairWindow(QMainWindow):
             return
         (folder / sub).mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder / sub)))
+
+    # ------------------------------------------------------------ 記住帳號密碼（沿用填報助手，存在 Windows 認證管理員）
+
+    def login_dialog(self):
+        """記住帳號密碼：可存多組（以標籤區分，例：雲林、嘉義），存在 Windows 認證管理員（與填報助手共用）；
+        登入頁開啟時自動填入「預設」那組，其他組從「帳號 → 登入頁填入帳號」選擇。驗證與登入仍由使用者操作。"""
+        dialog = QDialog(self)
+        dialog.setWindowTitle('記住帳號密碼')
+        listing = QListWidget()
+        label, user, secret = QLineEdit(), QLineEdit(), QLineEdit()
+        label.setPlaceholderText('例：雲林縣、嘉義縣（空白時用帳號）')
+        secret.setEchoMode(QLineEdit.EchoMode.Password)
+        show = QCheckBox('顯示密碼')
+        show.toggled.connect(lambda on: secret.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
+        tip = QLabel('可以記住多組帳號密碼，每組加一個標籤。帳號密碼存在 Windows「認證管理員」'
+                     '（控制台 → 認證管理員 → Windows 認證 → BridgeFill:bms2:標籤），由 Windows 加密保存，'
+                     '程式資料夾與紀錄都不會有密碼；填報助手存過的帳號這裡也讀得到。登入頁開啟時自動填入「預設」那組；'
+                     '要用其他組，從「帳號 → 登入頁填入帳號」選擇。「我不是機器人」與「確定登入」仍由你操作。')
+        tip.setWordWrap(True)
+        save, remove, default = QPushButton('儲存（新增或更新這組）'), QPushButton('刪除選取的帳號'), QPushButton('設為預設')
+        theme.primary(save)
+
+        def refresh(select=''):
+            listing.clear()
+            chosen = credentials.default_label()
+            for name, account in credentials.accounts():
+                item = QListWidgetItem(f"{name}　（{account}）" + ('　★預設' if name == chosen else ''))
+                item.setData(Qt.ItemDataRole.UserRole, name)
+                listing.addItem(item)
+                if name == select:
+                    listing.setCurrentItem(item)
+            remove.setEnabled(listing.count() > 0)
+            default.setEnabled(listing.count() > 0)
+
+        def picked():
+            item = listing.currentItem()
+            if item is None:
+                return
+            name = item.data(Qt.ItemDataRole.UserRole)
+            saved = credentials.load(name) or ('', '')
+            label.setText(name)
+            user.setText(saved[0])
+            secret.setText(saved[1])
+
+        def store():
+            if not user.text().strip() or not secret.text():
+                QMessageBox.information(dialog, '記住帳號密碼', '請輸入帳號與密碼')
+                return
+            try:
+                name = credentials.save(user.text().strip(), secret.text(), label.text().strip())
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(dialog, '記住帳號密碼', str(error))
+                return
+            self.log(f'已記住帳號 {user.text().strip()}（標籤 {name}；密碼存在 Windows 認證管理員）')
+            refresh(name)
+            self.autofill_login()
+
+        def delete():
+            item = listing.currentItem()
+            if item is None:
+                return
+            name = item.data(Qt.ItemDataRole.UserRole)
+            credentials.clear(name)
+            self.log(f'已刪除記住的帳號（標籤 {name}）')
+            label.clear(), user.clear(), secret.clear()
+            refresh()
+
+        def make_default():
+            item = listing.currentItem()
+            if item is not None:
+                credentials.set_default(item.data(Qt.ItemDataRole.UserRole))
+                refresh(item.data(Qt.ItemDataRole.UserRole))
+        listing.currentItemChanged.connect(lambda *_: picked())
+        save.clicked.connect(store)
+        remove.clicked.connect(delete)
+        default.clicked.connect(make_default)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(dialog.reject)
+        form = QGridLayout()
+        for row, (text, widget) in enumerate((('標籤', label), ('帳號', user), ('密碼', secret))):
+            form.addWidget(QLabel(text), row, 0)
+            form.addWidget(widget, row, 1)
+        form.addWidget(show, 3, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(save)
+        actions.addStretch()
+        actions.addWidget(default)
+        actions.addWidget(remove)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(tip)
+        layout.addWidget(QLabel('已記住的帳號'))
+        layout.addWidget(listing)
+        layout.addLayout(form)
+        layout.addLayout(actions)
+        layout.addWidget(close)
+        dialog.resize(560, 460)
+        if not credentials.available():
+            for widget in (label, user, secret, save, remove, default):
+                widget.setEnabled(False)
+            tip.setText(tip.text() + '\n\n這台電腦沒有 Windows 認證管理員，無法使用。')
+        refresh(credentials.default_label())
+        dialog.exec()
+
+    def fill_account_menu(self):
+        """帳號 → 登入頁填入帳號：列出記住的帳號（標籤），選了就填入登入頁並設為預設。"""
+        self.account_menu.clear()
+        found = credentials.accounts()
+        if not found:
+            self.account_menu.addAction('（尚未記住帳號，請先到「記住帳號密碼…」新增）').setEnabled(False)
+        chosen = credentials.default_label()
+        on_login = '/public/public/login' in self.site.url().toString()
+        for name, account in found:
+            action = self.account_menu.addAction(f"{name}（{account}）" + ('　★' if name == chosen else ''),
+                                                 lambda n=name: self.use_account(n))
+            action.setEnabled(on_login)
+
+    def use_account(self, label):
+        credentials.set_default(label)
+        self.autofill_login(force=True)
+        self.log(f'登入頁已填入帳號（標籤 {label}），請勾選驗證後按「確定登入」')
+
+    def autofill_login(self, _ok=True, force=False):
+        """網站開到登入頁時填入預設帳號的帳號密碼（不勾驗證、不按登入）；force：覆蓋已填的值（換帳號）。"""
+        if '/public/public/login' not in self.site.url().toString():
+            return
+        saved = credentials.load()
+        if saved:
+            self.site.page().runJavaScript(credentials.LOGIN_FILL_JS % (json.dumps(saved[0]), json.dumps(saved[1]),
+                                                                        'true' if force else 'false'))
 
     def toggle_site(self):
         on = not self.site.isVisible()

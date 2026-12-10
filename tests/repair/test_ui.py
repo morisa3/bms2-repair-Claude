@@ -185,3 +185,46 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
         assert list((tmp_path / 'backup' / 'repair_list').iterdir())
     finally:
         window.close()
+
+
+def test_remembered_login_is_filled(tmp_path, profile):
+    """記住帳號密碼：網站開到登入頁時自動填入預設帳號（不按登入、紀錄不含密碼）；以記憶體代替 Windows 認證管理員。"""
+    from bridgefill.ui import credentials
+    from bridgerepair.ui.main_window import RepairWindow
+    from bridgerepair.ui.settings import Settings
+    page = tmp_path / 'bms3' / 'public' / 'public' / 'login' / 'index.html'
+    page.parent.mkdir(parents=True)
+    page.write_text('<html><body><form method="post" action="."><input id="user" name="user">'
+                    '<input id="password" name="password" type="password"><input type="submit" value="確定登入">'
+                    '</form></body></html>', encoding='utf-8')
+    credentials.use(credentials.MemoryVault())
+    settings = Settings(work_root=str(tmp_path / 'work'))
+    settings.save = lambda *a, **k: None
+    window = RepairWindow(settings, profile=profile, start_url=None)
+    try:
+        assert credentials.save('inspector', 'p@ss', '雲林') == '雲林'
+        window.site.open(page.as_uri())
+        values = []
+        for _ in range(40):
+            pump(100)
+            window.site.page().runJavaScript(
+                "[document.getElementById('user')?.value, document.getElementById('password')?.value].join('|')",
+                0, values.append)
+            pump(50)
+            if values and values[-1] == 'inspector|p@ss':
+                break
+        assert values[-1] == 'inspector|p@ss'
+        assert '/public/public/login/' in window.site.url().toString()      # 沒有代按登入
+        credentials.save('other', 'x', '嘉義')
+        window.fill_account_menu()
+        names = [a.text() for a in window.account_menu.actions()]
+        assert any(n.startswith('雲林（inspector）') for n in names) and all(a.isEnabled() for a in window.account_menu.actions())
+        window.use_account('嘉義')
+        pump(300)
+        window.site.page().runJavaScript("document.getElementById('user').value", 0, values.append)
+        pump(200)
+        assert values[-1] == 'other' and credentials.default_label() == '嘉義'
+        assert 'p@ss' not in window.log_box.toPlainText()
+    finally:
+        window.close()
+        credentials.use(None)
