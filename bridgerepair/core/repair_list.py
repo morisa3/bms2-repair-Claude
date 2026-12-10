@@ -58,6 +58,7 @@ COLUMNS = {
     'girder_type': ('主梁型式',),
     'girder_material': ('主梁材質', '主粱材質'),
     'girder_count': ('主梁數量',),
+    'section_group': ('斷面分組', '主梁分組', '擴建分組'),
     'railing': ('欄杆高度(m)', '護欄高度(m)'),
     'deck': ('橋面板厚(m)',),
     'girder_height': ('大梁高度(m)', '大梁高度'),
@@ -67,6 +68,7 @@ COLUMNS = {
     'inner_slab_width': ('梁與梁間板寬(m)', '梁與梁間板寬'),
     't_haunch_height': ('T梁斜板高(假定為45度斜率)', 'T梁斜板高(m)', 'T梁斜板高'),
     'pci_dimensions': ('預力I梁尺寸資料',),
+    'widened_section': ('擴建斷面資料', '分段斷面資料'),
     'section': ('橫斷面尺寸表(估算)',),
     'height_prior': ('前期梁下淨高(m)', '前期梁下/橋下淨高(m)'),
     'height_now': ('本期梁下淨高(m)', '本期梁下/橋下淨高(m)'),
@@ -97,7 +99,7 @@ CHECK_FILL = 'FFF8CBAD'                                          # 與系統不�
 GENERATED = '維修助手產生'
 GENERATED_RE = re.compile(r'(?:維修|填報)助手產生.*?識別碼 ([0-9a-f]{8})', re.S)
 WRAP_FIELDS = ('prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired', 'height_prior', 'height_now',
-               'girder_count', 'section', 'pci_dimensions')
+               'girder_count', 'section', 'pci_dimensions', 'widened_section')
 
 # 新建總表範本（以最新待維修橋梁總表含斷面細部欄位為基底）
 TEMPLATE_HEADERS: tuple[str, ...] = (
@@ -123,6 +125,7 @@ TEMPLATE_HEADERS: tuple[str, ...] = (
     '主梁型式',
     '主梁材質',
     '主梁數量',
+    '斷面分組',
     '欄杆高度(m)',
     '橋面板厚(m)',
     '大梁高度(m)',
@@ -132,6 +135,7 @@ TEMPLATE_HEADERS: tuple[str, ...] = (
     '梁與梁間板寬(m)',
     'T梁斜板高\n(假定為45度斜率)',
     '預力I梁尺寸資料',
+    '擴建斷面資料',
     '前期梁下淨高(m)',
     '本期梁下淨高(m)',
     '前期觀測劣化\n(U=2)',
@@ -150,10 +154,10 @@ TEMPLATE_WIDTHS: dict[str, float] = {
     'spans': 7, 'length': 9, 'distribution': 16,
     'width_min': 10, 'width_max': 10, 'full_width': 9,
     'crossover': 14, 'landmark': 18, 'corrosion_steel': 15, 'corrosion_zinc': 13,
-    'girder_type': 14, 'girder_material': 14, 'girder_count': 11,
+    'girder_type': 14, 'girder_material': 14, 'girder_count': 11, 'section_group': 11,
     'railing': 12, 'deck': 12, 'girder_height': 12,
     'girder_width': 12, 'girder_spacing': 13, 'cantilever_width': 12, 'inner_slab_width': 14,
-    't_haunch_height': 15, 'pci_dimensions': 34,
+    't_haunch_height': 15, 'pci_dimensions': 34, 'widened_section': 34,
     'section': 20, 'height_prior': 15, 'height_now': 15,
     'prior2': 36, 'prior3': 36, 'new2': 36, 'new3': 36,
     'repairs': 32, 'repaired': 26, 'latest_date': 14, 'prior_date': 14,

@@ -209,15 +209,22 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert 'Type IV' in pci_txt and 'GTF=110' in pci_txt and 'GBF=67' in pci_txt and 'GHT=200' in pci_txt
     assert panel._text_of_key('girder_width') == '1.1'
 
-    # 3. T 型梁（馬西橋，全寬 8.5m）：隱藏預力I梁尺寸資料、顯示 T 梁斜板高；手動輸入與超寬阻擋儲存
+    # 3. T 型梁（馬西橋，全寬 8.5m）：隱藏預力I梁尺寸資料、顯示 T 梁斜板高；輸入懸臂板寬自動換算梁間距，超寬阻擋儲存
     panel.show_bridge_detail(bridges[1], None)
     assert not panel._by_key['t_haunch_height'].isHidden()
     assert panel._by_key['pci_dimensions'].isHidden()
     assert panel._pci_row_widget.isHidden()
     panel._by_key['girder_height'].setText('1.2')
     panel._by_key['girder_width'].setText('0.5')
+    panel._by_key['cantilever_width'].setText('1.0')
+    # 剩餘寬度 = 8.5 - 2*1.0 - 3*0.5 = 5.0 → 2 個內間距各 2.5m，中心距 = 0.5 + 2.5 = 3.0m
+    assert panel._text_of_key('inner_slab_width') == '2.5'
+    assert panel._text_of_key('girder_spacing') == '3'
+    assert not panel._section_model.exceeds_full_width
     panel._by_key['cantilever_width'].setText('2.0')
-    panel._by_key['girder_spacing'].setText('3.5')  # 連動 inner_slab_width = 3.0 → 總寬 2*2 + 3*0.5 + 2*3 = 11.5 > 8.5
+    assert panel._text_of_key('inner_slab_width') == '1.5'
+    assert panel._text_of_key('girder_spacing') == '2'
+    panel._by_key['girder_spacing'].setText('3.5')  # 手動覆寫為超寬：2*2 + 3*0.5 + 2*3 = 11.5 > 8.5
     assert panel._text_of_key('inner_slab_width') == '3'
     assert panel._section_model.exceeds_full_width
     assert '超出全寬' in panel.section_diagram.status_lbl.text()
@@ -256,4 +263,54 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     panel.diagram_toggle_btn.click()
     assert panel.is_diagram_visible() and not panel.section_diagram.isHidden()
     assert panel.diagram_toggle_btn.text() == '隱藏斷面圖' and vis_events == [False, True]
+
+    # 5. 擴建分段模式（方案 B：2+3、輸入中途不閃爍、進度表提示、左右懸臂換算間距、主梁起算模式切換、即時繪圖與詳圖切換）
+    panel._group_edit.setText('2+')  # 輸入中：尚未完整不切換、顯示引導提示
+    assert not panel._section_model.is_widened and '輸入分組中' in panel._rule_hint_lbl.text()
+
+    panel._group_edit.setText('2+3')
+    assert panel._section_model.is_widened and len(panel._section_model.segments) == 2
+    assert not panel._widened_editor.isHidden()
+    assert panel._by_key['girder_height'].isHidden()  # 單一斷面細部欄位應自動隱藏
+    assert not panel.section_diagram.detail_seg_box.isHidden()
+
+    # 進度表：初始建置已自動帶入段寬與預設懸臂，段寬配平且進度條 > 0
+    assert panel._widened_editor.progress_bar.value() >= 45
+
+    # 在段1輸入段寬 3.45m、梁寬 0.5m、左懸臂 0.6m、右懸臂(靠縫) 0.15m → 剩餘 3.45 - 0.6 - 0.15 - 1.0 = 1.7m
+    t0 = panel._widened_editor._tabs_list[0]
+    t1 = panel._widened_editor._tabs_list[1]
+    t0.edits['width'].setText('3.45')
+    t1.edits['width'].setText('5.0')  # 3.45 + 0.05 + 5.0 = 8.50m
+    t0.edits['girder_width'].setText('0.5')
+    t0.edits['left_cantilever'].setText('0.6')
+    t0.edits['right_cantilever'].setText('0.15')
+    assert t0.edits['inner_slab_width'].text() == '1.7'
+    assert t0.edits['girder_spacing'].text() == '2.2'
+    assert not panel._section_model.exceeds_full_width
+    assert panel._widened_editor.progress_bar.value() == 100
+    assert '全部區段設定與主梁起算標註已完成' in panel._widened_editor.progress_next_lbl.text()
+
+    # 切換「主梁起算」為由右而左，驗證標註即時更新為 G5,G4 | G3,G2,G1
+    panel._widened_editor.origin_box.setCurrentIndex(1)
+    assert panel._section_model.girder_labels == ['G5', 'G4', 'G3', 'G2', 'G1']
+    assert 'G5,G4' in panel.section_diagram.status_lbl.text()
+
+    # 在段1改為「實心板梁」（異型擴建）→ 段1 隱藏大梁高寬與主梁標註列
+    t0.gt_box.setCurrentText('實心板梁')
+    assert t0.edits['girder_height'].isHidden() and t0.num_frame.isHidden()
+
+    # 驗證 T 梁多邊形：懸臂側為垂直線（5 點），雙側內梁為 6 點
+    from bridgerepair.ui.section_diagram import _t_girder_polygon_points
+    pts_edge_l = _t_girder_polygon_points(100, 50, 0.5, 1.2, 0.25, 100, left_haunch=False, right_haunch=True)
+    pts_inner = _t_girder_polygon_points(100, 50, 0.5, 1.2, 0.25, 100, left_haunch=True, right_haunch=True)
+    assert len(pts_edge_l) == 5 and abs(pts_edge_l[0][0] - pts_edge_l[4][0]) < 1e-6  # 左懸臂側垂直
+    assert len(pts_inner) == 6  # 內梁雙側 45° 斜板
+
+    # 驗證擴建分段向量畫布渲染不報錯
+    img_w = QImage(700, 440, QImage.Format.Format_ARGB32)
+    pw = QPainter(img_w)
+    panel.section_diagram.bridge_canvas.render_to(pw, img_w.rect())
+    panel.section_diagram.detail_canvas.render_to(pw, img_w.rect())
+    pw.end()
 

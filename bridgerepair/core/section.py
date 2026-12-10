@@ -10,8 +10,15 @@
 """
 from __future__ import annotations
 
+import json
+import math
 import re
 from dataclasses import dataclass, field
+
+# 主梁編號起算模式
+ORIGIN_LEFT = 'left'       # 由左而右連續編號（G1, G2, ...）
+ORIGIN_RIGHT = 'right'     # 由右而左連續編號（最右為 G1，往左遞增）
+ORIGIN_CUSTOM = 'custom'   # 各段自訂前綴、起始編號與方向（例：左擴段 擴G1~2、原橋 G1~3）
 
 # 表 4 各類型 PCI 型梁標準尺寸表（跨徑為 m；其餘尺寸單位皆為 cm）
 PCI_TYPES: dict[str, dict[str, float]] = {
@@ -237,6 +244,274 @@ def auto_distribute_widths(
     return round(c, 3), round(s, 3)
 
 
+def spacing_from_cantilevers(
+    seg_width: float,
+    girder_count: int,
+    girder_width: float,
+    left_cantilever: float,
+    right_cantilever: float,
+) -> tuple[float, float] | None:
+    """輸入左右懸臂板寬後，依剩餘長度與主梁數量換算 (梁與梁間距, 梁與梁間板寬)。
+
+    分段全寬公式：W = c_L + c_R + N*b + (N-1)*s，其中梁中心距 S = b + s。
+    - N >= 2：s = (W - c_L - c_R - N*b) / (N - 1)，S = b + s（並防進位超過段寬）。
+    - N == 1：無內梁間距，回傳 (0.0, 0.0)（前提 c_L + c_R + b <= W）。
+    若剩餘寬度不足或必要參數不足，回傳 None。
+    """
+    if seg_width <= 0 or girder_count <= 0 or girder_width <= 0 or left_cantilever < 0 or right_cantilever < 0:
+        return None
+    rem = seg_width - left_cantilever - right_cantilever - girder_count * girder_width
+    if rem < -1e-6:
+        return None
+    rem = max(0.0, rem)
+    bays = girder_count - 1
+    if bays == 0:
+        return 0.0, 0.0
+    raw_s = rem / bays
+    s = round(raw_s, 3)
+    if left_cantilever + right_cantilever + girder_count * girder_width + bays * s > seg_width + 1e-6:
+        s = math.floor(raw_s * 1000.0 + 1e-9) / 1000.0
+    spacing = round(girder_width + s, 3)
+    return spacing, s
+
+
+def spacing_from_cantilever(
+    full_width: float,
+    girder_count: int,
+    girder_width: float,
+    cantilever_width: float,
+) -> tuple[float, float] | None:
+    """對稱懸臂版本（左懸臂 = 右懸臂 = cantilever_width）。"""
+    return spacing_from_cantilevers(full_width, girder_count, girder_width, cantilever_width, cantilever_width)
+
+
+def parse_section_group(text: str) -> list[int]:
+    """解析「斷面分組」字串（例：'2+3'、'3+2'、'0+3'、'1+3+1'、'2＋3'），回傳各段主梁數。
+    少於 2 段或格式不符時回傳空串列（代表單一斷面）。
+    """
+    raw = str(text or '').strip().replace('＋', '+').replace(' ', '')
+    if '+' not in raw:
+        return []
+    parts = [p for p in raw.split('+') if p != '']
+    if len(parts) < 2:
+        return []
+    counts: list[int] = []
+    for p in parts:
+        if not p.isdigit():
+            return []
+        counts.append(int(p))
+    return counts
+
+
+def auto_distribute_segment_widths(
+    full_width: float,
+    counts: list[int],
+    joints: list[float] | None = None,
+) -> list[float]:
+    """依全寬、各段主梁數與接縫寬度自動分配各段寬度，保證總和精準等於全寬。"""
+    n_seg = len(counts)
+    if n_seg == 0:
+        return []
+    j_sum = sum(max(0.0, float(j)) for j in (joints or [])[: max(0, n_seg - 1)])
+    avail = max(0.0, full_width - j_sum)
+    if avail <= 0:
+        return [0.0] * n_seg
+    weights = [max(1.5, float(c)) for c in counts]
+    w_sum = sum(weights)
+    widths: list[float] = []
+    used = 0.0
+    for idx, wt in enumerate(weights):
+        if idx == n_seg - 1:
+            widths.append(round(max(0.0, avail - used), 3))
+        else:
+            val = round(avail * wt / w_sum, 3)
+            widths.append(val)
+            used += val
+    return widths
+
+
+def auto_distribute_asymmetric_widths(
+    seg_width: float,
+    girder_count: int,
+    girder_width: float,
+    *,
+    is_left_outer: bool = True,
+    is_right_outer: bool = True,
+) -> tuple[float, float, float] | None:
+    """依段寬、主梁數與大梁寬自動建議 (左懸臂, 右懸臂, 梁與梁間板寬)。
+    靠接縫側（非外側）優先配較小內懸臂（約 0.15m 或依比例縮小），靠護欄外側配典型懸臂寬。
+    """
+    if seg_width <= 0 or girder_count <= 0 or girder_width <= 0:
+        return None
+    rem = seg_width - girder_count * girder_width
+    if rem < -1e-6:
+        return None
+    rem = max(0.0, rem)
+    bays = max(0, girder_count - 1)
+    if bays == 0:
+        if is_left_outer and not is_right_outer:
+            rc = round(min(0.15, rem * 0.2), 3)
+            return round(rem - rc, 3), rc, 0.0
+        if is_right_outer and not is_left_outer:
+            lc = round(min(0.15, rem * 0.2), 3)
+            return lc, round(rem - lc, 3), 0.0
+        half = round(rem / 2.0, 3)
+        return half, round(rem - half, 3), 0.0
+    # 內側接縫邊懸臂比例較小（0.15），外側護欄邊比例較大（0.45）
+    wl = 0.45 if is_left_outer else 0.12
+    wr = 0.45 if is_right_outer else 0.12
+    raw_s = rem / (bays + wl + wr)
+    s = round(raw_s, 3)
+    if bays * s > rem:
+        s = math.floor(raw_s * 1000.0 + 1e-9) / 1000.0
+    cant_rem = max(0.0, rem - bays * s)
+    if wl + wr > 0:
+        lc = round(cant_rem * wl / (wl + wr), 3)
+        rc = round(max(0.0, cant_rem - lc), 3)
+    else:
+        lc = rc = 0.0
+    return lc, rc, s
+
+
+def segment_girder_labels(count: int, prefix: str = 'G', start: int = 1, direction: str = 'left') -> list[str]:
+    """產生單段由左至右的每支主梁標註名稱（direction='right' 時由右往左遞增）。"""
+    if count <= 0:
+        return []
+    pfx = str(prefix or 'G').strip() or 'G'
+    st = max(1, int(start or 1))
+    nums = list(range(st, st + count))
+    if direction == 'right':
+        nums.reverse()
+    return [f'{pfx}{n}' for n in nums]
+
+
+def apply_girder_numbering(spec: dict, origin: str | None = None) -> dict:
+    """依起算模式（left / right / custom）更新各段的主梁前綴、起號與方向。"""
+    out = dict(spec or {})
+    segs = [dict(s) for s in (out.get('segments') or [])]
+    mode = origin or str(out.get('girder_origin') or ORIGIN_LEFT)
+    if mode not in (ORIGIN_LEFT, ORIGIN_RIGHT, ORIGIN_CUSTOM):
+        mode = ORIGIN_LEFT
+    out['girder_origin'] = mode
+    if mode == ORIGIN_LEFT:
+        cursor = 1
+        for s in segs:
+            cnt = int(round(to_float(s.get('girder_count')) or 0))
+            s['label_prefix'] = 'G'
+            s['label_start'] = cursor
+            s['label_direction'] = 'left'
+            cursor += max(0, cnt)
+    elif mode == ORIGIN_RIGHT:
+        cursor = 1
+        for s in reversed(segs):
+            cnt = int(round(to_float(s.get('girder_count')) or 0))
+            s['label_prefix'] = 'G'
+            s['label_start'] = cursor
+            s['label_direction'] = 'right'
+            cursor += max(0, cnt)
+    else:
+        # custom：補齊預設值但不覆寫使用者自訂
+        cursor = 1
+        for s in segs:
+            cnt = int(round(to_float(s.get('girder_count')) or 0))
+            if not str(s.get('label_prefix') or '').strip():
+                s['label_prefix'] = 'G'
+            if not s.get('label_start'):
+                s['label_start'] = cursor
+            if s.get('label_direction') not in ('left', 'right'):
+                s['label_direction'] = 'left'
+            cursor += max(0, cnt)
+    out['segments'] = segs
+    return out
+
+
+def build_default_widened_spec(
+    counts: list[int],
+    full_width: float,
+    base_values: dict | None = None,
+    *,
+    joint_width: float = 0.05,
+    origin: str = ORIGIN_LEFT,
+) -> dict:
+    """依分組數量（如 [2, 3]、[0, 3]、[1, 3, 1]）建立預設分段擴建規格字典。"""
+    base = dict(base_values or {})
+    n_seg = len(counts)
+    joints = [round(max(0.0, float(joint_width)), 3) for _ in range(max(0, n_seg - 1))]
+    widths = auto_distribute_segment_widths(full_width, counts, joints)
+    base_gt = str(base.get('girder_type') or '').strip()
+    base_gm = str(base.get('girder_material') or '').strip()
+    base_deck = str(base.get('deck') or '').strip()
+    base_gh = str(base.get('girder_height') or '').strip()
+    base_gw = str(base.get('girder_width') or '').strip()
+    base_ht = str(base.get('t_haunch_height') or '').strip()
+    base_pci = str(base.get('pci_dimensions') or '').strip()
+
+    segs: list[dict] = []
+    for idx, cnt in enumerate(counts):
+        w = widths[idx] if idx < len(widths) else 0.0
+        is_solid = cnt == 0
+        gt = '實心板梁' if is_solid else (base_gt if not is_solid_slab(base_gt) else 'T型梁')
+        gm = base_gm or ('鋼筋混凝土' if is_solid else '')
+        seg_dict = {
+            'label': f'段{idx + 1}',
+            'width': fmt_num(w, 3) if w > 0 else '',
+            'girder_type': gt,
+            'girder_material': gm,
+            'deck': base_deck,
+            'girder_count': str(cnt),
+            'girder_height': '0' if is_solid else base_gh,
+            'girder_width': '' if is_solid else base_gw,
+            'left_cantilever': '',
+            'right_cantilever': '',
+            'inner_slab_width': '',
+            'girder_spacing': '',
+            't_haunch_height': '' if is_solid else base_ht,
+            'pci_dimensions': '' if is_solid else base_pci,
+            'label_prefix': 'G',
+            'label_start': 1,
+            'label_direction': 'left',
+        }
+        # 若已知段寬與大梁寬度，預先試算一組合法的左右懸臂與梁間板寬，讓使用者打開立刻看到正確圖形
+        gw_f = to_float(seg_dict['girder_width']) or 0.0
+        if not is_solid and w > 0 and cnt > 0 and gw_f > 0:
+            dist = auto_distribute_asymmetric_widths(
+                w, cnt, gw_f,
+                is_left_outer=(idx == 0),
+                is_right_outer=(idx == n_seg - 1),
+            )
+            if dist is not None:
+                lc, rc, iw = dist
+                seg_dict['left_cantilever'] = fmt_num(lc, 3)
+                seg_dict['right_cantilever'] = fmt_num(rc, 3)
+                seg_dict['inner_slab_width'] = fmt_num(iw, 3)
+                seg_dict['girder_spacing'] = fmt_num(gw_f + iw, 3) if cnt > 1 else '0'
+        segs.append(seg_dict)
+
+    spec = {'girder_origin': origin, 'joints': joints, 'segments': segs}
+    return apply_girder_numbering(spec, origin)
+
+
+def format_widened_spec(spec: dict | None) -> str:
+    """分段擴建規格 → 精簡 JSON 字串（存入 Excel「擴建斷面資料」欄）。"""
+    if not spec or not spec.get('segments'):
+        return ''
+    return json.dumps(spec, ensure_ascii=False, separators=(',', ':'))
+
+
+def parse_widened_spec(text: str) -> dict | None:
+    """解析 Excel「擴建斷面資料」欄的 JSON 字串。"""
+    raw = str(text or '').strip()
+    if not raw or not raw.startswith('{'):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get('segments'), list) or len(data['segments']) < 2:
+        return None
+    return data
+
+
 # 實心板梁不需顯示／輸出的大梁細部欄位（保留橋面板厚 deck）
 SOLID_SLAB_HIDDEN_FIELDS: frozenset[str] = frozenset({
     'girder_count', 'girder_height', 'girder_width', 'girder_spacing',
@@ -270,8 +545,87 @@ def hidden_section_fields(kind: str, girder_type: str = '') -> set[str]:
 
 
 @dataclass
+class SegmentModel:
+    """擴建／併聯橋梁的單一獨立斷面區段（所有長度單位皆為 m，pci_spec 為 cm）。"""
+    index: int = 1
+    label: str = ''
+    x_offset: float = 0.0
+    width: float = 0.0
+    kind: str = KIND_OTHER
+    girder_type: str = ''
+    girder_material: str = ''
+    deck_thickness: float = 0.0
+    girder_count: int = 0
+    girder_height: float = 0.0
+    girder_width: float = 0.0
+    left_cantilever: float = 0.0
+    right_cantilever: float = 0.0
+    inner_slab_width: float = 0.0
+    girder_spacing: float = 0.0
+    t_haunch_height: float = 0.0
+    pci_spec: dict[str, float | str] | None = None
+    pci_dimensions: str = ''
+    label_prefix: str = 'G'
+    label_start: int = 1
+    label_direction: str = 'left'
+    girder_labels: list[str] = field(default_factory=list)
+    girder_centers_x: list[float] = field(default_factory=list)   # 距全橋最左緣 X 座標 (m)
+    allocated_width: float = 0.0
+    width_diff: float = 0.0
+    exceeds_segment_width: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def kind_label(self) -> str:
+        return {
+            KIND_SOLID_SLAB: '實心板梁',
+            KIND_PCI: '預力I梁',
+            KIND_T_GIRDER: 'T型梁',
+            KIND_STEEL_I: '鋼I梁',
+            KIND_OTHER: self.girder_type or '一般斷面',
+        }.get(self.kind, self.girder_type or '一般斷面')
+
+    def to_cad_dict(self) -> dict:
+        out: dict = {
+            'index': self.index,
+            'label': self.label or f'段{self.index}',
+            'x_offset': round(self.x_offset, 3),
+            'width': round(self.width, 3),
+            'kind': self.kind,
+            'kind_label': self.kind_label,
+            'girder_type': self.girder_type,
+            'girder_material': self.girder_material,
+            'deck_thickness': self.deck_thickness,
+        }
+        if self.kind == KIND_SOLID_SLAB:
+            return out
+        out.update({
+            'girder_count': self.girder_count,
+            'girder_height': self.girder_height,
+            'girder_width': self.girder_width,
+            'left_cantilever': self.left_cantilever,
+            'right_cantilever': self.right_cantilever,
+            'inner_slab_width': self.inner_slab_width,
+            'girder_spacing': round(self.girder_spacing, 3),
+            'label_prefix': self.label_prefix,
+            'label_start': self.label_start,
+            'label_direction': self.label_direction,
+            'girder_labels': list(self.girder_labels),
+            'girder_centers_x_m': [round(x, 3) for x in self.girder_centers_x],
+            'allocated_width': round(self.allocated_width, 3),
+            'exceeds_segment_width': self.exceeds_segment_width,
+        })
+        hidden = hidden_section_fields(self.kind, self.girder_type)
+        if 't_haunch_height' not in hidden:
+            out['t_haunch_height'] = self.t_haunch_height
+        if 'pci_dimensions' not in hidden:
+            out['pci_spec_cm'] = dict(self.pci_spec) if self.pci_spec else None
+        return out
+
+
+@dataclass
 class SectionModel:
-    """即時繪製橫斷面圖與 CAD 匯出用的完整斷面幾何模型（所有長度單位皆為 m，pci_spec 內部維持表 4 cm）。"""
+    """即時繪製橫斷面圖與 CAD 匯出用的完整斷面幾何模型（支援單一斷面與多段擴建斷面）。"""
     kind: str = KIND_OTHER
     girder_type: str = ''
     girder_material: str = ''
@@ -292,13 +646,39 @@ class SectionModel:
     t_haunch_height: float = 0.0      # T 梁 45° 斜板高 (m)
     pci_spec: dict[str, float | str] | None = None
 
+    # 擴建／分段與主梁起始點標註
+    section_group: str = ''
+    girder_origin: str = ORIGIN_LEFT
+    segments: list[SegmentModel] = field(default_factory=list)
+    joints: list[float] = field(default_factory=list)
+    girder_labels: list[str] = field(default_factory=list)
+    girder_centers_x: list[float] = field(default_factory=list)
+
     allocated_width: float = 0.0
     width_diff: float = 0.0           # allocated_width - full_width (>0 代表超出全寬)
     exceeds_full_width: bool = False
     warnings: list[str] = field(default_factory=list)
+    info_notes: list[str] = field(default_factory=list)
+
+    @property
+    def is_widened(self) -> bool:
+        return len(self.segments) >= 2
+
+    @property
+    def max_girder_height(self) -> float:
+        if self.is_widened:
+            hs = [s.girder_height for s in self.segments if s.kind != KIND_SOLID_SLAB and s.girder_height > 0]
+            return max(hs) if hs else 0.0
+        return self.girder_height if self.kind != KIND_SOLID_SLAB else 0.0
 
     @property
     def kind_label(self) -> str:
+        if self.is_widened:
+            seg_txt = '+'.join(
+                f'{s.girder_count}{s.kind_label}' if s.kind != KIND_SOLID_SLAB else s.kind_label
+                for s in self.segments
+            )
+            return f'擴建分段（{self.section_group or seg_txt}）'
         return {
             KIND_SOLID_SLAB: '實心板梁（板橋）',
             KIND_PCI: '預力混凝土 I 型梁（PCI）',
@@ -309,12 +689,74 @@ class SectionModel:
 
     @property
     def is_width_defined(self) -> bool:
+        if self.is_widened:
+            return any(s.width > 0 for s in self.segments)
         return self.girder_count > 0 and (self.girder_width > 0 or self.cantilever_width > 0 or self.inner_slab_width > 0)
+
+    def flat_girders_cad(self) -> list[dict]:
+        """平攤全橋每支主梁的精準位置與標註（供 CAD 步驟 4 下構繪製與步驟 5 維修位置標註）。
+        T 型梁依工程慣例自動標註左右斜板條件：與懸臂板交界側垂直（無斜板）、面對梁間板側採 45° 斜板。
+        """
+        items: list[dict] = []
+        if self.is_widened:
+            for seg in self.segments:
+                if seg.kind == KIND_SOLID_SLAB or seg.girder_count <= 0:
+                    continue
+                n = len(seg.girder_centers_x)
+                for idx, (lbl, cx) in enumerate(zip(seg.girder_labels, seg.girder_centers_x)):
+                    from_orig = round(self.full_width - cx, 3) if (self.girder_origin == ORIGIN_RIGHT and self.full_width > 0) else round(cx, 3)
+                    entry = {
+                        'label': lbl,
+                        'segment': seg.index,
+                        'kind': seg.kind,
+                        'center_x_m': round(cx, 3),
+                        'center_x_from_origin_m': from_orig,
+                        'width_m': seg.girder_width,
+                        'height_m': seg.girder_height,
+                    }
+                    if seg.kind == KIND_T_GIRDER:
+                        entry['left_haunch'] = idx > 0
+                        entry['right_haunch'] = idx < n - 1
+                    items.append(entry)
+        elif self.kind != KIND_SOLID_SLAB and self.girder_count > 0:
+            n = len(self.girder_centers_x)
+            for idx, (lbl, cx) in enumerate(zip(self.girder_labels, self.girder_centers_x)):
+                from_orig = round(self.full_width - cx, 3) if (self.girder_origin == ORIGIN_RIGHT and self.full_width > 0) else round(cx, 3)
+                entry = {
+                    'label': lbl,
+                    'segment': 1,
+                    'kind': self.kind,
+                    'center_x_m': round(cx, 3),
+                    'center_x_from_origin_m': from_orig,
+                    'width_m': self.girder_width,
+                    'height_m': self.girder_height,
+                }
+                if self.kind == KIND_T_GIRDER:
+                    entry['left_haunch'] = idx > 0
+                    entry['right_haunch'] = idx < n - 1
+                items.append(entry)
+        return items
+
+    def joint_positions_cad(self) -> list[dict]:
+        out: list[dict] = []
+        if not self.is_widened:
+            return out
+        for i, jw in enumerate(self.joints[: max(0, len(self.segments) - 1)]):
+            left_seg = self.segments[i]
+            out.append({
+                'index': i + 1,
+                'between': [left_seg.label or f'段{left_seg.index}', self.segments[i + 1].label or f'段{i + 2}'],
+                'x_start_m': round(left_seg.x_offset + left_seg.width, 3),
+                'width_m': round(jw, 3),
+            })
+        return out
 
     def to_cad_dict(self) -> dict:
         out: dict = {
             'kind': self.kind,
             'kind_label': self.kind_label,
+            'is_widened': self.is_widened,
+            'girder_origin': self.girder_origin,
             'girder_type': self.girder_type,
             'girder_material': self.girder_material,
             'span_m': self.span_m,
@@ -324,6 +766,16 @@ class SectionModel:
             'railing_height': self.railing_height,
             'deck_thickness': self.deck_thickness,
         }
+        if self.is_widened:
+            out.update({
+                'section_group': self.section_group,
+                'segments': [s.to_cad_dict() for s in self.segments],
+                'joints': self.joint_positions_cad(),
+                'girders': self.flat_girders_cad(),
+                'allocated_width': round(self.allocated_width, 3),
+                'exceeds_full_width': self.exceeds_full_width,
+            })
+            return out
         if self.kind == KIND_SOLID_SLAB:
             return out
         out.update({
@@ -333,6 +785,8 @@ class SectionModel:
             'cantilever_width': self.cantilever_width,
             'inner_slab_width': self.inner_slab_width,
             'girder_spacing': round(self.girder_spacing, 3),
+            'girder_labels': list(self.girder_labels),
+            'girders': self.flat_girders_cad(),
             'allocated_width': round(self.allocated_width, 3),
             'exceeds_full_width': self.exceeds_full_width,
         })
@@ -344,8 +798,132 @@ class SectionModel:
         return out
 
 
+def _compute_segment_model(
+    seg_raw: dict,
+    *,
+    index: int,
+    x_offset: float,
+    span_m: float | None,
+    default_deck: float,
+    default_gt: str,
+    default_gm: str,
+) -> SegmentModel:
+    label = str(seg_raw.get('label') or f'段{index}').strip() or f'段{index}'
+    seg_w = to_float(seg_raw.get('width')) or 0.0
+    gt = str(seg_raw.get('girder_type') or default_gt).strip()
+    gm = str(seg_raw.get('girder_material') or default_gm).strip()
+    kind = classify_section_kind(gt, gm)
+    deck_t = to_float(seg_raw.get('deck')) or default_deck
+
+    raw_cnt = to_float(seg_raw.get('girder_count'))
+    g_cnt = int(round(raw_cnt)) if (raw_cnt is not None and raw_cnt >= 0) else 0
+    g_h = to_float(seg_raw.get('girder_height')) or 0.0
+    g_w = to_float(seg_raw.get('girder_width')) or 0.0
+    lc = to_float(seg_raw.get('left_cantilever')) or 0.0
+    rc = to_float(seg_raw.get('right_cantilever')) or 0.0
+    inner_w = to_float(seg_raw.get('inner_slab_width')) or 0.0
+    spacing = to_float(seg_raw.get('girder_spacing')) or 0.0
+    t_haunch = to_float(seg_raw.get('t_haunch_height')) or 0.0
+    pci_txt = str(seg_raw.get('pci_dimensions') or '')
+
+    if kind == KIND_SOLID_SLAB:
+        g_cnt = 0
+        g_h = 0.0
+        g_w = 0.0
+
+    pci_spec = parse_pci_dimensions(pci_txt)
+    if kind == KIND_PCI:
+        if pci_spec is None and g_h > 0:
+            pci_spec = build_pci_spec(span_m, g_h)
+        elif pci_spec is not None and g_h > 0:
+            pci_spec['GHT'] = round(g_h * 100.0, 1)
+        if pci_spec is not None and g_w <= 0:
+            g_w = round(float(pci_spec.get('GTF', 0)) / 100.0, 3)
+
+    if spacing > 0 and inner_w <= 0 and g_w > 0:
+        inner_w = max(0.0, round(spacing - g_w, 3))
+    elif inner_w > 0 and g_w > 0:
+        spacing = round(g_w + inner_w, 3)
+    elif g_w > 0 and g_cnt > 1:
+        spacing = round(g_w + inner_w, 3)
+
+    pfx = str(seg_raw.get('label_prefix') or 'G').strip() or 'G'
+    try:
+        st_no = max(1, int(seg_raw.get('label_start') or 1))
+    except (TypeError, ValueError):
+        st_no = 1
+    direction = 'right' if seg_raw.get('label_direction') == 'right' else 'left'
+    g_labels = segment_girder_labels(g_cnt, pfx, st_no, direction)
+
+    warnings: list[str] = []
+    allocated = 0.0
+    width_diff = 0.0
+    exceeds = False
+    centers_x: list[float] = []
+
+    if kind != KIND_SOLID_SLAB and g_cnt > 0:
+        eff_gw = g_w if g_w > 0 else (min(0.45, seg_w / (g_cnt * 3.0)) if seg_w > 0 else 0.4)
+        if lc > 0 or rc > 0 or inner_w > 0 or g_w > 0:
+            allocated = round(lc + rc + g_cnt * g_w + max(0, g_cnt - 1) * inner_w, 4)
+            if seg_w > 0:
+                width_diff = round(allocated - seg_w, 4)
+                if width_diff > 0.001:
+                    exceeds = True
+                    warnings.append(f'{label} 斷面寬度分配 {allocated:.2f} m 超過段寬 {seg_w:.2f} m（超出 +{width_diff:.2f} m）')
+            if kind == KIND_T_GIRDER and t_haunch > 0:
+                if g_h > 0 and t_haunch > g_h:
+                    warnings.append(f'{label} T梁斜板高 ({t_haunch:.2f} m) 大於大梁高 ({g_h:.2f} m)')
+                if inner_w > 0 and 2.0 * t_haunch > inner_w + 1e-6:
+                    warnings.append(f'{label} 雙側 45° 斜板 ({2*t_haunch:.2f} m) 超過梁間板寬 ({inner_w:.2f} m)')
+
+        # 計算該段各支梁中心 X 座標（若尚未輸入懸臂／板寬則暫以均分示意）
+        if lc > 0 or rc > 0 or inner_w > 0:
+            use_lc, use_in = lc, inner_w
+        elif seg_w > 0:
+            rem = max(0.0, seg_w - g_cnt * eff_gw)
+            if g_cnt == 1:
+                use_lc, use_in = rem / 2.0, 0.0
+            else:
+                use_in = rem / (g_cnt - 1 + 0.6)
+                use_lc = (rem - (g_cnt - 1) * use_in) / 2.0
+        else:
+            use_lc, use_in = 0.0, 0.0
+        for i in range(g_cnt):
+            centers_x.append(round(x_offset + use_lc + eff_gw / 2.0 + i * (eff_gw + use_in), 4))
+
+    return SegmentModel(
+        index=index,
+        label=label,
+        x_offset=round(x_offset, 4),
+        width=seg_w,
+        kind=kind,
+        girder_type=gt,
+        girder_material=gm,
+        deck_thickness=deck_t,
+        girder_count=g_cnt,
+        girder_height=g_h,
+        girder_width=g_w,
+        left_cantilever=lc,
+        right_cantilever=rc,
+        inner_slab_width=inner_w,
+        girder_spacing=spacing,
+        t_haunch_height=t_haunch,
+        pci_spec=pci_spec,
+        pci_dimensions=pci_txt,
+        label_prefix=pfx,
+        label_start=st_no,
+        label_direction=direction,
+        girder_labels=g_labels,
+        girder_centers_x=centers_x,
+        allocated_width=allocated,
+        width_diff=width_diff,
+        exceeds_segment_width=exceeds,
+        warnings=warnings,
+    )
+
+
 def compute_section_model(values: dict) -> SectionModel:
-    """由總表欄位值字典（程式欄位鍵名 → 值）計算完整斷面模型與全寬檢核。"""
+    """由總表欄位值字典（程式欄位鍵名 → 值）計算完整斷面模型（含單一斷面與多段擴建斷面）與全寬檢核。"""
     gt = str(values.get('girder_type') or '').strip()
     gm = str(values.get('girder_material') or '').strip()
     code = str(values.get('code') or '').strip()
@@ -366,12 +944,95 @@ def compute_section_model(values: dict) -> SectionModel:
 
     raw_cnt = to_float(values.get('girder_count'))
     g_cnt = int(round(raw_cnt)) if (raw_cnt is not None and raw_cnt >= 0) else 0
+
+    # ── 擴建／分組斷面模式（斷面分組如 '2+3' 或已填擴建斷面資料）──
+    sec_group = str(values.get('section_group') or '').strip().replace('＋', '+').replace(' ', '')
+    group_counts = parse_section_group(sec_group)
+    widened_raw = parse_widened_spec(str(values.get('widened_section') or ''))
+    if len(group_counts) >= 2 or (widened_raw is not None and len(widened_raw.get('segments') or []) >= 2):
+        if widened_raw is None or (len(group_counts) >= 2 and len(widened_raw.get('segments') or []) != len(group_counts)):
+            use_counts = group_counts if len(group_counts) >= 2 else [
+                int(round(to_float(s.get('girder_count')) or 0)) for s in widened_raw['segments']
+            ]
+            widened_raw = build_default_widened_spec(use_counts, full_w, values)
+        origin = str(widened_raw.get('girder_origin') or ORIGIN_LEFT)
+        if origin not in (ORIGIN_LEFT, ORIGIN_RIGHT, ORIGIN_CUSTOM):
+            origin = ORIGIN_LEFT
+        widened_raw = apply_girder_numbering(widened_raw, origin)
+        raw_segs = widened_raw.get('segments') or []
+        raw_joints = [max(0.0, to_float(j) or 0.0) for j in (widened_raw.get('joints') or [])]
+        while len(raw_joints) < len(raw_segs) - 1:
+            raw_joints.append(0.05)
+        raw_joints = raw_joints[: max(0, len(raw_segs) - 1)]
+
+        segs: list[SegmentModel] = []
+        cursor_x = 0.0
+        warnings: list[str] = []
+        info_notes: list[str] = []
+        any_exceeds = False
+        all_labels: list[str] = []
+        all_centers: list[float] = []
+
+        for idx, rs in enumerate(raw_segs):
+            seg = _compute_segment_model(
+                rs, index=idx + 1, x_offset=cursor_x, span_m=span_m,
+                default_deck=deck_t, default_gt=gt, default_gm=gm,
+            )
+            segs.append(seg)
+            all_labels.extend(seg.girder_labels)
+            all_centers.extend(seg.girder_centers_x)
+            if seg.exceeds_segment_width:
+                any_exceeds = True
+            warnings.extend(seg.warnings)
+            cursor_x += seg.width
+            if idx < len(raw_joints):
+                cursor_x += raw_joints[idx]
+
+        total_alloc = round(sum(s.width for s in segs) + sum(raw_joints), 4)
+        total_diff = round(total_alloc - full_w, 4) if full_w > 0 else 0.0
+        if full_w > 0 and total_diff > 0.001:
+            any_exceeds = True
+            warnings.insert(0, f'各段寬度＋接縫總計 {total_alloc:.2f} m 超出全寬 {full_w:.2f} m（超出 +{total_diff:.2f} m）')
+
+        seg_sum_cnt = sum(s.girder_count for s in segs)
+        if g_cnt > 0 and seg_sum_cnt != g_cnt:
+            info_notes.append(f'分段梁數合計 ({seg_sum_cnt}) 與系統主梁總數 ({g_cnt}) 不同，請確認')
+
+        eff_group = sec_group if len(group_counts) >= 2 else '+'.join(str(s.girder_count) for s in segs)
+        return SectionModel(
+            kind=kind,
+            girder_type=gt,
+            girder_material=gm,
+            span_m=span_m,
+            full_width=full_w,
+            net_width=net_w,
+            railing_width=rail_w,
+            railing_height=rail_h,
+            deck_thickness=deck_t,
+            girder_count=seg_sum_cnt,
+            section_group=eff_group,
+            girder_origin=origin,
+            segments=segs,
+            joints=raw_joints,
+            girder_labels=all_labels,
+            girder_centers_x=all_centers,
+            allocated_width=total_alloc,
+            width_diff=total_diff,
+            exceeds_full_width=any_exceeds,
+            warnings=warnings,
+            info_notes=info_notes,
+        )
+
+    # ── 一般單一斷面模式 ──
     g_h = to_float(values.get('girder_height')) or 0.0
     g_w = to_float(values.get('girder_width')) or 0.0
     cant_w = to_float(values.get('cantilever_width')) or 0.0
     inner_w = to_float(values.get('inner_slab_width')) or 0.0
     spacing = to_float(values.get('girder_spacing')) or 0.0
     t_haunch = to_float(values.get('t_haunch_height')) or 0.0
+    origin = str(values.get('girder_origin') or ORIGIN_LEFT)
+    if origin not in (ORIGIN_LEFT, ORIGIN_RIGHT):
+        origin = ORIGIN_LEFT
 
     if kind == KIND_SOLID_SLAB:
         g_cnt = 0
@@ -402,6 +1063,24 @@ def compute_section_model(values: dict) -> SectionModel:
     allocated = 0.0
     width_diff = 0.0
     exceeds = False
+    g_labels = segment_girder_labels(g_cnt, 'G', 1, origin) if kind != KIND_SOLID_SLAB else []
+    centers_x: list[float] = []
+
+    if kind != KIND_SOLID_SLAB and g_cnt > 0:
+        eff_gw = g_w if g_w > 0 else (min(0.45, full_w / (g_cnt * 3.0)) if full_w > 0 else 0.4)
+        if cant_w > 0 or inner_w > 0:
+            use_c, use_in = cant_w, inner_w
+        elif full_w > 0:
+            rem = max(0.0, full_w - g_cnt * eff_gw)
+            if g_cnt == 1:
+                use_c, use_in = rem / 2.0, 0.0
+            else:
+                use_in = rem / (g_cnt - 1 + 0.9)
+                use_c = (rem - (g_cnt - 1) * use_in) / 2.0
+        else:
+            use_c, use_in = 0.0, 0.0
+        for i in range(g_cnt):
+            centers_x.append(round(use_c + eff_gw / 2.0 + i * (eff_gw + use_in), 4))
 
     if kind != KIND_SOLID_SLAB and g_cnt > 0 and (g_w > 0 or cant_w > 0 or inner_w > 0):
         allocated = round(2.0 * cant_w + g_cnt * g_w + max(0, g_cnt - 1) * inner_w, 4)
@@ -415,8 +1094,6 @@ def compute_section_model(values: dict) -> SectionModel:
                 warnings.append(f'T梁斜板高 ({t_haunch:.2f} m) 大於大梁高度 ({g_h:.2f} m)')
             if inner_w > 0 and 2.0 * t_haunch > inner_w + 1e-6:
                 warnings.append(f'雙側 45° 斜板水平投影 ({2*t_haunch:.2f} m) 超過梁與梁間板寬 ({inner_w:.2f} m)')
-            if cant_w > 0 and t_haunch > cant_w + 1e-6:
-                warnings.append(f'外側 45° 斜板水平投影 ({t_haunch:.2f} m) 超過懸臂板寬 ({cant_w:.2f} m)')
         if kind == KIND_PCI and pci_spec is not None:
             ght = float(pci_spec.get('GHT', 0))
             flanges_sum = (float(pci_spec.get('TFT', 0)) + float(pci_spec.get('H1', 0)) +
@@ -443,6 +1120,9 @@ def compute_section_model(values: dict) -> SectionModel:
         girder_spacing=spacing,
         t_haunch_height=t_haunch,
         pci_spec=pci_spec,
+        girder_origin=origin,
+        girder_labels=g_labels,
+        girder_centers_x=centers_x,
         allocated_width=allocated,
         width_diff=width_diff,
         exceeds_full_width=exceeds,

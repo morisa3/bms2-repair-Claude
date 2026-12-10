@@ -273,6 +273,12 @@ def test_section_rules_pci_table_and_width_validation():
 
     dist = section.auto_distribute_widths(8.5, 3, 0.5, cantilever_width=1.0)
     assert dist == (1.0, 2.5)
+    # 由懸臂板寬直接依剩餘長度與梁數換算 (梁間距, 梁間板寬)，且不因進位超寬
+    assert section.spacing_from_cantilever(8.5, 3, 0.5, 1.0) == (3.0, 2.5)
+    assert section.spacing_from_cantilever(7.9, 3, 1.1, 0.8) == (2.6, 1.5)
+    sp7, in7 = section.spacing_from_cantilever(10.0, 7, 0.5, 1.25)
+    assert 2 * 1.25 + 7 * 0.5 + 6 * in7 <= 10.0 + 1e-6 and abs(sp7 - (0.5 + in7)) < 1e-6
+    assert section.spacing_from_cantilever(8.5, 3, 0.5, 4.0) is None
     ok = section.compute_section_model({
         'girder_type': 'T型梁', 'full_width': '8.5', 'width_min': '7.5', 'girder_count': '3',
         'girder_height': '1.2', 'girder_width': '0.5', 'cantilever_width': '1.0', 'inner_slab_width': '2.5',
@@ -351,3 +357,85 @@ def test_section_rules_pci_table_and_width_validation():
         'girder_type': 'I型梁', 'girder_material': '鋼結構', 'girder_height': '1.4',
     })
     assert 't_haunch_height' not in cad_steel['dimensions'] and 'pci_dimensions' not in cad_steel['dimensions']
+
+
+def test_widened_segmented_section_and_girder_origin():
+    """方案 B：同型／異型擴建分段（2+3、0+3、1+3+1）、非對稱左右懸臂換算、主梁起始點標註與 cad.json 輸出。"""
+    from bridgerepair.core import section
+
+    assert section.parse_section_group('2+3') == [2, 3]
+    assert section.parse_section_group(' 1＋3＋1 ') == [1, 3, 1]
+    assert section.parse_section_group('0+3') == [0, 3]
+    assert section.parse_section_group('5') == []
+
+    # 非對稱懸臂換算：段寬 4.0m、2 支梁寬 0.5m、左外懸臂 0.8m、右內懸臂(靠縫) 0.2m → 內板寬 = 4.0-0.8-0.2-1.0 = 2.0，中心距 = 2.5
+    assert section.spacing_from_cantilevers(4.0, 2, 0.5, 0.8, 0.2) == (2.5, 2.0)
+
+    # 1. 同型擴建 2+3（左 2 支 T 梁 + 縫 0.05m + 右 3 支 T 梁），測試左起／右起／各段自訂標註
+    spec = section.build_default_widened_spec(
+        [2, 3], 10.05,
+        {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'deck': '0.25', 'girder_height': '1.2', 'girder_width': '0.5'},
+        joint_width=0.05, origin=section.ORIGIN_LEFT,
+    )
+    spec['segments'][0].update({'width': '4.0', 'left_cantilever': '0.8', 'right_cantilever': '0.2', 'inner_slab_width': '2.0', 'girder_spacing': '2.5'})
+    spec['segments'][1].update({'width': '6.0', 'left_cantilever': '0.2', 'right_cantilever': '0.8', 'inner_slab_width': '1.75', 'girder_spacing': '2.25'})
+
+    m_left = section.compute_section_model({
+        'full_width': '10.05', 'girder_count': '5', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'section_group': '2+3', 'widened_section': section.format_widened_spec(spec),
+    })
+    assert m_left.is_widened and not m_left.exceeds_full_width and len(m_left.segments) == 2
+    assert m_left.segments[0].x_offset == 0.0 and abs(m_left.segments[1].x_offset - 4.05) < 1e-4
+    assert m_left.girder_labels == ['G1', 'G2', 'G3', 'G4', 'G5']
+    assert m_left.segments[0].girder_labels == ['G1', 'G2'] and m_left.segments[1].girder_labels == ['G3', 'G4', 'G5']
+    # T 梁懸臂側垂直（無斜板）、面向梁間板側才採 45° 斜板（含擴建接縫兩側邊梁）
+    g_flat = m_left.flat_girders_cad()
+    assert [(g['label'], g['left_haunch'], g['right_haunch']) for g in g_flat] == [
+        ('G1', False, True),   # 段1左邊梁：左懸臂直、右內側斜板
+        ('G2', True, False),   # 段1右邊梁：左內側斜板、右靠縫懸臂直
+        ('G3', False, True),   # 段2左邊梁：左靠縫懸臂直、右內側斜板
+        ('G4', True, True),    # 段2內梁：雙側斜板
+        ('G5', True, False),   # 段2右邊梁：左內側斜板、右懸臂直
+    ]
+
+    # 右起連續編號：最右為 G1，由左到右顯示 G5, G4 | G3, G2, G1
+    spec_r = section.apply_girder_numbering(spec, section.ORIGIN_RIGHT)
+    m_right = section.compute_section_model({
+        'full_width': '10.05', 'girder_count': '5', 'girder_type': 'T型梁',
+        'section_group': '2+3', 'widened_section': section.format_widened_spec(spec_r),
+    })
+    assert m_right.girder_labels == ['G5', 'G4', 'G3', 'G2', 'G1']
+
+    # 各段自訂前綴與起號：左擴段 擴G1, 擴G2 ｜ 原橋 G1, G2, G3
+    spec_c = dict(spec, girder_origin=section.ORIGIN_CUSTOM)
+    spec_c['segments'] = [dict(s) for s in spec['segments']]
+    spec_c['segments'][0].update({'label_prefix': '擴G', 'label_start': 1, 'label_direction': 'left'})
+    spec_c['segments'][1].update({'label_prefix': 'G', 'label_start': 1, 'label_direction': 'left'})
+    m_cust = section.compute_section_model({
+        'full_width': '10.05', 'girder_count': '5', 'girder_type': 'T型梁',
+        'section_group': '2+3', 'widened_section': section.format_widened_spec(spec_c),
+    })
+    assert m_cust.girder_labels == ['擴G1', '擴G2', 'G1', 'G2', 'G3']
+
+    # 2. 異型擴建 0+3（左段實心板梁 + 右段預力I梁）＋ cad.json 輸出驗證
+    spec_mix = section.build_default_widened_spec(
+        [0, 3], 10.05,
+        {'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'deck': '0.25', 'distribution': '1@30M'},
+    )
+    spec_mix['segments'][0].update({'width': '3.0', 'girder_type': '實心板梁', 'deck': '0.35'})
+    spec_mix['segments'][1].update({'width': '7.0', 'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'girder_height': '1.7'})
+    cad_mix = summary.cad_data('10', basic(), None, None, excel_values={
+        'full_width': '10.05', 'distribution': '1@30M', 'girder_type': 'I型梁', 'girder_material': '預力混凝土',
+        'section_group': '0+3', 'widened_section': section.format_widened_spec(spec_mix),
+    })
+    assert cad_mix['cad_geometry']['lower']['is_widened'] is True
+    segs_cad = cad_mix['cad_geometry']['lower']['segments']
+    assert len(segs_cad) == 2 and segs_cad[0]['kind'] == section.KIND_SOLID_SLAB and 'girder_width' not in segs_cad[0]
+    assert segs_cad[1]['kind'] == section.KIND_PCI and segs_cad[1]['pci_spec_cm']['type'] == 'Type III'
+    assert len(cad_mix['cad_geometry']['lower']['joints']) == 1
+    assert [g['label'] for g in cad_mix['cad_geometry']['lower']['girders']] == ['G1', 'G2', 'G3']
+
+    # 3. 擴建線索偵測
+    _, latest = scans()
+    latest['rows'][0]['location'] = '左側擴建'
+    assert summary.detect_widened_hints(latest)

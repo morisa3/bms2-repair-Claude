@@ -239,8 +239,8 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
 
     dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
                                   'full_width', 'railing', 'deck', 'girder_type', 'girder_material', 'girder_count',
-                                  'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
-                                  'inner_slab_width', 't_haunch_height', 'pci_dimensions',
+                                  'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
+                                  'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
                                   'section', 'height_prior', 'height_now')}
     lm = _pick('landmark')
     if lm:
@@ -285,28 +285,49 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
 
     span_lengths = [str(x) for x in basic.get('distribution') or []]
     hidden_dims = hidden_section_fields(sec_model.kind, sec_model.girder_type)
+    if sec_model.is_widened:
+        hidden_dims = set(hidden_dims) | {
+            'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
+            'inner_slab_width', 't_haunch_height', 'pci_dimensions',
+        }
+    else:
+        hidden_dims = set(hidden_dims) | {'section_group', 'widened_section'}
     visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
     lower_geom: dict = {
         'bridge_type': bridge_type,
         'section_kind': sec_model.kind,
+        'is_widened': sec_model.is_widened,
+        'girder_origin': sec_model.girder_origin,
         'girder_type': dims['girder_type'],
         'girder_material': dims['girder_material'],
     }
-    for dim_key, out_key in (
-        ('girder_count', 'girder_count'),
-        ('girder_height', 'girder_height'),
-        ('girder_width', 'girder_width'),
-        ('girder_spacing', 'girder_spacing'),
-        ('cantilever_width', 'cantilever_width'),
-        ('inner_slab_width', 'inner_slab_width'),
-        ('t_haunch_height', 't_haunch_height'),
-        ('pci_dimensions', 'pci_dimensions'),
-        ('section', 'section_estimate'),
-    ):
-        if dim_key not in hidden_dims:
-            lower_geom[out_key] = dims[dim_key]
-    if 'pci_dimensions' not in hidden_dims:
-        lower_geom['pci_spec_cm'] = sec_model.pci_spec
+    if sec_model.is_widened:
+        lower_geom.update({
+            'section_group': sec_model.section_group,
+            'girder_count': str(sec_model.girder_count),
+            'segments': [s.to_cad_dict() for s in sec_model.segments],
+            'joints': sec_model.joint_positions_cad(),
+            'girders': sec_model.flat_girders_cad(),
+        })
+    else:
+        for dim_key, out_key in (
+            ('girder_count', 'girder_count'),
+            ('girder_height', 'girder_height'),
+            ('girder_width', 'girder_width'),
+            ('girder_spacing', 'girder_spacing'),
+            ('cantilever_width', 'cantilever_width'),
+            ('inner_slab_width', 'inner_slab_width'),
+            ('t_haunch_height', 't_haunch_height'),
+            ('pci_dimensions', 'pci_dimensions'),
+            ('section', 'section_estimate'),
+        ):
+            if dim_key not in hidden_dims:
+                lower_geom[out_key] = dims[dim_key]
+        if 'pci_dimensions' not in hidden_dims:
+            lower_geom['pci_spec_cm'] = sec_model.pci_spec
+        girders_flat = sec_model.flat_girders_cad()
+        if girders_flat:
+            lower_geom['girders'] = girders_flat
     lower_geom.update({
         'clearance_prior': dims['height_prior'],
         'clearance_now': dims['height_now'],
@@ -374,3 +395,44 @@ def to_plain(value):
 def most_common(values):
     found = Counter(v for v in values if v)
     return found.most_common(1)[0][0] if found else ''
+
+
+_WIDENED_RE = re.compile(r'擴建|拓寬|新舊橋|新橋.*舊橋|舊橋.*新橋|併聯')
+
+
+def detect_widened_hints(latest: dict | None = None, prior: dict | None = None, basic: dict | None = None) -> list[str]:
+    """從檢測紀錄備註／位置／基本資料偵測是否提及「擴建／拓寬」，供總覽提示確認分組斷面。"""
+    hits: list[str] = []
+    seen: set[str] = set()
+    for scan in (latest, prior):
+        if not isinstance(scan, dict):
+            continue
+        comment = str((scan.get('header') or {}).get('檢測員意見') or '')
+        if _WIDENED_RE.search(comment) and '檢測員意見' not in seen:
+            seen.add('檢測員意見')
+            hits.append('檢測員意見提及擴建／拓寬')
+        for row in scan.get('rows') or []:
+            loc = str(row.get('location') or row.get('position') or '')
+            if _WIDENED_RE.search(loc):
+                label = f'{row.get("component", "")}({loc})'
+                if label not in seen:
+                    seen.add(label)
+                    hits.append(label)
+            for d in row.get('defects') or []:
+                f = d.get('fields') or {}
+                txt = f"{f.get('d_location', '')} {f.get('remark', '')}"
+                if _WIDENED_RE.search(txt):
+                    label = f'{row.get("component", "")}備註'
+                    if label not in seen:
+                        seen.add(label)
+                        hits.append(label)
+            if len(hits) >= 4:
+                return hits
+    vals = (basic or {}).get('values') or {}
+    for k, v in (vals.get('site_fields') or {}).items():
+        if _WIDENED_RE.search(str(v or '')) and k not in seen:
+            seen.add(k)
+            hits.append(f'基本資料「{k}」')
+            if len(hits) >= 4:
+                break
+    return hits
