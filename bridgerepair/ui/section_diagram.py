@@ -10,17 +10,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from ..core.diaphragm import DeckPlanModel
+from ..core.pier import PierModel
 from ..core.section import (
-    KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, ORIGIN_CUSTOM, ORIGIN_RIGHT,
-    PCI_TYPES, RAILING_BLOCK, RAILING_NEW_JERSEY, RAILING_OPEN, SectionModel, SegmentModel, fmt_num,
+    DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
+    ORIGIN_CUSTOM, ORIGIN_RIGHT, PCI_TYPES, RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED,
+    RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE,
+    RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel, fmt_num, nj_type_a_top_width,
 )
+from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas
+from .wheel_guard import WheelSafeCombo
 
 # 繪圖色票（工程藍圖清爽風格）
 _BG = QColor('#ffffff')
@@ -193,17 +199,11 @@ def _steel_i_polygon_points(cx: float, top_y: float, bw_m: float, gh_m: float, s
     return [(cx + x * scale, top_y + y * scale) for x, y in pts_m]
 
 
-def _new_jersey_railing_points(x_left: float, deck_top_y: float, w_px: float, h_px: float, side: str) -> list[tuple[float, float]]:
-    """紐澤西護欄橫斷面 6 點多邊形：外側垂直，臨車道內側具底部垂直趾部、下段急斜坡與上段緩斜坡。"""
-    # (u: 0=橋梁外側緣 -> 1=臨車道內側緣, v: 0=橋面底 -> 1=護欄頂)
-    profile = (
-        (0.0, 0.0),
-        (0.0, 1.0),
-        (0.42, 1.0),
-        (0.58, 0.34),
-        (1.0, 0.12),
-        (1.0, 0.0),
-    )
+def _map_rail_uv(
+    profile: tuple[tuple[float, float], ...],
+    x_left: float, deck_top_y: float, w_px: float, h_px: float, side: str,
+) -> list[tuple[float, float]]:
+    """將 (u: 0=橋梁外側緣 -> 1=臨車道內側緣, v: 0=橋面 -> 1=護欄頂) 映射到畫布座標。"""
     pts: list[tuple[float, float]] = []
     for u, v in profile:
         x = (x_left + u * w_px) if side == 'left' else (x_left + (1.0 - u) * w_px)
@@ -212,43 +212,238 @@ def _new_jersey_railing_points(x_left: float, deck_top_y: float, w_px: float, h_
     return pts
 
 
+def _new_jersey_a_points(
+    x_left: float, deck_top_y: float, w_px: float, h_px: float, side: str, rail_w_m: float = 0.40,
+) -> list[tuple[float, float]]:
+    """紐澤西護欄(Type-A) 6 點剖面：外側垂直、內側安全斜坡固定 22.5cm，頂部寬度依 (全寬-淨寬)/2 動態調整。"""
+    if rail_w_m >= 0.325:
+        top_w_m = nj_type_a_top_width(rail_w_m)
+        u_top = min(0.84, max(0.24, top_w_m / rail_w_m))
+        u_mid = min(0.95, (top_w_m + 0.05) / rail_w_m)
+    else:
+        u_top = 17.5 / 40.0
+        u_mid = 22.5 / 40.0
+    profile = (
+        (0.0, 0.0),
+        (0.0, 1.0),
+        (u_top, 1.0),
+        (u_mid, 40.0 / 85.0),
+        (1.0, 15.0 / 85.0),
+        (1.0, 0.0),
+    )
+    return _map_rail_uv(profile, x_left, deck_top_y, w_px, h_px, side)
+
+
+_new_jersey_railing_points = _new_jersey_a_points
+
+
+def _new_jersey_b_points(
+    x_left: float, deck_top_y: float, w_px: float, h_px: float, side: str,
+) -> list[tuple[float, float]]:
+    """紐澤西護欄(Type-B) 8 點剖面：底寬 30cm 落於橋面，外側具斜背與 10cm 外懸挑階梯，頂寬 30cm。"""
+    profile = (
+        (0.0, 0.0),
+        (-0.20, 55.0 / 85.0),
+        (-0.48, 55.0 / 85.0),
+        (-0.48, 1.0),
+        (0.40, 1.0),
+        (0.55, 40.0 / 85.0),
+        (1.0, 15.0 / 85.0),
+        (1.0, 0.0),
+    )
+    return _map_rail_uv(profile, x_left, deck_top_y, w_px, h_px, side)
+
+
+def _spaced_block_railing_points(
+    x_left: float, deck_top_y: float, w_px: float, h_px: float, side: str,
+) -> list[tuple[float, float]]:
+    """塊狀護欄(間隔式) 6 點剖面（依塊狀護欄詳圖：底 35cm、頂 30cm 雙側 3cm 截角、外側略斜、內側垂直）。"""
+    profile = (
+        (0.0, 0.0),
+        (5.0 / 35.0, 47.0 / 50.0),
+        (8.0 / 35.0, 1.0),
+        (32.0 / 35.0, 1.0),
+        (1.0, 47.0 / 50.0),
+        (1.0, 0.0),
+    )
+    return _map_rail_uv(profile, x_left, deck_top_y, w_px, h_px, side)
+
+
+def _draw_steel_pipe_post(
+    p: QPainter, x_left: float, base_top_y: float, w_px: float, post_h: float,
+    pipe_fracs: tuple[float, ...], *, side: str, base_u_range: tuple[float, float] = (0.15, 0.85),
+    top_pipe_larger: bool = False,
+):
+    """繪製金屬鋼管支柱＋側掛圓形鋼管（支援單管加高、穿透式雙管、穿透式三管）。"""
+    if post_h <= 1.5:
+        return
+    u0, u1 = base_u_range
+    u_mid = (u0 + u1) / 2.0
+    # 鋼管掛設於臨車道側（較靠近內側緣）
+    u_pipe = u_mid + (u1 - u0) * 0.28
+    base_x0 = (x_left + u0 * w_px) if side == 'left' else (x_left + (1.0 - u1) * w_px)
+    base_w = max(2.0, (u1 - u0) * w_px)
+
+    # 底板
+    plate_h = max(1.6, min(post_h * 0.10, 3.0))
+    p.setPen(QPen(_STEEL_OUTLINE, 1.0))
+    p.setBrush(QBrush(_STEEL_FILL))
+    p.drawRect(QRectF(base_x0, base_top_y - plate_h, base_w, plate_h))
+
+    # 錐形支柱（自底板向上收窄，微微傾往臨車道側）
+    post_pts = _map_rail_uv(
+        (
+            (u0 + (u1 - u0) * 0.12, 0.0),
+            (u1 - (u1 - u0) * 0.12, 0.0),
+            (u_pipe - 0.02, 0.92),
+            (u_mid - (u1 - u0) * 0.10, 0.92),
+        ),
+        x_left, base_top_y - plate_h, w_px, max(1.0, post_h - plate_h), side,
+    )
+    p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in post_pts]))
+
+    # 各層圓形鋼管（白心深框清楚呈現中空圓管剖面）
+    pipe_cx = (x_left + u_pipe * w_px) if side == 'left' else (x_left + (1.0 - u_pipe) * w_px)
+    base_r = max(2.0, min(w_px * 0.17, post_h / (len(pipe_fracs) * 2.9 + 1.0), 5.2))
+    for idx, frac in enumerate(pipe_fracs):
+        r = base_r * 1.15 if (top_pipe_larger and idx == len(pipe_fracs) - 1) else base_r
+        cy = base_top_y - post_h * frac
+        p.setPen(QPen(_STEEL_OUTLINE, 1.2))
+        p.setBrush(QBrush(_BG))
+        p.drawEllipse(QPointF(pipe_cx, cy), r, r)
+        if r >= 2.8:
+            p.setPen(QPen(_STEEL_OUTLINE, 0.7))
+            p.drawEllipse(QPointF(pipe_cx, cy), r * 0.55, r * 0.55)
+
+
+def _railing_short_tag(railing_type: str) -> str:
+    return {
+        RAILING_NJ_A: 'NJ-A',
+        RAILING_NJ_B: 'NJ-B',
+        RAILING_NJ_A_PIPE: 'A+管',
+        RAILING_NJ_B_PIPE: 'B+管',
+        RAILING_OPEN_2PIPE: '雙管',
+        RAILING_OPEN_3PIPE: '三管',
+        RAILING_OPEN_OLD: '舊透',
+        RAILING_BLOCK_CONTINUOUS: '塊狀',
+        RAILING_BLOCK_SPACED: '間隔',
+    }.get(railing_type, '欄杆')
+
+
+def _railing_title_note(m: SectionModel) -> str:
+    rt = m.railing_type
+    if rt in (RAILING_NJ_A, RAILING_NJ_A_PIPE):
+        tw_cm = nj_type_a_top_width(m.railing_width) * 100.0
+        return f'{rt} 頂寬{fmt_num(tw_cm, 1)}cm'
+    if rt == RAILING_BLOCK_SPACED:
+        sp = m.railing_spacing or DEFAULT_RAILING_SPACING
+        return f'{rt} @{fmt_num(sp, 2)}m'
+    return rt
+
+
 def _draw_railing(
     p: QPainter, x_left: float, deck_top_y: float, w_px: float, h_px: float,
-    railing_type: str, *, side: str = 'left',
+    railing_type: str, *, side: str = 'left', rail_w_m: float = 0.40,
 ):
-    """依欄杆型式（塊狀護欄／紐澤西護欄／穿透式護欄）繪製單側護欄橫斷面。"""
+    """依 9 種工程標準欄杆型式繪製單側護欄橫斷面。"""
     if w_px <= 0.5 or h_px <= 0.5:
         return
     p.save()
     y_top = deck_top_y - h_px
-    if railing_type == RAILING_NEW_JERSEY:
-        pts = _new_jersey_railing_points(x_left, deck_top_y, w_px, h_px, side)
+
+    if railing_type == RAILING_NJ_A:
+        pts = _new_jersey_a_points(x_left, deck_top_y, w_px, h_px, side, rail_w_m)
         p.setPen(QPen(_OUTLINE, 1.3))
         p.setBrush(QBrush(_RAIL_FILL))
         p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
-    elif railing_type == RAILING_OPEN:
-        # 穿透式護欄：下方矮緣石（約 28% 高）＋ 中央立柱 ＋ 上／中層橫桿
-        curb_h = max(3.0, h_px * 0.28)
-        curb_top_y = deck_top_y - curb_h
+
+    elif railing_type == RAILING_NJ_B:
+        pts = _new_jersey_b_points(x_left, deck_top_y, w_px, h_px, side)
+        p.setPen(QPen(_OUTLINE, 1.3))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+
+    elif railing_type == RAILING_NJ_A_PIPE:
+        barrier_h = h_px * 0.72
+        pts = _new_jersey_a_points(x_left, deck_top_y, w_px, barrier_h, side, rail_w_m)
         p.setPen(QPen(_OUTLINE, 1.2))
         p.setBrush(QBrush(_RAIL_FILL))
-        p.drawRect(QRectF(x_left, curb_top_y, w_px, curb_h))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+        u_top = min(0.84, max(0.24, nj_type_a_top_width(rail_w_m) / rail_w_m)) if rail_w_m >= 0.325 else (17.5 / 40.0)
+        _draw_steel_pipe_post(
+            p, x_left, deck_top_y - barrier_h, w_px, h_px - barrier_h,
+            (0.78,), side=side, base_u_range=(0.04, max(0.32, u_top)),
+        )
 
-        cx = x_left + w_px / 2.0
-        post_w = max(2.2, min(w_px * 0.26, 6.0))
-        p.setPen(QPen(_STEEL_OUTLINE, 1.1))
-        p.setBrush(QBrush(_STEEL_FILL))
-        p.drawRect(QRectF(cx - post_w / 2.0, y_top, post_w, max(1.0, h_px - curb_h)))
+    elif railing_type == RAILING_NJ_B_PIPE:
+        barrier_h = h_px * 0.72
+        pts = _new_jersey_b_points(x_left, deck_top_y, w_px, barrier_h, side)
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+        _draw_steel_pipe_post(
+            p, x_left, deck_top_y - barrier_h, w_px, h_px - barrier_h,
+            (0.78,), side=side, base_u_range=(-0.38, 0.34),
+        )
 
-        # 上層扶手與中層橫桿（凸出於立柱以清楚呈現穿透式欄杆特徵）
-        bar_w = max(post_w + 3.0, w_px * 0.78)
-        bar_h = max(2.2, min(h_px * 0.085, 5.0))
-        open_h = max(1.0, h_px - curb_h)
-        for frac in (0.0, 0.46):
-            by = y_top + open_h * frac
-            p.drawRect(QRectF(cx - bar_w / 2.0, by, bar_w, bar_h))
+    elif railing_type == RAILING_OPEN_2PIPE:
+        # 雙管鋼管護欄：緣石(約 40%) ＋ 錐形支柱 ＋ 2 支圓形鋼管(140 OD)
+        curb_h = max(3.5, h_px * 0.40)
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawRect(QRectF(x_left, deck_top_y - curb_h, w_px, curb_h))
+        _draw_steel_pipe_post(
+            p, x_left, deck_top_y - curb_h, w_px, h_px - curb_h,
+            (0.42, 0.86), side=side, base_u_range=(0.14, 0.86),
+        )
+
+    elif railing_type == RAILING_OPEN_3PIPE:
+        # 三管鋼管護欄：護欄基座(50cm 略斜外側) ＋ 錐形支柱(730mm) ＋ 3 支圓形鋼管(140φ / 114.3φ×2)
+        curb_h = max(4.0, h_px * 0.41)
+        curb_pts = _map_rail_uv(((0.0, 0.0), (0.125, 1.0), (1.0, 1.0), (1.0, 0.0)), x_left, deck_top_y, w_px, curb_h, side)
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in curb_pts]))
+        _draw_steel_pipe_post(
+            p, x_left, deck_top_y - curb_h, w_px, h_px - curb_h,
+            (0.28, 0.58, 0.88), side=side, base_u_range=(0.18, 0.90), top_pipe_larger=True,
+        )
+
+    elif railing_type == RAILING_OPEN_OLD:
+        # 舊式穿透式護欄（混凝土緣石 ＋ 方形混凝土立柱 ＋ 兩道方形混凝土橫梁）
+        curb_h = max(3.0, h_px * 0.22)
+        open_h = max(2.0, h_px - curb_h)
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawRect(QRectF(x_left, deck_top_y - curb_h, w_px, curb_h))
+        # 後方立柱輪廓（虛線呈現隔距立柱）
+        post_w = max(2.5, w_px * 0.78)
+        px = x_left + (w_px - post_w) / 2.0
+        p.setPen(QPen(_DIM_SEC, 0.9, Qt.PenStyle.DashLine))
+        p.setBrush(QBrush(QColor('#f8fafc')))
+        p.drawRect(QRectF(px, y_top, post_w, open_h))
+        # 兩道方形混凝土橫梁（具明顯鏤空間隙）
+        beam_w = max(2.5, w_px * 0.66)
+        bx = x_left + (w_px - beam_w) / 2.0
+        beam_h = max(2.4, open_h * 0.27)
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_CONCRETE_FILL))
+        p.drawRect(QRectF(bx, y_top, beam_w, beam_h))
+        p.drawRect(QRectF(bx, y_top + open_h * 0.46, beam_w, beam_h))
+
+    elif railing_type == RAILING_BLOCK_SPACED:
+        # 塊狀護欄(間隔式)：底 35cm、頂 30cm 截角梯形塊狀，虛線標示間隔分段特徵
+        pts = _spaced_block_railing_points(x_left, deck_top_y, w_px, h_px, side)
+        p.setPen(QPen(_OUTLINE, 1.3))
+        p.setBrush(QBrush(_RAIL_FILL))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+        # 內部直向虛線提示為間隔排列（非連續牆）
+        cx = x_left + w_px * 0.55 if side == 'left' else x_left + w_px * 0.45
+        p.setPen(QPen(_DIM_SEC, 0.9, Qt.PenStyle.DashLine))
+        p.drawLine(QPointF(cx, deck_top_y - h_px * 0.15), QPointF(cx, deck_top_y - h_px * 0.85))
+
     else:
-        # 塊狀護欄（預設）：實心矩形護欄
+        # 塊狀護欄(連續式)（預設）：實心連續矩形混凝土護欄
         p.setPen(QPen(_OUTLINE, 1.3))
         p.setBrush(QBrush(_RAIL_FILL))
         p.drawRect(QRectF(x_left, y_top, w_px, h_px))
@@ -281,10 +476,11 @@ class _BridgeCrossSectionCanvas(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(rect.adjusted(0, 0, -1, -1))
 
-        # 標題
+        # 標題（含護欄型式／Type-A 動態頂寬或間隔式護欄淨距）
         p.setPen(_TITLE_COLOR)
-        p.setFont(QFont('Microsoft JhengHei', 9, QFont.Weight.Bold))
-        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f'全橋橫斷面示意圖（{m.kind_label}）')
+        p.setFont(QFont('Microsoft JhengHei', 8.6, QFont.Weight.Bold))
+        rail_note = _railing_title_note(m)
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f'橫斷面（{m.kind_label}｜{rail_note}）')
 
         if m.full_width <= 0:
             p.setPen(_MUTED)
@@ -327,9 +523,9 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         deck_bot_y = deck_top_y + deck_t * scale
 
-        # 1. 左右護欄（依欄杆型式：塊狀／紐澤西／穿透式）
-        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left')
-        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right')
+        # 1. 左右護欄（依 9 種工程標準欄杆型式繪製）
+        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
+        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
 
         # 2. 橋面板
         p.setPen(QPen(_OUTLINE, 1.3))
@@ -391,8 +587,8 @@ class _BridgeCrossSectionCanvas(QWidget):
         if g_cnt > 0:
             self._draw_origin_badge(p, rect, m.girder_origin)
 
-        # 5. 左／右側高度標註（欄杆型式與高、板厚、大梁高）
-        rail_short = m.railing_type.replace('護欄', '') if m.railing_type else '欄杆'
+        # 5. 左／右側高度標註（欄杆短稱與高、板厚、大梁高）
+        rail_short = _railing_short_tag(m.railing_type)
         if m.railing_height > 0:
             _draw_vdim(p, origin_x - 16, top_y_rail, deck_top_y,
                        f'{rail_short} {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
@@ -484,12 +680,13 @@ class _BridgeCrossSectionCanvas(QWidget):
         p.setFont(font)
         fm = p.fontMetrics()
         p.setPen(_ORIGIN_COLOR)
+        narrow = rect.width() < 540
         if origin == ORIGIN_RIGHT:
-            txt = '◀ 主梁起點：右起 G1'
+            txt = '◀ 右起 G1' if narrow else '◀ 主梁起點：右起 G1'
         elif origin == ORIGIN_CUSTOM:
-            txt = '◆ 主梁編號：各段自訂'
+            txt = '◆ 自訂編號' if narrow else '◆ 主梁編號：各段自訂'
         else:
-            txt = '▶ 主梁起點：左起 G1'
+            txt = '▶ 左起 G1' if narrow else '▶ 主梁起點：左起 G1'
         tw = fm.horizontalAdvance(txt)
         p.drawText(QPointF(rect.right() - tw - 12, rect.top() + 18), txt)
         p.restore()
@@ -529,9 +726,9 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         top_y_rail = deck_top_y - rail_h * scale
 
-        # 1. 最左／最右側護欄（依欄杆型式：塊狀／紐澤西／穿透式）
-        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left')
-        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right')
+        # 1. 最左／最右側護欄（依 9 種工程標準欄杆型式繪製）
+        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
+        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
 
         # 2. 逐段繪製獨立橋面板、大梁與主梁編號
         max_bot_y = deck_top_y + max_deck * scale + max_gh * scale
@@ -642,7 +839,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                    f'全寬 {fmt_num(full_w, 2)} m', ext_from_y=top_y_rail)
         self._draw_origin_badge(p, rect, m.girder_origin)
 
-        rail_short = m.railing_type.replace('護欄', '') if m.railing_type else '欄杆'
+        rail_short = _railing_short_tag(m.railing_type)
         if m.railing_height > 0:
             _draw_vdim(p, origin_x - 16, top_y_rail, deck_top_y,
                        f'{rail_short} {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
@@ -937,7 +1134,7 @@ class _GirderDetailCanvas(QWidget):
             f'橋型判定：實心板梁（板橋）',
             f'主梁數量：0（自動規則）　｜　大梁高度：0 m（自動規則）',
             f'全寬：{fmt_num(m.full_width, 2) or "—"} m　｜　淨寬：{fmt_num(m.net_width, 2) or "—"} m',
-            f'橋面板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　欄杆：{m.railing_type}（{fmt_num(m.railing_height, 2) or "—"} m）',
+            f'橋面板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　欄杆：{_railing_title_note(m)}（{fmt_num(m.railing_height, 2) or "—"} m）',
         ]
         p.setPen(_OUTLINE)
         p.setFont(QFont('Microsoft JhengHei', 9.5))
@@ -948,11 +1145,15 @@ class _GirderDetailCanvas(QWidget):
 
 
 class SectionDiagramWidget(QWidget):
-    """整合全橋橫斷面＋單支大梁詳圖＋全寬檢核條＋PNG 匯出的即時斷面繪圖區。"""
+    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋PNG 匯出的即時製圖區。"""
+
+    span_index_changed = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = SectionModel()
+        self._plan_model = DeckPlanModel()
+        self._pier_model = PierModel()
         self._bridge_name = ''
 
         root = QVBoxLayout(self)
@@ -962,43 +1163,155 @@ class SectionDiagramWidget(QWidget):
         # ── 頂部工具條 ──
         bar = QHBoxLayout()
         bar.setSpacing(6)
-        self.title_lbl = QLabel('📐 即時斷面製圖區')
+        self.title_lbl = QLabel('📐 即時工程製圖區')
         self.title_lbl.setStyleSheet('font-weight:bold; color:#0f2c4c;')
-        self.view_box = QComboBox()
+        self.view_box = WheelSafeCombo()
         self.view_box.addItems(['上下雙圖並覽', '只看全橋橫斷面', '只看單支大梁詳圖'])
         self.view_box.currentIndexChanged.connect(self._update_view_mode)
-        self.detail_seg_box = QComboBox()
+        self.detail_seg_box = WheelSafeCombo()
         self.detail_seg_box.setToolTip('擴建分段模式：選擇下方單梁詳圖要顯示的區段')
         self.detail_seg_box.currentIndexChanged.connect(self._on_detail_seg_changed)
         self.detail_seg_box.hide()
+        self.span_box = WheelSafeCombo()
+        self.span_box.setToolTip('多跨橋可切換檢視各跨之橋面板與橫隔梁構件編碼（S1～Sn）')
+        self.span_box.currentIndexChanged.connect(self._on_span_box_changed)
+        self.span_box.hide()
         self.export_btn = QPushButton('📤 匯出PNG')
-        self.export_btn.setToolTip('將目前即時繪製的斷面圖存成 PNG 檔供檢視')
+        self.export_btn.setToolTip('將目前分頁所顯示的工程圖存成 PNG 檔供檢視')
         self.export_btn.clicked.connect(self.export_png)
         bar.addWidget(self.title_lbl, 1)
         bar.addWidget(self.detail_seg_box)
         bar.addWidget(self.view_box)
+        bar.addWidget(self.span_box)
         bar.addWidget(self.export_btn)
         root.addLayout(bar)
 
-        # ── 全寬檢核與尺寸提示條 ──
+        # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖(防落) ──
+        self.diagram_tabs = QTabWidget()
+        self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
+
+        # Tab 0: 橫斷面圖
+        sec_page = QWidget()
+        sec_lay = QVBoxLayout(sec_page)
+        sec_lay.setContentsMargins(0, 4, 0, 0)
+        sec_lay.setSpacing(5)
         self.status_frame = QFrame()
         sf_lay = QVBoxLayout(self.status_frame)
         sf_lay.setContentsMargins(8, 5, 8, 5)
         self.status_lbl = QLabel('請選擇橋梁檢視斷面圖')
         self.status_lbl.setWordWrap(True)
         sf_lay.addWidget(self.status_lbl)
-        root.addWidget(self.status_frame)
+        sec_lay.addWidget(self.status_frame)
 
-        # ── 上下兩張向量畫布 ──
         self.bridge_canvas = _BridgeCrossSectionCanvas()
         self.detail_canvas = _GirderDetailCanvas()
         self.canvas_split = QSplitter(Qt.Orientation.Vertical)
         self.canvas_split.addWidget(self.bridge_canvas)
         self.canvas_split.addWidget(self.detail_canvas)
         self.canvas_split.setSizes([280, 260])
-        root.addWidget(self.canvas_split, 1)
+        sec_lay.addWidget(self.canvas_split, 1)
+        self.diagram_tabs.addTab(sec_page, '📐 橫斷面圖')
 
+        # Tab 1: 橋面板平面圖（橫隔梁）
+        plan_page = QWidget()
+        plan_lay = QVBoxLayout(plan_page)
+        plan_lay.setContentsMargins(0, 4, 0, 0)
+        plan_lay.setSpacing(5)
+        self.plan_status_frame = QFrame()
+        self.plan_status_frame.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #5b9bd5; border-radius:4px;}')
+        pl_lay = QVBoxLayout(self.plan_status_frame)
+        pl_lay.setContentsMargins(8, 5, 8, 5)
+        self.plan_status_lbl = QLabel('請選擇橋梁檢視橋面板與橫隔梁平面圖')
+        self.plan_status_lbl.setWordWrap(True)
+        self.plan_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
+        pl_lay.addWidget(self.plan_status_lbl)
+        plan_lay.addWidget(self.plan_status_frame)
+        self.plan_canvas = DeckPlanCanvas()
+        plan_lay.addWidget(self.plan_canvas, 1)
+        self.diagram_tabs.addTab(plan_page, '🗺 橋面板平面圖(橫隔梁)')
+
+        # Tab 2: 橋墩立面圖（防落設施）
+        pier_page = QWidget()
+        pier_lay = QVBoxLayout(pier_page)
+        pier_lay.setContentsMargins(0, 4, 0, 0)
+        pier_lay.setSpacing(5)
+        self.pier_status_frame = QFrame()
+        self.pier_status_frame.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #5b9bd5; border-radius:4px;}')
+        pr_lay = QVBoxLayout(self.pier_status_frame)
+        pr_lay.setContentsMargins(8, 5, 8, 5)
+        self.pier_status_lbl = QLabel('請選擇橋梁檢視橋墩與防落立面圖')
+        self.pier_status_lbl.setWordWrap(True)
+        self.pier_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
+        pr_lay.addWidget(self.pier_status_lbl)
+        pier_lay.addWidget(self.pier_status_frame)
+        self.pier_canvas = PierElevationCanvas()
+        pier_lay.addWidget(self.pier_canvas, 1)
+        self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖(防落)')
+
+        root.addWidget(self.diagram_tabs, 1)
         self._apply_status_style('neutral')
+        self._on_tab_changed(0)
+
+    def show_tab(self, index: int):
+        if 0 <= index < self.diagram_tabs.count() and self.diagram_tabs.isTabVisible(index):
+            self.diagram_tabs.setCurrentIndex(index)
+
+    def set_pier_tab_visible(self, visible: bool):
+        """單跨橋梁隱藏「橋墩立面圖(防落)」分頁；多跨橋梁自動顯示。"""
+        if self.diagram_tabs.count() <= 2:
+            return
+        if not visible and self.diagram_tabs.currentIndex() == 2:
+            self.diagram_tabs.setCurrentIndex(0)
+        self.diagram_tabs.setTabVisible(2, bool(visible))
+
+    def current_span_index(self) -> int:
+        data = self.span_box.currentData()
+        return int(data) if data else 1
+
+    def _on_tab_changed(self, idx: int):
+        is_sec = idx == 0
+        is_plan = idx == 1
+        self.view_box.setVisible(is_sec)
+        self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
+        self.span_box.setVisible(is_plan and self.span_box.count() > 1)
+
+    def _on_span_box_changed(self, _idx: int):
+        data = self.span_box.currentData()
+        if data:
+            self.span_index_changed.emit(int(data))
+
+    def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None):
+        self._plan_model = plan
+        self.plan_canvas.set_model(plan)
+        # 同步跨號切換器
+        sc = max(1, plan.span_count)
+        new_items = []
+        for i in range(1, sc + 1):
+            sl = span_lengths[i - 1] if (span_lengths and len(span_lengths) >= i) else plan.span_length_m
+            new_items.append((f'第 {i} 跨 (S{i}, {fmt_num(sl, 1)}m)', i))
+        cur_items = [(self.span_box.itemText(k), self.span_box.itemData(k)) for k in range(self.span_box.count())]
+        if new_items != cur_items:
+            self.span_box.blockSignals(True)
+            self.span_box.clear()
+            for lbl, val in new_items:
+                self.span_box.addItem(lbl, val)
+            idx = self.span_box.findData(plan.span_index)
+            self.span_box.setCurrentIndex(idx if idx >= 0 else 0)
+            self.span_box.blockSignals(False)
+        self.span_box.setVisible(self.diagram_tabs.currentIndex() == 1 and self.span_box.count() > 1)
+        self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
+
+    def set_pier_model(self, sec: SectionModel, pier: PierModel):
+        self._pier_model = pier
+        self.pier_canvas.set_models(sec, pier)
+        if pier.warnings:
+            self.pier_status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
+            self.pier_status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; border:none;')
+            self.pier_status_lbl.setText('⚠ ' + '\n⚠ '.join(pier.warnings))
+        else:
+            self.pier_status_frame.setStyleSheet('QFrame{background:#e7f6ea; border:1px solid #2e7d32; border-radius:4px;}')
+            self.pier_status_lbl.setStyleSheet('color:#166534; font-weight:bold; border:none;')
+            self.pier_status_lbl.setText('✓ ' + (pier.note or '橋墩立面圖'))
 
     def set_model(self, model: SectionModel, bridge_name: str = ''):
         self._model = model
@@ -1017,7 +1330,7 @@ class SectionDiagramWidget(QWidget):
                 self.detail_seg_box.blockSignals(False)
             else:
                 sel = max(0, min(self.detail_seg_box.currentIndex(), len(new_items) - 1))
-            if self.detail_seg_box.isHidden():
+            if self.diagram_tabs.currentIndex() == 0 and self.detail_seg_box.isHidden():
                 self.detail_seg_box.show()
             self.detail_canvas.set_model(model, sel)
         else:
@@ -1097,17 +1410,34 @@ class SectionDiagramWidget(QWidget):
         self.status_lbl.setText(f'{m.kind_label}{span_txt}｜輸入斷面尺寸後將即時檢核全寬與更新繪圖')
 
     def export_png(self):
-        default_name = f'{self._bridge_name or "橋梁"}_斷面圖.png'
-        target, _ = QFileDialog.getSaveFileName(self, '匯出斷面示意圖', default_name, 'PNG 圖片 (*.png)')
+        tab_idx = self.diagram_tabs.currentIndex()
+        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖')[tab_idx] if 0 <= tab_idx < 3 else '工程圖'
+        default_name = f'{self._bridge_name or "橋梁"}_{suffix}.png'
+        target, _ = QFileDialog.getSaveFileName(self, f'匯出{suffix}', default_name, 'PNG 圖片 (*.png)')
         if not target:
             return
-        pix = QPixmap(1100, 920)
-        pix.fill(_BG)
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self.bridge_canvas.render_to(p, QRectF(0, 0, 1100, 460).toRect())
-        self.detail_canvas.render_to(p, QRectF(0, 465, 1100, 455).toRect())
-        p.end()
+        if tab_idx == 1:
+            pix = QPixmap(1100, 760)
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self.plan_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
+            p.end()
+        elif tab_idx == 2:
+            pix = QPixmap(1100, 760)
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self.pier_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
+            p.end()
+        else:
+            pix = QPixmap(1100, 920)
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self.bridge_canvas.render_to(p, QRectF(0, 0, 1100, 460).toRect())
+            self.detail_canvas.render_to(p, QRectF(0, 465, 1100, 455).toRect())
+            p.end()
         if not pix.save(target, 'PNG'):
             QMessageBox.warning(self, '匯出PNG', f'無法存檔：{target}')
             return

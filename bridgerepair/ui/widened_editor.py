@@ -15,6 +15,7 @@ from ..core.section import (
     is_solid_slab, segment_girder_labels, spacing_from_cantilevers, to_float,
     width_from_dimensions, width_from_spacing,
 )
+from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 
 class _SegmentTab(QWidget):
@@ -46,7 +47,7 @@ class _SegmentTab(QWidget):
         self.rule_lbl.setWordWrap(True)
         top_bar.addWidget(self.rule_lbl, 1)
 
-        self.copy_prev_btn = QPushButton('📋 同前段尺寸')
+        self.copy_prev_btn = QPushButton('📋 同前段尺寸', self)
         self.copy_prev_btn.setToolTip('複製前一段的橋型、大梁高寬與斜板／PCI 參數（保留本段寬度與梁數）')
         self.copy_prev_btn.setVisible(index > 0)
         self.copy_prev_btn.clicked.connect(lambda: self.copy_prev_requested.emit(self.index))
@@ -67,14 +68,14 @@ class _SegmentTab(QWidget):
         type_row = QHBoxLayout()
         type_row.setSpacing(6)
         type_row.addWidget(QLabel('主梁型式'))
-        self.gt_box = QComboBox()
+        self.gt_box = WheelSafeCombo()
         self.gt_box.setEditable(True)
         self.gt_box.addItems(['T型梁', 'I型梁', '實心板梁', '箱型梁'])
         self.gt_box.currentTextChanged.connect(lambda _t: self._on_field_changed('girder_type'))
         type_row.addWidget(self.gt_box, 1)
 
         type_row.addWidget(QLabel('主梁材質'))
-        self.gm_box = QComboBox()
+        self.gm_box = WheelSafeCombo()
         self.gm_box.setEditable(True)
         self.gm_box.addItems(['鋼筋混凝土', '預力混凝土', '鋼結構'])
         self.gm_box.currentTextChanged.connect(lambda _t: self._on_field_changed('girder_material'))
@@ -102,7 +103,7 @@ class _SegmentTab(QWidget):
         nl.addWidget(self.start_spin)
 
         nl.addWidget(QLabel('方向'))
-        self.dir_box = QComboBox()
+        self.dir_box = WheelSafeCombo()
         self.dir_box.addItem('左→右', 'left')
         self.dir_box.addItem('右→左', 'right')
         self.dir_box.currentIndexChanged.connect(lambda _i: self._on_numbering_edited())
@@ -133,13 +134,15 @@ class _SegmentTab(QWidget):
             ('t_haunch_height', 'T梁斜板高(m)', 'T 梁 45° 斜板高 (m)'),
         ]
         for key, label, tip in field_defs:
-            lbl = QLabel(label)
+            lbl = QLabel(label, self)
             lbl.setStyleSheet('color:#334155; font-size:8.5pt;')
             lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            ed = QLineEdit()
+            lbl.hide()
+            ed = QLineEdit(self)
             ed.setMaximumWidth(82)
             ed.setMinimumWidth(52)
             ed.setToolTip(tip)
+            ed.hide()
             ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
             self.edits[key] = ed
             self._short_pairs.append((key, lbl, ed))
@@ -155,7 +158,7 @@ class _SegmentTab(QWidget):
         pl.setSpacing(4)
         p_top = QHBoxLayout()
         p_top.addWidget(QLabel('PCI 預力I梁（表4）：'))
-        self.pci_type_box = QComboBox()
+        self.pci_type_box = WheelSafeCombo()
         self.pci_type_box.addItem('自動（依跨徑）', '')
         for pt in PCI_TYPE_ORDER:
             self.pci_type_box.addItem(pt, pt)
@@ -173,6 +176,7 @@ class _SegmentTab(QWidget):
         root.addWidget(self.pci_box)
 
         self.numbering_touched = False
+        install_wheel_guard(self)
 
     def load_dict(self, data: dict, *, span_m: float | None):
         self._loading = True
@@ -469,22 +473,25 @@ class _SegmentTab(QWidget):
         vis_keys = tuple(key for key, _lbl, _ed in self._short_pairs if key not in hidden)
         if vis_keys != self._last_visible_keys:
             self._last_visible_keys = vis_keys
-            self.setUpdatesEnabled(False)
+            was_up = self.updatesEnabled()
+            if was_up:
+                self.setUpdatesEnabled(False)
             try:
                 while self.short_grid.count():
                     self.short_grid.takeAt(0)
                 vis_idx = 0
                 for key, lbl, ed in self._short_pairs:
                     show = key not in hidden
-                    lbl.setVisible(show)
-                    ed.setVisible(show)
                     if show:
                         r, c = divmod(vis_idx, 3)
                         self.short_grid.addWidget(lbl, r, c * 2)
                         self.short_grid.addWidget(ed, r, c * 2 + 1)
                         vis_idx += 1
+                    lbl.setVisible(show)
+                    ed.setVisible(show)
             finally:
-                self.setUpdatesEnabled(True)
+                if was_up:
+                    self.setUpdatesEnabled(True)
 
         mode_note = '改左右懸臂／梁間距→自動更新段寬（改段寬則反推梁間距）' if self._lock_mode == LOCK_SPACING else '固定段寬→改左右懸臂換算梁間距（改梁間距同步調段寬）'
         if kind == KIND_SOLID_SLAB:
@@ -568,7 +575,7 @@ class WidenedSectionEditor(QFrame):
         row1.setSpacing(6)
         lbl_orig = QLabel('主梁起算：')
         lbl_orig.setStyleSheet('font-weight:bold; color:#0f2c4c;')
-        self.origin_box = QComboBox()
+        self.origin_box = WheelSafeCombo()
         self.origin_box.addItem('由左而右連續（G1→Gn）', ORIGIN_LEFT)
         self.origin_box.addItem('由右而左連續（最右為 G1）', ORIGIN_RIGHT)
         self.origin_box.addItem('各段自訂前綴與起號（例：擴G1 / G1）', ORIGIN_CUSTOM)
@@ -589,7 +596,7 @@ class WidenedSectionEditor(QFrame):
         lock_row.setSpacing(6)
         lbl_lock = QLabel('尺寸連動：')
         lbl_lock.setStyleSheet('font-weight:bold; color:#0f2c4c;')
-        self.lock_mode_box = QComboBox()
+        self.lock_mode_box = WheelSafeCombo()
         self.lock_mode_box.addItem('🔒 鎖定梁間距 → 改懸臂／間距自動調整段寬', LOCK_SPACING)
         self.lock_mode_box.addItem('🔒 鎖定段寬 → 改左右懸臂推算梁間距', LOCK_WIDTH)
         self.lock_mode_box.setToolTip(
@@ -628,7 +635,9 @@ class WidenedSectionEditor(QFrame):
 
     def set_spec(self, spec: dict, *, full_width: float, span_m: float | None):
         self._loading = True
-        self.setUpdatesEnabled(False)
+        was_up = self.updatesEnabled()
+        if was_up:
+            self.setUpdatesEnabled(False)
         try:
             self._full_width = full_width
             self._span_m = span_m
@@ -647,8 +656,11 @@ class WidenedSectionEditor(QFrame):
             # 重建接縫寬度輸入
             while self.joint_host_lay.count():
                 item = self.joint_host_lay.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+                w = item.widget()
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
             self._joint_edits.clear()
             segs = spec.get('segments') or []
             joints = list(spec.get('joints') or [])
@@ -687,7 +699,8 @@ class WidenedSectionEditor(QFrame):
             self._loading = False
             self._update_total_badge()
             self._update_progress_table()
-            self.setUpdatesEnabled(True)
+            if was_up:
+                self.setUpdatesEnabled(True)
 
     @staticmethod
     def _pos_tags(n: int) -> list[str]:

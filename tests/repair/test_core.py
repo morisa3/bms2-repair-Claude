@@ -28,10 +28,25 @@ def test_summary_and_write_back(tmp_path):
     assert values['full_width'] == '7.3' and values['girder_count'] == '2' and values['deck'] == '0.25'
     assert values['railing'] == '0.95'
     assert values['latest_date'] == '2025-06-09' and values['prior_date'] == '2023-05-01'
-    # 同填報助手：前期觀測劣化以前期為主（前期敘述、前期 U=2、前期年份 112）
+    # 同填報助手：前期觀測劣化以前期為主（前期敘述、前期 U=2、前期年份 112）；
+    # 方案 1：本期 U=2→U=3 跨欄升級時，原紀錄維持於 prior2，升級項目同步記入 new3（最新期年份 114）
     assert 'S1主梁' in values['prior2'] or '主梁' in values['prior2']
     assert '(112年)' in values['prior2'] and values['prior3'] == '無'
-    assert '護欄' in values['new2'] and values['new3'] == '無'
+    assert '護欄' in values['new2']
+    assert ('S1主梁' in values['new3'] or '主梁' in values['new3']) and '(114年)' in values['new3']
+    # 額外驗證 U=1→U=2 升級記入 new2、U=3→U=4 同屬 U≧3 不重複記入 new3
+    from repair.samples import defect as mk_defect
+    p_esc = {'header': {'檢測日期': '2024-07-09'}, 'rows': [
+        row('橋面板', 'D1', [mk_defect(1, '混凝土剝落鋼筋外露', 'S1橋面板剝落', 1, 'S1')], 'S1'),
+        row('橫隔梁', 'B1', [mk_defect(2, '混凝土剝落鋼筋外露', 'S1橫隔梁剝落', 3, 'S1')], 'S1'),
+    ]}
+    l_esc = {'header': {'檢測日期': '2026-07-05'}, 'rows': [
+        row('橋面板', 'D1', [mk_defect(3, '混凝土剝落鋼筋外露', 'S1橋面板剝落', 2, 'S1')], 'S1'),
+        row('橫隔梁', 'B1', [mk_defect(4, '混凝土剝落鋼筋外露', 'S1橫隔梁剝落', 4, 'S1')], 'S1'),
+    ]}
+    v_esc = summary.list_values('99', basic(), l_esc, p_esc, [])
+    assert '橋面板' in v_esc['new2'] and '(115年)' in v_esc['new2']
+    assert '橫隔梁' in v_esc['prior3'] and v_esc['new3'] == '無'
     assert '110' in values['repairs']
     assert values['repaired'].startswith('1.110年維修')                  # 更早的維修，原構件之後又出現劣化
     assert values['height_now'] == '2.45' and values['height_prior'] == '2.50'
@@ -446,16 +461,197 @@ def test_widened_segmented_section_and_girder_origin():
     assert section.width_from_spacing(1, 0.5, 0.6, 0.2, 0.0) == (1.3, 0.0)
     assert section.width_from_spacing(2, 0.5, 0.6, 0.15, 0.3) is None  # 間距小於大梁寬
 
-    assert section.normalize_railing_type('') == section.RAILING_BLOCK
-    assert section.normalize_railing_type('紐澤西護欄') == section.RAILING_NEW_JERSEY
-    assert section.normalize_railing_type('NJ') == section.RAILING_NEW_JERSEY
-    assert section.normalize_railing_type('穿透式護欄') == section.RAILING_OPEN
-    assert section.normalize_railing_type('鋼管欄杆') == section.RAILING_OPEN
-    assert '欄杆型式' in repair_list.TEMPLATE_HEADERS
-    assert repair_list.column_map(['欄杆型式', '護欄高度(m)']) == {'railing_type': 1, 'railing': 2}
+    assert section.normalize_railing_type('') == section.RAILING_BLOCK_CONTINUOUS
+    assert section.normalize_railing_type('紐澤西護欄') == section.RAILING_NJ_A
+    assert section.normalize_railing_type('紐澤西護欄(Tpye-A)') == section.RAILING_NJ_A
+    assert section.normalize_railing_type('紐澤西護欄(Tpye-B)') == section.RAILING_NJ_B
+    assert section.normalize_railing_type('紐澤西護欄(Tpye-A)+單管護欄') == section.RAILING_NJ_A_PIPE
+    assert section.normalize_railing_type('紐澤西護欄(Type-B)+單管護欄') == section.RAILING_NJ_B_PIPE
+    assert section.normalize_railing_type('NJ') == section.RAILING_NJ_A
+    assert section.normalize_railing_type('穿透式護欄') == section.RAILING_OPEN_2PIPE
+    assert section.normalize_railing_type('穿透式雙管護欄') == section.RAILING_OPEN_2PIPE
+    assert section.normalize_railing_type('穿透式三管護欄') == section.RAILING_OPEN_3PIPE
+    assert section.normalize_railing_type('舊式穿透式護欄') == section.RAILING_OPEN_OLD
+    assert section.normalize_railing_type('塊狀護欄(連續式)') == section.RAILING_BLOCK_CONTINUOUS
+    assert section.normalize_railing_type('塊狀護欄(間隔式)') == section.RAILING_BLOCK_SPACED
+    assert len(section.RAILING_TYPES) == 9
+    assert '欄杆型式' in repair_list.TEMPLATE_HEADERS and '護欄間隔(m)' in repair_list.TEMPLATE_HEADERS
+    assert repair_list.column_map(['欄杆型式', '護欄高度(m)', '護欄間隔(m)']) == {
+        'railing_type': 1, 'railing': 2, 'railing_spacing': 3,
+    }
 
+    # 紐澤西護欄 Type-A 頂寬依 (全寬 - 淨寬)/2 動態調整（標準 40cm → 頂寬 17.5cm；55cm → 頂寬 32.5cm）
+    assert section.nj_type_a_top_width(0.40) == 0.175
+    assert section.nj_type_a_top_width(0.55) == 0.325
     cad_nj = summary.cad_data('10', basic(), None, None, excel_values={
-        'full_width': '8.5', 'girder_type': 'T型梁', 'railing_type': '紐澤西護欄', 'railing': '1.05',
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁',
+        'railing_type': '紐澤西護欄(Type-A)', 'railing': '1.05',
     })
-    assert cad_nj['cad_geometry']['upper']['railing_type'] == '紐澤西護欄'
-    assert cad_nj['cad_geometry']['section_model']['railing_type'] == '紐澤西護欄'
+    assert cad_nj['cad_geometry']['upper']['railing_type'] == '紐澤西護欄(Type-A)'
+    assert cad_nj['cad_geometry']['upper']['railing_spec']['base_width_cm'] == 55.0
+    assert cad_nj['cad_geometry']['upper']['railing_spec']['top_width_cm'] == 32.5
+    assert 'railing_spacing' not in cad_nj['dimensions']
+
+    # 塊狀護欄(間隔式)：預設間隔 0.5m，同步輸出至 cad.json
+    cad_sp = summary.cad_data('10', basic(), None, None, excel_values={
+        'full_width': '8.5', 'width_min': '7.8', 'girder_type': 'T型梁',
+        'railing_type': '塊狀護欄(間隔式)', 'railing': '0.5',
+    })
+    assert cad_sp['cad_geometry']['upper']['railing_type'] == '塊狀護欄(間隔式)'
+    assert cad_sp['cad_geometry']['upper']['railing_spacing'] == '0.5'
+    assert cad_sp['cad_geometry']['upper']['railing_spec']['spacing_m'] == 0.5
+
+
+def test_diaphragm_deck_plan_and_pier_models_with_cad_export(tmp_path):
+    """v1.6：橋面板平面圖（橫隔梁預設規則＋圖 3.2-2 編碼）＋ 4 種橋墩型式與防落設施（梁間預設板寬／懸臂手動寬高）。"""
+    from bridgerepair.core import diaphragm, pier, section
+
+    # 1. 板橋（實心板梁）：預設無橫隔梁，僅單塊橋面板 1S1
+    sec_slab = section.compute_section_model({
+        'full_width': '8.0', 'width_min': '7.0', 'girder_type': '實心板梁',
+        'girder_count': '0', 'girder_height': '0', 'deck': '0.5', 'distribution': '1@10M',
+    })
+    plan_slab = diaphragm.compute_deck_plan_model(sec_slab, None, span_index=1, span_count=1, span_lengths=[10.0])
+    assert not plan_slab.enabled and plan_slab.diaphragms == []
+    assert [sp.code for sp in plan_slab.slab_panels] == ['1S1']
+
+    # 2. T 型梁（3 支主梁、15m）：預設 3 排（起端／跨中／終端），含兩端懸臂＋梁間，最左側懸臂即為 1D1-1（依序 1D1-1~1D1-4）
+    sec_t = section.compute_section_model({
+        'full_width': '8.5', 'width_min': '7.5', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '3', 'girder_height': '0.9', 'girder_width': '0.3',
+        'cantilever_width': '0.9', 'inner_slab_width': '2.7', 't_haunch_height': '0.2', 'distribution': '2@15M',
+    })
+    plan_t1 = diaphragm.compute_deck_plan_model(sec_t, None, span_index=1, span_count=2, span_lengths=[15.0, 15.0])
+    assert plan_t1.enabled and plan_t1.start_support == '橋台 A1' and plan_t1.end_support == '橋墩 P1'
+    assert [g.code for g in plan_t1.girders] == ['1G1', '1G2', '1G3']
+    r1_diaphs = [d for d in plan_t1.diaphragms if d.row_index == 1]
+    assert [(d.code, d.bay_id) for d in r1_diaphs] == [
+        ('1D1-1', 'L'), ('1D1-2', '1'), ('1D1-3', '2'), ('1D1-4', 'R'),
+    ]
+    d_codes = [d.code for d in plan_t1.diaphragms]
+    assert '1D2-1' in d_codes and '1D3-4' in d_codes
+    assert [sp.code for sp in plan_t1.slab_panels] == ['1S1-1', '1S1-2', '1S2-1', '1S2-2']
+
+    # 切到第 2 跨：編碼自動換為 2G1 / 2D1-1 / 2S1-1，上下支承改為 橋墩 P1 → 橋台 A2
+    plan_t2 = diaphragm.compute_deck_plan_model(sec_t, None, span_index=2, span_count=2, span_lengths=[15.0, 15.0])
+    assert plan_t2.start_support == '橋墩 P1' and plan_t2.end_support == '橋台 A2'
+    assert plan_t2.girders[0].code == '2G1' and any(d.code == '2D1-1' for d in plan_t2.diaphragms)
+
+    # 3. PCI I 型梁（5 支主梁、25m）：預設 5 排，僅梁間有隔梁、兩端懸臂預設無；並驗證 6/7/8 排與舊版 v1 格式相容
+    sec_i = section.compute_section_model({
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'I型梁', 'girder_material': '預力混凝土',
+        'girder_count': '5', 'girder_height': '1.5', 'girder_width': '1.0',
+        'cantilever_width': '0.75', 'inner_slab_width': '1.35', 'distribution': '4@25M',
+    })
+    plan_i = diaphragm.compute_deck_plan_model(sec_i, None, span_index=1, span_count=4, span_lengths=[25.0] * 4)
+    assert plan_i.enabled and len(plan_i.active_row_keys) == 5
+    assert all(not d.is_cantilever for d in plan_i.diaphragms)
+    assert any(d.code == '1D1-1' for d in plan_i.diaphragms) and any(d.code == '1D5-4' for d in plan_i.diaphragms)
+
+    # 6、7、8 排長跨橫隔梁（例 35m PCI）
+    for rc in (6, 7, 8):
+        sp_rc = diaphragm.default_diaphragm_spec(sec_i, 35.0, row_count=rc)
+        pm_rc = diaphragm.compute_deck_plan_model(sec_i, sp_rc, span_index=1, span_count=7, span_lengths=[35.0] * 7)
+        assert pm_rc.row_count == rc and len(pm_rc.active_row_keys) == rc
+        assert any(d.code == f'1D{rc}-4' for d in pm_rc.diaphragms)
+        assert len({s.band_index for s in pm_rc.slab_panels}) == rc - 1
+
+    # 舊版 v1 固定槽位 JSON 平滑相容轉換
+    legacy_v1 = {'v': 1, 'enabled': True, 'rows': ['end_start', 'mid', 'end_end'],
+                 'cells': {'end_start': ['1', '2'], 'mid': ['1', '2'], 'end_end': ['1', '2']}}
+    pm_v1 = diaphragm.compute_deck_plan_model(sec_t, legacy_v1, span_index=1, span_count=2, span_lengths=[15.0, 15.0])
+    assert pm_v1.row_count == 3 and any(d.code == '1D2-2' for d in pm_v1.diaphragms)
+
+    # 4. 橋墩 4 種型式正規化與幾何計算 ＋ 防落設施（梁間寬預設＝板寬、懸臂端手動輸入寬高）
+    for pt in pier.PIER_TYPES:
+        assert pier.normalize_pier_type(pt) == pt
+        sp = pier.default_pier_spec(sec_t, site_pier_type=pt, clearance_m=3.2, has_anti_fall_hint=True)
+        sp['left_cant_af_enabled'] = True
+        sp['left_cant_af_width_m'] = 0.35
+        sp['left_cant_af_height_m'] = 0.45
+        sp['right_cant_af_enabled'] = True
+        sp['right_cant_af_width_m'] = 0.28
+        sp['right_cant_af_height_m'] = 0.42
+        pm = pier.compute_pier_model(sec_t, sp, span_count=3)
+        assert pm.pier_type == pt and pm.pier_count == 2
+        if pt == pier.PIER_PILE_BENT:
+            assert len(pm.shafts) >= 3
+        elif pt == pier.PIER_MULTI_COL:
+            assert len(pm.shafts) >= 2
+        else:
+            assert len(pm.shafts) == 1
+        inner_blks = [b for b in pm.anti_fall_blocks if b.position == 'inner']
+        assert len(inner_blks) == 2
+        assert abs(inner_blks[0].width - 2.7) < 0.01 and inner_blks[0].uses_default_slab_width
+        lc_blk = next(b for b in pm.anti_fall_blocks if b.position == 'left_cant')
+        rc_blk = next(b for b in pm.anti_fall_blocks if b.position == 'right_cant')
+        assert abs(lc_blk.width - 0.35) < 0.001 and abs(lc_blk.height - 0.45) < 0.001
+        assert abs(rc_blk.width - 0.28) < 0.001 and abs(rc_blk.height - 0.42) < 0.001
+
+    # 5. Excel 舊總表自動補欄儲存 ＋ cad.json 輸出 deck_plan 與 pier
+    legacy = tmp_path / 'legacy_v16.xlsx'
+    make_list(legacy)
+    b0 = repair_list.read_list(legacy)[0]
+    p_spec = pier.default_pier_spec(sec_t, site_pier_type=pier.PIER_MULTI_COL, clearance_m=3.5, has_anti_fall_hint=True)
+    d_spec = diaphragm.default_diaphragm_spec(sec_t, 15.0)
+    changed = repair_list.save_manual_edits(legacy, b0, {
+        'diaphragm_data': diaphragm.format_diaphragm_spec(d_spec),
+        'pier_data': pier.format_pier_spec(p_spec),
+    })
+    assert changed == 2
+    b_re = repair_list.read_list(legacy)[0]
+    assert b_re.values['diaphragm_data'] and b_re.values['pier_data']
+
+    cad_out = summary.cad_data('10', basic(), None, None, excel_values={
+        'full_width': '8.5', 'width_min': '7.5', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '3', 'girder_height': '0.9', 'girder_width': '0.3',
+        'cantilever_width': '0.9', 'inner_slab_width': '2.7', 'spans': '2', 'distribution': '2@15M',
+        'diaphragm_data': b_re.values['diaphragm_data'],
+        'pier_data': b_re.values['pier_data'],
+    })
+    assert cad_out['cad_geometry']['deck_plan']['enabled'] is True
+    assert any(d['code'] == '1D1-1' for d in cad_out['cad_geometry']['deck_plan']['diaphragms'])
+    assert cad_out['cad_geometry']['pier']['pier_type'] == pier.PIER_MULTI_COL
+    assert cad_out['cad_geometry']['pier']['anti_fall']['enabled'] is True
+
+    # 單跨橋梁無橋墩：cad.json 不輸出 pier 區段
+    cad_1span = summary.cad_data('10', basic(), None, None, excel_values={
+        'full_width': '8.5', 'width_min': '7.5', 'girder_type': 'T型梁',
+        'girder_count': '3', 'spans': '1', 'distribution': '1@15M',
+    })
+    assert 'pier' not in cad_1span['cad_geometry']
+
+    # 6. 擴建分段（3+2）：分離縫（G3~G4）左右拆成兩個獨立懸臂格位（s1R 與 s2L），可分開勾選且絕不跨縫
+    spec_w = section.build_default_widened_spec(
+        [3, 2], 11.9,
+        {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '11.9', 'deck': '0.25',
+         'girder_height': '1.0', 'girder_width': '0.3'},
+    )
+    spec_w['segments'][0]['width'] = 7.8
+    spec_w['segments'][0]['left_cantilever'] = 1.0
+    spec_w['segments'][0]['right_cantilever'] = 0.5
+    spec_w['segments'][1]['width'] = 4.05
+    spec_w['segments'][1]['left_cantilever'] = 0.45
+    spec_w['segments'][1]['right_cantilever'] = 0.60
+    sec_w = section.compute_section_model({
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'section_group': '3+2', 'widened_section': section.format_widened_spec(spec_w),
+        'distribution': '1@15M', 'spans': '1',
+    })
+    bays_w = diaphragm.bay_descriptors_from_section(sec_w)
+    bay_ids = [b.bay_id for b in bays_w]
+    assert bay_ids == ['L', '1', '2', 's1R', 's2L', '3', 'R']
+    b_s1r = next(b for b in bays_w if b.bay_id == 's1R')
+    b_s2l = next(b for b in bays_w if b.bay_id == 's2L')
+    assert b_s1r.is_cantilever and b_s1r.is_joint_side and b_s1r.x1 <= 7.801
+    assert b_s2l.is_cantilever and b_s2l.is_joint_side and b_s2l.x0 >= 7.849
+    # 僅保留 3 根梁右側（s1R）有隔梁、取消 2 根梁左側（s2L）隔梁
+    dsp_w = diaphragm.default_diaphragm_spec(sec_w, 15.0)
+    for rk in dsp_w['rows']:
+        dsp_w['cells'][rk] = [bid for bid in dsp_w['cells'][rk] if bid != 's2L']
+    pm_w = diaphragm.compute_deck_plan_model(sec_w, dsp_w, span_index=1, span_count=1, span_lengths=[15.0])
+    assert any(d.bay_id == 's1R' for d in pm_w.diaphragms)
+    assert not any(d.bay_id == 's2L' for d in pm_w.diaphragms)
+    assert [d.code for d in pm_w.diaphragms if d.row_index == 1] == ['1D1-1', '1D1-2', '1D1-3', '1D1-4', '1D1-5', '1D1-6']
+    assert [s.code for s in pm_w.slab_panels] == ['1S1-1', '1S1-2', '1S1-3', '1S2-1', '1S2-2', '1S2-3']
+

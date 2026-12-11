@@ -61,6 +61,7 @@ COLUMNS = {
     'section_group': ('斷面分組', '主梁分組', '擴建分組'),
     'railing_type': ('欄杆型式', '護欄型式', '欄杆樣式', '護欄樣式'),
     'railing': ('欄杆高度(m)', '護欄高度(m)'),
+    'railing_spacing': ('護欄間隔(m)', '欄杆間隔(m)', '塊狀護欄間隔(m)', '護欄間距(m)'),
     'deck': ('橋面板厚(m)',),
     'girder_height': ('大梁高度(m)', '大梁高度'),
     'girder_width': ('大梁寬度(m)', '大梁寬度'),
@@ -70,6 +71,8 @@ COLUMNS = {
     't_haunch_height': ('T梁斜板高(假定為45度斜率)', 'T梁斜板高(m)', 'T梁斜板高'),
     'pci_dimensions': ('預力I梁尺寸資料',),
     'widened_section': ('擴建斷面資料', '分段斷面資料'),
+    'diaphragm_data': ('橫隔梁配置資料', '橫隔梁資料', '隔梁配置資料'),
+    'pier_data': ('橋墩設計資料', '橋墩資料', '橋墩尺寸資料'),
     'section': ('橫斷面尺寸表(估算)',),
     'height_prior': ('前期梁下淨高(m)', '前期梁下/橋下淨高(m)'),
     'height_now': ('本期梁下淨高(m)', '本期梁下/橋下淨高(m)'),
@@ -100,7 +103,7 @@ CHECK_FILL = 'FFF8CBAD'                                          # 與系統不�
 GENERATED = '維修助手產生'
 GENERATED_RE = re.compile(r'(?:維修|填報)助手產生.*?識別碼 ([0-9a-f]{8})', re.S)
 WRAP_FIELDS = ('prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired', 'height_prior', 'height_now',
-               'girder_count', 'section', 'pci_dimensions', 'widened_section')
+               'girder_count', 'section', 'pci_dimensions', 'widened_section', 'diaphragm_data', 'pier_data')
 
 # 新建總表範本（以最新待維修橋梁總表含斷面細部欄位為基底）
 TEMPLATE_HEADERS: tuple[str, ...] = (
@@ -129,6 +132,7 @@ TEMPLATE_HEADERS: tuple[str, ...] = (
     '斷面分組',
     '欄杆型式',
     '欄杆高度(m)',
+    '護欄間隔(m)',
     '橋面板厚(m)',
     '大梁高度(m)',
     '大梁寬度(m)',
@@ -138,6 +142,8 @@ TEMPLATE_HEADERS: tuple[str, ...] = (
     'T梁斜板高\n(假定為45度斜率)',
     '預力I梁尺寸資料',
     '擴建斷面資料',
+    '橫隔梁配置資料',
+    '橋墩設計資料',
     '前期梁下淨高(m)',
     '本期梁下淨高(m)',
     '前期觀測劣化\n(U=2)',
@@ -157,9 +163,10 @@ TEMPLATE_WIDTHS: dict[str, float] = {
     'width_min': 10, 'width_max': 10, 'full_width': 9,
     'crossover': 14, 'landmark': 18, 'corrosion_steel': 15, 'corrosion_zinc': 13,
     'girder_type': 14, 'girder_material': 14, 'girder_count': 11, 'section_group': 11,
-    'railing_type': 14, 'railing': 12, 'deck': 12, 'girder_height': 12,
+    'railing_type': 22, 'railing': 12, 'railing_spacing': 12, 'deck': 12, 'girder_height': 12,
     'girder_width': 12, 'girder_spacing': 13, 'cantilever_width': 12, 'inner_slab_width': 14,
     't_haunch_height': 15, 'pci_dimensions': 34, 'widened_section': 34,
+    'diaphragm_data': 30, 'pier_data': 30,
     'section': 20, 'height_prior': 15, 'height_now': 15,
     'prior2': 36, 'prior3': 36, 'new2': 36, 'new3': 36,
     'repairs': 32, 'repaired': 26, 'latest_date': 14, 'prior_date': 14,
@@ -557,6 +564,7 @@ def save_manual_edits(
         raise RepairListError(f'{bridge.label}：{why}')
     sheet, cols = found
     col_to_key = {c: k for k, c in cols.items()}
+    head_r = header_row(sheet)
     changed = 0
     for target, raw_val in edits.items():
         if isinstance(target, int):
@@ -565,6 +573,25 @@ def save_manual_edits(
         else:
             key = str(target)
             col = cols.get(key, 0)
+            # 若既有舊總表尚未建立此新欄位（例：欄杆型式、護欄間隔、斷面分組、擴建斷面資料、梁與梁間距），
+            # 僅在使用者實際儲存非空值時自動於該工作表最右端補齊表頭與欄寬，不影響既有欄序。
+            if (not col or col < 1) and key in COLUMNS and str(raw_val or '').strip() and head_r:
+                col = (sheet.max_column or 0) + 1
+                hdr_text = COLUMNS[key][0]
+                hcell = sheet.cell(head_r, col, hdr_text)
+                prev_h = sheet.cell(head_r, max(1, col - 1))
+                if prev_h.has_style:
+                    hcell.font = prev_h.font.copy()
+                    hcell.fill = prev_h.fill.copy()
+                    hcell.alignment = prev_h.alignment.copy()
+                    hcell.border = prev_h.border.copy()
+                else:
+                    hcell.font = Font(name='微軟正黑體', size=10, bold=True, color='FFFFFFFF')
+                    hcell.fill = PatternFill('solid', fgColor='FF1F4E79')
+                    hcell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+                sheet.column_dimensions[get_column_letter(col)].width = TEMPLATE_WIDTHS.get(key, 14)
+                cols[key] = col
+                col_to_key[col] = key
         if not col or col < 1:
             continue
         cell = sheet.cell(bridge.row, col)

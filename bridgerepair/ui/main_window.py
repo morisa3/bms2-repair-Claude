@@ -19,13 +19,14 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-    QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from bridgefill.core.local_files import BACKUP_DIR, LOG_DIR
@@ -48,6 +49,7 @@ from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
 from .photo_viewer import ShortcutPhotoExplorer
 from .settings import PROFILE_DIR, Settings
+from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 APP_TITLE = '公路橋梁維修設計助手'
 MIN_SITE_WIDTH = 420        # 內嵌 BMS2 網站最小寬度（確保登入頁帳密與驗證碼完整可操作）
@@ -154,7 +156,7 @@ class SettingsDialog(QDialog):
         sc_row.addWidget(self.shortcut_edit, 1)
         sc_row.addWidget(sc_btn)
 
-        self.layout_box = QComboBox()
+        self.layout_box = WheelSafeCombo()
         self.layout_box.addItems(['總表\\工作表\\項次.橋名（分兩層）', '總表工作表\\項次.橋名（合成一層）'])
         self.layout_box.setCurrentIndex(0 if settings.layout != 'joined' else 1)
 
@@ -196,6 +198,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
+        install_wheel_guard(self)
 
     def _pick_dir(self, target: QLineEdit, title: str):
         path = QFileDialog.getExistingDirectory(self, title, target.text().strip())
@@ -215,6 +218,26 @@ class SettingsDialog(QDialog):
         s.photos_on_build, s.deck_on_build = self.photos_on_build.isChecked(), self.deck_on_build.isChecked()
 
 
+class _DetachedPhotoWindow(QWidget):
+    """拆出至副螢幕的「自行拍攝照片」獨立視窗（按關閉 × 自動收回主視窗分頁，不遺失瀏覽狀態）。"""
+
+    reattach_requested = Signal()
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.Window)
+        self._closing_for_exit = False
+        self.setWindowTitle(f'📷 自行拍攝照片 — {APP_TITLE}')
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(0)
+        self.content_layout = lay
+
+    def closeEvent(self, event):
+        if not self._closing_for_exit:
+            self.reattach_requested.emit()
+        super().closeEvent(event)
+
+
 class RepairWindow(QMainWindow):
     def __init__(self, settings: Settings | None = None, profile=None, start_url=SITE):
         super().__init__()
@@ -232,10 +255,11 @@ class RepairWindow(QMainWindow):
         self.stop_requested = False
         self._demolished = []
         self._shown_once = False
+        self._detached_photo_win: _DetachedPhotoWindow | None = None
+        self._detached_photo_geom = None
         self.build_ui()
         self.reload_links()
-        self.reload_list(quiet=True)
-        self.restore_selection()
+        self.reload_list(quiet=True, prefer_last=True)
 
     # ================================================================ 版面
     def build_ui(self):
@@ -277,7 +301,7 @@ class RepairWindow(QMainWindow):
         QShortcut(QKeySequence('Ctrl+Left'), self, lambda: self.step_bridge(-1))
         QShortcut(QKeySequence('Ctrl+Right'), self, lambda: self.step_bridge(1))
 
-        self.bridge_box = QComboBox()
+        self.bridge_box = WheelSafeCombo()
         self.bridge_box.setMinimumWidth(220)
         self.bridge_box.setMaximumWidth(340)
         self.bridge_box.setMaxVisibleItems(30)
@@ -411,13 +435,64 @@ class RepairWindow(QMainWindow):
 
         self.compare = CompareView()
         self.compare.download_requested.connect(lambda: self.download_photos_for([self.current] if self.current else []))
+        self.compare.photo_copied.connect(lambda p: self.log(f'已複製比對照片至 05.otherPic：{Path(p).name}'))
         self.tabs.addTab(self.compare, '📊 比對模式（離線）')
 
         self.own_explorer = ShortcutPhotoExplorer()
         self.own_explorer.pick_root_requested.connect(self.pick_links)
         self.own_explorer.jump_bridge_requested.connect(self.jump_to_current_shortcut)
         self.own_explorer.shortcut_activated.connect(self._on_explorer_shortcut_activated)
-        self.tabs.addTab(self.own_explorer, '📷 自行拍攝照片')
+        self.own_explorer.detach_toggled.connect(self.toggle_own_photos_detached)
+        self.own_explorer.photo_renamed.connect(
+            lambda old_p, new_p: self.log(f'照片更名：{Path(old_p).name} → {Path(new_p).name}')
+        )
+        self.own_explorer.photo_deleted.connect(
+            lambda p: self.log(f'已刪除 05.otherPic 照片：{Path(p).name}')
+        )
+
+        # 自行拍攝照片分頁容器：page 0 嵌於主視窗、page 1 拆出至副螢幕時的提示頁
+        self._own_dock_page = QWidget()
+        self._own_dock_lay = QVBoxLayout(self._own_dock_page)
+        self._own_dock_lay.setContentsMargins(0, 0, 0, 0)
+        self._own_dock_lay.addWidget(self.own_explorer)
+
+        self._own_detached_page = QWidget()
+        dp_lay = QVBoxLayout(self._own_detached_page)
+        dp_lay.addStretch(1)
+        dp_card = QFrame()
+        dp_card.setObjectName('WelcomeCard')
+        dp_card.setMaximumWidth(460)
+        dcl = QVBoxLayout(dp_card)
+        dcl.setContentsMargins(22, 18, 22, 18)
+        dcl.setSpacing(10)
+        dp_title = QLabel('📷 「自行拍攝照片」已拆出至獨立視窗（副螢幕）')
+        dp_title.setStyleSheet('font-size:11pt; font-weight:bold; color:#0f2c4c; border:none;')
+        dp_hint = QLabel('您可於主螢幕編輯斷面尺寸與檢視比對模式，同時於副螢幕對照現場拍攝照片；關閉獨立視窗或按下方按鈕即可收回。')
+        dp_hint.setWordWrap(True)
+        dp_hint.setStyleSheet('color:#475569; border:none;')
+        dp_btns = QHBoxLayout()
+        focus_btn = QPushButton('🗖 帶到最前')
+        focus_btn.clicked.connect(self._focus_detached_own_photos)
+        reattach_btn = QPushButton('↩ 收回主視窗')
+        theme.primary(reattach_btn)
+        reattach_btn.clicked.connect(self.reattach_own_photos)
+        dp_btns.addWidget(focus_btn)
+        dp_btns.addWidget(reattach_btn)
+        dp_btns.addStretch()
+        dcl.addWidget(dp_title)
+        dcl.addWidget(dp_hint)
+        dcl.addLayout(dp_btns)
+        dp_center = QHBoxLayout()
+        dp_center.addStretch()
+        dp_center.addWidget(dp_card)
+        dp_center.addStretch()
+        dp_lay.addLayout(dp_center)
+        dp_lay.addStretch(2)
+
+        self._own_tab_stack = QStackedWidget()
+        self._own_tab_stack.addWidget(self._own_dock_page)
+        self._own_tab_stack.addWidget(self._own_detached_page)
+        self.tabs.addTab(self._own_tab_stack, '📷 自行拍攝照片')
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.site)
@@ -564,7 +639,7 @@ class RepairWindow(QMainWindow):
                 self.reload_links()
             self.show_bridge()
 
-    def reload_list(self, quiet=False):
+    def reload_list(self, quiet=False, prefer_last=False):
         path = self.settings.list_path
         has_file = bool(path and Path(path).is_file())
         if not path:
@@ -581,6 +656,8 @@ class RepairWindow(QMainWindow):
                 self.log(str(error))
 
         keep = self.current.key if self.current else None
+        if not keep and prefer_last and len(self.settings.last_bridge) == 2:
+            keep = (self.settings.last_bridge[0], self.settings.last_bridge[1])
         self.bridge_box.blockSignals(True)
         self.bridge_box.clear()
         for b in self.bridges:
@@ -704,6 +781,101 @@ class RepairWindow(QMainWindow):
             bridge_label=b.name if b else '',
             has_shortcut=bool(link and link.target),
         )
+        self._update_detached_photo_title()
+
+    # ------------------------------------------------------------ 自行拍攝照片拆出至副螢幕
+    def is_own_photos_detached(self) -> bool:
+        return self._detached_photo_win is not None
+
+    def toggle_own_photos_detached(self):
+        if self.is_own_photos_detached():
+            self.reattach_own_photos()
+        else:
+            self.detach_own_photos()
+
+    def detach_own_photos(self):
+        if self._detached_photo_win is not None:
+            self._focus_detached_own_photos()
+            return
+        win = _DetachedPhotoWindow()
+        win.reattach_requested.connect(self._on_detached_photo_closed)
+        self._own_dock_lay.removeWidget(self.own_explorer)
+        self.own_explorer.setParent(win)
+        win.content_layout.addWidget(self.own_explorer)
+        self.own_explorer.show()
+        self.own_explorer.set_detached_state(True)
+        self._own_tab_stack.setCurrentWidget(self._own_detached_page)
+        self._detached_photo_win = win
+        self._update_detached_photo_title()
+        self._place_on_secondary_screen(win)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        # 拆出後若原本停在「自行拍攝照片」分頁，自動切回「總覽」方便雙螢幕並用
+        if self.tabs.currentWidget() is self._own_tab_stack:
+            self.tabs.setCurrentWidget(self.overview_panel)
+
+    def reattach_own_photos(self):
+        win = self._detached_photo_win
+        if win is None:
+            return
+        self._detached_photo_geom = win.geometry()
+        self._detached_photo_win = None
+        win._closing_for_exit = True
+        win.content_layout.removeWidget(self.own_explorer)
+        self.own_explorer.setParent(self._own_dock_page)
+        self._own_dock_lay.addWidget(self.own_explorer)
+        self.own_explorer.show()
+        self.own_explorer.set_detached_state(False)
+        self._own_tab_stack.setCurrentWidget(self._own_dock_page)
+        win.close()
+        win.deleteLater()
+
+    def _on_detached_photo_closed(self):
+        if self._detached_photo_win is not None:
+            self.reattach_own_photos()
+
+    def _focus_detached_own_photos(self):
+        if self._detached_photo_win is not None:
+            if self._detached_photo_win.isMinimized():
+                self._detached_photo_win.showNormal()
+            self._detached_photo_win.raise_()
+            self._detached_photo_win.activateWindow()
+
+    def _update_detached_photo_title(self):
+        if self._detached_photo_win is None:
+            return
+        if self.current is not None:
+            self._detached_photo_win.setWindowTitle(f'📷 自行拍攝照片 — {self.current.name}（{self.current.sheet}）')
+        else:
+            self._detached_photo_win.setWindowTitle(f'📷 自行拍攝照片 — {APP_TITLE}')
+
+    def _place_on_secondary_screen(self, win: QWidget):
+        """若偵測到多個螢幕，自動將獨立視窗擺放至副螢幕中央（保留上次拖移位置）。"""
+        if self._detached_photo_geom is not None:
+            win.setGeometry(self._detached_photo_geom)
+            return
+        screens = QGuiApplication.screens()
+        cur_screen = self.screen() or QGuiApplication.primaryScreen()
+        secondary = next((s for s in screens if s is not cur_screen), None)
+        if secondary is not None:
+            avail = secondary.availableGeometry()
+            w = max(900, int(avail.width() * 0.90))
+            h = max(640, int(avail.height() * 0.88))
+            x = avail.left() + (avail.width() - w) // 2
+            y = avail.top() + (avail.height() - h) // 2
+            win.setGeometry(x, y, w, h)
+        else:
+            avail = cur_screen.availableGeometry() if cur_screen else None
+            w, h = 1160, 760
+            if avail is not None:
+                w = min(w, max(820, avail.width() - 80))
+                h = min(h, max(560, avail.height() - 80))
+                x = avail.left() + max(24, (avail.width() - w) // 2 + 40)
+                y = avail.top() + max(24, (avail.height() - h) // 2 + 24)
+                win.setGeometry(x, y, w, h)
+            else:
+                win.resize(w, h)
 
     def save_row_edits(self, bridge: BridgeRow, edits: dict):
         """儲存使用者在總覽頁編輯的欄位回 Excel 總表，並同步更新 cad.json。"""
@@ -1383,6 +1555,8 @@ class RepairWindow(QMainWindow):
     def closeEvent(self, event):
         if self.busy:
             self.stop_requested = True
+        if self._detached_photo_win is not None:
+            self.reattach_own_photos()
         if self.site.isVisible():
             sizes = self.splitter.sizes()
             if len(sizes) == 2 and sizes[0] >= MIN_SITE_WIDTH:

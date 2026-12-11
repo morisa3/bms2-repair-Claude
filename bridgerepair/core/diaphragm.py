@@ -1,0 +1,718 @@
+"""橋面板平面圖與橫隔梁配置資料模型（對應圖 3.2-2 橋梁構件編碼規則）。
+
+工程規則：
+- 實心板梁（板橋）：預設無橫隔梁，僅繪製橋面板平面圖（仍可手動勾選啟用）。
+- T 型梁：預設有橫隔梁，兩端懸臂板（左懸臂、右懸臂）與梁與梁之間皆有橫隔梁。
+- I 型梁（預力 PCI／鋼結構 I 梁）：預設有橫隔梁，僅梁與梁之間有橫隔梁（兩端懸臂預設無）。
+- 支援任意排數（1～15 排均分配置，含 6 排、7 排、8 排等長跨配置），並保留逐格勾選微調。
+- 構件編碼依「圖 3.2-2 橋梁構件編碼平面示意圖」：
+  - X 軸：由左至右；Y 軸：里程增加方向（A1 → P1 → … → A2）。
+  - 第 s 跨主梁：{s}G1, {s}G2, …（尊重斷面模型主梁編號與擴建分段標註）。
+  - 第 s 跨橫隔梁：{s}D{排號}-{由左至右序號}（例 1D1-1, 1D1-2, 1D1-3…；若懸臂有隔梁，最左側懸臂即為 1D1-1）。
+  - 第 s 跨橋面板：{s}S{帶號}-{梁間格號}（例 1S1-1, 1S1-2, 1S2-1…；板橋無梁時為 1S1）。
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from .section import (
+    KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, to_float,
+)
+
+MIN_DIAPHRAGM_ROWS = 1
+MAX_DIAPHRAGM_ROWS = 15
+
+# 相容 v1.6.000/v1.6.001 舊版固定槽位鍵名
+LEGACY_SLOT_RATIOS: dict[str, tuple[float, bool]] = {
+    'end_start': (0.0, True),
+    'q1': (0.25, False),
+    't1': (1.0 / 3.0, False),
+    'mid': (0.5, False),
+    't2': (2.0 / 3.0, False),
+    'q3': (0.75, False),
+    'end_end': (1.0, True),
+}
+LEGACY_SLOT_ORDER: tuple[str, ...] = tuple(LEGACY_SLOT_RATIOS.keys())
+
+ROW_COUNT_PRESETS: tuple[tuple[int, str], ...] = (
+    (0, '無橫隔梁（板橋）'),
+    (2, '2 排（僅兩端）'),
+    (3, '3 排（兩端＋跨中）'),
+    (4, '4 排（兩端＋三分點）'),
+    (5, '5 排（兩端＋四分點）'),
+    (6, '6 排（5 等分）'),
+    (7, '7 排（6 等分）'),
+    (8, '8 排（7 等分）'),
+    (9, '9 排（8 等分）'),
+    (10, '10 排（9 等分）'),
+)
+
+_ROW_KEY_RE = re.compile(r'^r(\d+)$')
+
+
+@dataclass
+class RowDescriptor:
+    """單一縱向隔梁排位描述（自動依排數均分沿跨長位置）。"""
+    row_key: str         # 'r0', 'r1', ..., 'r{n-1}'
+    index: int           # 1-based (1..N)
+    y_ratio: float       # 0.0..1.0
+    y_m: float           # 沿跨長距離 (m)
+    label: str           # 例 'D1 起端 (0m)', 'D2 (5.8m)', 'D7 終端 (35m)'
+    is_end: bool = False
+
+
+@dataclass
+class BayDescriptor:
+    """橫向格位（左懸臂、各相鄰主梁之間、擴建縫兩側獨立懸臂、右懸臂）。"""
+    bay_id: str          # 'L', '1', '2', ..., 's1R', 's2L', ..., 'R'
+    label: str           # '左懸臂', 'G1–G2', 'G3右懸(縫)', 'G4左懸(縫)', '右懸臂'
+    x0: float            # 左邊界 x (m)
+    x1: float            # 右邊界 x (m)
+    is_cantilever: bool = False
+    is_joint_gap: bool = False
+    is_joint_side: bool = False   # 擴建分離縫側獨立懸臂（左／右側分開勾選，不跨縫相連）
+    bay_index: int | None = None  # 1-based interior bay index (1, 2, ...), None for cantilever
+    segment_kind: str = ''        # 該格位所屬橋型（供擴建異型段判讀預設值）
+
+    @property
+    def width(self) -> float:
+        return max(0.0, self.x1 - self.x0)
+
+
+@dataclass
+class PlanGirder:
+    code: str            # 例 '1G1'
+    raw_label: str       # 例 'G1'
+    x_left: float
+    x_right: float
+    center_x: float
+    width: float
+    segment: int = 1
+    kind: str = ''
+
+
+@dataclass
+class PlanDiaphragm:
+    code: str            # 例 '1D1-1', '1D1-L', '1D3-R'
+    row_key: str         # 例 'r0', 'r1', ...
+    row_index: int       # 1-based (1, 2, 3...)
+    bay_id: str          # 'L', '1', '2', ..., 'R'
+    x0: float
+    x1: float
+    y_ratio: float       # 0.0..1.0
+    y_center_m: float    # 沿跨長中心位置 (m)
+    thickness_m: float   # 橫隔梁寬度（沿橋長方向厚度）
+    height_m: float
+    is_end: bool = False
+    is_cantilever: bool = False
+
+
+@dataclass
+class PlanSlabPanel:
+    code: str            # 例 '1S1-1', '1S2-2', 板橋為 '1S1'
+    band_index: int      # 1-based along Y
+    bay_id: str          # '1', '2', ... or 'ALL'
+    x0: float
+    x1: float
+    y0_m: float
+    y1_m: float
+
+
+@dataclass
+class DeckPlanModel:
+    span_index: int = 1
+    span_count: int = 1
+    span_length_m: float = 15.0
+    full_width_m: float = 8.5
+    net_width_m: float = 7.5
+    railing_width_m: float = 0.5
+    start_support: str = '橋台 A1'
+    end_support: str = '橋台 A2'
+    bridge_kind: str = KIND_T_GIRDER
+    bridge_kind_label: str = 'T 型梁'
+    enabled: bool = True
+    row_count: int = 3
+    end_width_m: float = 0.25
+    mid_width_m: float = 0.20
+    height_m: float = 0.60
+    bays: list[BayDescriptor] = field(default_factory=list)
+    girders: list[PlanGirder] = field(default_factory=list)
+    active_row_keys: list[str] = field(default_factory=list)
+    diaphragms: list[PlanDiaphragm] = field(default_factory=list)
+    slab_panels: list[PlanSlabPanel] = field(default_factory=list)
+    joints_x: list[tuple[float, float]] = field(default_factory=list)  # (x_start, width)
+    note: str = ''
+
+    def to_cad_dict(self) -> dict:
+        return {
+            'span_index': self.span_index,
+            'span_count': self.span_count,
+            'span_length_m': round(self.span_length_m, 3),
+            'full_width_m': round(self.full_width_m, 3),
+            'start_support': self.start_support,
+            'end_support': self.end_support,
+            'enabled': self.enabled,
+            'row_count': self.row_count,
+            'end_width_m': round(self.end_width_m, 3),
+            'mid_width_m': round(self.mid_width_m, 3),
+            'height_m': round(self.height_m, 3),
+            'active_rows': list(self.active_row_keys),
+            'girders': [
+                {
+                    'code': g.code,
+                    'label': g.raw_label,
+                    'x_left_m': round(g.x_left, 3),
+                    'x_right_m': round(g.x_right, 3),
+                    'center_x_m': round(g.center_x, 3),
+                    'width_m': round(g.width, 3),
+                    'segment': g.segment,
+                }
+                for g in self.girders
+            ],
+            'diaphragms': [
+                {
+                    'code': d.code,
+                    'row_key': d.row_key,
+                    'row_index': d.row_index,
+                    'bay_id': d.bay_id,
+                    'x0_m': round(d.x0, 3),
+                    'x1_m': round(d.x1, 3),
+                    'length_m': round(max(0.0, d.x1 - d.x0), 3),
+                    'y_ratio': round(d.y_ratio, 4),
+                    'y_center_m': round(d.y_center_m, 3),
+                    'thickness_m': round(d.thickness_m, 3),
+                    'height_m': round(d.height_m, 3),
+                    'is_end': d.is_end,
+                    'is_cantilever': d.is_cantilever,
+                }
+                for d in self.diaphragms
+            ],
+            'slab_panels': [
+                {
+                    'code': s.code,
+                    'band_index': s.band_index,
+                    'bay_id': s.bay_id,
+                    'x0_m': round(s.x0, 3),
+                    'x1_m': round(s.x1, 3),
+                    'y0_m': round(s.y0_m, 3),
+                    'y1_m': round(s.y1_m, 3),
+                }
+                for s in self.slab_panels
+            ],
+        }
+
+
+def build_row_descriptors(row_count: int, span_length_m: float = 15.0) -> list[RowDescriptor]:
+    """依總排數 N（1～15）均分產生各排縱向位置與顯示標籤。"""
+    n = max(MIN_DIAPHRAGM_ROWS, min(MAX_DIAPHRAGM_ROWS, int(row_count or 3)))
+    L = max(1.0, float(span_length_m or 15.0))
+    out: list[RowDescriptor] = []
+    if n == 1:
+        out.append(RowDescriptor('r0', 1, 0.5, round(L * 0.5, 2), f'D1 跨中 ({fmt_num(L * 0.5, 1)}m)', False))
+        return out
+    for i in range(n):
+        ratio = i / (n - 1)
+        ym = round(L * ratio, 2)
+        if i == 0:
+            lbl = f'D1 起端 (0m)'
+            is_end = True
+        elif i == n - 1:
+            lbl = f'D{n} 終端 ({fmt_num(L, 1)}m)'
+            is_end = True
+        elif abs(ratio - 0.5) < 1e-6:
+            lbl = f'D{i + 1} 跨中 ({fmt_num(ym, 1)}m)'
+            is_end = False
+        else:
+            lbl = f'D{i + 1} ({fmt_num(ym, 1)}m)'
+            is_end = False
+        out.append(RowDescriptor(f'r{i}', i + 1, ratio, ym, lbl, is_end))
+    return out
+
+
+def default_row_count_for_span(span_length_m: float | None) -> int:
+    """依跨徑建議預設橫隔梁排數（約每 5～7m 一排，支援長跨 6～8 排）。"""
+    L = float(span_length_m or 0.0)
+    if L <= 0 or L <= 16.0:
+        return 3
+    if L <= 24.0:
+        return 4
+    if L <= 30.0:
+        return 5
+    if L <= 36.0:
+        return 6
+    if L <= 42.0:
+        return 7
+    return 8
+
+
+def _extract_plan_girders(sec: SectionModel, span_index: int) -> list[PlanGirder]:
+    raw = sec.flat_girders_cad()
+    if not raw:
+        return []
+    raw_sorted = sorted(raw, key=lambda g: float(g.get('center_x_m') or 0.0))
+    out: list[PlanGirder] = []
+    for g in raw_sorted:
+        cx = float(g.get('center_x_m') or 0.0)
+        w = max(0.15, float(g.get('width_m') or 0.35))
+        lbl = str(g.get('label') or '').strip() or f'G{len(out) + 1}'
+        out.append(PlanGirder(
+            code=f'{span_index}{lbl}',
+            raw_label=lbl,
+            x_left=max(0.0, cx - w / 2.0),
+            x_right=cx + w / 2.0,
+            center_x=cx,
+            width=w,
+            segment=int(g.get('segment') or 1),
+            kind=str(g.get('kind') or sec.kind),
+        ))
+    return out
+
+
+def bay_descriptors_from_section(sec: SectionModel, span_index: int = 1) -> list[BayDescriptor]:
+    """依目前橫斷面模型自動切出橫向格位。
+
+    - 一般單一斷面：左懸臂 (L)、各主梁間格 (1..N-1)、右懸臂 (R)。
+    - 擴建分段斷面：依各區段獨立切分，分離縫左右兩側各自成為獨立懸臂格位
+      （例 3+2 擴建在 G3~G4 縫處拆為「G3右懸(縫)」與「G4左懸(縫)」），
+      絕不跨過分離縫相連，讓兩段橋各自獨立勾選是否有隔梁。
+    """
+    girders = _extract_plan_girders(sec, span_index)
+    full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
+    if not girders:
+        return []
+
+    if sec.is_widened and sec.segments:
+        bays: list[BayDescriptor] = []
+        by_seg: dict[int, list[PlanGirder]] = {}
+        for g in girders:
+            by_seg.setdefault(g.segment, []).append(g)
+        n_segs = len(sec.segments)
+        bay_idx = 0
+        for s_pos, seg in enumerate(sec.segments):
+            sg = by_seg.get(seg.index) or []
+            if not sg:
+                continue
+            seg_l = float(seg.x_offset)
+            seg_r = float(seg.x_offset + seg.width)
+            is_first_seg = s_pos == 0
+            is_last_seg = s_pos == n_segs - 1
+
+            # 本段左懸臂（首段為全橋左懸臂 'L'；其餘段為分離縫右側獨立懸臂 's{seg}L'）
+            if sg[0].x_left - seg_l > 0.02:
+                if is_first_seg:
+                    bays.append(BayDescriptor(
+                        bay_id='L',
+                        label='左懸臂',
+                        x0=seg_l,
+                        x1=sg[0].x_left,
+                        is_cantilever=True,
+                        is_joint_side=False,
+                        bay_index=None,
+                        segment_kind=sg[0].kind,
+                    ))
+                else:
+                    bays.append(BayDescriptor(
+                        bay_id=f's{seg.index}L',
+                        label=f'{sg[0].raw_label}左懸(縫)',
+                        x0=seg_l,
+                        x1=sg[0].x_left,
+                        is_cantilever=True,
+                        is_joint_side=True,
+                        bay_index=None,
+                        segment_kind=sg[0].kind,
+                    ))
+
+            # 本段內部主梁之間格位（絕不跨過擴建縫）
+            for i in range(len(sg) - 1):
+                g_l, g_r = sg[i], sg[i + 1]
+                bay_idx += 1
+                bays.append(BayDescriptor(
+                    bay_id=str(bay_idx),
+                    label=f'{g_l.raw_label}–{g_r.raw_label}',
+                    x0=g_l.x_right,
+                    x1=max(g_l.x_right, g_r.x_left),
+                    is_cantilever=False,
+                    is_joint_gap=False,
+                    bay_index=bay_idx,
+                    segment_kind=g_l.kind,
+                ))
+
+            # 本段右懸臂（末段為全橋右懸臂 'R'；其餘段為分離縫左側獨立懸臂 's{seg}R'）
+            if seg_r - sg[-1].x_right > 0.02:
+                if is_last_seg:
+                    bays.append(BayDescriptor(
+                        bay_id='R',
+                        label='右懸臂',
+                        x0=sg[-1].x_right,
+                        x1=seg_r,
+                        is_cantilever=True,
+                        is_joint_side=False,
+                        bay_index=None,
+                        segment_kind=sg[-1].kind,
+                    ))
+                else:
+                    bays.append(BayDescriptor(
+                        bay_id=f's{seg.index}R',
+                        label=f'{sg[-1].raw_label}右懸(縫)',
+                        x0=sg[-1].x_right,
+                        x1=seg_r,
+                        is_cantilever=True,
+                        is_joint_side=True,
+                        bay_index=None,
+                        segment_kind=sg[-1].kind,
+                    ))
+        return bays
+
+    # 一般單一斷面
+    bays = []
+    if girders[0].x_left > 0.02:
+        bays.append(BayDescriptor(
+            bay_id='L',
+            label='左懸臂',
+            x0=0.0,
+            x1=girders[0].x_left,
+            is_cantilever=True,
+            bay_index=None,
+            segment_kind=girders[0].kind,
+        ))
+    bay_idx = 0
+    for i in range(len(girders) - 1):
+        g_l = girders[i]
+        g_r = girders[i + 1]
+        bay_idx += 1
+        bays.append(BayDescriptor(
+            bay_id=str(bay_idx),
+            label=f'{g_l.raw_label}–{g_r.raw_label}',
+            x0=g_l.x_right,
+            x1=max(g_l.x_right, g_r.x_left),
+            is_cantilever=False,
+            is_joint_gap=False,
+            bay_index=bay_idx,
+            segment_kind=g_l.kind,
+        ))
+    if full_w - girders[-1].x_right > 0.02:
+        bays.append(BayDescriptor(
+            bay_id='R',
+            label='右懸臂',
+            x0=girders[-1].x_right,
+            x1=full_w,
+            is_cantilever=True,
+            bay_index=None,
+            segment_kind=girders[-1].kind,
+        ))
+    return bays
+
+
+def _default_bays_for_section(sec: SectionModel, bays: list[BayDescriptor]) -> list[str]:
+    """依橋型規則預設勾選格位：
+    - 板橋：無
+    - T 型梁：兩端懸臂板 ＋ 梁與梁之間
+    - I 型梁（預力 PCI / 鋼 I 梁）：僅梁與梁之間
+    """
+    selected: list[str] = []
+    for b in bays:
+        if b.is_joint_gap:
+            continue
+        if b.is_cantilever:
+            if b.segment_kind == KIND_T_GIRDER:
+                selected.append(b.bay_id)
+        else:
+            selected.append(b.bay_id)
+    return selected
+
+
+def default_diaphragm_spec(
+    sec: SectionModel,
+    span_length_m: float | None = None,
+    *,
+    row_count: int | None = None,
+) -> dict:
+    """依斷面橋型與跨長建立預設橫隔梁設定。"""
+    bays = bay_descriptors_from_section(sec)
+    is_slab_only = (not bays) or (not sec.is_widened and sec.kind == KIND_SOLID_SLAB)
+    L = span_length_m or sec.span_m or 15.0
+    gh = sec.girder_height if sec.girder_height > 0 else 0.8
+    if sec.is_widened and sec.segments:
+        ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
+        if ghs:
+            gh = max(ghs)
+    dh = round(max(0.35, min(gh, gh * 0.8)), 2) if gh > 0 else 0.60
+
+    if is_slab_only:
+        return {
+            'v': 2,
+            'enabled': False,
+            'row_count': 0,
+            'rows': [],
+            'cells': {},
+            'end_width_m': 0.25,
+            'mid_width_m': 0.20,
+            'height_m': dh,
+            'customized': False,
+        }
+
+    rc = max(MIN_DIAPHRAGM_ROWS, min(MAX_DIAPHRAGM_ROWS, int(row_count or default_row_count_for_span(L))))
+    rows = [f'r{i}' for i in range(rc)]
+    bay_ids = _default_bays_for_section(sec, bays)
+    cells = {rk: list(bay_ids) for rk in rows}
+    return {
+        'v': 2,
+        'enabled': True,
+        'row_count': rc,
+        'rows': rows,
+        'cells': cells,
+        'end_width_m': 0.25,
+        'mid_width_m': 0.20,
+        'height_m': dh,
+        'customized': False,
+    }
+
+
+def parse_diaphragm_spec(text: str | dict | None) -> dict | None:
+    if isinstance(text, dict):
+        return dict(text) if text else None
+    s = str(text or '').strip()
+    if not s or not s.startswith('{'):
+        return None
+    try:
+        obj = json.loads(s)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    return obj
+
+
+def format_diaphragm_spec(spec: dict | None) -> str:
+    if not spec:
+        return ''
+    return json.dumps(spec, ensure_ascii=False, separators=(',', ':'))
+
+
+def _migrate_legacy_rows(rows_raw: list[str], cells_raw: dict) -> tuple[int, list[str], dict[str, list[str]]]:
+    """將 v1 舊版固定槽位（end_start/mid/end_end 等）平滑轉換為新版均分排位 r0..r{N-1}。"""
+    ordered = [r for r in LEGACY_SLOT_ORDER if r in rows_raw]
+    if not ordered:
+        return 0, [], {}
+    rc = len(ordered)
+    new_rows: list[str] = []
+    new_cells: dict[str, list[str]] = {}
+    for idx, old_k in enumerate(ordered):
+        nk = f'r{idx}'
+        new_rows.append(nk)
+        if isinstance(cells_raw.get(old_k), list):
+            new_cells[nk] = list(cells_raw[old_k])
+    return rc, new_rows, new_cells
+
+
+def resolve_diaphragm_spec(sec: SectionModel, raw: str | dict | None, span_length_m: float | None = None) -> dict:
+    """解析使用者已存設定；若未設定則自動依目前橋型產出預設值，並相容舊版 v1 槽位。"""
+    parsed = parse_diaphragm_spec(raw)
+    base = default_diaphragm_spec(sec, span_length_m)
+    if parsed is None:
+        return base
+
+    bays = bay_descriptors_from_section(sec)
+    valid_bays = {b.bay_id for b in bays}
+    enabled = bool(parsed.get('enabled', base['enabled']))
+    rows_raw = parsed.get('rows') if isinstance(parsed.get('rows'), list) else []
+    cells_raw = parsed.get('cells') if isinstance(parsed.get('cells'), dict) else {}
+
+    # 檢查是否為舊版 v1 鍵名（end_start/mid/end_end 等）
+    has_legacy = any(r in LEGACY_SLOT_RATIOS for r in rows_raw)
+    if has_legacy and not parsed.get('row_count'):
+        rc, rows_norm, cells_norm = _migrate_legacy_rows(rows_raw, cells_raw)
+    else:
+        rc_val = int(round(to_float(parsed.get('row_count')) or 0))
+        idx_rows = sorted(
+            {int(m.group(1)) for r in rows_raw if (m := _ROW_KEY_RE.match(str(r)))}
+        )
+        if rc_val <= 0:
+            rc_val = max(idx_rows[-1] + 1, len(idx_rows)) if idx_rows else int(base.get('row_count') or 0)
+        rc = max(0, min(MAX_DIAPHRAGM_ROWS, rc_val))
+        rows_norm = [f'r{i}' for i in idx_rows if 0 <= i < rc]
+        if enabled and rc > 0 and not rows_raw:
+            rows_norm = [f'r{i}' for i in range(rc)]
+        cells_norm = cells_raw
+
+    default_bays = _default_bays_for_section(sec, bays)
+    cells: dict[str, list[str]] = {}
+    for rk in rows_norm:
+        if rk in cells_norm and isinstance(cells_norm[rk], list):
+            cells[rk] = [bid for bid in cells_norm[rk] if bid in valid_bays]
+        else:
+            cells[rk] = list(default_bays)
+
+    return {
+        'v': 2,
+        'enabled': enabled,
+        'row_count': rc if enabled else 0,
+        'rows': rows_norm if enabled else [],
+        'cells': cells if enabled else {},
+        'end_width_m': to_float(parsed.get('end_width_m')) or base['end_width_m'],
+        'mid_width_m': to_float(parsed.get('mid_width_m')) or base['mid_width_m'],
+        'height_m': to_float(parsed.get('height_m')) or base['height_m'],
+        'customized': bool(parsed.get('customized', True)),
+    }
+
+
+def compute_deck_plan_model(
+    sec: SectionModel,
+    raw_spec: str | dict | None = None,
+    *,
+    span_index: int = 1,
+    span_count: int = 1,
+    span_lengths: list[float] | None = None,
+) -> DeckPlanModel:
+    """整合橫斷面模型與橫隔梁配置，產出橋面板平面圖繪製與 CAD 用完整幾何＋編碼模型。"""
+    sc = max(1, int(span_count or 1))
+    si = max(1, min(sc, int(span_index or 1)))
+    if span_lengths and len(span_lengths) >= si and span_lengths[si - 1] > 0:
+        span_len = float(span_lengths[si - 1])
+    elif span_lengths and span_lengths[0] > 0:
+        span_len = float(span_lengths[0])
+    elif sec.span_m and sec.span_m > 0:
+        span_len = float(sec.span_m)
+    else:
+        span_len = 15.0
+
+    full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
+    net_w = sec.net_width if sec.net_width > 0 else max(0.0, full_w - 2.0 * sec.railing_width)
+    start_sup = '橋台 A1' if si == 1 else f'橋墩 P{si - 1}'
+    end_sup = '橋台 A2' if si >= sc else f'橋墩 P{si}'
+
+    girders = _extract_plan_girders(sec, si)
+    bays = bay_descriptors_from_section(sec, si)
+    bay_map = {b.bay_id: b for b in bays}
+    spec = resolve_diaphragm_spec(sec, raw_spec, span_len)
+
+    end_w = max(0.10, float(spec.get('end_width_m') or 0.25))
+    mid_w = max(0.10, float(spec.get('mid_width_m') or 0.20))
+    dh = max(0.20, float(spec.get('height_m') or 0.60))
+    row_count = int(spec.get('row_count') or 0)
+    enabled = bool(spec.get('enabled')) and bool(girders) and row_count > 0
+
+    active_rows: list[str] = []
+    diaphragms: list[PlanDiaphragm] = []
+    row_y_list: list[float] = []
+
+    if enabled:
+        row_descs = build_row_descriptors(row_count, span_len)
+        active_set = set(spec.get('rows') or [])
+        cells = spec.get('cells') or {}
+        r_idx = 0
+        for rd in row_descs:
+            if rd.row_key not in active_set:
+                continue
+            chosen = [bid for bid in (cells.get(rd.row_key) or []) if bid in bay_map]
+            if not chosen:
+                continue
+            r_idx += 1
+            active_rows.append(rd.row_key)
+            thick = end_w if rd.is_end else mid_w
+            if rd.y_ratio <= 1e-6:
+                yc = thick / 2.0
+            elif rd.y_ratio >= 1.0 - 1e-6:
+                yc = max(thick / 2.0, span_len - thick / 2.0)
+            else:
+                yc = span_len * rd.y_ratio
+            row_y_list.append(yc)
+            seq = 0
+            for b in bays:
+                if b.bay_id not in chosen:
+                    continue
+                seq += 1
+                code = f'{si}D{r_idx}-{seq}'
+                diaphragms.append(PlanDiaphragm(
+                    code=code,
+                    row_key=rd.row_key,
+                    row_index=r_idx,
+                    bay_id=b.bay_id,
+                    x0=b.x0,
+                    x1=b.x1,
+                    y_ratio=rd.y_ratio,
+                    y_center_m=yc,
+                    thickness_m=thick,
+                    height_m=dh,
+                    is_end=rd.is_end,
+                    is_cantilever=b.is_cantilever,
+                ))
+
+    # ── 橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...）──
+    slab_panels: list[PlanSlabPanel] = []
+    interior_bays = [b for b in bays if not b.is_cantilever and not b.is_joint_gap]
+    if not girders or not interior_bays:
+        slab_panels.append(PlanSlabPanel(
+            code=f'{si}S1',
+            band_index=1,
+            bay_id='ALL',
+            x0=0.0,
+            x1=full_w,
+            y0_m=0.0,
+            y1_m=span_len,
+        ))
+    else:
+        y_cuts = [0.0]
+        for yc in sorted(row_y_list):
+            if yc > 0.35 and yc < span_len - 0.35:
+                y_cuts.append(yc)
+        y_cuts.append(span_len)
+        for band_i in range(len(y_cuts) - 1):
+            y0, y1 = y_cuts[band_i], y_cuts[band_i + 1]
+            for b in interior_bays:
+                slab_panels.append(PlanSlabPanel(
+                    code=f'{si}S{band_i + 1}-{b.bay_index}',
+                    band_index=band_i + 1,
+                    bay_id=b.bay_id,
+                    x0=b.x0,
+                    x1=b.x1,
+                    y0_m=y0,
+                    y1_m=y1,
+                ))
+
+    joints_x: list[tuple[float, float]] = []
+    if sec.is_widened:
+        for jp in sec.joint_positions_cad():
+            joints_x.append((float(jp['x_start_m']), float(jp['width_m'])))
+
+    if not girders:
+        note = '實心板梁（板橋）無橫隔梁，僅繪製橋面板平面配置'
+    elif not enabled:
+        note = '目前已停用橫隔梁（可勾選上方「設有橫隔梁」或選擇排數啟用）'
+    else:
+        cant_cnt = sum(1 for d in diaphragms if d.is_cantilever)
+        in_cnt = len(diaphragms) - cant_cnt
+        sp_m = span_len / max(1, len(active_rows) - 1) if len(active_rows) >= 2 else span_len
+        note = (
+            f'第 {si} 跨（{start_sup}→{end_sup}，L={fmt_num(span_len, 2)}m）｜'
+            f'{len(active_rows)} 排隔梁（間距約 {fmt_num(sp_m, 2)}m）：梁間 {in_cnt} 處'
+            + (f' ＋ 懸臂 {cant_cnt} 處' if cant_cnt else '')
+            + f'｜橋面板 {len(slab_panels)} 區'
+        )
+
+    return DeckPlanModel(
+        span_index=si,
+        span_count=sc,
+        span_length_m=span_len,
+        full_width_m=full_w,
+        net_width_m=net_w,
+        railing_width_m=sec.railing_width,
+        start_support=start_sup,
+        end_support=end_sup,
+        bridge_kind=sec.kind,
+        bridge_kind_label=sec.kind_label,
+        enabled=enabled,
+        row_count=len(active_rows) if enabled else 0,
+        end_width_m=end_w,
+        mid_width_m=mid_w,
+        height_m=dh,
+        bays=bays,
+        girders=girders,
+        active_row_keys=active_rows,
+        diaphragms=diaphragms,
+        slab_panels=slab_panels,
+        joints_x=joints_x,
+        note=note,
+    )

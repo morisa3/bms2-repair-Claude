@@ -14,10 +14,11 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QCompleter, QDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -26,17 +27,51 @@ from PySide6.QtWidgets import (
 
 from bridgefill.ui import theme
 
+from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
+from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m
 from ..core.repair_list import BridgeRow
 from ..core.section import (
-    KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, ORIGIN_LEFT, ORIGIN_RIGHT,
-    PCI_TYPE_ORDER, RAILING_TYPES, SectionModel, auto_distribute_widths, build_default_widened_spec,
+    DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
+    ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, RAILING_BLOCK_SPACED, RAILING_TYPES, SectionModel,
+    auto_distribute_widths, build_default_widened_spec,
     build_pci_spec, classify_section_kind, compute_section_model, fmt_num, format_pci_dimensions,
     format_widened_spec, hidden_section_fields, is_solid_slab, max_span_from_text,
     normalize_railing_type, parse_section_group, parse_widened_spec, spacing_from_cantilever, to_float,
 )
 from ..core.summary import detect_widened_hints
+from .diaphragm_editor import DiaphragmEditor
+from .pier_editor import PierEditor
 from .section_diagram import SectionDiagramWidget
+from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .widened_editor import WidenedSectionEditor
+
+_SPAN_DIST_RE = re.compile(r'(\d+)\s*[@×xX]\s*(\d+(?:\.\d+)?)')
+
+
+def _parse_span_lengths(dist_text: str, total_len: str, spans_text: str, data=None) -> tuple[int, list[float]]:
+    """解析橋梁總跨數與各跨跨長清單（供橋面板平面圖跨號切換與跨長標註使用）。"""
+    lengths: list[float] = []
+    if data is not None and getattr(data, 'basic', None):
+        raw_dist = (data.basic or {}).get('distribution') or []
+        for x in raw_dist:
+            v = to_float(x)
+            if v and v > 0:
+                lengths.append(v)
+    if not lengths and dist_text:
+        for cnt_s, len_s in _SPAN_DIST_RE.findall(str(dist_text)):
+            cnt = max(1, int(cnt_s))
+            lv = to_float(len_s)
+            if lv and lv > 0:
+                lengths.extend([lv] * cnt)
+    sc_val = to_float(spans_text)
+    sc = max(1, int(round(sc_val))) if (sc_val and sc_val >= 1) else max(1, len(lengths))
+    if not lengths:
+        tl = to_float(total_len)
+        one = round(tl / sc, 2) if (tl and tl > 0) else 15.0
+        lengths = [one] * sc
+    elif len(lengths) < sc:
+        lengths.extend([lengths[-1]] * (sc - len(lengths)))
+    return sc, lengths
 
 # 多行輸入欄位
 MULTILINE_KEYS = {
@@ -50,7 +85,7 @@ COMPACT_MULTILINE_KEYS = {'height_prior', 'height_now'}
 # 單一數字／短代碼欄位（縮減寬度、每列並排 3 欄）
 SHORT_NUMERIC_KEYS = {
     'serial', 'spans', 'length', 'width_min', 'width_max', 'full_width',
-    'girder_count', 'railing', 'deck', 'girder_height', 'girder_width',
+    'girder_count', 'railing', 'railing_spacing', 'deck', 'girder_height', 'girder_width',
     'girder_spacing', 'cantilever_width', 'inner_slab_width', 't_haunch_height',
 }
 
@@ -70,7 +105,7 @@ FIELD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('斷面尺寸與橫斷面估算（即時繪圖）', (
         'spans', 'length', 'full_width',
         'width_min', 'width_max', 'girder_count',
-        'railing', 'deck', 'girder_height',
+        'railing', 'railing_spacing', 'deck', 'girder_height',
         'girder_width', 'girder_spacing', 'cantilever_width',
         'inner_slab_width', 't_haunch_height',
         'distribution', 'girder_type', 'girder_material', 'railing_type',
@@ -110,6 +145,7 @@ SHORT_LABELS: dict[str, str] = {
     'section_group': '斷面分組',
     'railing_type': '欄杆型式',
     'railing': '欄杆高(m)',
+    'railing_spacing': '護欄間隔(m)',
     'deck': '面板厚(m)',
     'girder_height': '大梁高(m)',
     'girder_width': '大梁寬(m)',
@@ -249,10 +285,13 @@ class OverviewPanel(QWidget):
         self._visible_bridges: list[BridgeRow] = []
         self._active_sheet: str = ''
         self._current_bridge: BridgeRow | None = None
+        self._current_data = None
         self._current_location: Path | None = None
         self._editors: dict[int, tuple[str, QWidget]] = {}   # Excel 欄號 -> (field_key, widget)
-        self._by_key: dict[str, QWidget] = {}                # field_key -> widget（含虛擬輔助欄如梁與梁間距）
+        self._virtual_editors: dict[str, QWidget] = {}       # 舊總表尚未建立的欄位 -> widget（儲存時自動補欄）
+        self._by_key: dict[str, QWidget] = {}                # field_key -> widget（含虛擬輔助欄）
         self._original_values: dict[int, str] = {}
+        self._virtual_originals: dict[str, str] = {}
         self._loading_form = False
         self._syncing_fields = False
         self._dirty = False
@@ -265,14 +304,22 @@ class OverviewPanel(QWidget):
         self._pci_type_box: QComboBox | None = None
         self._rule_hint_lbl: QLabel | None = None
         self._auto_w_btn: QPushButton | None = None
+        self._section_save_btn: QPushButton | None = None
         self._section_short_grid: QGridLayout | None = None
         self._section_short_pairs: list[tuple[str, QLabel, QWidget]] = []
         self._section_multi_pairs: list[tuple[str, QLabel, QWidget]] = []
         self._last_visible_short_keys: tuple[str, ...] | None = None
         self._widened_hint_lbl: QLabel | None = None
         self._group_edit: QLineEdit | None = None
+        self._apply_group_btn: QPushButton | None = None
+        self._applied_section_group: str = ''
         self._widened_store_edit: QLineEdit | None = None
         self._widened_editor: WidenedSectionEditor | None = None
+        self._diaphragm_store_edit: QLineEdit | None = None
+        self._diaphragm_editor: DiaphragmEditor | None = None
+        self._pier_store_edit: QLineEdit | None = None
+        self._pier_group_box: QGroupBox | None = None
+        self._pier_editor: PierEditor | None = None
         self._single_origin_lbl: QLabel | None = None
         self._single_origin_box: QComboBox | None = None
         self._widened_hints: list[str] = []
@@ -284,6 +331,9 @@ class OverviewPanel(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(self._stack)
+
+        # Ctrl+S 快捷儲存回總表
+        QShortcut(QKeySequence.StandardKey.Save, self, self._save_edits)
 
     # ------------------------------------------------------------ 畫面建立
 
@@ -460,8 +510,9 @@ class OverviewPanel(QWidget):
         self.form_layout.setSpacing(6)
         self.scroll.setWidget(self.form_host)
 
-        # 右欄：專屬即時斷面製圖區
+        # 右欄：專屬即時工程製圖區（橫斷面＋橋面板平面圖＋橋墩立面圖）
         self.section_diagram = SectionDiagramWidget()
+        self.section_diagram.span_index_changed.connect(lambda _si: self._refresh_plan_and_pier_views())
 
         self.detail_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.detail_splitter.addWidget(self.scroll)
@@ -644,7 +695,23 @@ class OverviewPanel(QWidget):
 
     def show_bridge_detail(self, bridge: BridgeRow | None, data=None):
         self._current_bridge = bridge
+        self._current_data = data
         self._current_location = data.location_image if (data and data.location_image.is_file()) else None
+        was_scroll_up = self.scroll.updatesEnabled()
+        was_host_up = self.form_host.updatesEnabled()
+        if was_scroll_up:
+            self.scroll.setUpdatesEnabled(False)
+        if was_host_up:
+            self.form_host.setUpdatesEnabled(False)
+        try:
+            self._show_bridge_detail_body(bridge, data)
+        finally:
+            if was_host_up:
+                self.form_host.setUpdatesEnabled(True)
+            if was_scroll_up:
+                self.scroll.setUpdatesEnabled(True)
+
+    def _show_bridge_detail_body(self, bridge: BridgeRow | None, data=None):
         self._clear_form()
 
         if bridge is None:
@@ -679,20 +746,30 @@ class OverviewPanel(QWidget):
 
         self._loading_form = True
         self._editors.clear()
+        self._virtual_editors.clear()
         self._by_key.clear()
         self._original_values.clear()
+        self._virtual_originals.clear()
         self._pci_row_widget = None
         self._pci_type_box = None
         self._rule_hint_lbl = None
         self._auto_w_btn = None
+        self._section_save_btn = None
         self._section_short_grid = None
         self._section_short_pairs = []
         self._section_multi_pairs = []
         self._last_visible_short_keys = None
         self._widened_hint_lbl = None
         self._group_edit = None
+        self._apply_group_btn = None
+        self._applied_section_group = ''
         self._widened_store_edit = None
         self._widened_editor = None
+        self._diaphragm_store_edit = None
+        self._diaphragm_editor = None
+        self._pier_store_edit = None
+        self._pier_group_box = None
+        self._pier_editor = None
         self._single_origin_lbl = None
         self._single_origin_box = None
         self._widened_hints = detect_widened_hints(
@@ -706,9 +783,9 @@ class OverviewPanel(QWidget):
                 return bridge.raw_values[col]
             return str(bridge.values.get(key, '') or '')
 
-        # 保留 section_group 與 widened_section 給斷面區專屬控制列，不落入「其他總表欄位」
+        # 保留 section_group、widened_section、diaphragm_data、pier_data 給專屬編輯區，不落入「其他總表欄位」
         special_section_cols = {}
-        for sk in ('section_group', 'widened_section'):
+        for sk in ('section_group', 'widened_section', 'diaphragm_data', 'pier_data'):
             if sk in by_key:
                 scol, slbl = by_key[sk]
                 special_section_cols[sk] = (scol, slbl)
@@ -727,6 +804,9 @@ class OverviewPanel(QWidget):
                 elif k == 'railing_type' and ('railing' in by_key or 'full_width' in by_key):
                     # 若舊 Excel 尚未新增「欄杆型式」欄，仍提供下拉選擇供即時斷面製圖與 cad.json 使用
                     items.append((0, 'railing_type', SHORT_LABELS['railing_type']))
+                elif k == 'railing_spacing' and ('railing' in by_key or 'full_width' in by_key):
+                    # 塊狀護欄(間隔式) 專屬間隔欄（預設 0.5m，僅選擇間隔式時顯示）
+                    items.append((0, 'railing_spacing', SHORT_LABELS['railing_spacing']))
             if items:
                 is_section_group = '斷面尺寸' in group_title
                 self._add_group(
@@ -734,6 +814,8 @@ class OverviewPanel(QWidget):
                     is_section_group=is_section_group,
                     special_section_cols=special_section_cols if is_section_group else None,
                 )
+                if is_section_group:
+                    self._add_diaphragm_and_pier_groups(_val_of, special_section_cols)
 
         extras = [(col, k, lbl) for col, k, lbl in headers if col not in placed_cols]
         if extras:
@@ -741,16 +823,20 @@ class OverviewPanel(QWidget):
 
         self.form_layout.addStretch(1)
 
-        # 補算虛擬「梁與梁間距」初始顯示值
+        # 補算虛擬「梁與梁間距」初始顯示值（計入初始基準，避免一開啟就誤判未儲存）
         if 'girder_spacing' in self._by_key and not self._text_of_key('girder_spacing'):
             gw = to_float(self._text_of_key('girder_width'))
             iw = to_float(self._text_of_key('inner_slab_width'))
             if gw is not None and iw is not None and (gw > 0 or iw > 0):
-                self._set_text_of_key('girder_spacing', fmt_num(gw + iw, 3))
+                init_sp = fmt_num(gw + iw, 3)
+                self._set_text_of_key('girder_spacing', init_sp)
+                if 'girder_spacing' in self._virtual_editors:
+                    self._virtual_originals['girder_spacing'] = init_sp
 
         # 規則 1：實心板梁若總表尚未填主梁數量／大梁高度，自動補 0（方便使用者一鍵儲存回總表）
         self._loading_form = False
         self._sync_widened_editor_from_fields(rebuild=True)
+        install_wheel_guard(self.form_host)
         auto_filled_solid = self._apply_solid_slab_rule(mark_dirty=True)
         self._refresh_section_view()
         self._set_dirty(auto_filled_solid or bool(self._collect_edits()))
@@ -759,7 +845,7 @@ class OverviewPanel(QWidget):
         self, title: str, items: list[tuple[int, str, str]], val_fn, *,
         is_section_group: bool, special_section_cols: dict | None = None,
     ):
-        box = QGroupBox(title)
+        box = QGroupBox(title, self.form_host)
         outer = QVBoxLayout(box)
         outer.setContentsMargins(8, 6, 8, 6)
         outer.setSpacing(6)
@@ -785,8 +871,14 @@ class OverviewPanel(QWidget):
             self._auto_w_btn = QPushButton('⚡ 依全寬自動分配')
             self._auto_w_btn.setToolTip('依全寬、主梁數量與大梁寬度自動分配懸臂板寬與梁與梁間板寬（絕不超過全寬）')
             self._auto_w_btn.clicked.connect(self._auto_distribute_width)
+            self._section_save_btn = QPushButton('💾 儲存斷面')
+            self._section_save_btn.setToolTip('將目前調整好的斷面與欄杆設定寫回 Excel 總表並更新 cad.json（快捷鍵 Ctrl+S）')
+            theme.send(self._section_save_btn)
+            self._section_save_btn.setEnabled(False)
+            self._section_save_btn.clicked.connect(self._save_edits)
             hl.addWidget(self._rule_hint_lbl, 1)
             hl.addWidget(self._auto_w_btn)
+            hl.addWidget(self._section_save_btn)
             outer.addWidget(helper)
 
             # 擴建／分組斷面控制列 ＋ 單一斷面主梁起算方向
@@ -805,19 +897,29 @@ class OverviewPanel(QWidget):
             grp_lbl = QLabel('斷面分組(擴建)：')
             grp_lbl.setStyleSheet('color:#334155; font-size:8.5pt; font-weight:bold;')
             self._group_edit = QLineEdit(sg_val)
-            self._group_edit.setPlaceholderText('留空=單一；擴建填 2+3 / 3+2 / 0+3 / 1+3+1')
+            self._group_edit.setPlaceholderText('留空=單一；填 2+3 / 3+2 / 0+3 後按套用')
             self._group_edit.setToolTip(
-                '一般橋留空即可；併聯擴建橋請填入各段主梁數（如 2+3、3+2、1+3+1，0 代表實心板擴建段）'
+                '一般橋留空即可；併聯擴建橋請填入各段主梁數（如 2+3、3+2、1+3+1，0 代表實心板擴建段），輸入完成後按「✓ 套用」或 Enter 執行'
             )
-            self._group_edit.setMaximumWidth(210)
-            self._group_edit.textChanged.connect(lambda _t: self._on_field_changed('section_group'))
+            self._group_edit.setMaximumWidth(195)
+            self._applied_section_group = sg_val.strip()
+            self._group_edit.textChanged.connect(self._on_group_text_edited)
+            self._group_edit.returnPressed.connect(self._apply_section_group)
             if sg_col > 0:
                 self._editors[sg_col] = ('section_group', self._group_edit)
+            else:
+                self._virtual_editors['section_group'] = self._group_edit
+                self._virtual_originals['section_group'] = sg_val
             self._by_key['section_group'] = self._group_edit
+
+            self._apply_group_btn = QPushButton('✓ 套用')
+            self._apply_group_btn.setToolTip('確認執行上方輸入的斷面分組（輸入完成後按此鈕或 Enter，避免打字過程誤觸）')
+            self._apply_group_btn.setEnabled(False)
+            self._apply_group_btn.clicked.connect(self._apply_section_group)
 
             preset_btn = QToolButton()
             preset_btn.setText('⚡ 分組')
-            preset_btn.setToolTip('依目前主梁數量快速切分常見擴建分組（如 2+3、3+2、0+N）')
+            preset_btn.setToolTip('依目前主梁數量快速切分常見擴建分組（點選即直接套用）')
             preset_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             preset_menu = QMenu(preset_btn)
             preset_menu.aboutToShow.connect(lambda m=preset_menu: self._populate_group_presets(m))
@@ -825,7 +927,7 @@ class OverviewPanel(QWidget):
 
             self._single_origin_lbl = QLabel('起算：')
             self._single_origin_lbl.setStyleSheet('color:#475569; font-size:8.4pt;')
-            self._single_origin_box = QComboBox()
+            self._single_origin_box = WheelSafeCombo()
             self._single_origin_box.addItem('左→右 (G1起)', ORIGIN_LEFT)
             self._single_origin_box.addItem('右→左 (右G1)', ORIGIN_RIGHT)
             self._single_origin_box.setToolTip('單一斷面主梁 G1 起始側（會標註於斷面圖與 cad.json）')
@@ -833,6 +935,7 @@ class OverviewPanel(QWidget):
 
             grp_bar.addWidget(grp_lbl)
             grp_bar.addWidget(self._group_edit, 1)
+            grp_bar.addWidget(self._apply_group_btn)
             grp_bar.addWidget(preset_btn)
             grp_bar.addWidget(self._single_origin_lbl)
             grp_bar.addWidget(self._single_origin_box)
@@ -843,6 +946,9 @@ class OverviewPanel(QWidget):
             self._widened_store_edit.hide()
             if ws_col > 0:
                 self._editors[ws_col] = ('widened_section', self._widened_store_edit)
+            else:
+                self._virtual_editors['widened_section'] = self._widened_store_edit
+                self._virtual_originals['widened_section'] = ws_val
             self._by_key['widened_section'] = self._widened_store_edit
             outer.addWidget(self._widened_store_edit)
 
@@ -853,7 +959,7 @@ class OverviewPanel(QWidget):
             pl.setContentsMargins(6, 4, 6, 4)
             pl.setSpacing(6)
             pl.addWidget(QLabel('PCI 預力I梁（表4）：'))
-            self._pci_type_box = QComboBox()
+            self._pci_type_box = WheelSafeCombo()
             self._pci_type_box.addItem('自動（依跨徑判讀）', '')
             for pt in PCI_TYPE_ORDER:
                 self._pci_type_box.addItem(pt, pt)
@@ -895,11 +1001,17 @@ class OverviewPanel(QWidget):
                     ed.setStyleSheet('background:#f1f5f9; color:#64748b;')
                 elif key == 'cantilever_width':
                     ed.setToolTip('輸入懸臂板寬後，自動依剩餘寬度與主梁數量換算梁與梁間距與梁與梁間板寬')
+                elif key == 'railing_spacing':
+                    ed.setPlaceholderText('0.5')
+                    ed.setToolTip('塊狀護欄(間隔式) 兩座護欄間之淨距（預設 0.5 m 一處）')
                 ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
                 g3.addWidget(lbl, r, c * 2)
                 g3.addWidget(ed, r, c * 2 + 1)
                 if col > 0:
                     self._editors[col] = (key, ed)
+                elif key in ('girder_spacing', 'railing_spacing'):
+                    self._virtual_editors[key] = ed
+                    self._virtual_originals[key] = value
                 self._by_key[key] = ed
                 if is_section_group:
                     self._section_short_pairs.append((key, lbl, ed))
@@ -927,9 +1039,11 @@ class OverviewPanel(QWidget):
                 lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if key == 'railing_type':
-                    ed = QComboBox()
+                    ed = WheelSafeCombo()
                     ed.addItems(list(RAILING_TYPES))
-                    ed.setToolTip('選擇護欄樣式（塊狀護欄／紐澤西護欄／穿透式護欄），即時反映於右側橫斷面圖與 cad.json')
+                    ed.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                    ed.setMinimumContentsLength(14)
+                    ed.setToolTip('選擇 9 種護欄型式（紐澤西 Type-A/B 含加裝單管、穿透式雙/三管、舊式穿透、塊狀連續/間隔式），即時反映於右側斷面圖與 cad.json')
                     norm_v = normalize_railing_type(value)
                     idx_r = ed.findText(norm_v)
                     ed.setCurrentIndex(idx_r if idx_r >= 0 else 0)
@@ -953,6 +1067,9 @@ class OverviewPanel(QWidget):
                 g2.addWidget(ed, r, c * 2 + 1)
                 if col > 0:
                     self._editors[col] = (key, ed)
+                elif key == 'railing_type':
+                    self._virtual_editors[key] = ed
+                    self._virtual_originals[key] = self._widget_text(ed)
                 self._by_key[key] = ed
             g2.setColumnStretch(1, 1)
             g2.setColumnStretch(3, 1)
@@ -1043,6 +1160,9 @@ class OverviewPanel(QWidget):
 
     def _current_form_values(self) -> dict[str, str]:
         vals = {k: self._widget_text(w) for k, w in self._by_key.items()}
+        # 斷面分組尚未按「✓ 套用」前，仍以已確認的分組計算斷面，避免打字中途誤觸
+        if self._group_edit is not None:
+            vals['section_group'] = self._applied_section_group
         if self._single_origin_box is not None:
             vals['girder_origin'] = str(self._single_origin_box.currentData() or ORIGIN_LEFT)
         if self._current_bridge:
@@ -1082,11 +1202,70 @@ class OverviewPanel(QWidget):
         if self._group_edit is None:
             return
         self._group_edit.setText(group_text)
+        self._apply_section_group()
+
+    def _on_group_text_edited(self, _text: str = ''):
+        """輸入斷面分組時不立即切換，僅亮起「✓ 套用」按鈕待使用者確認執行，避免打錯造成反覆重繪。"""
+        if self._loading_form or self._syncing_fields or self._group_edit is None:
+            return
+        raw = self._group_edit.text().strip()
+        pending = raw != self._applied_section_group
+        if self._apply_group_btn is not None:
+            self._apply_group_btn.setEnabled(pending)
+            if pending:
+                self._apply_group_btn.setStyleSheet(
+                    'QPushButton{background:#00549e; color:#ffffff; font-weight:bold; border-radius:4px; padding:3px 8px;}'
+                    'QPushButton:hover{background:#003f7a;}'
+                )
+            else:
+                self._apply_group_btn.setStyleSheet('')
+        if self._rule_hint_lbl is not None:
+            if pending:
+                if not raw:
+                    self._rule_hint_lbl.setText('⏳ 已清空分組，請按「✓ 套用」（或 Enter）確認切回單一斷面')
+                elif parse_section_group(raw):
+                    self._rule_hint_lbl.setText(f'⏳ 已輸入分組「{raw}」，請按「✓ 套用」（或 Enter）確認執行')
+                else:
+                    self._rule_hint_lbl.setText('⏳ 輸入分組中… 請以「+」分隔各段主梁數（例：2+3、3+2、0+3），完成後按「✓ 套用」')
+            else:
+                self._refresh_section_view()
+
+    def _apply_section_group(self) -> bool:
+        """確認執行斷面分組輸入（空白＝還原單一斷面；如 2+3＝啟動多段擴建編輯）。回傳是否套用成功。"""
+        if self._group_edit is None:
+            return True
+        raw = self._group_edit.text().strip()
+        counts = parse_section_group(raw)
+        if raw and len(counts) < 2:
+            QMessageBox.information(
+                self, '斷面分組格式提示',
+                '請以「+」分隔至少兩段主梁數量（例：2+3、3+2、0+3、1+3+1，0 代表實心板擴建段），\n'
+                '或清空內容後按「✓ 套用」切回單一斷面。',
+            )
+            self._group_edit.setFocus()
+            return False
+        norm = '+'.join(str(c) for c in counts) if len(counts) >= 2 else ''
+        self._applied_section_group = norm
+        if self._group_edit.text().strip() != norm:
+            self._set_text_of_key('section_group', norm)
+        if not norm:
+            self._set_text_of_key('widened_section', '')
+        if self._apply_group_btn is not None:
+            self._apply_group_btn.setEnabled(False)
+            self._apply_group_btn.setStyleSheet('')
+        self.form_host.setUpdatesEnabled(False)
+        try:
+            self._sync_widened_editor_from_fields(rebuild=True)
+            self._refresh_section_view()
+        finally:
+            self.form_host.setUpdatesEnabled(True)
+        self._set_dirty(bool(self._collect_edits()))
+        return True
 
     def _sync_widened_editor_from_fields(self, *, rebuild: bool = False):
         if self._widened_editor is None:
             return
-        counts = parse_section_group(self._text_of_key('section_group'))
+        counts = parse_section_group(self._applied_section_group)
         full_w = (
             to_float(self._text_of_key('full_width'))
             or to_float(self._text_of_key('width_min'))
@@ -1126,8 +1305,12 @@ class OverviewPanel(QWidget):
         counts = [int(round(to_float(s.get('girder_count')) or 0)) for s in (spec.get('segments') or [])]
         if len(counts) >= 2:
             grp_txt = '+'.join(str(c) for c in counts)
+            self._applied_section_group = grp_txt
             if self._text_of_key('section_group') != grp_txt:
                 self._set_text_of_key('section_group', grp_txt)
+            if self._apply_group_btn is not None:
+                self._apply_group_btn.setEnabled(False)
+                self._apply_group_btn.setStyleSheet('')
         self._refresh_section_view()
         self._set_dirty(bool(self._collect_edits()))
 
@@ -1296,6 +1479,150 @@ class OverviewPanel(QWidget):
             if isinstance(w, QLineEdit):
                 w.setStyleSheet(warn_style)
 
+        # 同步更新橋面板平面圖（橫隔梁）與橋墩立面圖（防落設施）
+        self._refresh_plan_and_pier_views(sync_editors=True)
+
+    def _add_diaphragm_and_pier_groups(self, val_fn, special_cols: dict):
+        """於橫斷面區下方建立「橫隔梁配置（橋面板平面圖）」與「橋墩與防落設施設計」兩個專屬表單群組。"""
+        # 1. 橫隔梁配置
+        dd_col = special_cols.get('diaphragm_data', (0, ''))[0]
+        dd_val = val_fn(dd_col, 'diaphragm_data')
+        if dd_col > 0:
+            self._original_values[dd_col] = dd_val
+        self._diaphragm_store_edit = QLineEdit(dd_val)
+        self._diaphragm_store_edit.hide()
+        if dd_col > 0:
+            self._editors[dd_col] = ('diaphragm_data', self._diaphragm_store_edit)
+        else:
+            self._virtual_editors['diaphragm_data'] = self._diaphragm_store_edit
+            self._virtual_originals['diaphragm_data'] = dd_val
+        self._by_key['diaphragm_data'] = self._diaphragm_store_edit
+
+        d_box = QGroupBox('橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）', self.form_host)
+        d_lay = QVBoxLayout(d_box)
+        d_lay.setContentsMargins(8, 6, 8, 6)
+        d_lay.addWidget(self._diaphragm_store_edit)
+        self._diaphragm_editor = DiaphragmEditor(d_box)
+        self._diaphragm_editor.spec_changed.connect(self._on_diaphragm_spec_changed)
+        self._diaphragm_editor.view_plan_requested.connect(self._open_plan_diagram_tab)
+        d_lay.addWidget(self._diaphragm_editor)
+        self.form_layout.addWidget(d_box)
+
+        # 2. 橋墩與防落設施設計
+        pd_col = special_cols.get('pier_data', (0, ''))[0]
+        pd_val = val_fn(pd_col, 'pier_data')
+        if pd_col > 0:
+            self._original_values[pd_col] = pd_val
+        self._pier_store_edit = QLineEdit(pd_val)
+        self._pier_store_edit.hide()
+        if pd_col > 0:
+            self._editors[pd_col] = ('pier_data', self._pier_store_edit)
+        else:
+            self._virtual_editors['pier_data'] = self._pier_store_edit
+            self._virtual_originals['pier_data'] = pd_val
+        self._by_key['pier_data'] = self._pier_store_edit
+
+        p_box = QGroupBox('橋墩與防落設施設計（下構立面圖）', self.form_host)
+        p_lay = QVBoxLayout(p_box)
+        p_lay.setContentsMargins(8, 6, 8, 6)
+        p_lay.addWidget(self._pier_store_edit)
+        self._pier_editor = PierEditor(p_box)
+        self._pier_editor.spec_changed.connect(self._on_pier_spec_changed)
+        self._pier_editor.view_pier_requested.connect(self._open_pier_diagram_tab)
+        p_lay.addWidget(self._pier_editor)
+        self._pier_group_box = p_box
+        self.form_layout.addWidget(p_box)
+
+    def _site_pier_context(self) -> tuple[str, float | None, bool]:
+        """從已建檔基本資料／梁下淨高／最新檢測紀錄讀取橋墩型式、代表淨高與防落線索。"""
+        site_pier = ''
+        has_af_hint = False
+        data = self._current_data
+        if data is not None:
+            bvals = (data.basic or {}).get('values') or {}
+            cad = bvals.get('cad') or {}
+            sf = bvals.get('site_fields') or {}
+            site_pier = str(cad.get('橋墩型式') or sf.get('橋墩型式') or '').strip()
+            rows = (data.latest or {}).get('rows') or []
+            has_af_hint = any('防落' in str(r.get('component') or '') for r in rows if isinstance(r, dict))
+        clr = parse_clearance_m(self._text_of_key('height_now')) or parse_clearance_m(self._text_of_key('height_prior'))
+        return site_pier, clr, has_af_hint
+
+    def _refresh_plan_and_pier_views(self, *, sync_editors: bool = False):
+        model = self._section_model
+        span_count, span_lengths = _parse_span_lengths(
+            self._text_of_key('distribution'),
+            self._text_of_key('length'),
+            self._text_of_key('spans'),
+            self._current_data,
+        )
+        si = max(1, min(span_count, self.section_diagram.current_span_index()))
+        span_len_cur = span_lengths[si - 1] if span_lengths else (model.span_m or 15.0)
+
+        dd_raw = self._text_of_key('diaphragm_data')
+        if sync_editors and self._diaphragm_editor is not None:
+            self._diaphragm_editor.set_context_and_spec(model, dd_raw, span_length_m=span_len_cur)
+        plan_model = compute_deck_plan_model(
+            model,
+            dd_raw,
+            span_index=si,
+            span_count=span_count,
+            span_lengths=span_lengths,
+        )
+        self.section_diagram.set_plan_model(plan_model, span_lengths)
+
+        has_pier = span_count >= 2
+        if self._pier_group_box is not None and (not self._pier_group_box.isHidden()) != has_pier:
+            self._pier_group_box.setVisible(has_pier)
+        self.section_diagram.set_pier_tab_visible(has_pier)
+
+        site_pier, clr_m, has_af_hint = self._site_pier_context()
+        pd_raw = self._text_of_key('pier_data')
+        if has_pier:
+            if sync_editors and self._pier_editor is not None:
+                self._pier_editor.set_context_and_spec(
+                    model, pd_raw,
+                    site_pier_type=site_pier,
+                    clearance_m=clr_m,
+                    has_anti_fall_hint=has_af_hint,
+                    span_count=span_count,
+                )
+            pier_model = compute_pier_model(
+                model,
+                pd_raw,
+                site_pier_type=site_pier,
+                clearance_m=clr_m,
+                has_anti_fall_hint=has_af_hint,
+                span_count=span_count,
+            )
+            self.section_diagram.set_pier_model(model, pier_model)
+
+    def _on_diaphragm_spec_changed(self, spec: dict):
+        if self._loading_form or self._syncing_fields:
+            return
+        self._set_text_of_key('diaphragm_data', format_diaphragm_spec(spec))
+        self._refresh_plan_and_pier_views(sync_editors=False)
+        self._set_dirty(bool(self._collect_edits()))
+
+    def _on_pier_spec_changed(self, spec: dict):
+        if self._loading_form or self._syncing_fields:
+            return
+        self._set_text_of_key('pier_data', format_pier_spec(spec))
+        self._refresh_plan_and_pier_views(sync_editors=False)
+        self._set_dirty(bool(self._collect_edits()))
+
+    def _open_plan_diagram_tab(self):
+        if not self._diagram_visible:
+            self.set_diagram_visible(True)
+            self.diagram_visibility_changed.emit(True)
+        self.section_diagram.show_tab(1)
+
+    def _open_pier_diagram_tab(self):
+        if not self._diagram_visible:
+            self.set_diagram_visible(True)
+            self.diagram_visibility_changed.emit(True)
+        self.section_diagram.show_tab(2)
+
     def _apply_section_field_visibility(self, model: SectionModel):
         """依橋型與是否為擴建分段，隱藏不相關斷面欄位並即時重排 3 欄網格：
         - 擴建分段模式：隱藏單一斷面的大梁細部輸入，交由分段編輯區逐段設定
@@ -1305,6 +1632,8 @@ class OverviewPanel(QWidget):
         - 鋼結構 I 型梁：隱藏 T 梁斜板高與預力I梁尺寸資料
         """
         hidden = hidden_section_fields(model.kind, model.girder_type)
+        if model.railing_type != RAILING_BLOCK_SPACED:
+            hidden = set(hidden) | {'railing_spacing'}
         if model.is_widened:
             hidden = set(hidden) | {
                 'girder_height', 'girder_width', 'girder_spacing',
@@ -1336,7 +1665,9 @@ class OverviewPanel(QWidget):
             vis_keys = tuple(key for key, _lbl, _ed in self._section_short_pairs if key not in hidden)
             if vis_keys != self._last_visible_short_keys:
                 self._last_visible_short_keys = vis_keys
-                self.form_host.setUpdatesEnabled(False)
+                was_up = self.form_host.updatesEnabled()
+                if was_up:
+                    self.form_host.setUpdatesEnabled(False)
                 try:
                     g3 = self._section_short_grid
                     while g3.count():
@@ -1344,15 +1675,16 @@ class OverviewPanel(QWidget):
                     vis_idx = 0
                     for key, lbl, ed in self._section_short_pairs:
                         show = key not in hidden
-                        lbl.setVisible(show)
-                        ed.setVisible(show)
                         if show:
                             r, c = divmod(vis_idx, 3)
                             g3.addWidget(lbl, r, c * 2)
                             g3.addWidget(ed, r, c * 2 + 1)
                             vis_idx += 1
+                        lbl.setVisible(show)
+                        ed.setVisible(show)
                 finally:
-                    self.form_host.setUpdatesEnabled(True)
+                    if was_up:
+                        self.form_host.setUpdatesEnabled(True)
 
         for key, lbl, ed in self._section_multi_pairs:
             show = key not in hidden
@@ -1365,20 +1697,30 @@ class OverviewPanel(QWidget):
 
     def _clear_form(self):
         self._editors.clear()
+        self._virtual_editors.clear()
         self._by_key.clear()
         self._original_values.clear()
+        self._virtual_originals.clear()
         self._pci_row_widget = None
         self._pci_type_box = None
         self._rule_hint_lbl = None
         self._auto_w_btn = None
+        self._section_save_btn = None
         self._section_short_grid = None
         self._section_short_pairs = []
         self._section_multi_pairs = []
         self._last_visible_short_keys = None
         self._widened_hint_lbl = None
         self._group_edit = None
+        self._apply_group_btn = None
+        self._applied_section_group = ''
         self._widened_store_edit = None
         self._widened_editor = None
+        self._diaphragm_store_edit = None
+        self._diaphragm_editor = None
+        self._pier_store_edit = None
+        self._pier_group_box = None
+        self._pier_editor = None
         self._single_origin_lbl = None
         self._single_origin_box = None
         self._widened_hints = []
@@ -1386,6 +1728,8 @@ class OverviewPanel(QWidget):
             item = self.form_layout.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
     def _widget_text(self, widget: QWidget) -> str:
@@ -1397,33 +1741,27 @@ class OverviewPanel(QWidget):
             return widget.text().strip()
         return ''
 
-    def _collect_edits(self) -> dict[int, str]:
-        changed: dict[int, str] = {}
+    def _collect_edits(self) -> dict[int | str, str]:
+        changed: dict[int | str, str] = {}
         for col, (_key, w) in self._editors.items():
             cur = self._widget_text(w)
             orig = str(self._original_values.get(col, '') or '').strip()
             if cur != orig:
                 changed[col] = cur
+        for vkey, w in self._virtual_editors.items():
+            cur = self._widget_text(w)
+            orig = str(self._virtual_originals.get(vkey, '') or '').strip()
+            if cur != orig:
+                changed[vkey] = cur
         return changed
 
     def _on_field_changed(self, key: str = ''):
         if self._loading_form or self._syncing_fields:
             return
-        if key == 'section_group':
-            raw_grp = self._text_of_key('section_group')
-            # 正在輸入中（如剛打「2」或「2+」或「1+3+」）不重繪／不收合，避免畫面閃爍
-            if raw_grp and not parse_section_group(raw_grp):
-                if self._rule_hint_lbl is not None:
-                    self._rule_hint_lbl.setText('⏳ 輸入分組中… 請以「+」分隔各段主梁數（例：2+3、3+2、0+3、1+3+1）')
-                return
-            self.form_host.setUpdatesEnabled(False)
-            try:
-                self._sync_widened_editor_from_fields(rebuild=True)
-                self._refresh_section_view()
-            finally:
-                self.form_host.setUpdatesEnabled(True)
-            self._set_dirty(bool(self._collect_edits()))
-            return
+        if key == 'railing_type':
+            if normalize_railing_type(self._text_of_key('railing_type')) == RAILING_BLOCK_SPACED:
+                if not self._text_of_key('railing_spacing'):
+                    self._set_text_of_key('railing_spacing', fmt_num(DEFAULT_RAILING_SPACING, 2))
         if key == 'girder_type':
             self._apply_solid_slab_rule(mark_dirty=True)
         if key in ('girder_height', 'girder_material', 'distribution') and \
@@ -1445,12 +1783,18 @@ class OverviewPanel(QWidget):
     def _set_dirty(self, dirty: bool):
         self._dirty = dirty
         self.dirty_badge.setVisible(dirty)
-        self.save_btn.setEnabled(dirty and self._current_bridge is not None)
-        self.revert_btn.setEnabled(dirty and self._current_bridge is not None)
+        can_save = dirty and self._current_bridge is not None
+        self.save_btn.setEnabled(can_save)
+        self.revert_btn.setEnabled(can_save)
+        if self._section_save_btn is not None:
+            self._section_save_btn.setEnabled(can_save)
 
     def _save_edits(self):
         if self._current_bridge is None:
             return
+        if self._group_edit is not None and self._group_edit.text().strip() != self._applied_section_group:
+            if not self._apply_section_group():
+                return
         if self._section_model.exceeds_full_width:
             detail_msg = '\n'.join(self._section_model.warnings) if self._section_model.warnings else (
                 f'目前斷面寬度分配 ({self._section_model.allocated_width:.2f} m) 已超過全寬 '
@@ -1470,26 +1814,38 @@ class OverviewPanel(QWidget):
     def mark_saved(self):
         for col, (_key, w) in self._editors.items():
             self._original_values[col] = self._widget_text(w)
+        for vkey, w in self._virtual_editors.items():
+            self._virtual_originals[vkey] = self._widget_text(w)
         self._set_dirty(False)
 
     def _revert_edits(self):
         self._loading_form = True
         for col, (_key, w) in self._editors.items():
-            val = self._original_values.get(col, '')
-            if isinstance(w, QPlainTextEdit):
-                w.setPlainText(val)
-            elif isinstance(w, QComboBox):
-                idx = w.findText(val)
-                if idx >= 0:
-                    w.setCurrentIndex(idx)
-                elif w.isEditable():
-                    w.setCurrentText(val)
-            elif isinstance(w, QLineEdit):
-                w.setText(val)
+            self._restore_widget_val(w, self._original_values.get(col, ''))
+        for vkey, w in self._virtual_editors.items():
+            self._restore_widget_val(w, self._virtual_originals.get(vkey, ''))
         self._loading_form = False
+        if self._group_edit is not None:
+            self._applied_section_group = self._group_edit.text().strip()
+        if self._apply_group_btn is not None:
+            self._apply_group_btn.setEnabled(False)
+            self._apply_group_btn.setStyleSheet('')
         self._sync_widened_editor_from_fields(rebuild=True)
         self._refresh_section_view()
         self._set_dirty(False)
+
+    @staticmethod
+    def _restore_widget_val(w: QWidget, val: str):
+        if isinstance(w, QPlainTextEdit):
+            w.setPlainText(val)
+        elif isinstance(w, QComboBox):
+            idx = w.findText(val)
+            if idx >= 0:
+                w.setCurrentIndex(idx)
+            elif w.isEditable():
+                w.setCurrentText(val)
+        elif isinstance(w, QLineEdit):
+            w.setText(val)
 
     def _open_location_preview(self):
         if self._current_bridge is None:

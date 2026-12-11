@@ -20,7 +20,9 @@ from decimal import Decimal, InvalidOperation
 from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_scans
 from bridgefill.site.pages import RepairRecord
 
-from .section import compute_section_model, hidden_section_fields, is_solid_slab
+from .diaphragm import compute_deck_plan_model
+from .pier import compute_pier_model, parse_clearance_m
+from .section import RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_solid_slab, railing_spec_dict
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
                       heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
                       roc_year, uninspected_lines, with_uninspected)
@@ -86,8 +88,19 @@ def superstructure_kind(cad: dict) -> str:
     return ''
 
 
+def _u_bucket(defect) -> int:
+    """U 值分欄等級（0=無、1=U=1、2=U=2、3=U≧3）。"""
+    u = _u(defect)
+    return min(u, 3) if u > 0 else 0
+
+
 def classify(prior: dict | None, latest: dict | None):
-    """前後期配對（同填報助手）。回傳 (前期仍存在 [Defect 前期], 本期新增 [Defect 本期], 本期判定已維修 [Defect 前期])。"""
+    """前後期配對（方案 1）：
+    - 前期已有、最新期仍存在：原紀錄維持於「前期觀測劣化」（依前期敘述、U、年份）；
+      若本期 U 值跨欄惡化上升（例 U=1→2、U=2→3、U=1→3），同步將最新期該筆列入「本期新增劣化」對應的新 U 欄，
+      避免惡化至 U≧3 的構件在總表 U≧3 欄位顯示為「無」。
+    - 回傳 (前期仍存在 [Defect 前期], 本期新增含U值升級 [Defect 本期], 本期判定已維修 [Defect 前期])。
+    """
     latest = latest or {'rows': []}
     if not prior:
         return [], defects_from_scan(latest, '本期'), []
@@ -95,6 +108,8 @@ def classify(prior: dict | None, latest: dict | None):
     for pair in match_scans(prior, latest).pairs:
         if pair.current is not None and pair.prior is not None:
             still.append(pair.prior)              # 前期觀測劣化以前期為主：前期敘述、前期 U、前期年份
+            if _u_bucket(pair.current) > _u_bucket(pair.prior):
+                new.append(pair.current)          # U 值跨欄上升（如 U=2→3、U=1→2）同步記入本期新增劣化新 U 欄
         elif pair.current is not None:
             new.append(pair.current)
         elif pair.prior is not None and (pair.kind == KIND_REPAIRED or pair.prior.repaired):
@@ -238,9 +253,10 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         return str(table.get(field_key, '') or '').strip()
 
     dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
-                                  'full_width', 'railing_type', 'railing', 'deck', 'girder_type', 'girder_material', 'girder_count',
+                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'girder_type', 'girder_material', 'girder_count',
                                   'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
                                   'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
+                                  'diaphragm_data', 'pier_data',
                                   'section', 'height_prior', 'height_now')}
     lm = _pick('landmark')
     if lm:
@@ -284,6 +300,11 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         target_notes.append(d['annotation_text'])
 
     span_lengths = [str(x) for x in basic.get('distribution') or []]
+    span_lengths_f = [float(x) for x in basic.get('distribution') or [] if _num(x) is not None]
+    try:
+        span_count_int = max(1, int(float(dims.get('spans') or len(span_lengths_f) or 1)))
+    except Exception:
+        span_count_int = max(1, len(span_lengths_f) or 1)
     hidden_dims = hidden_section_fields(sec_model.kind, sec_model.girder_type)
     if sec_model.is_widened:
         hidden_dims = set(hidden_dims) | {
@@ -292,7 +313,30 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         }
     else:
         hidden_dims = set(hidden_dims) | {'section_group', 'widened_section'}
+    if sec_model.railing_type != RAILING_BLOCK_SPACED:
+        hidden_dims = set(hidden_dims) | {'railing_spacing'}
     visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
+    deck_plan_model = compute_deck_plan_model(
+        sec_model,
+        dims.get('diaphragm_data'),
+        span_index=1,
+        span_count=span_count_int,
+        span_lengths=span_lengths_f or None,
+    )
+    site_pier_type = cad.get('橋墩型式') or site_fields.get('橋墩型式', '')
+    clearance_val = parse_clearance_m(dims.get('height_now')) or parse_clearance_m(dims.get('height_prior'))
+    has_af_hint = any(
+        '防落' in str(d.get('component') or '')
+        for d in (latest_defects or [])
+    )
+    pier_model = compute_pier_model(
+        sec_model,
+        dims.get('pier_data'),
+        site_pier_type=site_pier_type,
+        clearance_m=clearance_val,
+        has_anti_fall_hint=has_af_hint,
+        span_count=span_count_int,
+    )
     lower_geom: dict = {
         'bridge_type': bridge_type,
         'section_kind': sec_model.kind,
@@ -335,21 +379,28 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         'pier_type': cad.get('橋墩型式') or site_fields.get('橋墩型式', ''),
         'foundation_type': cad.get('基礎型式') or site_fields.get('基礎型式', ''),
     })
+    upper_geom: dict = {
+        'railing_type': sec_model.railing_type,
+        'railing_height': dims['railing'],
+        'railing_spec': railing_spec_dict(sec_model.railing_type, sec_model.railing_height, sec_model.railing_spacing, sec_model.railing_width),
+        'deck_thickness': dims['deck'],
+        'full_width': dims['full_width'],
+        'width_min': dims['width_min'],
+        'width_max': dims['width_max'],
+        'total_length': dims['length'],
+        'span_count': dims['spans'],
+        'span_lengths': span_lengths,
+    }
+    if sec_model.railing_type == RAILING_BLOCK_SPACED:
+        upper_geom['railing_spacing'] = str(sec_model.railing_spacing)
     cad_geometry = {
-        'upper': {
-            'railing_type': sec_model.railing_type,
-            'railing_height': dims['railing'],
-            'deck_thickness': dims['deck'],
-            'full_width': dims['full_width'],
-            'width_min': dims['width_min'],
-            'width_max': dims['width_max'],
-            'total_length': dims['length'],
-            'span_count': dims['spans'],
-            'span_lengths': span_lengths,
-        },
+        'upper': upper_geom,
         'lower': lower_geom,
         'section_model': sec_model.to_cad_dict(),
+        'deck_plan': deck_plan_model.to_cad_dict(),
     }
+    if span_count_int >= 2:
+        cad_geometry['pier'] = pier_model.to_cad_dict()
     annotations = {
         'prior2': _pick('prior2'),
         'prior3': _pick('prior3'),

@@ -103,6 +103,40 @@ def test_offline_compare_view_and_photo_popup(tmp_path):
     assert view._popup is not None and view._popup.isVisible()
     assert view._popup.current_pane.info_frame.isVisible()
     assert len(view._popup.current_pane._photos) >= 1
+
+    # 比對模式與離線詳情小窗文字可選取與一鍵複製
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+    assert bool(view.browser.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+    view.browser.selectAll()
+    copied_all = view.copy_selected_text()
+    assert '前一期檢測紀錄' in copied_all and '[照片(' not in copied_all
+    assert QGuiApplication.clipboard().text() == copied_all
+    pane_desc = view._popup.current_pane.copy_description()
+    assert '構件：' in pane_desc and '劣化類型：' in pane_desc
+    assert QGuiApplication.clipboard().text() == pane_desc
+
+    # 比對模式照片複製至 05.otherPic（檔名為「構件_缺失樣態」，同圖略過、不同圖自動 _2 編號）
+    pane = view._popup.current_pane
+    expected_prefix = f'{pane._section_name}_{pane._row.deterioration}'
+    dest_p, did_copy = pane.copy_current_photo()
+    assert did_copy and dest_p is not None and dest_p.is_file()
+    assert dest_p.parent == folder / folders.OTHER
+    assert dest_p.stem.startswith(expected_prefix)
+    # 同一張再複製一次應自動略過不重複產生
+    dest_p2, did_copy2 = pane.copy_current_photo()
+    assert not did_copy2 and dest_p2 == dest_p
+    # 不同內容但同構件＋同缺失樣態應自動編號 _2
+    from bridgerepair.ui.offline_photo_popup import copy_photo_to_other_pic
+    diff_img = tmp_path / 'diff_defect.jpg'
+    im2 = QImage(40, 30, QImage.Format.Format_RGB32)
+    im2.fill(QColor('#ef4444'))
+    im2.save(str(diff_img))
+    dest_p3, did_copy3 = copy_photo_to_other_pic(
+        diff_img, folder / folders.OTHER, pane._section_name, pane._row.deterioration,
+    )
+    assert did_copy3 and dest_p3.name == f'{expected_prefix}_2.jpg'
+
     # 勾選「只看照片」→ 隱藏文字敘述區
     view._popup.only_photos_cb.setChecked(True)
     assert not view._popup.current_pane.info_frame.isVisible()
@@ -156,6 +190,17 @@ def test_shortcut_explorer_folder_mode_and_async_many_photos(tmp_path):
     explorer.go_up()
     pump(200)
     assert [e.name for e in explorer.entries] == ['A1橋台']
+
+    # 5. 「拆到副螢幕」按鈕訊號與狀態文字切換
+    toggled = []
+    explorer.detach_toggled.connect(lambda: toggled.append(True))
+    assert '拆到副螢幕' in explorer.detach_btn.text()
+    explorer.detach_btn.click()
+    assert toggled == [True]
+    explorer.set_detached_state(True)
+    assert '收回主視窗' in explorer.detach_btn.text()
+    explorer.set_detached_state(False)
+    assert '拆到副螢幕' in explorer.detach_btn.text()
 
 
 def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
@@ -264,11 +309,17 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert panel.is_diagram_visible() and not panel.section_diagram.isHidden()
     assert panel.diagram_toggle_btn.text() == '隱藏斷面圖' and vis_events == [False, True]
 
-    # 5. 擴建分段模式（方案 B：2+3、輸入中途不閃爍、進度表提示、左右懸臂換算間距、主梁起算模式切換、即時繪圖與詳圖切換）
-    panel._group_edit.setText('2+')  # 輸入中：尚未完整不切換、顯示引導提示
-    assert not panel._section_model.is_widened and '輸入分組中' in panel._rule_hint_lbl.text()
+    # 5. 擴建分段模式（方案 B：2+3、輸入後需按「✓ 套用」確認執行不誤觸、進度表提示、鎖定梁間距連動、主梁起算模式切換、即時繪圖）
+    panel._group_edit.setText('2+')  # 輸入中：尚未確認不切換、亮起套用鈕並顯示引導提示
+    assert not panel._section_model.is_widened and panel._apply_group_btn.isEnabled()
+    assert '輸入分組中' in panel._rule_hint_lbl.text()
 
-    panel._group_edit.setText('2+3')
+    panel._group_edit.setText('2+3')  # 尚未按「✓ 套用」前不自動切換，避免打錯誤觸
+    assert not panel._section_model.is_widened and panel._apply_group_btn.isEnabled()
+    assert '✓ 套用' in panel._rule_hint_lbl.text()
+
+    panel._apply_group_btn.click()    # 按下「✓ 套用」後正式切換為 2+3 擴建分段模式
+    assert not panel._apply_group_btn.isEnabled()
     assert panel._section_model.is_widened and len(panel._section_model.segments) == 2
     assert not panel._widened_editor.isHidden()
     assert panel._by_key['girder_height'].isHidden()  # 單一斷面細部欄位應自動隱藏
@@ -332,15 +383,29 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert len(pts_edge_l) == 5 and abs(pts_edge_l[0][0] - pts_edge_l[4][0]) < 1e-6  # 左懸臂側垂直
     assert len(pts_inner) == 6  # 內梁雙側 45° 斜板
 
-    # 驗證紐澤西護欄幾何點與三種欄杆型式即時切換與繪圖
-    nj_l = _new_jersey_railing_points(0, 100, 40, 100, 'left')
-    nj_r = _new_jersey_railing_points(200, 100, 40, 100, 'right')
+    # 驗證紐澤西護欄 Type-A/B 幾何點與全部 9 種欄杆型式即時切換與繪圖
+    from bridgerepair.core.section import RAILING_BLOCK_SPACED, RAILING_TYPES
+    from bridgerepair.ui.section_diagram import _new_jersey_b_points, _spaced_block_railing_points
+    nj_l = _new_jersey_railing_points(0, 100, 40, 100, 'left', 0.40)
+    nj_r = _new_jersey_railing_points(200, 100, 40, 100, 'right', 0.40)
     assert len(nj_l) == 6 and nj_l[0][0] == 0 and nj_l[5][0] == 40
     assert len(nj_r) == 6 and nj_r[0][0] == 240 and nj_r[5][0] == 200
+    # Type-A 隨 (全寬-淨寬) 變寬時頂寬同步拉寬
+    nj_wide = _new_jersey_railing_points(0, 100, 55, 100, 'left', 0.55)
+    assert nj_wide[2][0] > nj_l[2][0] + 10
+    assert len(_new_jersey_b_points(0, 100, 30, 85, 'left')) == 8
+    assert len(_spaced_block_railing_points(0, 100, 35, 50, 'left')) == 6
+
     rail_box = panel._by_key['railing_type']
-    for rtype in ('塊狀護欄', '紐澤西護欄', '穿透式護欄'):
+    assert rail_box.count() == 9
+    for rtype in RAILING_TYPES:
         rail_box.setCurrentText(rtype)
         assert panel._section_model.railing_type == rtype
+        if rtype == RAILING_BLOCK_SPACED:
+            assert not panel._by_key['railing_spacing'].isHidden()
+            assert panel._text_of_key('railing_spacing') == '0.5'
+        else:
+            assert panel._by_key['railing_spacing'].isHidden()
         img_r = QImage(700, 440, QImage.Format.Format_ARGB32)
         pr = QPainter(img_r)
         panel.section_diagram.bridge_canvas.render_to(pr, img_r.rect())
@@ -381,11 +446,14 @@ def test_overview_ux_adjustments_v13(tmp_path):
     assert panel._by_key['height_prior'].height() < 52
     assert panel._by_key['height_now'].height() < 52
 
-    # 3. 欄杆型式從總表正確載入（不誤判未儲存修改），切換後立即標記未儲存並更新斷面模型
-    assert panel._text_of_key('railing_type') == '紐澤西護欄'
+    # 3. 欄杆型式從總表正確載入（舊版「紐澤西護欄」自動對應為「紐澤西護欄(Type-A)」且不誤判未儲存修改）
+    assert panel._text_of_key('railing_type') == '紐澤西護欄(Type-A)'
     assert not panel._dirty
-    panel._by_key['railing_type'].setCurrentText('穿透式護欄')
-    assert panel._dirty and panel._section_model.railing_type == '穿透式護欄'
+    assert panel._by_key['railing_spacing'].isHidden()
+    panel._by_key['railing_type'].setCurrentText('穿透式三管護欄')
+    assert panel._dirty and panel._section_model.railing_type == '穿透式三管護欄'
+    panel._by_key['railing_type'].setCurrentText('塊狀護欄(間隔式)')
+    assert not panel._by_key['railing_spacing'].isHidden() and panel._text_of_key('railing_spacing') == '0.5'
 
     # 4. 前後期劣化與維修紀錄依文字多寡自動調整高度（8 行遠高於 1 行，且動態編輯立即縮放）
     h_short = panel._by_key['prior2'].height()
@@ -394,4 +462,334 @@ def test_overview_ux_adjustments_v13(tmp_path):
     assert h_long > h_short + 80
     panel._by_key['prior2'].setPlainText('1.A1橋台裂縫\n2.S1主梁剝落\n3.P1帽梁滲水\n4.R1護欄破損')
     assert panel._by_key['prior2'].height() > h_short + 30
+
+    # 5. 舊版 31 欄總表（尚無欄杆型式／斷面分組／擴建斷面資料欄）修改斷面與護欄仍可存檔並自動補欄
+    legacy_path = tmp_path / 'legacy_31.xlsx'
+    make_list(legacy_path)
+    l_bridges, l_sheets = repair_list.read_workbook(legacy_path)
+    panel.set_workbook(l_bridges, l_sheets, has_file=True)
+    panel.show_bridge_detail(l_bridges[0], None)
+    assert not panel.save_btn.isEnabled() and not panel._section_save_btn.isEnabled()
+
+    captured = []
+    panel.save_edits_requested.connect(lambda b, e: captured.append((b, e)))
+    panel._by_key['railing_type'].setCurrentText('塊狀護欄(間隔式)')
+    assert panel._dirty and panel.save_btn.isEnabled() and panel._section_save_btn.isEnabled()
+    panel._section_save_btn.click()
+    assert len(captured) == 1
+    b_saved, edits_saved = captured[0]
+    assert edits_saved['railing_type'] == '塊狀護欄(間隔式)' and edits_saved['railing_spacing'] == '0.5'
+    changed = repair_list.save_manual_edits(legacy_path, b_saved, edits_saved)
+    assert changed == 2
+    reloaded = repair_list.read_list(legacy_path)[0]
+    assert reloaded.values['railing_type'] == '塊狀護欄(間隔式)'
+    assert reloaded.values['railing_spacing'] == '0.5'
+
+
+def test_wheel_guard_locks_closed_dropdowns(tmp_path):
+    """外層捲動滑鼠滾輪時，未展開的下拉式選單與未聚焦的數字微調框必須鎖定（不誤改選項並交還外層捲動）。"""
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QComboBox
+    from bridgerepair.ui.wheel_guard import WheelSafeCombo
+
+    lst = tmp_path / 'wheel_test.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['馬西橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'full_width': '11.9',
+        'girder_type': 'T型梁',
+        'girder_count': '5',
+        'section_group': '2+3',
+        'railing_type': '紐澤西護欄(Type-A)',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1200, 760)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+
+    def send_wheel(widget):
+        pt = QPointF(widget.rect().center())
+        g = QPointF(widget.mapToGlobal(QPoint(5, 5)))
+        ev = QWheelEvent(
+            pt, g, QPoint(0, 0), QPoint(0, -120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        APP.sendEvent(widget, ev)
+        return ev
+
+    # 1. 表單內所有下拉式選單皆為 WheelSafeCombo 且採 StrongFocus
+    combos = panel.findChildren(QComboBox)
+    assert len(combos) >= 8
+    for cb in combos:
+        assert isinstance(cb, WheelSafeCombo)
+        assert cb.focusPolicy() == Qt.FocusPolicy.StrongFocus
+
+    # 2. 護欄型式下拉選單在未展開時（即使有焦點）滾輪不會改值，且 event.ignore() 交還外層捲動
+    rail_box = panel._by_key['railing_type']
+    orig_rail = rail_box.currentText()
+    ev1 = send_wheel(rail_box)
+    assert rail_box.currentText() == orig_rail
+    assert not ev1.isAccepted()
+    rail_box.setFocus()
+    APP.processEvents()
+    ev2 = send_wheel(rail_box)
+    assert rail_box.currentText() == orig_rail
+    assert not ev2.isAccepted()
+
+    # 3. 擴建分段內的可編輯下拉選單與起號 SpinBox 同樣鎖定滾輪
+    seg0 = panel._widened_editor._tabs_list[0]
+    orig_gt = seg0.gt_box.currentText()
+    ev3 = send_wheel(seg0.gt_box)
+    assert seg0.gt_box.currentText() == orig_gt
+    assert not ev3.isAccepted()
+
+    orig_spin = seg0.start_spin.value()
+    seg0.start_spin.clearFocus()
+    ev4 = send_wheel(seg0.start_spin)
+    assert seg0.start_spin.value() == orig_spin
+    assert not ev4.isAccepted()
+
+
+def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
+    """v1.6：總覽頁橫隔梁勾選表單、橋墩與防落設施表單、三圖分頁即時繪圖與 Excel 回存。"""
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core.pier import PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL
+
+    lst = tmp_path / 'v16_ui.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['馬西橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'spans': '3',
+        'length': '45',
+        'distribution': '3@15M',
+        'full_width': '8.5',
+        'width_min': '7.5',
+        'girder_type': 'T型梁',
+        'girder_material': '鋼筋混凝土',
+        'girder_count': '3',
+        'girder_height': '0.9',
+        'girder_width': '0.3',
+        'girder_spacing': '3',
+        'cantilever_width': '0.9',
+        'inner_slab_width': '2.7',
+        'height_now': '3.4',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1280, 800)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+
+    assert not panel._dirty
+    assert panel._diaphragm_editor is not None and panel._pier_editor is not None
+    assert panel.section_diagram.diagram_tabs.count() == 3
+
+    # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
+    de = panel._diaphragm_editor
+    assert de._cell_checks[('r1', 'L')].isChecked()
+    assert any(d.code == '1D1-1' and d.bay_id == 'L' for d in panel.section_diagram._plan_model.diaphragms)
+    de._cell_checks[('r1', 'L')].setChecked(False)
+    assert panel._dirty
+    assert not any(d.row_index == 2 and d.bay_id == 'L' for d in panel.section_diagram._plan_model.diaphragms)
+    assert any(d.code == '1D2-1' and d.bay_id == '1' for d in panel.section_diagram._plan_model.diaphragms)
+    de.row_count_spin.setValue(7)
+    assert panel.section_diagram._plan_model.row_count == 7
+    assert any(d.code == '1D7-2' for d in panel.section_diagram._plan_model.diaphragms)
+    de.cant_ends_btn.click()
+    assert de._cell_checks[('r0', 'L')].isChecked() and not de._cell_checks[('r3', 'L')].isChecked()
+    assert de._cell_checks[('r6', 'R')].isChecked()
+    de.view_btn.click()
+    assert panel.section_diagram.diagram_tabs.currentIndex() == 1
+
+    # 2. 橋墩表單切換 4 種型式並勾選防落設施（含左懸臂手動寬高）
+    pe = panel._pier_editor
+    for pt in (PIER_PILE_BENT, PIER_SINGLE_COL, PIER_MULTI_COL, PIER_WALL):
+        pe.type_box.setCurrentText(pt)
+        assert panel.section_diagram._pier_model.pier_type == pt
+    pe.type_box.setCurrentText(PIER_SINGLE_COL)
+    pe.af_cb.setChecked(True)
+    pe.lc_af_cb.setChecked(True)
+    pe.lc_af_w_edit.setText('0.35')
+    pe.lc_af_h_edit.setText('0.45')
+    pm = panel.section_diagram._pier_model
+    assert pm.has_anti_fall and len(pm.anti_fall_blocks) == 3  # 2 梁間(板寬2.7) + 1 左懸臂(0.35x0.45)
+    assert any(b.position == 'left_cant' and abs(b.width - 0.35) < 0.001 for b in pm.anti_fall_blocks)
+    pe.view_btn.click()
+    assert panel.section_diagram.diagram_tabs.currentIndex() == 2
+
+    # 3. 兩張新畫布離屏渲染無誤
+    img = QImage(900, 620, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    panel.section_diagram.plan_canvas.render_to(painter, img.rect())
+    panel.section_diagram.pier_canvas.render_to(painter, img.rect())
+    painter.end()
+
+    # 4. 儲存回總表並重新讀取驗證
+    captured = []
+    panel.save_edits_requested.connect(lambda b, e: captured.append((b, e)))
+    panel._save_edits()
+    assert len(captured) == 1
+    b_saved, edits = captured[0]
+    assert len(edits) >= 2
+    assert repair_list.save_manual_edits(lst, b_saved, edits) >= 2
+    reloaded = repair_list.read_list(lst)[0]
+    assert reloaded.values['diaphragm_data'] and reloaded.values['pier_data']
+
+    # 5. 單跨橋梁自動隱藏橋墩設計表單與右側「橋墩立面圖(防落)」分頁；改回多跨立即顯示
+    assert not panel._pier_group_box.isHidden()
+    assert panel.section_diagram.diagram_tabs.isTabVisible(2)
+    panel._by_key['spans'].setText('1')
+    assert panel._pier_group_box.isHidden()
+    assert not panel.section_diagram.diagram_tabs.isTabVisible(2)
+    assert panel.section_diagram.diagram_tabs.currentIndex() == 0
+    panel._by_key['spans'].setText('2')
+    assert not panel._pier_group_box.isHidden()
+    assert panel.section_diagram.diagram_tabs.isTabVisible(2)
+
+
+def test_no_stray_toplevel_windows_on_bridge_switch(tmp_path):
+    """開啟與切換各型橋梁（含擴建分段與 4 種橋墩切換）絕不可產生無父層頂層視窗閃爍。"""
+    from PySide6.QtCore import QEvent, QObject
+    from bridgerepair.core.pier import PIER_TYPES
+
+    stray: list[tuple[str, str]] = []
+
+    class _Watch(QObject):
+        def eventFilter(self, obj, ev):
+            if ev.type() == QEvent.Type.Show and obj.isWidgetType() and obj.isWindow():
+                stray.append((type(obj).__name__, getattr(obj, 'text', lambda: '')() if hasattr(obj, 'text') else ''))
+            return False
+
+    lst = tmp_path / 'flicker_guard.xlsx'
+    repair_list.create_workbook(lst, [('斗六', ['T梁橋', '擴建橋', '板橋', 'PCI橋'])])
+    rows = repair_list.read_list(lst)
+    repair_list.save_manual_edits(lst, rows[0], {'girder_type': 'T型梁', 'girder_count': '3', 'full_width': '8.5'})
+    repair_list.save_manual_edits(lst, rows[1], {'girder_type': 'T型梁', 'girder_count': '5', 'full_width': '11.9', 'section_group': '2+3'})
+    repair_list.save_manual_edits(lst, rows[2], {'girder_type': '實心板梁', 'full_width': '8.0'})
+    repair_list.save_manual_edits(lst, rows[3], {'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'girder_count': '4', 'full_width': '10.0'})
+    bridges, sheets = repair_list.read_workbook(lst)
+
+    panel = OverviewPanel()
+    panel.show()
+    watch = _Watch()
+    APP.installEventFilter(watch)
+    try:
+        panel.set_workbook(bridges, sheets, has_file=True)
+        for b in bridges:
+            panel.show_bridge_detail(b, None)
+            APP.processEvents()
+            for pt in PIER_TYPES:
+                panel._pier_editor.type_box.setCurrentText(pt)
+            panel._pier_editor.af_cb.setChecked(True)
+    finally:
+        APP.removeEventFilter(watch)
+        panel.close()
+
+    assert stray == [], f'偵測到未指定父層導致頂層視窗閃爍：{stray}'
+
+
+def test_shortcut_explorer_rename_single_and_batch(tmp_path):
+    """v1.7：自行拍攝照片單張修改名稱、多選批次編號改名、非法字元／同名保護與就地刷新。"""
+    import time
+    from PySide6.QtGui import QColor, QImage
+    from bridgerepair.ui.photo_viewer import (
+        ShortcutPhotoExplorer, _RenamePhotoDialog, batch_rename_photo_files, rename_photo_file,
+    )
+
+    folder = tmp_path / '橋梁照片'
+    folder.mkdir()
+    for name in ('DSCN0001.JPG', 'DSCN0002.JPG', 'DSCN0003.png'):
+        img = QImage(32, 24, QImage.Format.Format_RGB32)
+        img.fill(QColor('#93c5fd'))
+        img.save(str(folder / name))
+
+    explorer = ShortcutPhotoExplorer()
+    explorer.set_root(folder)
+    deadline = time.time() + 4.0
+    while len(explorer.files) < 3 and time.time() < deadline:
+        APP.processEvents()
+        time.sleep(0.02)
+    assert len(explorer.files) == 3
+
+    renamed_events: list[tuple[str, str]] = []
+    explorer.photo_renamed.connect(lambda o, n: renamed_events.append((o, n)))
+
+    # 1. 單張改名（自動保留 .JPG 副檔名並就地刷新清單與預覽標題）
+    explorer.list.setCurrentRow(0)
+    assert explorer.rename_btn.isEnabled()
+    new_p = explorer.rename_photo(0, 'S1主梁剝落')
+    assert new_p.name == 'S1主梁剝落.JPG' and new_p.is_file()
+    assert not (folder / 'DSCN0001.JPG').exists()
+    assert explorer.list.item(0).text() == 'S1主梁剝落.JPG'
+    assert 'S1主梁剝落.JPG' in explorer.caption.text()
+    assert len(renamed_events) == 1
+
+    # 2. 非法字元與同名衝突保護
+    for bad in ('', '   ', 'A1:裂縫', 'P1/2', 'CON', '結尾點.'):
+        try:
+            rename_photo_file(new_p, bad)
+            raise AssertionError(f'應拒絕非法檔名：{bad!r}')
+        except ValueError:
+            pass
+    try:
+        rename_photo_file(new_p, 'DSCN0002')
+        raise AssertionError('應拒絕覆蓋同資料夾既有檔名')
+    except FileExistsError:
+        pass
+
+    # 3. 批次編號改名（含保留各自副檔名 .JPG / .png）與對話框預覽
+    p2, p3 = folder / 'DSCN0002.JPG', folder / 'DSCN0003.png'
+    dlg = _RenamePhotoDialog([p2, p3])
+    dlg._insert_tag('P1')
+    assert dlg.name_edit.text() == 'P1'
+    assert 'P1_01.JPG' in dlg.preview_box.toPlainText()
+    assert 'P1_02.png' in dlg.preview_box.toPlainText()
+    pairs = batch_rename_photo_files([p2, p3], 'P1', start=1, pad=2)
+    assert [d.name for _, d in pairs] == ['P1_01.JPG', 'P1_02.png']
+    assert (folder / 'P1_01.JPG').is_file() and (folder / 'P1_02.png').is_file()
+    explorer._apply_renamed_in_place(pairs)
+    assert {p.name for p in explorer.files} == {'S1主梁剝落.JPG', 'P1_01.JPG', 'P1_02.png'}
+
+    # 4. 原始照片資料夾嚴格禁止刪除（按鈕隱藏且呼叫丟出 PermissionError）
+    assert not explorer.is_in_other_pic()
+    assert explorer.delete_btn.isHidden()
+    try:
+        explorer.delete_photos([0], confirm=False)
+        raise AssertionError('不應允許刪除原始照片資料夾內的檔案')
+    except PermissionError:
+        pass
+
+    # 5. 切換至 05.otherPic 後開放刪除（單張與多選刪除、就地更新清單與發送訊號）
+    other_dir = tmp_path / '05.otherPic'
+    other_dir.mkdir()
+    for nm in ('主梁_剝落.jpg', '橋面板_裂縫.jpg', '護欄_生銹.jpg'):
+        img = QImage(32, 24, QImage.Format.Format_RGB32)
+        img.fill(QColor('#f59e0b'))
+        img.save(str(other_dir / nm))
+    explorer.set_bridge_context(copy_target=other_dir, bridge_label='測試橋', has_shortcut=False)
+    explorer._navigate_stack([('05.otherPic（測試橋）', other_dir)], record_history=False)
+    deadline = time.time() + 4.0
+    while not (len(explorer.files) == 3 and explorer.files[0].parent == other_dir) and time.time() < deadline:
+        APP.processEvents()
+        time.sleep(0.02)
+    explorer.list.setCurrentRow(0)
+    assert explorer.is_in_other_pic()
+    assert not explorer.delete_btn.isHidden() and explorer.delete_btn.isEnabled()
+
+    deleted_events: list[str] = []
+    explorer.photo_deleted.connect(deleted_events.append)
+    removed = explorer.delete_photos([0], confirm=False)
+    assert len(removed) == 1 and not removed[0].exists()
+    assert len(explorer.files) == 2 and explorer.list.count() == 2
+    assert len(deleted_events) == 1
+    removed2 = explorer.delete_photos([0, 1], confirm=False)
+    assert len(removed2) == 2 and explorer.files == [] and explorer.list.count() == 0
+
+
+
+
+
 

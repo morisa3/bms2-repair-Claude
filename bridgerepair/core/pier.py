@@ -1,0 +1,578 @@
+"""橋墩與防落設施設計資料模型（下構立面圖繪製與 CAD 輸出）。
+
+橋墩型式（對應公路橋梁管理系統 16.3 橋墩型式）：
+1. 樁排架式（PIER_PILE_BENT）：水平帽梁 ＋ 多支排樁（可選橫繫梁）
+2. (單)柱式（PIER_SINGLE_COL）：T 型斜肩帽梁（或平底帽梁）＋ 單支墩柱 ＋ 基礎
+3. (多)柱式（PIER_MULTI_COL）：水平帽梁 ＋ 多支墩柱（預設 2 支）＋ 基礎
+4. 牆(壁)式（PIER_WALL）：墩牆 ＋ 選配帽梁 ＋ 基礎
+
+防落設施（剪力榫／止震塊）：
+- 勾選「設有防落設施」後啟用。
+- 梁間防落：位於相鄰主梁間的帽梁頂面，寬度預設為「梁與梁間板寬」（inner_slab_width），可手動覆寫寬與高。
+- 懸臂端防落：勾選「左懸臂端有防落」／「右懸臂端有防落」後，可分別手動輸入寬與高。
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from .section import KIND_SOLID_SLAB, SectionModel, fmt_num, to_float
+
+PIER_PILE_BENT = '樁排架式'
+PIER_SINGLE_COL = '(單)柱式'
+PIER_MULTI_COL = '(多)柱式'
+PIER_WALL = '牆(壁)式'
+
+PIER_TYPES: tuple[str, ...] = (
+    PIER_PILE_BENT,
+    PIER_SINGLE_COL,
+    PIER_MULTI_COL,
+    PIER_WALL,
+)
+
+_NUM_RE = re.compile(r'(\d+(?:\.\d+)?)')
+
+
+def normalize_pier_type(raw: str | None) -> str:
+    """將 BMS2 橋墩型式字串或人工輸入正規化為 4 種標準橋墩型式之一。"""
+    s = str(raw or '').strip()
+    if not s:
+        return PIER_SINGLE_COL
+    if '樁' in s or '排架' in s:
+        return PIER_PILE_BENT
+    if '牆' in s or '壁' in s:
+        return PIER_WALL
+    if ('多' in s and '柱' in s) or any(k in s for k in ('多柱', '雙柱', '二柱', '三柱', '框架', '門架', '排柱')):
+        return PIER_MULTI_COL
+    if '單柱' in s or '柱' in s or 'T型' in s or 'T形' in s:
+        return PIER_SINGLE_COL
+    return PIER_SINGLE_COL
+
+
+def parse_clearance_m(text: str | None) -> float | None:
+    """從梁下淨高字串（如 '2.4' 或 'P01=3.20\\nP02=3.50'）取代表淨高值（m）。"""
+    s = str(text or '').strip()
+    if not s or s in ('無', '無法量測'):
+        return None
+    nums: list[float] = []
+    for line in s.splitlines():
+        if '=' in line:
+            _, rhs = line.split('=', 1)
+            m = _NUM_RE.search(rhs)
+        else:
+            m = _NUM_RE.search(line)
+        if m:
+            try:
+                v = float(m.group(1))
+                if 0.3 <= v <= 60.0:
+                    nums.append(v)
+            except ValueError:
+                pass
+    if not nums:
+        return None
+    return round(sum(nums) / len(nums), 2)
+
+
+@dataclass
+class PierShaft:
+    """單支墩柱／排樁／墩牆幾何（X 座標以全橋左緣為 0）。"""
+    index: int
+    x_left: float
+    x_right: float
+    center_x: float
+    width: float
+    height: float
+
+
+@dataclass
+class AntiFallBlock:
+    """單座防落設施（剪力榫／止震塊）幾何（坐落於帽梁頂面）。"""
+    position: str        # 'inner', 'left_cant', 'right_cant'
+    label: str           # 例 'G1–G2', '左懸臂端', '右懸臂端'
+    x_left: float
+    x_right: float
+    center_x: float
+    width: float
+    height: float
+    uses_default_slab_width: bool = False
+    clear_gap_m: float | None = None
+    exceeds_gap: bool = False
+
+
+@dataclass
+class PierBearing:
+    """主梁底支承墊（連接主梁與帽梁）。"""
+    girder_label: str
+    center_x: float
+    width: float
+    height: float
+
+
+@dataclass
+class PierModel:
+    pier_type: str = PIER_SINGLE_COL
+    span_count: int = 1
+    pier_count: int = 0
+    full_width_m: float = 8.5
+    cap_x_left: float = 0.0
+    cap_width_m: float = 8.5
+    cap_height_m: float = 0.80
+    cap_end_height_m: float = 0.55
+    has_cap_beam: bool = True
+    pier_height_m: float = 3.0
+    bearing_height_m: float = 0.15
+    col_count: int = 1
+    col_width_m: float = 1.20
+    col_spacing_m: float = 0.0
+    has_footing: bool = True
+    has_tie_beam: bool = False
+    shafts: list[PierShaft] = field(default_factory=list)
+    bearings: list[PierBearing] = field(default_factory=list)
+    has_anti_fall: bool = False
+    inner_af_enabled: bool = True
+    default_inner_af_width_m: float = 0.0
+    inner_af_width_m: float = 0.0
+    inner_af_height_m: float = 0.40
+    left_cant_af_enabled: bool = False
+    left_cant_af_width_m: float = 0.30
+    left_cant_af_height_m: float = 0.40
+    right_cant_af_enabled: bool = False
+    right_cant_af_width_m: float = 0.30
+    right_cant_af_height_m: float = 0.40
+    anti_fall_blocks: list[AntiFallBlock] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    note: str = ''
+
+    def to_cad_dict(self) -> dict:
+        return {
+            'pier_type': self.pier_type,
+            'span_count': self.span_count,
+            'pier_count': self.pier_count,
+            'full_width_m': round(self.full_width_m, 3),
+            'cap_beam': {
+                'enabled': self.has_cap_beam,
+                'x_left_m': round(self.cap_x_left, 3),
+                'width_m': round(self.cap_width_m, 3),
+                'height_m': round(self.cap_height_m, 3),
+                'end_height_m': round(self.cap_end_height_m, 3),
+                'tapered': self.pier_type == PIER_SINGLE_COL and self.cap_end_height_m < self.cap_height_m - 1e-3,
+            },
+            'pier_height_m': round(self.pier_height_m, 3),
+            'bearing_height_m': round(self.bearing_height_m, 3),
+            'col_count': self.col_count,
+            'col_width_m': round(self.col_width_m, 3),
+            'col_spacing_m': round(self.col_spacing_m, 3),
+            'has_footing': self.has_footing,
+            'has_tie_beam': self.has_tie_beam,
+            'shafts': [
+                {
+                    'index': s.index,
+                    'x_left_m': round(s.x_left, 3),
+                    'x_right_m': round(s.x_right, 3),
+                    'center_x_m': round(s.center_x, 3),
+                    'width_m': round(s.width, 3),
+                    'height_m': round(s.height, 3),
+                }
+                for s in self.shafts
+            ],
+            'anti_fall': {
+                'enabled': self.has_anti_fall,
+                'inner_enabled': self.inner_af_enabled,
+                'default_inner_width_m': round(self.default_inner_af_width_m, 3),
+                'inner_width_m': round(self.inner_af_width_m, 3),
+                'inner_height_m': round(self.inner_af_height_m, 3),
+                'left_cant_enabled': self.left_cant_af_enabled,
+                'left_cant_width_m': round(self.left_cant_af_width_m, 3),
+                'left_cant_height_m': round(self.left_cant_af_height_m, 3),
+                'right_cant_enabled': self.right_cant_af_enabled,
+                'right_cant_width_m': round(self.right_cant_af_width_m, 3),
+                'right_cant_height_m': round(self.right_cant_af_height_m, 3),
+                'blocks': [
+                    {
+                        'position': b.position,
+                        'label': b.label,
+                        'x_left_m': round(b.x_left, 3),
+                        'x_right_m': round(b.x_right, 3),
+                        'center_x_m': round(b.center_x, 3),
+                        'width_m': round(b.width, 3),
+                        'height_m': round(b.height, 3),
+                        'uses_default_slab_width': b.uses_default_slab_width,
+                    }
+                    for b in self.anti_fall_blocks
+                ],
+            },
+        }
+
+
+def default_inner_anti_fall_width(sec: SectionModel) -> float:
+    """梁間防落預設寬度＝梁與梁間板寬（若未填則由主梁淨距計算）。"""
+    if not sec.is_widened:
+        if sec.inner_slab_width > 0:
+            return round(sec.inner_slab_width, 3)
+        if sec.girder_spacing > sec.girder_width > 0:
+            return round(sec.girder_spacing - sec.girder_width, 3)
+    girders = sorted(sec.flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
+    gaps: list[float] = []
+    for i in range(len(girders) - 1):
+        gl, gr = girders[i], girders[i + 1]
+        if gl.get('segment') != gr.get('segment'):
+            continue
+        w_l = float(gl.get('width_m') or 0.35)
+        w_r = float(gr.get('width_m') or 0.35)
+        gap = (float(gr['center_x_m']) - w_r / 2.0) - (float(gl['center_x_m']) + w_l / 2.0)
+        if gap > 0.05:
+            gaps.append(gap)
+    if gaps:
+        return round(gaps[0], 3)
+    return 0.0
+
+
+def default_pier_spec(
+    sec: SectionModel,
+    *,
+    site_pier_type: str = '',
+    clearance_m: float | None = None,
+    has_anti_fall_hint: bool = False,
+) -> dict:
+    """依斷面全寬、基本資料橋墩型式與梁下淨高建立預設橋墩設計參數。"""
+    full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
+    ptype = normalize_pier_type(site_pier_type)
+    pier_h = round(max(1.2, min(15.0, float(clearance_m))), 2) if (clearance_m and clearance_m > 0) else 3.0
+
+    if ptype == PIER_PILE_BENT:
+        col_count = max(3, min(8, int(round(full_w / 2.2))))
+        col_w = 0.60
+        cap_h, cap_end_h = 0.70, 0.70
+        has_footing = False
+        has_tie_beam = False
+    elif ptype == PIER_MULTI_COL:
+        col_count = 2 if full_w <= 12.0 else 3
+        col_w = 0.90
+        cap_h, cap_end_h = 0.85, 0.85
+        has_footing = True
+        has_tie_beam = False
+    elif ptype == PIER_WALL:
+        col_count = 1
+        col_w = round(max(1.5, full_w - 0.6), 2)
+        cap_h, cap_end_h = 0.65, 0.65
+        has_footing = True
+        has_tie_beam = False
+    else:  # PIER_SINGLE_COL
+        col_count = 1
+        col_w = round(max(1.0, min(2.2, full_w * 0.16)), 2)
+        cap_h, cap_end_h = 0.95, 0.55
+        has_footing = True
+        has_tie_beam = False
+
+    return {
+        'v': 1,
+        'pier_type': ptype,
+        'cap_width_m': round(full_w, 2),
+        'cap_height_m': cap_h,
+        'cap_end_height_m': cap_end_h,
+        'has_cap_beam': True,
+        'pier_height_m': pier_h,
+        'bearing_height_m': 0.15,
+        'col_count': col_count,
+        'col_width_m': col_w,
+        'col_spacing_m': 0.0,  # 0 = 依帽梁寬自動均分
+        'has_footing': has_footing,
+        'has_tie_beam': has_tie_beam,
+        'has_anti_fall': bool(has_anti_fall_hint),
+        'inner_af_enabled': True,
+        'inner_af_width_m': '',   # 留空＝預設使用梁與梁間板寬
+        'inner_af_height_m': 0.40,
+        'left_cant_af_enabled': False,
+        'left_cant_af_width_m': 0.30,
+        'left_cant_af_height_m': 0.40,
+        'right_cant_af_enabled': False,
+        'right_cant_af_width_m': 0.30,
+        'right_cant_af_height_m': 0.40,
+    }
+
+
+def parse_pier_spec(text: str | dict | None) -> dict | None:
+    if isinstance(text, dict):
+        return dict(text) if text else None
+    s = str(text or '').strip()
+    if not s or not s.startswith('{'):
+        return None
+    try:
+        obj = json.loads(s)
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def format_pier_spec(spec: dict | None) -> str:
+    if not spec:
+        return ''
+    return json.dumps(spec, ensure_ascii=False, separators=(',', ':'))
+
+
+def resolve_pier_spec(
+    sec: SectionModel,
+    raw: str | dict | None,
+    *,
+    site_pier_type: str = '',
+    clearance_m: float | None = None,
+    has_anti_fall_hint: bool = False,
+) -> dict:
+    base = default_pier_spec(
+        sec,
+        site_pier_type=site_pier_type,
+        clearance_m=clearance_m,
+        has_anti_fall_hint=has_anti_fall_hint,
+    )
+    parsed = parse_pier_spec(raw)
+    if parsed is None:
+        return base
+    out = dict(base)
+    out.update(parsed)
+    out['pier_type'] = normalize_pier_type(out.get('pier_type'))
+    return out
+
+
+def compute_pier_model(
+    sec: SectionModel,
+    raw_spec: str | dict | None = None,
+    *,
+    site_pier_type: str = '',
+    clearance_m: float | None = None,
+    has_anti_fall_hint: bool = False,
+    span_count: int = 1,
+) -> PierModel:
+    """整合橫斷面與橋墩／防落設定，計算立面繪圖與 CAD 幾何模型。"""
+    sc = max(1, int(span_count or 1))
+    pier_cnt = max(0, sc - 1)
+    full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
+    spec = resolve_pier_spec(
+        sec, raw_spec,
+        site_pier_type=site_pier_type,
+        clearance_m=clearance_m,
+        has_anti_fall_hint=has_anti_fall_hint,
+    )
+    ptype = normalize_pier_type(spec.get('pier_type'))
+    cap_w = max(1.0, to_float(spec.get('cap_width_m')) or full_w)
+    cap_h = max(0.25, to_float(spec.get('cap_height_m')) or 0.80)
+    cap_end_h = to_float(spec.get('cap_end_height_m'))
+    if cap_end_h is None or cap_end_h <= 0:
+        cap_end_h = cap_h * 0.65 if ptype == PIER_SINGLE_COL else cap_h
+    cap_end_h = min(cap_h, max(0.25, cap_end_h))
+    has_cap = bool(spec.get('has_cap_beam', True)) if ptype == PIER_WALL else True
+    pier_h = max(0.8, to_float(spec.get('pier_height_m')) or 3.0)
+    bearing_h = max(0.0, min(0.6, to_float(spec.get('bearing_height_m')) if spec.get('bearing_height_m') not in ('', None) else 0.15))
+
+    col_w = max(0.25, to_float(spec.get('col_width_m')) or (1.2 if ptype == PIER_SINGLE_COL else 0.8))
+    if ptype == PIER_SINGLE_COL:
+        col_cnt = 1
+    elif ptype == PIER_WALL:
+        col_cnt = 1
+        col_w = min(cap_w, max(0.5, col_w))
+    elif ptype == PIER_PILE_BENT:
+        col_cnt = max(2, min(12, int(round(to_float(spec.get('col_count')) or 4))))
+    else:  # PIER_MULTI_COL
+        col_cnt = max(2, min(8, int(round(to_float(spec.get('col_count')) or 2))))
+
+    col_sp = max(0.0, to_float(spec.get('col_spacing_m')) or 0.0)
+    has_footing = bool(spec.get('has_footing', ptype != PIER_PILE_BENT))
+    has_tie_beam = bool(spec.get('has_tie_beam', False)) if ptype == PIER_PILE_BENT else False
+
+    cap_x_left = (full_w - cap_w) / 2.0
+    cap_cx = cap_x_left + cap_w / 2.0
+
+    # ── 計算各墩柱／排樁／墩牆 X 位置 ──
+    shafts: list[PierShaft] = []
+    warnings: list[str] = []
+    if col_cnt == 1:
+        shafts.append(PierShaft(
+            index=1,
+            x_left=cap_cx - col_w / 2.0,
+            x_right=cap_cx + col_w / 2.0,
+            center_x=cap_cx,
+            width=col_w,
+            height=pier_h,
+        ))
+        eff_spacing = 0.0
+    else:
+        if col_sp > 0:
+            eff_spacing = col_sp
+        else:
+            # 依帽梁寬自動均分（兩端留合理邊距）
+            edge_margin = max(col_w * 0.65, min(1.2, cap_w * 0.12))
+            usable = max(col_w, cap_w - 2.0 * edge_margin - col_w)
+            eff_spacing = usable / (col_cnt - 1) if col_cnt > 1 else 0.0
+        span_total = eff_spacing * (col_cnt - 1)
+        start_cx = cap_cx - span_total / 2.0
+        for i in range(col_cnt):
+            cx = start_cx + i * eff_spacing
+            shafts.append(PierShaft(
+                index=i + 1,
+                x_left=cx - col_w / 2.0,
+                x_right=cx + col_w / 2.0,
+                center_x=cx,
+                width=col_w,
+                height=pier_h,
+            ))
+        if shafts[0].x_left < cap_x_left - 0.05 or shafts[-1].x_right > cap_x_left + cap_w + 0.05:
+            warnings.append('墩柱／排樁總寬超出帽梁寬度，建議調小柱距或加大帽梁寬')
+
+    # ── 支承墊（對齊橫斷面每支主梁）──
+    girders = sorted(sec.flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
+    bearings: list[PierBearing] = []
+    for g in girders:
+        gw = max(0.20, float(g.get('width_m') or 0.35))
+        bearings.append(PierBearing(
+            girder_label=str(g.get('label') or ''),
+            center_x=float(g['center_x_m']),
+            width=min(gw, max(0.20, gw * 0.85)),
+            height=bearing_h,
+        ))
+
+    # ── 防落設施（剪力榫／止震塊）──
+    has_af = bool(spec.get('has_anti_fall', False))
+    inner_af_on = bool(spec.get('inner_af_enabled', True))
+    def_inner_w = default_inner_anti_fall_width(sec)
+    raw_inner_w = to_float(spec.get('inner_af_width_m'))
+    uses_def_w = raw_inner_w is None or raw_inner_w <= 0
+    inner_w = def_inner_w if uses_def_w else raw_inner_w
+    inner_h = max(0.15, to_float(spec.get('inner_af_height_m')) or 0.40)
+
+    lc_on = bool(spec.get('left_cant_af_enabled', False))
+    lc_w = max(0.10, to_float(spec.get('left_cant_af_width_m')) or 0.30)
+    lc_h = max(0.15, to_float(spec.get('left_cant_af_height_m')) or 0.40)
+
+    rc_on = bool(spec.get('right_cant_af_enabled', False))
+    rc_w = max(0.10, to_float(spec.get('right_cant_af_width_m')) or 0.30)
+    rc_h = max(0.15, to_float(spec.get('right_cant_af_height_m')) or 0.40)
+
+    af_blocks: list[AntiFallBlock] = []
+    if has_af and girders:
+        # 1. 梁間防落（預設寬度＝該格梁與梁間板寬，可手動覆寫）
+        if inner_af_on:
+            for i in range(len(girders) - 1):
+                gl, gr = girders[i], girders[i + 1]
+                if gl.get('segment') != gr.get('segment'):
+                    continue
+                gl_w = max(0.15, float(gl.get('width_m') or 0.35))
+                gr_w = max(0.15, float(gr.get('width_m') or 0.35))
+                x_gap_l = float(gl['center_x_m']) + gl_w / 2.0
+                x_gap_r = float(gr['center_x_m']) - gr_w / 2.0
+                clear_gap = max(0.0, x_gap_r - x_gap_l)
+                if clear_gap <= 0.05:
+                    continue
+                # 若未覆寫，每格預設採用該格梁間板寬（等距時即 inner_slab_width）
+                bw = clear_gap if uses_def_w else inner_w
+                exceeds = bw > clear_gap + 0.01
+                if exceeds:
+                    warnings.append(
+                        f'梁間防落寬 ({fmt_num(bw, 2)}m) 大於 {gl["label"]}–{gr["label"]} 淨距 ({fmt_num(clear_gap, 2)}m)'
+                    )
+                draw_w = min(bw, clear_gap)
+                cx = (x_gap_l + x_gap_r) / 2.0
+                af_blocks.append(AntiFallBlock(
+                    position='inner',
+                    label=f'{gl["label"]}–{gr["label"]}',
+                    x_left=cx - draw_w / 2.0,
+                    x_right=cx + draw_w / 2.0,
+                    center_x=cx,
+                    width=bw,
+                    height=inner_h,
+                    uses_default_slab_width=uses_def_w,
+                    clear_gap_m=round(clear_gap, 3),
+                    exceeds_gap=exceeds,
+                ))
+        # 2. 左懸臂端防落（緊貼最左主梁外側、坐落帽梁頂面）
+        if lc_on:
+            g0 = girders[0]
+            g0_w = max(0.15, float(g0.get('width_m') or 0.35))
+            g0_left = float(g0['center_x_m']) - g0_w / 2.0
+            gap_edge = 0.05
+            xr = g0_left - gap_edge
+            xl = xr - lc_w
+            if xl < cap_x_left - 0.02:
+                warnings.append(f'左懸臂端防落 ({fmt_num(lc_w, 2)}m) 超出帽梁左緣')
+            af_blocks.append(AntiFallBlock(
+                position='left_cant',
+                label='左懸臂端',
+                x_left=xl,
+                x_right=xr,
+                center_x=(xl + xr) / 2.0,
+                width=lc_w,
+                height=lc_h,
+            ))
+        # 3. 右懸臂端防落（緊貼最右主梁外側、坐落帽梁頂面）
+        if rc_on:
+            gn = girders[-1]
+            gn_w = max(0.15, float(gn.get('width_m') or 0.35))
+            gn_right = float(gn['center_x_m']) + gn_w / 2.0
+            gap_edge = 0.05
+            xl = gn_right + gap_edge
+            xr = xl + rc_w
+            if xr > cap_x_left + cap_w + 0.02:
+                warnings.append(f'右懸臂端防落 ({fmt_num(rc_w, 2)}m) 超出帽梁右緣')
+            af_blocks.append(AntiFallBlock(
+                position='right_cant',
+                label='右懸臂端',
+                x_left=xl,
+                x_right=xr,
+                center_x=(xl + xr) / 2.0,
+                width=rc_w,
+                height=rc_h,
+            ))
+    elif has_af and sec.kind == KIND_SOLID_SLAB:
+        # 板橋無主梁：若使用者仍勾選左右懸臂端防落，擺於帽梁左右兩端
+        if lc_on:
+            xl = cap_x_left + 0.05
+            af_blocks.append(AntiFallBlock(
+                position='left_cant', label='左端防落',
+                x_left=xl, x_right=xl + lc_w, center_x=xl + lc_w / 2.0,
+                width=lc_w, height=lc_h,
+            ))
+        if rc_on:
+            xr = cap_x_left + cap_w - 0.05
+            af_blocks.append(AntiFallBlock(
+                position='right_cant', label='右端防落',
+                x_left=xr - rc_w, x_right=xr, center_x=xr - rc_w / 2.0,
+                width=rc_w, height=rc_h,
+            ))
+
+    span_tag = f'單跨橋（無中間橋墩，以下為下構／防落示意）' if pier_cnt == 0 else f'{sc} 跨橋（共 {pier_cnt} 座橋墩：P1～P{pier_cnt}）'
+    af_tag = f'｜防落設施 {len(af_blocks)} 處' if has_af else '｜無防落設施'
+    note = f'{ptype}｜{span_tag}{af_tag}'
+
+    return PierModel(
+        pier_type=ptype,
+        span_count=sc,
+        pier_count=pier_cnt,
+        full_width_m=full_w,
+        cap_x_left=cap_x_left,
+        cap_width_m=cap_w,
+        cap_height_m=cap_h,
+        cap_end_height_m=cap_end_h,
+        has_cap_beam=has_cap,
+        pier_height_m=pier_h,
+        bearing_height_m=bearing_h,
+        col_count=col_cnt,
+        col_width_m=col_w,
+        col_spacing_m=round(eff_spacing, 3),
+        has_footing=has_footing,
+        has_tie_beam=has_tie_beam,
+        shafts=shafts,
+        bearings=bearings,
+        has_anti_fall=has_af,
+        inner_af_enabled=inner_af_on,
+        default_inner_af_width_m=def_inner_w,
+        inner_af_width_m=inner_w,
+        inner_af_height_m=inner_h,
+        left_cant_af_enabled=lc_on,
+        left_cant_af_width_m=lc_w,
+        left_cant_af_height_m=lc_h,
+        right_cant_af_enabled=rc_on,
+        right_cant_af_width_m=rc_w,
+        right_cant_af_height_m=rc_h,
+        anti_fall_blocks=af_blocks,
+        warnings=warnings,
+        note=note,
+    )

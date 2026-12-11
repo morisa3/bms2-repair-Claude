@@ -22,6 +22,8 @@ from bridgefill.ui.browser import SitePage
 from bridgefill.ui.fetcher import is_login_redirect
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
+from .wheel_guard import install_wheel_guard
+
 BASIC_VIEW = 'https://bms2.iot.gov.tw/bms3/basic/inventory/view/{id}/pre_action,/from,/'
 BASIC_EDIT = 'https://bms2.iot.gov.tw/bms3/basic/inventory/edit/{id}/pre_action,/from,/'
 
@@ -102,6 +104,7 @@ class GisCaptureDialog(QDialog):
         self.zoom_box.setPrefix('縮放 ')
         self.zoom_box.setToolTip('Google 地圖縮放等級：16 ≈ 比例尺 100 公尺，17 ≈ 50 公尺，15 ≈ 200 公尺')
         self.zoom_box.valueChanged.connect(self.set_zoom)
+        install_wheel_guard(self.zoom_box)
         recenter = QPushButton('回到橋梁中心')
         recenter.clicked.connect(self.recenter)
         self.save_button = QPushButton('截圖儲存')

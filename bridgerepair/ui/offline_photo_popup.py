@@ -10,17 +10,83 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import shutil
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from bridgefill.ui import theme
 
 from ..core.compare import CompareRow
+
+_BAD_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def _clean_name_part(text: str) -> str:
+    s = _BAD_FILENAME_RE.sub('_', str(text or '').strip())
+    s = re.sub(r'\s+', ' ', s).strip(' ._')
+    return s
+
+
+def build_defect_photo_stem(component_name: str, deterioration: str, src_path: Path) -> str:
+    """組裝複製至 05.otherPic 的檔名主幹：「構件_缺失樣態」（示意圖自動補 _示意圖）。"""
+    comp = _clean_name_part(component_name)
+    det = _clean_name_part(deterioration)
+    if comp and det:
+        stem = f'{comp}_{det}'
+    else:
+        stem = comp or det or _clean_name_part(src_path.stem) or '缺失照片'
+    if '_示意圖' in src_path.stem and not stem.endswith('_示意圖'):
+        stem = f'{stem}_示意圖'
+    return stem[:110].rstrip(' ._') or '缺失照片'
+
+
+def _same_file_bytes(a: Path, b: Path) -> bool:
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        return a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def copy_photo_to_other_pic(
+    src_path: str | Path,
+    dest_dir: str | Path,
+    component_name: str,
+    deterioration: str,
+) -> tuple[Path, bool]:
+    """將比對模式系統照片複製至 05.otherPic，檔名改為「構件_缺失樣態」。
+
+    回傳 (目標路徑, 是否實際複製)：
+    - 若目標資料夾已有完全相同內容的照片（以同前綴比對），回傳 (既有檔路徑, False) 避免重複複製。
+    - 若已有同名但不同內容的照片，自動加上 _2、_3… 編號，絕不覆蓋既有檔案。
+    """
+    src = Path(src_path)
+    if not src.is_file():
+        raise FileNotFoundError(f'找不到來源照片：{src}')
+    target_dir = Path(dest_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = build_defect_photo_stem(component_name, deterioration, src)
+    suffix = src.suffix or '.jpg'
+
+    # 檢查同前綴既有檔案是否已有完全相同的照片內容
+    for existing in sorted(target_dir.glob(f'{stem}*{suffix}')):
+        if existing.is_file() and _same_file_bytes(src, existing):
+            return existing, False
+
+    candidate = target_dir / f'{stem}{suffix}'
+    n = 2
+    while candidate.exists():
+        candidate = target_dir / f'{stem}_{n}{suffix}'
+        n += 1
+    shutil.copy2(src, candidate)
+    return candidate, True
 
 
 def _load_pixmap(path: str, max_dim: int = 1600) -> QPixmap:
@@ -78,21 +144,37 @@ class _SideDetailPane(QWidget):
     """單期（前一期或最新期）的劣化文字敘述＋本機照片檢視面板。"""
 
     download_requested = Signal()
+    photo_copied = Signal(str)
 
     def __init__(self, banner_text: str, banner_style: str, parent=None):
         super().__init__(parent)
         self._photos: list[str] = []
         self._index = 0
+        self._copy_target: Path | None = None
+        self._section_name: str = ''
+        self._row: CompareRow | None = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
 
+        banner_row = QHBoxLayout()
+        banner_row.setContentsMargins(0, 0, 0, 0)
+        banner_row.setSpacing(6)
         self.banner = QLabel(banner_text)
         self.banner.setStyleSheet(banner_style)
-        lay.addWidget(self.banner)
+        self.banner.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        self.copy_text_btn = QPushButton('📋 複製文字說明')
+        self.copy_text_btn.setToolTip('一鍵複製此筆劣化的完整文字說明（亦可直接用滑鼠選取下方任意欄位文字按 Ctrl+C）')
+        self.copy_text_btn.setEnabled(False)
+        self.copy_text_btn.clicked.connect(self.copy_description)
+        banner_row.addWidget(self.banner, 1)
+        banner_row.addWidget(self.copy_text_btn)
+        lay.addLayout(banner_row)
 
-        # ── 文字敘述區（與系統第二級檢視頁欄位一致）──
+        # ── 文字敘述區（與系統第二級檢視頁欄位一致；所有文字皆可滑鼠選取複製）──
         self.info_frame = QFrame()
         self.info_frame.setObjectName('BasicBar')
         grid = QGridLayout(self.info_frame)
@@ -100,6 +182,7 @@ class _SideDetailPane(QWidget):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(3)
 
+        sel_flags = Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
         self._fields: dict[str, QLabel] = {}
         rows_spec = (
             (('component', '構件'), ('position', '位置')),
@@ -115,7 +198,7 @@ class _SideDetailPane(QWidget):
             h1.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
             v1 = QLabel('')
             v1.setWordWrap(True)
-            v1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v1.setTextInteractionFlags(sel_flags)
             self._fields[k1] = v1
             grid.addWidget(h1, r_idx, 0)
             if right_spec is None:
@@ -127,7 +210,7 @@ class _SideDetailPane(QWidget):
                 h2.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
                 v2 = QLabel('')
                 v2.setWordWrap(True)
-                v2.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                v2.setTextInteractionFlags(sel_flags)
                 self._fields[k2] = v2
                 grid.addWidget(h2, r_idx, 2)
                 grid.addWidget(v2, r_idx, 3)
@@ -161,15 +244,27 @@ class _SideDetailPane(QWidget):
         nav.setContentsMargins(4, 0, 4, 0)
         self.prev_btn = QPushButton('◀ 上一張')
         self.next_btn = QPushButton('下一張 ▶')
+        self.copy_one_btn = QPushButton('📥 複製到 05.otherPic')
+        self.copy_one_btn.setToolTip('將目前這張照片複製到本橋 05.otherPic，檔名自動改為「構件_缺失樣態」')
+        self.copy_all_btn = QPushButton('📥 本筆全部')
+        self.copy_all_btn.setToolTip('將此筆缺失的全部照片複製到 05.otherPic，檔名自動改為「構件_缺失樣態」')
+        self.copy_all_btn.hide()
         self.open_btn = QPushButton('以預設程式開啟')
         self.photo_caption = QLabel('')
         self.photo_caption.setStyleSheet('color:#555; font-size:8.8pt;')
+        self.photo_caption.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
         self.prev_btn.clicked.connect(lambda: self.step(-1))
         self.next_btn.clicked.connect(lambda: self.step(1))
+        self.copy_one_btn.clicked.connect(self.copy_current_photo)
+        self.copy_all_btn.clicked.connect(self.copy_all_photos)
         self.open_btn.clicked.connect(self.open_current_photo)
         nav.addWidget(self.prev_btn)
         nav.addWidget(self.next_btn)
         nav.addWidget(self.photo_caption, 1)
+        nav.addWidget(self.copy_one_btn)
+        nav.addWidget(self.copy_all_btn)
         nav.addWidget(self.open_btn)
         lay.addLayout(nav)
 
@@ -184,15 +279,30 @@ class _SideDetailPane(QWidget):
         self.strip.itemDoubleClicked.connect(lambda _i: self.open_current_photo())
         lay.addWidget(self.strip)
 
+    def set_copy_target(self, target: Path | None):
+        self._copy_target = Path(target) if target else None
+        self._update_copy_buttons()
+
+    def _update_copy_buttons(self):
+        can_copy = bool(self._copy_target and self._photos)
+        self.copy_one_btn.setEnabled(can_copy)
+        self.copy_all_btn.setVisible(len(self._photos) > 1)
+        self.copy_all_btn.setEnabled(can_copy)
+        if len(self._photos) > 1:
+            self.copy_all_btn.setText(f'📥 複製全部({len(self._photos)})')
+
     def set_photos_only(self, on: bool):
         self.info_frame.setVisible(not on)
 
     def set_row(self, section_name: str, row: CompareRow | None, period_date: str = ''):
+        self._section_name = section_name or ''
+        self._row = row
         side_prefix = '【前一期' if '前期' in self.banner.text() or '前一期' in self.banner.text() else '【最新期'
         self.banner.setText(f'{side_prefix}{" " + period_date if period_date and period_date != "—" else ""}】')
         if row is None:
             for lbl in self._fields.values():
                 lbl.setText('—')
+            self.copy_text_btn.setEnabled(False)
             self._photos = []
             self.missing_bar.hide()
             self.strip.clear()
@@ -201,8 +311,10 @@ class _SideDetailPane(QWidget):
             self.photo_caption.setText('')
             for b in (self.prev_btn, self.next_btn, self.open_btn):
                 b.setEnabled(False)
+            self._update_copy_buttons()
             return
 
+        self.copy_text_btn.setEnabled(True)
         self._fields['component'].setText(section_name)
         self._fields['position'].setText(row.position or '—')
         self._fields['deru'].setText(f'D={row.d or "-"}  E={row.e or "-"}  R={row.r or "-"}  U={row.u or "-"}')
@@ -246,6 +358,7 @@ class _SideDetailPane(QWidget):
             self.photo_caption.setText('0 張照片')
             for b in (self.prev_btn, self.next_btn, self.open_btn):
                 b.setEnabled(False)
+        self._update_copy_buttons()
 
     def _select_photo(self, index: int):
         if not (0 <= index < len(self._photos)):
@@ -264,6 +377,81 @@ class _SideDetailPane(QWidget):
             nxt = (self._index + delta) % len(self._photos)
             self.strip.setCurrentRow(nxt)
 
+    def formatted_description(self) -> str:
+        """組裝此筆缺失的完整文字說明（供一鍵複製）。"""
+        comp = self._fields['component'].text().strip()
+        if not comp or comp == '—':
+            return ''
+        parts = [self.banner.text().strip()]
+        for key, title in (
+            ('component', '構件'),
+            ('position', '位置'),
+            ('deru', 'DERU'),
+            ('deterioration', '劣化類型'),
+            ('method', '維修工法'),
+            ('amount', '數量／單位'),
+            ('d_location', '劣化位置'),
+            ('remark', '備註敘述'),
+        ):
+            val = self._fields[key].text().strip()
+            if val and val != '—':
+                parts.append(f'{title}：{val}')
+        return '\n'.join(parts)
+
+    def copy_description(self) -> str:
+        text = self.formatted_description()
+        if not text:
+            return ''
+        cb = QGuiApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        orig = self.copy_text_btn.text()
+        self.copy_text_btn.setText('✓ 已複製')
+        QTimer.singleShot(1400, self.copy_text_btn, lambda: self.copy_text_btn.setText(orig))
+        return text
+
+    def copy_current_photo(self) -> tuple[Path | None, bool]:
+        """複製目前觀看照片至 05.otherPic，檔名為「構件_缺失樣態」。"""
+        if not self._copy_target or not (0 <= self._index < len(self._photos)):
+            return None, False
+        det = self._row.deterioration if self._row is not None else ''
+        try:
+            dest, copied = copy_photo_to_other_pic(
+                self._photos[self._index], self._copy_target, self._section_name, det,
+            )
+        except OSError as err:
+            QMessageBox.warning(self, '複製照片失敗', str(err))
+            return None, False
+        if copied:
+            self.photo_copied.emit(str(dest))
+            self.copy_one_btn.setText('✓ 已複製')
+        else:
+            self.copy_one_btn.setText('✓ 已有相同照片')
+        QTimer.singleShot(1600, self.copy_one_btn, lambda: self.copy_one_btn.setText('📥 複製到 05.otherPic'))
+        return dest, copied
+
+    def copy_all_photos(self) -> tuple[int, int]:
+        """複製此筆缺失全部照片至 05.otherPic，檔名為「構件_缺失樣態」。"""
+        if not self._copy_target or not self._photos:
+            return 0, 0
+        det = self._row.deterioration if self._row is not None else ''
+        copied_n = skipped_n = 0
+        for p in self._photos:
+            try:
+                dest, copied = copy_photo_to_other_pic(p, self._copy_target, self._section_name, det)
+            except OSError as err:
+                QMessageBox.warning(self, '複製照片失敗', str(err))
+                break
+            if copied:
+                copied_n += 1
+                self.photo_copied.emit(str(dest))
+            else:
+                skipped_n += 1
+        label = f'✓ 已複製 {copied_n} 張' if copied_n else '✓ 均已存在'
+        self.copy_all_btn.setText(label)
+        QTimer.singleShot(1600, self.copy_all_btn, self._update_copy_buttons)
+        return copied_n, skipped_n
+
     def open_current_photo(self):
         if 0 <= self._index < len(self._photos):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self._photos[self._index]))
@@ -273,6 +461,7 @@ class OfflinePhotoPopupDialog(QDialog):
     """離線缺失照片與文字敘述彈出視窗（單一浮動小窗重複使用）。"""
 
     download_requested = Signal()
+    photo_copied = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -338,6 +527,8 @@ class OfflinePhotoPopupDialog(QDialog):
         )
         self.prior_pane.download_requested.connect(self.download_requested)
         self.current_pane.download_requested.connect(self.download_requested)
+        self.prior_pane.photo_copied.connect(self.photo_copied)
+        self.current_pane.photo_copied.connect(self.photo_copied)
         self.splitter.addWidget(self.prior_pane)
         self.splitter.addWidget(self.current_pane)
         root.addWidget(self.splitter, 1)
@@ -360,6 +551,7 @@ class OfflinePhotoPopupDialog(QDialog):
         current_date: str = '',
         title: str = '',
         key: tuple[int, int] | None = None,
+        copy_target: Path | None = None,
     ):
         self._last_key = key
         self._has_prior = prior_row is not None
@@ -367,6 +559,8 @@ class OfflinePhotoPopupDialog(QDialog):
         if title:
             self.title_label.setText(title)
             self.setWindowTitle(f'缺失文字與照片（離線）— {title}')
+        self.prior_pane.set_copy_target(copy_target)
+        self.current_pane.set_copy_target(copy_target)
         self.prior_pane.set_row(section_name, prior_row, prior_date)
         self.current_pane.set_row(section_name, current_row, current_date)
         self._toggle_photos_only(self.only_photos_cb.isChecked())

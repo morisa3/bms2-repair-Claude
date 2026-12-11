@@ -9,24 +9,36 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from urllib.parse import parse_qs, unquote, urlparse
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from bridgefill.core.local_files import LOG_DIR
 from bridgefill.ui import theme
 
-from ..core import compare
+from ..core import compare, folders
 from .offline_photo_popup import OfflinePhotoPopupDialog
+from .wheel_guard import WheelSafeCombo
+
+_PHOTO_TAG_RE = re.compile(r'\s*\[(?:照片(?:\([^)]*\))?|詳情)\]\s*')
+
+
+def _clean_copied_text(text: str) -> str:
+    """清理從比對表格複製的文字（移除列尾 [照片(n)]／[詳情] 連結字樣並正規化空白）。"""
+    cleaned = _PHOTO_TAG_RE.sub(' ', str(text or '').replace('\u2029', '\n'))
+    lines = [re.sub(r'[ \t]+', ' ', ln).strip() for ln in cleaned.splitlines()]
+    return '\n'.join(ln for ln in lines if ln).strip()
 
 
 class CompareView(QWidget):
     download_requested = Signal()
+    photo_copied = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,6 +63,11 @@ class CompareView(QWidget):
         self.info_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         top_lay.addWidget(self.info_label, 1)
 
+        self.copy_sel_btn = QPushButton('📋 複製選取')
+        self.copy_sel_btn.setToolTip('複製目前在比對表格中拖曳選取的文字說明（亦可直接按 Ctrl+C，或於儲存格按右鍵複製該格／該筆說明）')
+        self.copy_sel_btn.setEnabled(False)
+        self.copy_sel_btn.clicked.connect(self.copy_selected_text)
+
         self.download_button = QPushButton('⬇ 下載系統照片')
         self.download_button.setToolTip('針對目前這座橋下載最新期與前一期劣化照片至本機 03.brigdePic（已下載會略過；需登入網站）')
         self.download_button.clicked.connect(self.download_requested)
@@ -63,7 +80,7 @@ class CompareView(QWidget):
         self.export_btn.setToolTip('存成獨立 HTML 檔，可用瀏覽器開啟或列印成 PDF')
         self.export_btn.clicked.connect(self.export_html)
 
-        for btn in (self.download_button, self.folder_button, self.export_btn):
+        for btn in (self.copy_sel_btn, self.download_button, self.folder_button, self.export_btn):
             top_lay.addWidget(btn)
         root.addWidget(top_card)
 
@@ -72,12 +89,12 @@ class CompareView(QWidget):
         filter_row.setSpacing(8)
 
         filter_row.addWidget(QLabel('跳至構件'))
-        self.comp_combo = QComboBox()
+        self.comp_combo = WheelSafeCombo()
         self.comp_combo.setMinimumWidth(180)
         self.comp_combo.activated.connect(self._jump_to_component)
         filter_row.addWidget(self.comp_combo)
 
-        self.u_box = QComboBox()
+        self.u_box = WheelSafeCombo()
         self.u_box.addItems(['全部 U 值', 'U≧2', 'U≧3'])
         self.u_box.setCurrentIndex(0)
         self.u_box.setToolTip('依劣化嚴重度 U 值篩選（預設顯示全部，與原填報助手比對模式一致）')
@@ -106,16 +123,22 @@ class CompareView(QWidget):
 
         self.legend_label = QLabel(
             '圖例：黃底＝本期新增或欄位實質變動｜紅底＝U 值上升｜藍底＝U 值下降｜綠底＝已維修／已消失｜橘底＝前期獨有'
-            '　｜　點擊列尾 [照片] 直接開啟離線文字敘述與照片檢視小窗'
+            '　｜　可直接拖曳選取文字按 Ctrl+C，或於儲存格按右鍵複製該格／該筆說明；點擊 [照片] 開啟離線詳情小窗'
         )
         self.legend_label.setWordWrap(True)
         self.legend_label.setStyleSheet('color:#475569; font-size:8.6pt;')
         root.addWidget(self.legend_label)
 
-        # ── 主並排檢核檢視區（QTextBrowser，完全離線、零 WebEngine 開銷）──
+        # ── 主並排檢核檢視區（QTextBrowser，完全離線、支援自由選取與右鍵複製）──
         self.browser = QTextBrowser()
         self.browser.setOpenLinks(False)
         self.browser.setOpenExternalLinks(False)
+        self.browser.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextBrowserInteraction | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        self.browser.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.browser.customContextMenuRequested.connect(self._show_browser_context_menu)
+        self.browser.copyAvailable.connect(self.copy_sel_btn.setEnabled)
         self.browser.anchorClicked.connect(self._on_anchor_clicked)
         root.addWidget(self.browser, 1)
 
@@ -150,6 +173,7 @@ class CompareView(QWidget):
                     prior_date=self.model.prior_date,
                     current_date=self.model.current_date,
                     key=(sec_idx, row_idx),
+                    copy_target=(self.data.folder / folders.OTHER) if self.data is not None else None,
                 )
 
     def _sync_header_and_combo(self):
@@ -230,10 +254,102 @@ class CompareView(QWidget):
         self.browser.setHtml(html_doc)
         self.browser.verticalScrollBar().setValue(min(vscroll, self.browser.verticalScrollBar().maximum()))
 
+    def _copy_to_clipboard(self, text: str, feedback_btn: QPushButton | None = None) -> str:
+        cleaned = _clean_copied_text(text)
+        if not cleaned:
+            return ''
+        cb = QGuiApplication.clipboard()
+        if cb is not None:
+            cb.setText(cleaned)
+        if feedback_btn is not None:
+            orig = feedback_btn.text()
+            feedback_btn.setText('✓ 已複製')
+            QTimer.singleShot(1400, feedback_btn, lambda b=feedback_btn, t=orig: b.setText(t))
+        return cleaned
+
+    def copy_selected_text(self) -> str:
+        """複製目前在比對視窗中選取的文字至剪貼簿。"""
+        cur = self.browser.textCursor()
+        if not cur.hasSelection():
+            return ''
+        return self._copy_to_clipboard(cur.selectedText(), self.copy_sel_btn)
+
+    def _cell_text_of(self, table, row: int, col: int) -> str:
+        if table is None or row < 0 or row >= table.rows() or col < 0 or col >= table.columns():
+            return ''
+        cell = table.cellAt(row, col)
+        fc, lc = cell.firstCursorPosition(), cell.lastCursorPosition()
+        sel = self.browser.textCursor()
+        sel.setPosition(fc.position())
+        sel.setPosition(lc.position(), sel.MoveMode.KeepAnchor)
+        return _clean_copied_text(sel.selectedText())
+
+    def _format_row_text_from_table(self, table, row: int, col: int) -> str:
+        """將右鍵所在 21 欄並排表的那一側資料列整理成乾淨可貼上的文字說明。"""
+        if table is None or table.columns() < 20 or row < 2:
+            return ''
+        base = 0 if col < 10 else 11
+        side_lbl = '前一期' if base == 0 else '最新期'
+        comp = self._cell_text_of(table, 0, base + 1)
+        pos = self._cell_text_of(table, row, base)
+        d = self._cell_text_of(table, row, base + 1)
+        e = self._cell_text_of(table, row, base + 2)
+        r = self._cell_text_of(table, row, base + 3)
+        u = self._cell_text_of(table, row, base + 4)
+        det = self._cell_text_of(table, row, base + 5)
+        meth = self._cell_text_of(table, row, base + 6)
+        amt = self._cell_text_of(table, row, base + 7)
+        unit = self._cell_text_of(table, row, base + 8)
+        rem = self._cell_text_of(table, row, base + 9)
+        if not any((pos, det, meth, rem)):
+            return ''
+        lines = [f'【{side_lbl}】{comp} {pos}'.strip()]
+        if any((d, e, r, u)):
+            lines.append(f'DERU：D={d or "-"} E={e or "-"} R={r or "-"} U={u or "-"}')
+        if det:
+            lines.append(f'劣化類型：{det}')
+        if meth:
+            lines.append(f'維修工法：{meth}')
+        qty = f'{amt} {unit}'.strip()
+        if qty:
+            lines.append(f'數量：{qty}')
+        if rem:
+            lines.append(f'備註：{rem}')
+        return '\n'.join(lines)
+
+    def _show_browser_context_menu(self, pos):
+        menu = QMenu(self)
+        has_sel = self.browser.textCursor().hasSelection()
+        act_copy = menu.addAction('📋 複製選取文字\tCtrl+C', self.copy_selected_text)
+        act_copy.setEnabled(has_sel)
+
+        cur_at = self.browser.cursorForPosition(pos)
+        table = cur_at.currentTable()
+        if table is not None:
+            cell = table.cellAt(cur_at)
+            cell_txt = self._cell_text_of(table, cell.row(), cell.column())
+            if cell_txt:
+                preview = cell_txt if len(cell_txt) <= 18 else cell_txt[:18] + '…'
+                menu.addAction(
+                    f'📄 複製此格文字（{preview}）',
+                    lambda _c=False, t=cell_txt: self._copy_to_clipboard(t),
+                )
+            row_txt = self._format_row_text_from_table(table, cell.row(), cell.column())
+            if row_txt:
+                menu.addAction(
+                    '📝 複製此筆完整文字說明',
+                    lambda _c=False, t=row_txt: self._copy_to_clipboard(t),
+                )
+
+        menu.addSeparator()
+        menu.addAction('全選\tCtrl+A', self.browser.selectAll)
+        menu.exec(self.browser.viewport().mapToGlobal(pos))
+
     def _ensure_popup(self) -> OfflinePhotoPopupDialog:
         if self._popup is None:
             self._popup = OfflinePhotoPopupDialog(self)
             self._popup.download_requested.connect(self.download_requested)
+            self._popup.photo_copied.connect(self.photo_copied)
         return self._popup
 
     def _on_anchor_clicked(self, url: QUrl):
@@ -264,6 +380,7 @@ class CompareView(QWidget):
             current_date=self.model.current_date,
             title=title or f'{sec.display_name} {ar.position}',
             key=(sec_idx, row_idx),
+            copy_target=(self.data.folder / folders.OTHER) if self.data is not None else None,
         )
 
     def export_html(self):

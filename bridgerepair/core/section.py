@@ -24,11 +24,34 @@ ORIGIN_CUSTOM = 'custom'   # 各段自訂前綴、起始編號與方向（例：
 LOCK_SPACING = 'spacing'   # 鎖定梁間距：修改左／右懸臂或梁間距時，自動更新段寬（擴建分組預設）
 LOCK_WIDTH = 'width'       # 鎖定段寬：修改段寬或左／右懸臂時，自動以剩餘段寬換算梁間距
 
-# 欄杆／護欄型式
-RAILING_BLOCK = '塊狀護欄'        # 實心矩形混凝土牆式護欄
-RAILING_NEW_JERSEY = '紐澤西護欄'  # 紐澤西安全斜坡護欄
-RAILING_OPEN = '穿透式護欄'       # 底座緣石＋立柱＋水平欄杆之穿透式護欄
-RAILING_TYPES: tuple[str, ...] = (RAILING_BLOCK, RAILING_NEW_JERSEY, RAILING_OPEN)
+# 欄杆／護欄型式（9 種工程標準型式，依圖說與現場分類）
+RAILING_NJ_A = '紐澤西護欄(Type-A)'                # 紐澤西式護欄 Type-A（外側垂直、底寬 40cm、高≧85cm）
+RAILING_NJ_B = '紐澤西護欄(Type-B)'                # 紐澤西式護欄 Type-B（外側懸挑階梯背、底寬 30cm、高≧85cm）
+RAILING_NJ_A_PIPE = '紐澤西護欄(Type-A)+單管護欄'   # Type-A 上方加設單管鋼管護欄（140 OD、支柱 310mm）
+RAILING_NJ_B_PIPE = '紐澤西護欄(Type-B)+單管護欄'   # Type-B 上方加設單管鋼管護欄（140 OD、支柱 310mm）
+RAILING_OPEN_2PIPE = '穿透式雙管護欄'               # 緣石＋支柱(600mm)＋雙管鋼管(140 OD)
+RAILING_OPEN_3PIPE = '穿透式三管護欄'               # 基座(50cm)＋支柱(730mm)＋三管鋼管(140φ / 114.3φ×2)
+RAILING_OPEN_OLD = '舊式穿透式護欄'                 # 混凝土緣石＋方形混凝土立柱＋兩道方形混凝土橫梁
+RAILING_BLOCK_CONTINUOUS = '塊狀護欄(連續式)'       # 實心連續式混凝土牆護欄
+RAILING_BLOCK_SPACED = '塊狀護欄(間隔式)'           # 梯形截角塊狀護欄（35cm 底／30cm 頂／長 100cm，預設間隔 0.5m 一處）
+DEFAULT_RAILING_SPACING = 0.5                       # 塊狀護欄(間隔式) 預設淨距 (m)
+
+# 舊版三型式別名（向後相容）
+RAILING_BLOCK = RAILING_BLOCK_CONTINUOUS
+RAILING_NEW_JERSEY = RAILING_NJ_A
+RAILING_OPEN = RAILING_OPEN_2PIPE
+
+RAILING_TYPES: tuple[str, ...] = (
+    RAILING_NJ_A,
+    RAILING_NJ_B,
+    RAILING_NJ_A_PIPE,
+    RAILING_NJ_B_PIPE,
+    RAILING_OPEN_2PIPE,
+    RAILING_OPEN_3PIPE,
+    RAILING_OPEN_OLD,
+    RAILING_BLOCK_CONTINUOUS,
+    RAILING_BLOCK_SPACED,
+)
 
 # 表 4 各類型 PCI 型梁標準尺寸表（跨徑為 m；其餘尺寸單位皆為 cm）
 PCI_TYPES: dict[str, dict[str, float]] = {
@@ -88,18 +111,84 @@ def fmt_num(value: float | None, decimals: int = 2) -> str:
 
 
 def normalize_railing_type(text: str | None) -> str:
-    """將欄杆／護欄型式正規化為三種標準樣式之一：塊狀護欄、紐澤西護欄、穿透式護欄。"""
+    """將欄杆／護欄型式正規化為 9 種標準樣式之一（相容舊版三型式與 Type/Tpye 拼寫）。"""
     raw = str(text or '').strip()
     if not raw:
-        return RAILING_BLOCK
+        return RAILING_BLOCK_CONTINUOUS
     low = raw.lower()
     if '紐澤西' in raw or 'new jersey' in low or re.search(r'\bnj\b', low):
-        return RAILING_NEW_JERSEY
-    if any(k in raw for k in ('穿透', '透空', '欄杆', '鋼管', '管式', '鐵管', '鋁')) or 'open' in low:
-        return RAILING_OPEN
+        is_b = bool(re.search(r'(?:type|tpye)[\s\-_]*b|b\s*型', low))
+        has_pipe = any(k in raw for k in ('單管', '+', '＋', '加高', '鋼管')) or 'pipe' in low
+        if has_pipe:
+            return RAILING_NJ_B_PIPE if is_b else RAILING_NJ_A_PIPE
+        return RAILING_NJ_B if is_b else RAILING_NJ_A
+    if any(k in raw for k in ('穿透', '透空', '欄杆', '鋼管', '管式', '鐵管', '鋁', '雙管', '三管')) or 'open' in low:
+        if '舊式' in raw or '舊型' in raw or '混凝土' in raw or re.search(r'\brc\b', low):
+            return RAILING_OPEN_OLD
+        if '三管' in raw or '3管' in low or '3-pipe' in low:
+            return RAILING_OPEN_3PIPE
+        return RAILING_OPEN_2PIPE
     if any(k in raw for k in ('塊狀', '實心', '牆式', '混凝土')) or 'block' in low:
-        return RAILING_BLOCK
-    return RAILING_BLOCK
+        if any(k in raw for k in ('間隔', '間斷', '分段')) or 'spaced' in low:
+            return RAILING_BLOCK_SPACED
+        return RAILING_BLOCK_CONTINUOUS
+    return RAILING_BLOCK_CONTINUOUS
+
+
+def nj_type_a_top_width(railing_width_m: float) -> float:
+    """紐澤西護欄(Type-A) 頂部寬度 (m)：依單側護欄底寬 (全寬 - 淨寬)/2 動態調整。
+
+    依據 Type-A 標準詳圖，臨車道內側安全斜坡水平寬固定為 22.5 cm（上斜 5 cm ＋ 下斜 17.5 cm）：
+    - 當單側護欄底寬 ≧ 0.325 m 時，頂寬 ＝ 單側底寬 − 0.225 m（標準底寬 40cm → 頂寬 17.5cm）。
+    - 當單側底寬過窄或未填淨寬時，退回標準比例（17.5 / 40）並設 0.08 m 安全下限。
+    """
+    if railing_width_m <= 0:
+        return 0.175
+    if railing_width_m >= 0.325:
+        return round(railing_width_m - 0.225, 3)
+    return round(max(0.08, railing_width_m * (17.5 / 40.0)), 3)
+
+
+def railing_spec_dict(
+    railing_type: str,
+    railing_height: float = 0.0,
+    railing_spacing: float = 0.0,
+    railing_width: float = 0.0,
+) -> dict:
+    """依護欄型式回傳標準詳圖幾何規格（供 cad.json 步驟 3 上構繪製）。"""
+    rt = normalize_railing_type(railing_type)
+    base: dict = {'type': rt, 'height_m': round(railing_height, 3) if railing_height > 0 else 0.0}
+    if rt in (RAILING_NJ_A, RAILING_NJ_A_PIPE):
+        bw_cm = round(railing_width * 100.0, 1) if railing_width > 0 else 40.0
+        tw_cm = round(nj_type_a_top_width(railing_width) * 100.0, 1)
+        base.update({
+            'family': 'new_jersey', 'subtype': 'Type-A',
+            'base_width_cm': bw_cm, 'top_width_cm': tw_cm,
+            'inner_slope_horiz_cm': 22.5, 'std_height_cm': 85,
+            'top_pipe_count': 1 if rt == RAILING_NJ_A_PIPE else 0,
+        })
+        if rt == RAILING_NJ_A_PIPE:
+            base.update({'pipe_od_mm': 140, 'post_height_mm': 310})
+    elif rt in (RAILING_NJ_B, RAILING_NJ_B_PIPE):
+        base.update({
+            'family': 'new_jersey', 'subtype': 'Type-B',
+            'base_width_cm': 30, 'top_width_cm': 30, 'overhang_cm': 10, 'std_height_cm': 85,
+            'top_pipe_count': 1 if rt == RAILING_NJ_B_PIPE else 0,
+        })
+        if rt == RAILING_NJ_B_PIPE:
+            base.update({'pipe_od_mm': 140, 'post_height_mm': 310})
+    elif rt == RAILING_OPEN_2PIPE:
+        base.update({'family': 'open_steel', 'pipe_count': 2, 'pipe_od_mm': [140, 140], 'post_height_mm': 600})
+    elif rt == RAILING_OPEN_3PIPE:
+        base.update({'family': 'open_steel', 'pipe_count': 3, 'pipe_od_mm': [140, 114.3, 114.3], 'curb_height_cm': 50, 'curb_base_cm': 40, 'curb_top_cm': 35, 'post_height_mm': 730})
+    elif rt == RAILING_OPEN_OLD:
+        base.update({'family': 'open_concrete', 'rail_count': 2, 'material': 'RC'})
+    elif rt == RAILING_BLOCK_SPACED:
+        sp = railing_spacing if railing_spacing > 0 else DEFAULT_RAILING_SPACING
+        base.update({'family': 'block', 'continuous': False, 'base_width_cm': 35, 'top_width_cm': 30, 'chamfer_cm': 3, 'std_height_cm': 50, 'block_length_cm': 100, 'spacing_m': round(sp, 3)})
+    else:
+        base.update({'family': 'block', 'continuous': True})
+    return base
 
 
 def is_solid_slab(girder_type: str) -> bool:
@@ -699,9 +788,10 @@ class SectionModel:
 
     full_width: float = 0.0
     net_width: float = 0.0
-    railing_type: str = RAILING_BLOCK
+    railing_type: str = RAILING_BLOCK_CONTINUOUS
     railing_width: float = 0.0
     railing_height: float = 0.0
+    railing_spacing: float = 0.0      # 塊狀護欄(間隔式) 淨距 (m)，預設 0.5
     deck_thickness: float = 0.0
 
     girder_count: int = 0
@@ -832,8 +922,11 @@ class SectionModel:
             'railing_type': self.railing_type,
             'railing_width': round(self.railing_width, 3),
             'railing_height': self.railing_height,
+            'railing_spec': railing_spec_dict(self.railing_type, self.railing_height, self.railing_spacing, self.railing_width),
             'deck_thickness': self.deck_thickness,
         }
+        if self.railing_type == RAILING_BLOCK_SPACED:
+            out['railing_spacing'] = round(self.railing_spacing or DEFAULT_RAILING_SPACING, 3)
         if self.is_widened:
             out.update({
                 'section_group': self.section_group,
@@ -1009,6 +1102,8 @@ def compute_section_model(values: dict) -> SectionModel:
     rail_w = max(0.0, (full_w - net_w) / 2.0) if (full_w > 0 and net_w > 0 and full_w >= net_w) else 0.0
     rail_type = normalize_railing_type(values.get('railing_type'))
     rail_h = to_float(values.get('railing')) or 0.0
+    raw_rsp = to_float(values.get('railing_spacing'))
+    rail_spacing = (raw_rsp if (raw_rsp is not None and raw_rsp > 0) else DEFAULT_RAILING_SPACING) if rail_type == RAILING_BLOCK_SPACED else 0.0
     deck_t = to_float(values.get('deck')) or 0.0
 
     raw_cnt = to_float(values.get('girder_count'))
@@ -1078,6 +1173,7 @@ def compute_section_model(values: dict) -> SectionModel:
             railing_type=rail_type,
             railing_width=rail_w,
             railing_height=rail_h,
+            railing_spacing=rail_spacing,
             deck_thickness=deck_t,
             girder_count=seg_sum_cnt,
             section_group=eff_group,
@@ -1182,6 +1278,7 @@ def compute_section_model(values: dict) -> SectionModel:
         railing_type=rail_type,
         railing_width=rail_w,
         railing_height=rail_h,
+        railing_spacing=rail_spacing,
         deck_thickness=deck_t,
         girder_count=g_cnt,
         girder_height=g_h,
