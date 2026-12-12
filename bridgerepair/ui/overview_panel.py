@@ -385,6 +385,8 @@ class OverviewPanel(QWidget):
     list_visibility_changed = Signal(bool)
     annotations_changed = Signal(list)
     export_zwcad_requested = Signal()
+    sheet_layout_changed = Signal(object)
+    export_layout_requested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -672,6 +674,8 @@ class OverviewPanel(QWidget):
         self.section_diagram.maximize_toggled.connect(self.toggle_diagram_maximized)
         self.section_diagram.detach_toggled.connect(self.toggle_diagram_detached)
         self.section_diagram.annotations_changed.connect(self.annotations_changed)
+        self.section_diagram.layout_changed.connect(self.sheet_layout_changed)
+        self.section_diagram.layout_export_requested.connect(self.export_layout_requested)
         QShortcut(QKeySequence('Ctrl+Shift+D'), self, self.toggle_diagram_maximized)
 
         self.detail_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -1195,8 +1199,33 @@ class OverviewPanel(QWidget):
             data.annotations if data else [],
             latest_scan=data.latest if data else None,
         )
+        self._sync_sheet_layout_context()
         self._update_detached_diagram_title()
         self._set_dirty(auto_filled_solid or bool(self._collect_edits()))
+
+    def _sync_sheet_layout_context(self):
+        if self._current_bridge is None:
+            return
+        from ..core.workspace import collect_other_photos
+        sec = self._section_model
+        plan_m = self.section_diagram._plan_model
+        pier_m = self.section_diagram._pier_model
+        try:
+            spans = max(1, int(float(self._text_of_key('spans') or self._current_bridge.values.get('spans') or 1)))
+        except (TypeError, ValueError):
+            spans = 1
+        photo_cnt = len(collect_other_photos(self._current_data.folder)) if self._current_data is not None else 0
+        self.section_diagram.set_sheet_layout_context(
+            bridge_name=self._current_bridge.name,
+            full_width_m=float(sec.full_width or 8.5),
+            span_length_m=float(plan_m.span_length_m or 15.0),
+            span_count=spans,
+            girder_height_m=float(sec.girder_height or 1.0),
+            pier_height_m=float(pier_m.pier_height_m or 3.5),
+            photo_count=photo_cnt,
+            annotation_count=len(self.section_diagram.annotations()),
+            saved_plan=self._current_data.sheet_layout if self._current_data is not None else None,
+        )
 
     def import_cad_json_dialog(self):
         """讓使用者手動選取任何 cad.json，將擴建分段、橫隔梁、橋墩、護欄與缺失標註還原至目前橋梁。"""

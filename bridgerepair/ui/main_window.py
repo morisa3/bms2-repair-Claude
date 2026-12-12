@@ -551,6 +551,8 @@ class RepairWindow(QMainWindow):
         self.overview_panel.list_visibility_changed.connect(self.toggle_bridge_list)
         self.overview_panel.annotations_changed.connect(self.save_bridge_annotations)
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
+        self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
+        self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
         self.tabs.addTab(self.overview_panel, '📋 總覽')
@@ -1749,21 +1751,91 @@ class RepairWindow(QMainWindow):
         self.log(f'已更新 {path}')
         theme.show_toast(self, '✓ 已更新 cad.json', kind='info')
 
-    def export_zwcad_dialog(self):
-        """開啟 ZWCAD 標準版匯出設定對話框（選比例 1:50/1:100/1:200），匯出 .dxf 與 .scr 腳本。"""
+    def save_bridge_sheet_layout(self, plan):
+        """即時將出圖排版配置寫入 01.brigdeFEdata\\sheet_layout.json。"""
+        if self.current is None or plan is None:
+            return
+        folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
+        if folder is None:
+            return
+        workspace.save_bridge_sheet_layout(folder, plan)
+        if self.data is not None:
+            self.data.sheet_layout = plan
+
+    def _run_zwcad_export(
+        self,
+        *,
+        scale: int,
+        include_location: bool = True,
+        include_photos: bool = True,
+        open_folder: bool = True,
+        layout_plan=None,
+    ):
         if self.current is None:
             return
         from ..core import cad_export
 
+        folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
+        if folder is None:
+            QMessageBox.warning(self, '匯出 ZWCAD', '無法建立本橋工作資料夾。')
+            return
+        merged_vals = dict(self.current.values)
+        for k, v in self.overview_panel.current_form_values().items():
+            if v:
+                merged_vals[k] = v
+        anns = self.overview_panel.section_diagram.annotations()
+        export_dir = folder / folders.BASIC / cad_export.EXPORT_SUBDIR
+        try:
+            res = cad_export.export_zwcad_package(
+                self.data,
+                self.current.name,
+                merged_vals,
+                export_dir=export_dir,
+                scale=scale,
+                annotations=anns,
+                include_location=include_location,
+                include_photos=include_photos,
+                layout_plan=layout_plan,
+            )
+        except Exception as err:
+            QMessageBox.warning(self, '匯出 ZWCAD 失敗', str(err))
+            return
+
+        self.log(
+            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，'
+            f'標註 {res.annotation_count} 處、照片 {res.photo_count} 張）→ {res.export_dir}'
+        )
+        theme.show_toast(
+            self,
+            f'✓ 已匯出 ZWCAD（1:{res.scale}・{res.page_count} 頁・標註 {res.annotation_count} 處・照片 {res.photo_count} 張）',
+            kind='success',
+            ms=3500,
+        )
+        if open_folder:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
+
+    def export_zwcad_with_layout(self, plan):
+        """從「出圖排版預覽」一鍵依所見圖框與座標匯出 ZWCAD / AutoCAD .dxf 與 .scr。"""
+        if self.current is None or plan is None:
+            return
+        self.save_bridge_sheet_layout(plan)
+        self._run_zwcad_export(scale=int(plan.scale or 100), layout_plan=plan, open_folder=True)
+
+    def export_zwcad_dialog(self):
+        """開啟 ZWCAD 標準版匯出設定對話框（選比例 1:50/1:100/1:200），匯出 .dxf 與 .scr 腳本。"""
+        if self.current is None:
+            return
+
+        cur_plan = self.overview_panel.section_diagram.sheet_layout()
         dlg = QDialog(self)
-        dlg.setWindowTitle(f'匯出 ZWCAD 標準版素材包 — {self.current.name}')
-        dlg.resize(460, 260)
+        dlg.setWindowTitle(f'匯出 ZWCAD 標準版／AutoCAD 素材包 — {self.current.name}')
+        dlg.resize(470, 270)
         lay = QVBoxLayout(dlg)
         lay.setSpacing(10)
 
         tip = QLabel(
-            '將依貴公司標準圖層（1/2/3/4/TEXT/DIM/0）匯出 1:1 向量 .dxf 圖塊\n'
-            '（橫斷面＋橋面板平面圖＋鋼筋外露 ANSI31 標註＋標準說明）及 ZWCAD 標準版 .scr 貼圖腳本。'
+            '將依貴公司標準圖框（79.4×55.4m @ 1:100）與圖層（1/2/3/4/TEXT/DIM/0）匯出\n'
+            '1:1 向量 .dxf 圖塊與 ZWCAD 標準版／AutoCAD 通用 .scr 貼圖腳本。'
         )
         tip.setWordWrap(True)
         tip.setStyleSheet('color:#475569;')
@@ -1774,8 +1846,9 @@ class RepairWindow(QMainWindow):
         scale_box.addItem('1 : 50（小橋／細節強調）', 50)
         scale_box.addItem('1 : 100（最常用標準比例）', 100)
         scale_box.addItem('1 : 200（大跨／長橋）', 200)
-        scale_box.setCurrentIndex(1)
-        form.addRow('文字與標註比例：', scale_box)
+        sc_idx = scale_box.findData(cur_plan.scale if cur_plan else 100)
+        scale_box.setCurrentIndex(sc_idx if sc_idx >= 0 else 1)
+        form.addRow('文字與圖框比例：', scale_box)
 
         chk_loc = QCheckBox('包含位置圖框、GPS 座標與指北針（.scr 自動貼入位置圖.png）')
         chk_loc.setChecked(True)
@@ -1798,43 +1871,15 @@ class RepairWindow(QMainWindow):
         if not dlg.exec():
             return
 
-        folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
-        if folder is None:
-            QMessageBox.warning(self, '匯出 ZWCAD', '無法建立本橋工作資料夾。')
-            return
-        merged_vals = dict(self.current.values)
-        for k, v in self.overview_panel.current_form_values().items():
-            if v:
-                merged_vals[k] = v
-        anns = self.overview_panel.section_diagram.annotations()
-        export_dir = folder / folders.BASIC / cad_export.EXPORT_SUBDIR
-        try:
-            res = cad_export.export_zwcad_package(
-                self.data,
-                self.current.name,
-                merged_vals,
-                export_dir=export_dir,
-                scale=int(scale_box.currentData() or 100),
-                annotations=anns,
-                include_location=chk_loc.isChecked(),
-                include_photos=chk_photos.isChecked(),
-            )
-        except Exception as err:
-            QMessageBox.warning(self, '匯出 ZWCAD 失敗', str(err))
-            return
-
-        self.log(
-            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，標註 {res.annotation_count} 處、'
-            f'照片 {res.photo_count} 張）→ {res.export_dir}'
+        chosen_scale = int(scale_box.currentData() or 100)
+        use_plan = cur_plan if (cur_plan is not None and cur_plan.blocks and cur_plan.scale == chosen_scale) else None
+        self._run_zwcad_export(
+            scale=chosen_scale,
+            include_location=chk_loc.isChecked(),
+            include_photos=chk_photos.isChecked(),
+            open_folder=chk_open.isChecked(),
+            layout_plan=use_plan,
         )
-        theme.show_toast(
-            self,
-            f'✓ 已匯出 ZWCAD（1:{res.scale}・標註 {res.annotation_count} 處・照片 {res.photo_count} 張）',
-            kind='success',
-            ms=3500,
-        )
-        if chk_open.isChecked():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
 
     def rewrite_list_row(self):
         if not self.data or not self.current:

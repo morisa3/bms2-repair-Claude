@@ -29,8 +29,10 @@ from ..core.section import (
     RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE,
     RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel, fmt_num, nj_type_a_top_width,
 )
+from ..core.sheet_layout import SheetLayoutPlan
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas
+from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
 
 # 繪圖色票（工程藍圖清爽風格）
@@ -1156,12 +1158,14 @@ class _GirderDetailCanvas(QWidget):
 
 
 class SectionDiagramWidget(QWidget):
-    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋即時缺失標註＋PNG 匯出的製圖區。"""
+    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋出圖排版預覽＋即時缺失標註＋PNG 匯出的製圖區。"""
 
     span_index_changed = Signal(int)
     maximize_toggled = Signal()
     detach_toggled = Signal()
-    annotations_changed = Signal(list)   # list[DefectAnnotation]
+    annotations_changed = Signal(list)       # list[DefectAnnotation]
+    layout_changed = Signal(object)          # SheetLayoutPlan
+    layout_export_requested = Signal(object) # SheetLayoutPlan
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1283,6 +1287,12 @@ class SectionDiagramWidget(QWidget):
         self.pier_canvas = PierElevationCanvas()
         pier_lay.addWidget(self.pier_canvas, 1)
         self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖(防落)')
+
+        # Tab 3: 出圖排版預覽（鎖定 S-1~S-6(斗六).dxf 實測 79.4×55.4m @ 1:100 圖框）
+        self.layout_composer = SheetLayoutComposer()
+        self.layout_composer.layout_changed.connect(self.layout_changed)
+        self.layout_composer.export_requested.connect(self.layout_export_requested)
+        self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
 
         root.addWidget(self.diagram_tabs, 1)
 
@@ -1433,11 +1443,15 @@ class SectionDiagramWidget(QWidget):
     def _on_tab_changed(self, idx: int):
         is_sec = idx == 0
         is_plan = idx == 1
+        is_layout = idx == 3
         self.view_box.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
         self.span_box.setVisible(is_plan and self.span_box.count() > 1)
-        self._sync_overlays()
-        self._refresh_ann_inspector()
+        self.annotate_btn.setVisible(not is_layout)
+        if hasattr(self, 'ann_panel'):
+            self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
+            self._sync_overlays()
+            self._refresh_ann_inspector()
 
     def _on_span_box_changed(self, _idx: int):
         data = self.span_box.currentData()
@@ -1576,7 +1590,7 @@ class SectionDiagramWidget(QWidget):
 
     def export_png(self):
         tab_idx = self.diagram_tabs.currentIndex()
-        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖')[tab_idx] if 0 <= tab_idx < 3 else '工程圖'
+        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖', '出圖排版預覽')[tab_idx] if 0 <= tab_idx < 4 else '工程圖'
         default_name = f'{self._bridge_name or "橋梁"}_{suffix}.png'
         target, _ = QFileDialog.getSaveFileName(self, f'匯出{suffix}', default_name, 'PNG 圖片 (*.png)')
         if not target:
@@ -1595,6 +1609,13 @@ class SectionDiagramWidget(QWidget):
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             self.pier_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
             p.end()
+        elif tab_idx == 3:
+            pix = QPixmap(1280, 900)
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self.layout_composer.canvas.render_to(p, QRectF(0, 0, 1280, 900).toRect())
+            p.end()
         else:
             pix = QPixmap(1100, 920)
             pix.fill(_BG)
@@ -1606,7 +1627,35 @@ class SectionDiagramWidget(QWidget):
         if not pix.save(target, 'PNG'):
             QMessageBox.warning(self, '匯出PNG', f'無法存檔：{target}')
             return
-        QMessageBox.information(self, '匯出PNG', f'已儲存斷面示意圖：\n{target}')
+        QMessageBox.information(self, '匯出PNG', f'已儲存{suffix}：\n{target}')
+
+    def set_sheet_layout_context(
+        self,
+        *,
+        bridge_name: str,
+        full_width_m: float,
+        span_length_m: float,
+        span_count: int = 1,
+        girder_height_m: float = 1.0,
+        pier_height_m: float = 3.5,
+        photo_count: int = 0,
+        annotation_count: int = 0,
+        saved_plan: SheetLayoutPlan | None = None,
+    ):
+        self.layout_composer.set_bridge_context(
+            bridge_name=bridge_name,
+            full_width_m=full_width_m,
+            span_length_m=span_length_m,
+            span_count=span_count,
+            girder_height_m=girder_height_m,
+            pier_height_m=pier_height_m,
+            photo_count=photo_count,
+            annotation_count=annotation_count,
+            saved_plan=saved_plan,
+        )
+
+    def sheet_layout(self) -> SheetLayoutPlan:
+        return self.layout_composer.plan()
 
     def set_maximized_state(self, maximized: bool):
         maximized = bool(maximized)
@@ -1619,7 +1668,7 @@ class SectionDiagramWidget(QWidget):
         self.max_btn.setVisible(not detached)
 
     def refresh_theme(self):
-        for canvas in (self.bridge_canvas, self.detail_canvas, self.plan_canvas, self.pier_canvas):
+        for canvas in (self.bridge_canvas, self.detail_canvas, self.plan_canvas, self.pier_canvas, self.layout_composer.canvas):
             canvas.update()
         self.update()
 

@@ -706,7 +706,72 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
     assert any('A=1.50m*0.80m=1.20m²' in m for m in mtexts)
     assert any('A=1.00m*0.50m=0.50m²' in m for m in mtexts)
     assert any('A=0.80m*0.60m=0.48m²' in m for m in mtexts)
-    assert res.attach_scr_path.read_text(encoding='utf-8').count('-IMAGE') == 3
-    assert '-INSERT' in res.template_scr_path.read_text(encoding='utf-8')
+    attach_txt = res.attach_scr_path.read_bytes().decode('cp950')
+    tpl_txt = res.template_scr_path.read_bytes().decode('cp950')
+    assert attach_txt.count('-IMAGE') == 3
+    assert 'FILEDIA\r\n0' in attach_txt and 'FILEDIA\r\n1' in attach_txt
+    assert '-INSERT' in tpl_txt and 'CMDDIA\r\n0' in tpl_txt
+
+
+def test_sheet_layout_and_multipage_dxf_export(tmp_path):
+    """v1.12：出圖排版模型（79.4×55.4m @ 1:100 圖框鎖定、重疊/超出檢核、多頁 S-1/S-1a 匯出與持久化）。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+
+    # 1. 單跨橋梁不應出現橋墩區塊；多跨長橋於 1:50 自動分頁
+    p1 = sheet_layout.build_default_layout(
+        full_width_m=9.0, span_length_m=12.0, span_count=1, photo_count=2, annotation_count=1, scale=100,
+    )
+    assert p1.block_of(sheet_layout.BLOCK_PIER) is None
+    assert p1.sheet_width_m == 79.4 and p1.sheet_height_m == 55.4
+
+    p2 = sheet_layout.build_default_layout(
+        full_width_m=12.0, span_length_m=30.0, span_count=3, photo_count=4, annotation_count=2, scale=50,
+    )
+    assert p2.block_of(sheet_layout.BLOCK_PIER) is not None
+    assert p2.page_count >= 2
+    assert p2.sheet_width_m == 39.7 and p2.sheet_height_m == 27.7
+
+    # 2. 超出圖框與區塊重疊偵測
+    sec_blk = p1.block_of(sheet_layout.BLOCK_SECTION)
+    loc_blk = p1.block_of(sheet_layout.BLOCK_LOCATION)
+    assert sec_blk is not None and loc_blk is not None
+    sec_blk.x, sec_blk.y = loc_blk.x, loc_blk.y
+    issues = p1.check_issues()
+    assert any('重疊' in s for s in issues)
+    sec_blk.x = -5.0
+    assert any('超出有效圖框' in s for s in p1.check_issues())
+
+    # 3. 儲存與還原 sheet_layout.json
+    folder = folders.ensure(tmp_path / '05.排版橋')
+    sec_blk.page = 1
+    sec_blk.x, sec_blk.y = 3.0, 10.0
+    p1.page_count = 2
+    sheet_layout.save_sheet_layout(folder, p1)
+    loaded = sheet_layout.load_sheet_layout(folder)
+    assert loaded is not None and loaded.page_count == 2
+    assert loaded.block_of(sheet_layout.BLOCK_SECTION).page == 1
+
+    # 4. 依排版計畫匯出多頁 DXF（包含 S-1 與 S-1a 圖框）
+    excel_vals = {
+        'spans': '1', 'length': '12', 'distribution': '1@12M',
+        'full_width': '9.0', 'width_min': '8.0',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '4', 'girder_height': '0.9', 'girder_width': '0.35',
+        'cantilever_width': '0.7', 'inner_slab_width': '2.0',
+        'deck': '0.25', 'railing': '0.85',
+    }
+    res = cad_export.export_zwcad_package(
+        workspace.load(folder), '排版橋', excel_vals,
+        export_dir=folder / folders.BASIC / cad_export.EXPORT_SUBDIR,
+        layout_plan=loaded,
+    )
+    assert res.page_count == 2 and res.dxf_path.is_file()
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
+    assert any('圖號 S-1' in t for t in texts)
+    assert any('圖號 S-1a' in t for t in texts)
+
 
 

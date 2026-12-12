@@ -43,6 +43,17 @@ from .section import (
     compute_section_model,
     fmt_num,
 )
+from .sheet_layout import (
+    BLOCK_LOCATION,
+    BLOCK_NOTES,
+    BLOCK_PHOTOS,
+    BLOCK_PIER,
+    BLOCK_PLAN,
+    BLOCK_SECTION,
+    SheetLayoutPlan,
+    build_default_layout,
+    page_code,
+)
 from .workspace import BridgeData, collect_other_photos
 
 EXPORT_SUBDIR = 'cad_export'
@@ -67,6 +78,7 @@ class ExportResult:
     photo_count: int
     annotation_count: int
     has_location: bool
+    page_count: int = 1
 
 
 def _setup_doc(doc):
@@ -495,9 +507,42 @@ def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str
 
 
 def _scr_path(path: Path) -> str:
-    """轉換成 ZWCAD .scr 指令可用的 Windows 路徑字串（加雙引號防空白或中文中斷）。"""
+    """轉換成 ZWCAD / AutoCAD .scr 指令可用的 Windows 路徑字串（加雙引號防空白或中文中斷）。"""
     s = str(path)
     return f'"{s}"'
+
+
+def _write_scr_text(path: Path, lines: list[str]) -> Path:
+    """以繁中 Windows CAD 相容的 Big5 (cp950) 寫入 .scr（若含罕見字則安全退回 UTF-8）。"""
+    text = '\r\n'.join(lines)
+    try:
+        path.write_bytes(text.encode('cp950'))
+    except UnicodeEncodeError:
+        path.write_text(text, encoding='utf-8')
+    return path
+
+
+def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str):
+    """繪製鎖定自 S-1~S-6(斗六).dxf 實測圖框（79.4×55.4m @ 1:100）之各頁外框與標題欄。"""
+    k = layout_plan.k
+    sw = layout_plan.sheet_width_m
+    sh = layout_plan.sheet_height_m
+    tbh = layout_plan.title_bar_h_m
+    for p in range(max(1, layout_plan.page_count)):
+        ox, oy = layout_plan.model_origin_of_page(p)
+        _rect(msp, ox, oy, sw, sh, layer='0')
+        _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer='0')
+        msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': '0'})
+        p_tag = page_code(p)
+        _add_text(
+            msp,
+            f'%%U{bridge_name} 維修設計圖 ｜ 比例 1:{layout_plan.scale} ｜ 圖號 {p_tag}',
+            ox + 1.5 * k,
+            oy + tbh * 0.42,
+            0.85 * k,
+            layer='TEXT',
+            align=TextEntityAlignment.MIDDLE_LEFT,
+        )
 
 
 def export_zwcad_package(
@@ -510,9 +555,13 @@ def export_zwcad_package(
     annotations: list[DefectAnnotation] | None = None,
     include_location: bool = True,
     include_photos: bool = True,
+    layout_plan: SheetLayoutPlan | None = None,
 ) -> ExportResult:
-    """一鍵匯出 ZWCAD 標準版素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。"""
-    scale = scale if scale in VALID_SCALES else 100
+    """一鍵匯出 ZWCAD 標準版／AutoCAD 素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。"""
+    if layout_plan is not None and layout_plan.scale in VALID_SCALES:
+        scale = layout_plan.scale
+    else:
+        scale = scale if scale in VALID_SCALES else 100
     k = scale / 100.0
     export_dir = Path(export_dir)
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -545,94 +594,118 @@ def export_zwcad_package(
     photos = collect_other_photos(data.folder) if (include_photos and data is not None) else []
     loc_img = data.location_image if (include_location and data is not None and data.location_image.is_file()) else None
 
+    active_plan = layout_plan if (layout_plan is not None and layout_plan.blocks) else build_default_layout(
+        full_width_m=full_w,
+        span_length_m=span_len,
+        span_count=span_count,
+        girder_height_m=float(sec.girder_height or 1.0),
+        pier_height_m=float(pier.pier_height_m if pier is not None else 3.5),
+        photo_count=len(photos),
+        annotation_count=len(anns),
+        scale=scale,
+    )
+
     doc = ezdxf.new('R2010')
     _setup_doc(doc)
     msp = doc.modelspace()
 
-    # ── 頂部標題 ──
-    title_y = max(span_len, 12.0) + 16.0 * k
-    _add_text(msp, f'%%U{bridge_name} 維修設計圖素材包（1:{scale}）', 0.0, title_y, 0.80 * k, layer='TEXT')
+    # ── 繪製各頁標準圖框（S-1、S-1a…）──
+    _draw_sheet_frames(msp, active_plan, bridge_name)
 
     # 記錄 .scr 貼圖指令清單：(img_path, insert_x, insert_y, target_width_m)
     image_attachments: list[tuple[Path, float, float, float]] = []
 
-    # ── Zone 1 (Top-Left): 橋梁位置圖框 ＋ GPS 座標 ＋ 指北針 ──
-    loc_w, loc_h = 12.0 * k, 9.0 * k
-    loc_x, loc_y = 0.0, max(span_len, 10.0) + 4.5 * k
-    _rect(msp, loc_x, loc_y, loc_w, loc_h, layer='0')
-    _draw_north_arrow(msp, loc_x + loc_w - 1.2 * k, loc_y + loc_h - 1.5 * k, 0.65 * k)
-    _add_mtext(msp, '橋梁位置圖\nN.T.S.', loc_x + loc_w / 2.0 - 2.0 * k, loc_y - 0.35 * k, 0.59 * k, layer='0')
-    lat = str(excel_values.get('lat') or '').strip()
-    lon = str(excel_values.get('lon') or '').strip()
-    if lat or lon:
-        _add_text(msp, f'橋頭GPS座標：N {lat or "—"} , E {lon or "—"}', loc_x, loc_y - 2.0 * k, 0.36 * k, layer='TEXT')
-    if loc_img is not None:
-        image_attachments.append((loc_img, loc_x, loc_y, loc_w))
+    # ── Zone 1: 橋梁位置圖框 ＋ GPS 座標 ＋ 指北針 ──
+    blk_loc = active_plan.block_of(BLOCK_LOCATION)
+    if include_location and (blk_loc is None or blk_loc.visible):
+        bx, by = active_plan.block_model_origin(blk_loc) if blk_loc else (2.2 * k, active_plan.sheet_height_m - 14.2 * k)
+        loc_w = 12.0 * k
+        loc_h = 9.0 * k
+        loc_x = bx
+        loc_y = by + 2.4 * k
+        _rect(msp, loc_x, loc_y, loc_w, loc_h, layer='0')
+        _draw_north_arrow(msp, loc_x + loc_w - 1.2 * k, loc_y + loc_h - 1.5 * k, 0.65 * k)
+        _add_mtext(msp, '橋梁位置圖\nN.T.S.', loc_x + loc_w / 2.0 - 2.0 * k, loc_y - 0.35 * k, 0.59 * k, layer='0')
+        lat = str(excel_values.get('lat') or '').strip()
+        lon = str(excel_values.get('lon') or '').strip()
+        if lat or lon:
+            _add_text(msp, f'橋頭GPS座標：N {lat or "—"} , E {lon or "—"}', loc_x, loc_y - 2.0 * k, 0.36 * k, layer='TEXT')
+        if loc_img is not None:
+            image_attachments.append((loc_img, loc_x, loc_y, loc_w))
 
-    # ── Zone 2 (Top-Right): 05.otherPic 照片格陣 ＋ %%U 標題 ──
-    photo_start_x = loc_x + loc_w + 3.0 * k
-    photo_col_w = 7.2 * k
-    photo_gap_x = 1.4 * k
-    photo_gap_y = 2.4 * k
-    for idx, ph in enumerate(photos):
-        col = idx % 3
-        row = idx // 3
-        aspect = max(0.5, min(2.2, float(ph.get('aspect') or 1.3333)))
-        pw = photo_col_w
-        ph_h = round(pw / aspect, 2)
-        px = photo_start_x + col * (photo_col_w + photo_gap_x)
-        py = loc_y + loc_h - ph_h - row * (photo_col_w / 1.33 + photo_gap_y)
-        _rect(msp, px, py, pw, ph_h, layer='0')
-        cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
-        _add_text(msp, cap, px + pw / 2.0, py - 0.35 * k, 0.60 * k,
-                  layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
-        p_file = Path(ph['path'])
-        if p_file.is_file():
-            image_attachments.append((p_file, px, py, pw))
+    # ── Zone 2: 05.otherPic 照片格陣 ＋ %%U 標題 ──
+    blk_ph = active_plan.block_of(BLOCK_PHOTOS)
+    if include_photos and (blk_ph is None or blk_ph.visible):
+        px0, py0 = active_plan.block_model_origin(blk_ph) if blk_ph else (18.2 * k, active_plan.sheet_height_m - 14.2 * k)
+        ph_top_y = py0 + (blk_ph.height if blk_ph else 9.0 * k)
+        photo_col_w = 7.2 * k
+        photo_gap_x = 1.4 * k
+        photo_gap_y = 2.4 * k
+        for idx, ph in enumerate(photos):
+            col = idx % 3
+            row = idx // 3
+            aspect = max(0.5, min(2.2, float(ph.get('aspect') or 1.3333)))
+            pw = photo_col_w
+            ph_h = round(pw / aspect, 2)
+            px = px0 + col * (photo_col_w + photo_gap_x)
+            py = ph_top_y - ph_h - row * (photo_col_w / 1.33 + photo_gap_y)
+            _rect(msp, px, py, pw, ph_h, layer='0')
+            cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
+            _add_text(msp, cap, px + pw / 2.0, py - 0.35 * k, 0.60 * k,
+                      layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+            p_file = Path(ph['path'])
+            if p_file.is_file():
+                image_attachments.append((p_file, px, py, pw))
 
-    # ── Zone 3 (Bottom-Left): 全橋橫斷面圖 ──
-    sec_x, sec_y = 0.0, 0.0
-    sec_w, _ = _draw_cross_section(msp, sec, sec_x, sec_y, anns, scale=scale, k=k)
+    # ── Zone 3: 全橋橫斷面圖 ──
+    blk_sec = active_plan.block_of(BLOCK_SECTION)
+    if blk_sec is None or blk_sec.visible:
+        bx, by = active_plan.block_model_origin(blk_sec) if blk_sec else (2.2 * k, active_plan.title_bar_h_m + 2.2 * k)
+        _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, anns, scale=scale, k=k)
 
-    # ── Zone 4 (Bottom-Center): 橋面板平面圖 S1 ──
-    plan_x = sec_x + sec_w + 5.0 * k
-    plan_y = 0.0
-    plan_w, _ = _draw_deck_plan(msp, plan, plan_x, plan_y, anns, scale=scale, k=k)
+    # ── Zone 4: 橋面板平面圖 S1 ──
+    blk_plan = active_plan.block_of(BLOCK_PLAN)
+    if blk_plan is None or blk_plan.visible:
+        bx, by = active_plan.block_model_origin(blk_plan) if blk_plan else (20.0 * k, active_plan.title_bar_h_m + 2.2 * k)
+        _draw_deck_plan(msp, plan, bx + 1.4 * k, by + 1.8 * k, anns, scale=scale, k=k)
 
-    # ── Zone 5 (Bottom-Right): 橋墩立面圖（僅多跨橋梁繪製）──
-    next_x = plan_x + plan_w + 5.0 * k
-    if pier is not None:
-        pier_w, _ = _draw_pier_elevation(msp, pier, next_x, 0.0, anns, scale=scale, k=k)
-        next_x += pier_w + 4.5 * k
+    # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製）──
+    blk_pier = active_plan.block_of(BLOCK_PIER)
+    if pier is not None and (blk_pier is None or blk_pier.visible):
+        bx, by = active_plan.block_model_origin(blk_pier) if blk_pier else (36.0 * k, active_plan.title_bar_h_m + 2.2 * k)
+        _draw_pier_elevation(msp, pier, bx + 1.2 * k, by + 1.4 * k, anns, scale=scale, k=k)
 
     # ── Zone 6: 標準維修說明（圖層 '2', 字高 0.45）＋ 通則說明（圖層 'TEXT', 字高 0.55）──
-    note_y = max(span_len, 8.0)
-    if anns:
-        summary = summarize_annotations(anns)
-        _add_text(
-            msp,
-            f'%%U鋼筋外露修補明細（共 {summary["count"]} 處，合計 {summary["total_area_m2"]:.2f} m²）',
-            next_x, note_y, 0.50 * k, layer='TEXT',
-        )
-        cur_y = note_y - 1.0 * k
-        for ann in anns:
-            txt = format_rebar_callout_mtext(ann, full_w)
-            _add_mtext(msp, txt, next_x, cur_y, 0.45 * k, layer='2', width=18.0 * k)
-            cur_y -= 4.2 * k
-    else:
-        cur_y = note_y
+    blk_notes = active_plan.block_of(BLOCK_NOTES)
+    if blk_notes is None or blk_notes.visible:
+        bx, by = active_plan.block_model_origin(blk_notes) if blk_notes else (active_plan.sheet_width_m - 24.0 * k, active_plan.title_bar_h_m + 2.2 * k)
+        note_top_y = by + (blk_notes.height if blk_notes else 12.0 * k) - 0.5 * k
+        if anns:
+            summary = summarize_annotations(anns)
+            _add_text(
+                msp,
+                f'%%U鋼筋外露修補明細（共 {summary["count"]} 處，合計 {summary["total_area_m2"]:.2f} m²）',
+                bx, note_top_y, 0.50 * k, layer='TEXT',
+            )
+            cur_y = note_top_y - 1.0 * k
+            for ann in anns:
+                txt = format_rebar_callout_mtext(ann, full_w)
+                _add_mtext(msp, txt, bx, cur_y, 0.45 * k, layer='2', width=18.0 * k)
+                cur_y -= 4.2 * k
+        else:
+            cur_y = note_top_y
 
-    _add_mtext(msp, _STANDARD_GENERAL_NOTE, next_x, cur_y - 0.8 * k, 0.55 * k, layer='TEXT', width=26.0 * k)
+        _add_mtext(msp, _STANDARD_GENERAL_NOTE, bx, cur_y - 0.8 * k, 0.55 * k, layer='TEXT', width=26.0 * k)
 
     # 儲存 DXF
     safe_name = safe(bridge_name)
     dxf_path = export_dir / f'{safe_name}_工程圖.dxf'
     doc.saveas(str(dxf_path))
 
-    # 產生 ZWCAD 標準版 .scr 腳本（CRLF 換行）
-    attach_lines: list[str] = []
+    # 產生 ZWCAD 標準版／AutoCAD 通用 .scr 腳本（FILEDIA/CMDDIA 保護 + Big5 cp950 + CRLF）
+    img_cmds: list[str] = []
     for img_p, ix, iy, iw in image_attachments:
-        attach_lines.extend([
+        img_cmds.extend([
             '-IMAGE',
             'A',
             _scr_path(img_p),
@@ -640,34 +713,61 @@ def export_zwcad_package(
             f'{iw:.3f}',
             '0',
         ])
-    attach_lines.extend(['ZOOM', 'E', ''])
+
+    attach_lines = [
+        'FILEDIA',
+        '0',
+        'CMDDIA',
+        '0',
+        *img_cmds,
+        'ZOOM',
+        'E',
+        'FILEDIA',
+        '1',
+        'CMDDIA',
+        '1',
+        '',
+    ]
     attach_scr = export_dir / '貼上位置圖與照片.scr'
-    attach_scr.write_text('\r\n'.join(attach_lines), encoding='utf-8')
+    _write_scr_text(attach_scr, attach_lines)
 
     tpl_lines = [
+        'FILEDIA',
+        '0',
+        'CMDDIA',
+        '0',
         '-INSERT',
         _scr_path(dxf_path),
         '0,0',
         '1',
         '1',
         '0',
-        *attach_lines,
+        *img_cmds,
+        'ZOOM',
+        'E',
+        'FILEDIA',
+        '1',
+        'CMDDIA',
+        '1',
+        '',
     ]
     template_scr = export_dir / '載入本橋到範本.scr'
-    template_scr.write_text('\r\n'.join(tpl_lines), encoding='utf-8')
+    _write_scr_text(template_scr, tpl_lines)
 
+    last_page = page_code(max(0, active_plan.page_count - 1))
+    page_desc = 'S-1' if active_plan.page_count <= 1 else f'S-1 ~ {last_page}（共 {active_plan.page_count} 頁）'
     readme_text = (
-        f'【{bridge_name} — ZWCAD 標準版匯入說明（比例 1:{scale}）】\r\n'
+        f'【{bridge_name} — ZWCAD 標準版／AutoCAD 匯入說明（比例 1:{scale}，圖頁 {page_desc}）】\r\n'
         '\r\n'
-        '方式一（直接開啟檢視／排版）：\r\n'
-        f'  1. 在 ZWCAD 直接開啟「{dxf_path.name}」。\r\n'
-        '  2. 將「貼上位置圖與照片.scr」直接用滑鼠拖進 ZWCAD 繪圖區放開，即自動貼齊位置圖與 05.otherPic 照片。\r\n'
+        '方式一（直接開啟檢視／排版，ZWCAD 與 AutoCAD 皆適用）：\r\n'
+        f'  1. 直接開啟「{dxf_path.name}」。\r\n'
+        '  2. 將「貼上位置圖與照片.scr」用滑鼠拖進繪圖區放開（或輸入 SCRIPT 選取），即自動貼齊位置圖與 05.otherPic 照片。\r\n'
         '\r\n'
         '方式二（插入貴公司標準圖框範本）：\r\n'
-        '  1. 在 ZWCAD 開啟貴公司標準範本圖（含圖框與 S50/S100/S200 樣式）。\r\n'
-        '  2. 將「載入本橋到範本.scr」拖進 ZWCAD 繪圖區放開（或輸入 SCRIPT 選取），即自動插入整套圖塊與照片。\r\n'
+        '  1. 先開啟貴公司標準範本圖（含圖框與 S50/S100/S200 樣式）。\r\n'
+        '  2. 將「載入本橋到範本.scr」拖進繪圖區放開（或輸入 SCRIPT 選取），即自動插入整套圖塊與照片。\r\n'
         '\r\n'
-        f'本批統計：位置圖 {"有" if loc_img else "無"}｜照片 {len(photos)} 張｜鋼筋外露標註 {len(anns)} 處\r\n'
+        f'本批統計：圖頁 {page_desc}｜位置圖 {"有" if loc_img else "無"}｜照片 {len(photos)} 張｜鋼筋外露標註 {len(anns)} 處\r\n'
     )
     readme_path = export_dir / 'ZWCAD使用說明.txt'
     readme_path.write_text(readme_text, encoding='utf-8')
@@ -682,4 +782,5 @@ def export_zwcad_package(
         photo_count=len(photos),
         annotation_count=len(anns),
         has_location=loc_img is not None,
+        page_count=max(1, active_plan.page_count),
     )

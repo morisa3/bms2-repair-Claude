@@ -16,6 +16,7 @@ from . import folders
 from .annotations import DefectAnnotation, load_annotations, save_annotations
 from .folders import BASIC, DEFECTS, LOCATION, OTHER, PHOTOS, atomic_write_json
 from .photos import read_index
+from .sheet_layout import SheetLayoutPlan, load_sheet_layout, save_sheet_layout
 from .summary import cad_data, list_values, to_plain
 
 META = 'bridge.json'
@@ -37,6 +38,7 @@ class BridgeData:
     triggers: dict = field(default_factory=dict)       # {維修前檢測日期: 掃描 dict}
     cad: dict = field(default_factory=dict)            # 01.brigdeFEdata\\cad.json（斷面／擴建／橫隔梁／橋墩備份來源）
     annotations: list[DefectAnnotation] = field(default_factory=list)  # 01.brigdeFEdata\\annotations.json
+    sheet_layout: SheetLayoutPlan | None = None        # 01.brigdeFEdata\\sheet_layout.json
 
     @property
     def inventory_id(self) -> str:
@@ -92,6 +94,7 @@ def load(folder) -> BridgeData:
     if not anns and isinstance(data.cad.get('defect_annotations'), list):
         anns = [DefectAnnotation.from_dict(x) for x in data.cad['defect_annotations'] if isinstance(x, dict)]
     data.annotations = anns
+    data.sheet_layout = load_sheet_layout(folder)
     latest, prior = _latest(folder / DEFECTS, '最新期'), _latest(folder / DEFECTS, '前一期')
     data.latest = _read(latest) if latest else None
     data.prior = _read(prior) if prior else None
@@ -200,3 +203,7 @@ def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None
 
 def save_bridge_annotations(folder: Path, items: list[DefectAnnotation], *, ref_width_m: float = 0.0) -> Path:
     return save_annotations(folder, items, ref_width_m=ref_width_m)
+
+
+def save_bridge_sheet_layout(folder: Path, plan: SheetLayoutPlan) -> Path:
+    return save_sheet_layout(folder, plan)

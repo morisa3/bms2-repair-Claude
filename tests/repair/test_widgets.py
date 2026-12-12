@@ -585,7 +585,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
 
     assert not panel._dirty
     assert panel._diaphragm_editor is not None and panel._pier_editor is not None
-    assert panel.section_diagram.diagram_tabs.count() == 3
+    assert panel.section_diagram.diagram_tabs.count() == 4
 
     # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
     de = panel._diaphragm_editor
@@ -967,6 +967,65 @@ def test_interactive_rebar_annotations_and_cad_import(tmp_path):
     assert restored_cnt >= 3
     assert panel._section_model.is_widened and panel._section_model.section_group == '3+2'
     assert len(panel.section_diagram.annotations()) == 2
+
+
+def test_sheet_layout_composer_v112(tmp_path):
+    """v1.12：第 4 分頁「出圖排版預覽」互動操作（比例切換、新增附頁、跨頁搬移、座標微調、繪製與匯出訊號）。"""
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core import repair_list, sheet_layout
+    from bridgerepair.ui.overview_panel import OverviewPanel
+
+    lst = tmp_path / 'layout_ui.xlsx'
+    repair_list.create_workbook(lst, [('測試鄉', ['排版測試橋'])])
+    bridges, sheets = repair_list.read_workbook(lst)
+    repair_list.save_manual_edits(lst, bridges[0], {
+        'spans': '1', 'length': '15', 'distribution': '1@15M',
+        'full_width': '9.5', 'width_min': '8.5',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '4', 'girder_height': '1.0', 'girder_width': '0.35',
+        'cantilever_width': '0.8', 'inner_slab_width': '2.1',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1360, 840)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+
+    sd = panel.section_diagram
+    assert sd.diagram_tabs.count() == 4
+    sd.show_tab(3)
+    comp = sd.layout_composer
+    # 單跨橋梁不應有橋墩區塊
+    assert comp.plan().block_of(sheet_layout.BLOCK_PIER) is None
+
+    changed_events = []
+    export_events = []
+    panel.sheet_layout_changed.connect(changed_events.append)
+    panel.export_layout_requested.connect(export_events.append)
+
+    # 切換比例至 1:200
+    comp.scale_box.setCurrentIndex(2)
+    assert comp.plan().scale == 200 and len(changed_events) >= 1
+
+    # 新增附頁並將目前選取區塊移至第 2 頁 (S-1a)
+    prev_pages = comp.plan().page_count
+    comp.add_page_btn.click()
+    assert comp.plan().page_count == prev_pages + 1
+    comp.block_page_box.setCurrentIndex(comp.plan().page_count - 1)
+    comp.x_spin.setValue(6.5)
+    comp.y_spin.setValue(12.0)
+    sel = comp._selected_block()
+    assert sel is not None and sel.x == 6.5 and sel.y == 12.0
+
+    # 驗證畫布繪製與匯出訊號
+    img = QImage(900, 640, QImage.Format.Format_ARGB32)
+    p = QPainter(img)
+    comp.canvas.render_to(p, img.rect())
+    p.end()
+
+    comp.export_btn.click()
+    assert len(export_events) == 1 and export_events[0] is comp.plan()
+
 
 
 
