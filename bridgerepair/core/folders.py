@@ -59,14 +59,17 @@ def bridge_folder(root, county, book, sheet, item, name, layout='nested') -> Pat
 
 
 def find_bridge_folder(root, book, sheet, item, name, layout='nested') -> Path | None:
-    """已建立的橋梁資料夾（不知道縣市時在各縣市資料夾下找）。"""
+    """已建立的橋梁資料夾（不知道縣市時在各縣市資料夾下找，若目前層級找不到亦自動嘗試另一種層級）。"""
     root = Path(root)
     if not root.is_dir():
         return None
-    for county in sorted(p for p in root.iterdir() if p.is_dir()):
-        path = bridge_folder(root, county.name, book, sheet, item, name, layout)
-        if path.is_dir():
-            return path
+    alt_layout = 'joined' if layout != 'joined' else 'nested'
+    counties = sorted(p for p in root.iterdir() if p.is_dir())
+    for try_layout in (layout, alt_layout):
+        for county in counties:
+            path = bridge_folder(root, county.name, book, sheet, item, name, try_layout)
+            if path.is_dir():
+                return path
     return None
 
 

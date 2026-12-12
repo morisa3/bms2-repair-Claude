@@ -5,11 +5,13 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from ..core.annotations import VIEW_PIER, VIEW_PLAN
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
 from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 
 _BG = QColor('#ffffff')
 _BORDER = QColor('#cbd5e1')
@@ -99,6 +101,7 @@ class DeckPlanCanvas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = DeckPlanModel()
+        self.overlay = InteractiveAnnotationOverlay(self, VIEW_PLAN, self)
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -155,6 +158,7 @@ class DeckPlanCanvas(QWidget):
 
         sx = draw_w / full_w
         sy = draw_h / span_l
+        self.overlay.set_transform(WorldTransform(deck_l, deck_b, sx, sy, full_w, span_l))
 
         def wx(xm: float) -> float:
             return deck_l + xm * sx
@@ -318,6 +322,7 @@ class DeckPlanCanvas(QWidget):
         # 垂直直書 Y 軸標籤（簡潔兩行避免超出左邊界）
         p.drawText(QPointF(rect.left() + 4, y_top_ax - 6), 'Y 軸(里程↑)')
         p.restore()
+        self.overlay.paint(p)
 
     def _draw_legend(self, p: QPainter, rect: QRect):
         items = [
@@ -350,6 +355,7 @@ class PierElevationCanvas(QWidget):
         super().__init__(parent)
         self._sec = SectionModel()
         self._pier = PierModel()
+        self.overlay = InteractiveAnnotationOverlay(self, VIEW_PIER, self)
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -425,6 +431,7 @@ class PierElevationCanvas(QWidget):
         y_cap_bot = y_cap_top + cap_h * scale
         y_pier_bot = y_cap_bot + pier_h * scale
         y_foot_bot = y_pier_bot + foot_h * scale
+        self.overlay.set_transform(WorldTransform(ox, y_foot_bot, scale, scale, full_w, max(1.0, total_h_m)))
 
         # 1. 上構參考（橋面板與各主梁底端，虛線／淡色呈現，便於對齊支承與防落）
         p.setBrush(_UPPER_GHOST_FILL)
@@ -613,6 +620,7 @@ class PierElevationCanvas(QWidget):
                 sp_lbl = '樁距' if pm.pier_type == PIER_PILE_BENT else '柱距'
                 _arrow_h(p, px(s0.center_x), px(s1.center_x), dim_y_bot + 21.0,
                          f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（共{pm.col_count}支）', _DIM, above=False, font_size=7.8)
+        self.overlay.paint(p)
 
     def _draw_legend(self, p: QPainter, rect: QRect, has_af: bool):
         items = [

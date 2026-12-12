@@ -549,6 +549,7 @@ class RepairWindow(QMainWindow):
         self.overview_panel.open_list_requested.connect(self.pick_list)
         self.overview_panel.diagram_visibility_changed.connect(self.toggle_diagram)
         self.overview_panel.list_visibility_changed.connect(self.toggle_bridge_list)
+        self.overview_panel.annotations_changed.connect(self.save_bridge_annotations)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
         self.tabs.addTab(self.overview_panel, '📋 總覽')
@@ -1711,6 +1712,28 @@ class RepairWindow(QMainWindow):
         return path
 
     # ================================================================ 離線：重新整理資料
+    def save_bridge_annotations(self, items: list):
+        """即時將缺失位置標註（鋼筋外露修補 m²）寫入 01.brigdeFEdata\\annotations.json 並同步更新 cad.json。"""
+        if self.current is None:
+            return
+        folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
+        if folder is None:
+            return
+        ref_w = float(self.overview_panel._section_model.full_width or 0.0)
+        workspace.save_bridge_annotations(folder, items, ref_width_m=ref_w)
+        if self.data is not None:
+            self.data.annotations = list(items)
+            merged_vals = dict(self.current.values)
+            for k, v in self.overview_panel.current_form_values().items():
+                if v:
+                    merged_vals[k] = v
+            workspace.save_cad(
+                self.data,
+                f'{self.current.sheet}/{self.current.label}',
+                excel_values=merged_vals,
+                defect_annotations=items,
+            )
+
     def regenerate_cad(self):
         if not self.data or not self.current:
             QMessageBox.information(self, 'cad.json', '這座橋尚未建檔。')
@@ -1719,10 +1742,11 @@ class RepairWindow(QMainWindow):
         for k, v in self.overview_panel.current_form_values().items():
             if v:
                 merged_vals[k] = v
+        anns = self.overview_panel.section_diagram.annotations()
         path = workspace.save_cad(self.data, f'{self.current.sheet}/{self.current.label}',
-                                  excel_values=merged_vals)
+                                  excel_values=merged_vals, defect_annotations=anns)
         self.log(f'已更新 {path}')
-        theme.show_toast(self, f'✓ 已更新 cad.json', kind='info')
+        theme.show_toast(self, '✓ 已更新 cad.json', kind='info')
 
     def rewrite_list_row(self):
         if not self.data or not self.current:

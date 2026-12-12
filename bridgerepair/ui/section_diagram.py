@@ -13,10 +13,14 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QMessageBox, QPushButton, QSizePolicy, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from ..core.annotations import (
+    VIEW_PIER, VIEW_PLAN, VIEW_SECTION, DefectAnnotation, detect_plan_component,
+    extract_rebar_targets, next_annotation_id, next_target_no, summarize_annotations,
+)
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import PierModel
 from ..core.section import (
@@ -25,6 +29,7 @@ from ..core.section import (
     RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE,
     RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel, fmt_num, nj_type_a_top_width,
 )
+from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas
 from .wheel_guard import WheelSafeCombo
 
@@ -456,6 +461,7 @@ class _BridgeCrossSectionCanvas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = SectionModel()
+        self.overlay = InteractiveAnnotationOverlay(self, VIEW_SECTION, self)
         self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -483,6 +489,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f'橫斷面（{m.kind_label}｜{rail_note}）')
 
         if m.full_width <= 0:
+            self.overlay.set_transform(None)
             p.setPen(_MUTED)
             p.setFont(QFont('Microsoft JhengHei', 9))
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, '請填入「全寬」及斷面尺寸以即時繪製橫斷面圖')
@@ -490,6 +497,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         if m.is_widened:
             self._render_widened(p, rect, m)
+            self.overlay.paint(p)
             return
 
         # 幾何尺寸（m）
@@ -522,6 +530,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         origin_x = rect.left() + pad_l + (avail_w - total_w * scale) / 2.0
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         deck_bot_y = deck_top_y + deck_t * scale
+        self.overlay.set_transform(WorldTransform(origin_x, deck_bot_y + g_h * scale, scale, scale, full_w, max(0.5, total_h)))
 
         # 1. 左右護欄（依 9 種工程標準欄杆型式繪製）
         _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
@@ -631,6 +640,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                 gx1 = target_cx - gw_px / 2.0
                 _draw_hdim(p, gx1, gx1 + gw_px, target_y,
                            f'梁寬 {fmt_num(g_w, 2)}', ext_from_y=bot_y, above=False, color=_DIM_SEC)
+        self.overlay.paint(p)
 
     def _draw_one_girder(
         self, p: QPainter, kind: str, cx_px: float, deck_bot_y: float,
@@ -732,6 +742,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         # 2. 逐段繪製獨立橋面板、大梁與主梁編號
         max_bot_y = deck_top_y + max_deck * scale + max_gh * scale
+        self.overlay.set_transform(WorldTransform(origin_x, max_bot_y, scale, scale, full_w, max(0.5, total_h)))
         for idx, seg in enumerate(m.segments):
             sx = origin_x + seg.x_offset * scale
             sw_px = max(0.0, seg.width * scale)
@@ -1145,11 +1156,12 @@ class _GirderDetailCanvas(QWidget):
 
 
 class SectionDiagramWidget(QWidget):
-    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋PNG 匯出的即時製圖區。"""
+    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋即時缺失標註＋PNG 匯出的製圖區。"""
 
     span_index_changed = Signal(int)
     maximize_toggled = Signal()
     detach_toggled = Signal()
+    annotations_changed = Signal(list)   # list[DefectAnnotation]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1157,6 +1169,11 @@ class SectionDiagramWidget(QWidget):
         self._plan_model = DeckPlanModel()
         self._pier_model = PierModel()
         self._bridge_name = ''
+        self._annotations: list[DefectAnnotation] = []
+        self._rebar_targets: list[dict] = []
+        self._selected_ann_id: str = ''
+        self._annotate_mode = False
+        self._syncing_ann_ui = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -1178,6 +1195,11 @@ class SectionDiagramWidget(QWidget):
         self.span_box.setToolTip('多跨橋可切換檢視各跨之橋面板與橫隔梁構件編碼（S1～Sn）')
         self.span_box.currentIndexChanged.connect(self._on_span_box_changed)
         self.span_box.hide()
+        self.annotate_btn = QPushButton('✏️ 缺失標註')
+        self.annotate_btn.setCheckable(True)
+        self.annotate_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
+        self.annotate_btn.setToolTip('開啟即時拖動缺失標註模式（鋼筋外露修補 m²：平面 X/Y、立面左側 xL／右側 xR）')
+        self.annotate_btn.toggled.connect(self.set_annotate_mode)
         self.export_btn = QPushButton('📤 匯出PNG')
         self.export_btn.setToolTip('將目前分頁所顯示的工程圖存成 PNG 檔供檢視')
         self.export_btn.clicked.connect(self.export_png)
@@ -1194,6 +1216,7 @@ class SectionDiagramWidget(QWidget):
         bar.addWidget(self.detail_seg_box)
         bar.addWidget(self.view_box)
         bar.addWidget(self.span_box)
+        bar.addWidget(self.annotate_btn)
         bar.addWidget(self.export_btn)
         bar.addWidget(self.max_btn)
         bar.addWidget(self.detach_btn)
@@ -1262,8 +1285,126 @@ class SectionDiagramWidget(QWidget):
         self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖(防落)')
 
         root.addWidget(self.diagram_tabs, 1)
+
+        # ── 缺失標註工具與即時微調條（鋼筋外露修補 m²：平面 X/Y、立面左側 xL／右側 xR）──
+        self.ann_panel = QFrame()
+        self.ann_panel.setStyleSheet(
+            'QFrame{background:#fff7f7; border:1px solid #fca5a5; border-radius:5px;}'
+        )
+        ap_lay = QVBoxLayout(self.ann_panel)
+        ap_lay.setContentsMargins(7, 5, 7, 5)
+        ap_lay.setSpacing(4)
+
+        ap_row1 = QHBoxLayout()
+        ap_row1.setSpacing(5)
+        self.ann_add_btn = QPushButton('＋ 新增鋼筋外露 (m²)')
+        self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-weight:bold;}')
+        self.ann_add_btn.setToolTip('在目前圖面新增一處鋼筋外露修補框，可直接滑鼠拖動位置與 8 向拉縮尺寸')
+        self.ann_add_btn.clicked.connect(lambda: self.add_rebar_annotation())
+
+        self.ann_import_btn = QToolButton()
+        self.ann_import_btn.setText('📋 從劣化帶入')
+        self.ann_import_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.ann_import_btn.setToolTip('從本橋最新期檢測紀錄帶入鋼筋外露項目（自動解析備註尺寸）')
+        self._ann_import_menu = QMenu(self.ann_import_btn)
+        self._ann_import_menu.aboutToShow.connect(self._populate_rebar_target_menu)
+        self.ann_import_btn.setMenu(self._ann_import_menu)
+
+        self.ann_summary_lbl = QLabel('鋼筋外露修補：0 處（合計 0.00 m²）')
+        self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:8.4pt; border:none;')
+
+        self.ann_hint_lbl = QLabel('拖動框可移動・拉角點改尺寸・Alt 精調 0.01m')
+        self.ann_hint_lbl.setStyleSheet('color:#64748b; font-size:8pt; border:none;')
+
+        ap_row1.addWidget(self.ann_add_btn)
+        ap_row1.addWidget(self.ann_import_btn)
+        ap_row1.addWidget(self.ann_summary_lbl)
+        ap_row1.addStretch(1)
+        ap_row1.addWidget(self.ann_hint_lbl)
+        ap_lay.addLayout(ap_row1)
+
+        # 選取框時的即時數值微調列（平面：X / Y / W / H；立面：側別 xL/xR / 距邊 / Z / W / H）
+        self.ann_inspector = QWidget()
+        ai_lay = QHBoxLayout(self.ann_inspector)
+        ai_lay.setContentsMargins(0, 0, 0, 0)
+        ai_lay.setSpacing(4)
+
+        self.ann_no_edit = QLineEdit()
+        self.ann_no_edit.setFixedWidth(54)
+        self.ann_no_edit.setPlaceholderText('No.1')
+        self.ann_no_edit.setToolTip('標註編號（如 No.1）')
+        self.ann_no_edit.textChanged.connect(self._on_inspector_edited)
+
+        self.ann_side_box = WheelSafeCombo()
+        self.ann_side_box.addItem('左側 xL', 'L')
+        self.ann_side_box.addItem('右側 xR', 'R')
+        self.ann_side_box.setToolTip('立面定位側別：左側 (xL) 或右側 (xR)，拖動框時會自動切換')
+        self.ann_side_box.currentIndexChanged.connect(self._on_inspector_side_changed)
+
+        self.ann_x_lbl = QLabel('X:')
+        self.ann_x_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        self.ann_x_spin = self._make_meter_spin(0.0, 200.0)
+        self.ann_x_spin.valueChanged.connect(self._on_inspector_edited)
+
+        self.ann_y_lbl = QLabel('Y:')
+        self.ann_y_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        self.ann_y_spin = self._make_meter_spin(0.0, 200.0)
+        self.ann_y_spin.valueChanged.connect(self._on_inspector_edited)
+
+        w_lbl = QLabel('寬W:')
+        w_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        self.ann_w_spin = self._make_meter_spin(0.10, 50.0)
+        self.ann_w_spin.valueChanged.connect(self._on_inspector_edited)
+
+        h_lbl = QLabel('高H:')
+        h_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        self.ann_h_spin = self._make_meter_spin(0.10, 50.0)
+        self.ann_h_spin.valueChanged.connect(self._on_inspector_edited)
+
+        self.ann_area_lbl = QLabel('= 0.00 m²')
+        self.ann_area_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:8.5pt; border:none;')
+
+        self.ann_note_edit = QLineEdit()
+        self.ann_note_edit.setPlaceholderText('備註／構件說明…')
+        self.ann_note_edit.textChanged.connect(self._on_inspector_edited)
+
+        self.ann_del_btn = QPushButton('🗑')
+        self.ann_del_btn.setFixedWidth(28)
+        self.ann_del_btn.setStyleSheet('QPushButton{padding:2px; min-width:0px;}')
+        self.ann_del_btn.setToolTip('刪除此筆缺失標註')
+        self.ann_del_btn.clicked.connect(self.delete_selected_annotation)
+
+        for w in (
+            self.ann_no_edit, self.ann_side_box,
+            self.ann_x_lbl, self.ann_x_spin,
+            self.ann_y_lbl, self.ann_y_spin,
+            w_lbl, self.ann_w_spin,
+            h_lbl, self.ann_h_spin,
+            self.ann_area_lbl, self.ann_note_edit, self.ann_del_btn,
+        ):
+            ai_lay.addWidget(w)
+        self.ann_inspector.hide()
+        ap_lay.addWidget(self.ann_inspector)
+        self.ann_panel.hide()
+        root.addWidget(self.ann_panel)
+
+        # 綁定三個畫布的互動標註控制器
+        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay):
+            ov.selection_changed.connect(self._on_overlay_selection_changed)
+            ov.annotation_changed.connect(self._on_overlay_annotation_changed)
+
         self._apply_status_style('neutral')
         self._on_tab_changed(0)
+
+    @staticmethod
+    def _make_meter_spin(lo: float, hi: float) -> QDoubleSpinBox:
+        sp = QDoubleSpinBox()
+        sp.setRange(lo, hi)
+        sp.setDecimals(2)
+        sp.setSingleStep(0.05)
+        sp.setSuffix('m')
+        sp.setFixedWidth(74)
+        return sp
 
     def show_tab(self, index: int):
         if 0 <= index < self.diagram_tabs.count() and self.diagram_tabs.isTabVisible(index):
@@ -1281,17 +1422,28 @@ class SectionDiagramWidget(QWidget):
         data = self.span_box.currentData()
         return int(data) if data else 1
 
+    def _current_view_kind(self) -> str:
+        idx = self.diagram_tabs.currentIndex()
+        if idx == 1:
+            return VIEW_PLAN
+        if idx == 2:
+            return VIEW_PIER
+        return VIEW_SECTION
+
     def _on_tab_changed(self, idx: int):
         is_sec = idx == 0
         is_plan = idx == 1
         self.view_box.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
         self.span_box.setVisible(is_plan and self.span_box.count() > 1)
+        self._sync_overlays()
+        self._refresh_ann_inspector()
 
     def _on_span_box_changed(self, _idx: int):
         data = self.span_box.currentData()
         if data:
             self.span_index_changed.emit(int(data))
+            self._sync_overlays()
 
     def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None):
         self._plan_model = plan
@@ -1470,3 +1622,214 @@ class SectionDiagramWidget(QWidget):
         for canvas in (self.bridge_canvas, self.detail_canvas, self.plan_canvas, self.pier_canvas):
             canvas.update()
         self.update()
+
+    # ------------------------------------------------------------ 即時缺失位置標註（鋼筋外露 m²）
+
+    def set_annotate_mode(self, enabled: bool):
+        self._annotate_mode = bool(enabled)
+        if self.annotate_btn.isChecked() != self._annotate_mode:
+            self.annotate_btn.blockSignals(True)
+            self.annotate_btn.setChecked(self._annotate_mode)
+            self.annotate_btn.blockSignals(False)
+        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay):
+            ov.set_enabled(self._annotate_mode)
+        self.ann_panel.setVisible(self._annotate_mode or bool(self._annotations))
+        self._refresh_ann_inspector()
+
+    def is_annotate_mode(self) -> bool:
+        return self._annotate_mode
+
+    def set_annotations(self, items: list[DefectAnnotation] | None, *, latest_scan: dict | None = None):
+        self._annotations = list(items or [])
+        self._rebar_targets = extract_rebar_targets(latest_scan)
+        self._selected_ann_id = ''
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.ann_panel.setVisible(self._annotate_mode or bool(self._annotations))
+
+    def annotations(self) -> list[DefectAnnotation]:
+        return list(self._annotations)
+
+    def _ref_width_for_view(self, view: str) -> float:
+        if view == VIEW_PLAN:
+            return max(2.0, float(self._plan_model.full_width_m or self._model.full_width or 8.5))
+        if view == VIEW_PIER:
+            return max(2.0, float(self._pier_model.full_width_m or self._model.full_width or 8.5))
+        return max(2.0, float(self._model.full_width or 8.5))
+
+    def _sync_overlays(self):
+        si = self.current_span_index()
+        self.bridge_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
+        self.plan_canvas.overlay.set_context(
+            self._annotations, span_index=si, selected_id=self._selected_ann_id, plan_model=self._plan_model,
+        )
+        self.pier_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
+
+    def _selected_annotation(self) -> DefectAnnotation | None:
+        if not self._selected_ann_id:
+            return None
+        return next((a for a in self._annotations if a.id == self._selected_ann_id), None)
+
+    def _refresh_ann_summary(self):
+        s = summarize_annotations(self._annotations)
+        self.ann_summary_lbl.setText(f'鋼筋外露修補：{s["count"]} 處（合計 {s["total_area_m2"]:.2f} m²）')
+
+    def _populate_rebar_target_menu(self):
+        self._ann_import_menu.clear()
+        if not self._rebar_targets:
+            act = self._ann_import_menu.addAction('（最新期劣化無鋼筋外露項目）')
+            act.setEnabled(False)
+            return
+        for t in self._rebar_targets:
+            self._ann_import_menu.addAction(
+                f'{t["target_no"]} {t["label"]}',
+                lambda _c=False, tgt=t: self.add_rebar_annotation(target=tgt),
+            )
+
+    def add_rebar_annotation(self, *, target: dict | None = None, view: str | None = None) -> DefectAnnotation:
+        if not self._annotate_mode:
+            self.set_annotate_mode(True)
+        v = view or self._current_view_kind()
+        # 單跨橋梁絕不建立於橋墩圖
+        if v == VIEW_PIER and not self.diagram_tabs.isTabVisible(2):
+            v = VIEW_SECTION
+        ref_w = self._ref_width_for_view(v)
+        w = float(target['width']) if target else 1.0
+        h = float(target['height']) if target else 0.6
+        w = min(max(0.10, round(w, 2)), max(0.20, round(ref_w * 0.8, 2)))
+        h = max(0.10, round(h, 2))
+
+        if v == VIEW_PLAN:
+            span_l = max(3.0, float(self._plan_model.span_length_m or 15.0))
+            x = round(max(0.0, (ref_w - w) / 2.0), 2)
+            y = round(max(0.0, (span_l - h) / 2.0), 2)
+            comp = detect_plan_component(self._plan_model, x, y, w, h)
+            side = ''
+        else:
+            x = round(max(0.0, min(ref_w - w, 0.8)), 2)
+            y = 0.40
+            comp = target['code'] if target else ''
+            side = 'L' if (x + w / 2.0) <= ref_w / 2.0 else 'R'
+
+        ann = DefectAnnotation(
+            id=next_annotation_id(self._annotations),
+            view=v,
+            span_index=self.current_span_index(),
+            x=x,
+            y=y,
+            width=w,
+            height=h,
+            side=side,
+            target_no=(target['target_no'] if target else next_target_no(self._annotations)),
+            der_id=(target['der_id'] if target else ''),
+            component_code=comp or (target['code'] if target else ''),
+            note=(target['label'] if target else ''),
+        )
+        self._annotations.append(ann)
+        self._selected_ann_id = ann.id
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.ann_panel.setVisible(True)
+        self.annotations_changed.emit(list(self._annotations))
+        return ann
+
+    def delete_selected_annotation(self):
+        if not self._selected_ann_id:
+            return
+        self._annotations = [a for a in self._annotations if a.id != self._selected_ann_id]
+        self._selected_ann_id = ''
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+
+    def _on_overlay_selection_changed(self, ann_id: str):
+        self._selected_ann_id = ann_id or ''
+        self._sync_overlays()
+        self._refresh_ann_inspector()
+
+    def _on_overlay_annotation_changed(self, ann_id: str):
+        self._selected_ann_id = ann_id or self._selected_ann_id
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+
+    def _refresh_ann_inspector(self):
+        ann = self._selected_annotation()
+        if ann is None or ann.view != self._current_view_kind():
+            self.ann_inspector.hide()
+            return
+        self.ann_inspector.show()
+        self._syncing_ann_ui = True
+        try:
+            ref_w = self._ref_width_for_view(ann.view)
+            is_elev = ann.view != VIEW_PLAN
+            self.ann_side_box.setVisible(is_elev)
+            self.ann_no_edit.setText(ann.target_no)
+            self.ann_note_edit.setText(ann.note)
+            if is_elev:
+                sd = ann.resolved_side(ref_w)
+                self.ann_side_box.setCurrentIndex(1 if sd == 'R' else 0)
+                self.ann_x_lbl.setText('xR:' if sd == 'R' else 'xL:')
+                self.ann_y_lbl.setText('Z:')
+                self.ann_x_spin.setValue(ann.x_right_m(ref_w) if sd == 'R' else ann.x_left_m())
+            else:
+                self.ann_x_lbl.setText('X:')
+                self.ann_y_lbl.setText('Y:')
+                self.ann_x_spin.setValue(ann.x)
+            self.ann_y_spin.setValue(ann.y)
+            self.ann_w_spin.setValue(ann.width)
+            self.ann_h_spin.setValue(ann.height)
+            self.ann_area_lbl.setText(f'= {ann.area_m2:.2f} m²')
+        finally:
+            self._syncing_ann_ui = False
+
+    def _on_inspector_side_changed(self, _idx: int):
+        if self._syncing_ann_ui:
+            return
+        ann = self._selected_annotation()
+        if ann is None or ann.view == VIEW_PLAN:
+            return
+        ref_w = self._ref_width_for_view(ann.view)
+        sd = str(self.ann_side_box.currentData() or 'L')
+        ann.side = sd
+        self._syncing_ann_ui = True
+        try:
+            self.ann_x_lbl.setText('xR:' if sd == 'R' else 'xL:')
+            self.ann_x_spin.setValue(ann.x_right_m(ref_w) if sd == 'R' else ann.x_left_m())
+        finally:
+            self._syncing_ann_ui = False
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))
+
+    def _on_inspector_edited(self, *_):
+        if self._syncing_ann_ui:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        ref_w = self._ref_width_for_view(ann.view)
+        ann.target_no = self.ann_no_edit.text().strip()
+        ann.note = self.ann_note_edit.text().strip()
+        ann.width = max(0.10, round(self.ann_w_spin.value(), 2))
+        ann.height = max(0.10, round(self.ann_h_spin.value(), 2))
+        ann.y = max(0.0, round(self.ann_y_spin.value(), 2))
+        if ann.view == VIEW_PLAN:
+            ann.x = max(0.0, round(self.ann_x_spin.value(), 2))
+            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+            if code:
+                ann.component_code = code
+        else:
+            sd = str(self.ann_side_box.currentData() or 'L')
+            ann.side = sd
+            val = max(0.0, round(self.ann_x_spin.value(), 2))
+            if sd == 'R':
+                ann.x = max(0.0, round(ref_w - ann.width - val, 2))
+            else:
+                ann.x = max(0.0, min(max(0.0, ref_w - ann.width), val))
+        self.ann_area_lbl.setText(f'= {ann.area_m2:.2f} m²')
+        self._refresh_ann_summary()
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))

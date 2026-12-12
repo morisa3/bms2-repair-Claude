@@ -871,6 +871,105 @@ def test_ux_streamlining_collapsible_drawer_filters_and_quick_jump(tmp_path):
     assert panel._dirty
 
 
+def test_interactive_rebar_annotations_and_cad_import(tmp_path):
+    """v1.10：鋼筋外露修補 (m²) 即時拖動標註（平面左下 X/Y、立面左右側 xL/xR）、微調條、cad.json 匯出與手動還原。"""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core import annotations as ann_mod
+    from bridgerepair.core import folders, workspace as ws_mod
+    from bridgerepair.core.annotations import VIEW_PLAN, VIEW_SECTION, DefectAnnotation
+
+    # 1. 備註尺寸解析與鋼筋外露擷取
+    assert ann_mod.parse_size_from_text('混凝土剝落鋼筋外露 1.2m*0.8m') == (1.2, 0.8)
+    assert ann_mod.parse_size_from_text('保護層剝落 80cm×50cm') == (0.8, 0.5)
+    assert ann_mod.parse_size_from_text('修補面積 0.64m2') == (0.8, 0.8)
+
+    lst = tmp_path / 'ann_test.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['馬光二號橋-鄉'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'spans': '1',
+        'length': '15',
+        'distribution': '1@15M',
+        'full_width': '11.9',
+        'width_min': '10.8',
+        'girder_type': 'T型梁',
+        'girder_material': '鋼筋混凝土',
+        'girder_count': '5',
+        'girder_height': '1.0',
+        'girder_width': '0.3',
+        'cantilever_width': '0.5',
+        'inner_slab_width': '2.35',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1360, 840)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+
+    # 單跨橋梁：橋墩表單與橋墩圖分頁完全隱藏
+    assert panel._pier_group_box.isHidden()
+    assert not panel.section_diagram.diagram_tabs.isTabVisible(2)
+
+    # 2. 在平面圖新增鋼筋外露標註（左下角 X/Y）並透過微調條修改尺寸
+    sd = panel.section_diagram
+    sd.show_tab(1)
+    ann_plan = sd.add_rebar_annotation(view=VIEW_PLAN)
+    assert sd.is_annotate_mode()
+    assert ann_plan.view == VIEW_PLAN and ann_plan.area_m2 == 0.60
+    sd.ann_x_spin.setValue(2.40)
+    sd.ann_y_spin.setValue(5.10)
+    sd.ann_w_spin.setValue(1.50)
+    sd.ann_h_spin.setValue(0.80)
+    assert ann_plan.x == 2.40 and ann_plan.y == 5.10 and ann_plan.area_m2 == 1.20
+    assert '1.20 m²' in sd.ann_summary_lbl.text()
+
+    # 3. 在橫斷面立面圖新增標註（區分左側 xL / 右側 xR）並模擬即時拖動至右側
+    sd.show_tab(0)
+    img = QImage(720, 420, QImage.Format.Format_ARGB32)
+    p = QPainter(img)
+    sd.bridge_canvas.render_to(p, img.rect())
+    p.end()
+    tf = sd.bridge_canvas.overlay.transform()
+    assert tf is not None
+
+    ann_sec = sd.add_rebar_annotation(view=VIEW_SECTION)
+    assert ann_sec.resolved_side(11.9) == 'L'
+    # 模擬拖曳至右側（x = 9.2m）
+    ov = sd.bridge_canvas.overlay
+    ov._drag_ann = ann_sec
+    ov._drag_mode = 'move'
+    ov._drag_start_world = (ann_sec.x, ann_sec.y)
+    ov._drag_orig_box = (ann_sec.x, ann_sec.y, ann_sec.width, ann_sec.height)
+    target_px = tf.to_px(9.2, 0.6)
+    ov._apply_drag(QPointF(target_px.x(), target_px.y()), 0.05)
+    assert ann_sec.side == 'R'
+    assert ann_sec.x_right_m(11.9) < 2.5
+
+    # 4. 儲存至 annotations.json 與 cad.json 並驗證可透過 apply_cad_json_dict 完整還原
+    folder = folders.ensure(tmp_path / 'bridge_dir')
+    ws_mod.save_bridge_annotations(folder, sd.annotations(), ref_width_m=11.9)
+    loaded_anns = ann_mod.load_annotations(folder)
+    assert len(loaded_anns) == 2
+    data = ws_mod.load(folder)
+    cad_path = ws_mod.save_cad(data, 'test', excel_values=bridges[0].values, defect_annotations=loaded_anns)
+    import json
+    cad_obj = json.loads(cad_path.read_text(encoding='utf-8'))
+    assert len(cad_obj['defect_annotations']) == 2
+    assert cad_obj['defect_annotation_summary']['total_area_m2'] == round(ann_plan.area_m2 + ann_sec.area_m2, 2)
+    assert cad_obj['defect_annotations'][0]['origin'] == 'bottom_left'
+    assert cad_obj['defect_annotations'][1]['coord_mode'] == 'xLR_z'
+    assert cad_obj['defect_annotations'][1]['side'] == 'R'
+
+    # 手動匯入 cad.json 還原設定（含 3+2 擴建＋標註）
+    cad_obj['dimensions']['section_group'] = '3+2'
+    restored_cnt = panel.apply_cad_json_dict(cad_obj)
+    assert restored_cnt >= 3
+    assert panel._section_model.is_widened and panel._section_model.section_group == '3+2'
+    assert len(panel.section_diagram.annotations()) == 2
+
+
+
 
 
 

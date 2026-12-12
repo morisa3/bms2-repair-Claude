@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import folders
+from .annotations import DefectAnnotation, load_annotations, save_annotations
 from .folders import BASIC, DEFECTS, LOCATION, OTHER, PHOTOS, atomic_write_json
 from .photos import read_index
 from .summary import cad_data, list_values, to_plain
@@ -35,6 +36,7 @@ class BridgeData:
     repairs: list | None = None
     triggers: dict = field(default_factory=dict)       # {維修前檢測日期: 掃描 dict}
     cad: dict = field(default_factory=dict)            # 01.brigdeFEdata\\cad.json（斷面／擴建／橫隔梁／橋墩備份來源）
+    annotations: list[DefectAnnotation] = field(default_factory=list)  # 01.brigdeFEdata\\annotations.json
 
     @property
     def inventory_id(self) -> str:
@@ -86,6 +88,10 @@ def load(folder) -> BridgeData:
     cad_obj = _read(folder / BASIC / CAD_FILE)
     if isinstance(cad_obj, dict):
         data.cad = cad_obj
+    anns = load_annotations(folder)
+    if not anns and isinstance(data.cad.get('defect_annotations'), list):
+        anns = [DefectAnnotation.from_dict(x) for x in data.cad['defect_annotations'] if isinstance(x, dict)]
+    data.annotations = anns
     latest, prior = _latest(folder / DEFECTS, '最新期'), _latest(folder / DEFECTS, '前一期')
     data.latest = _read(latest) if latest else None
     data.prior = _read(prior) if prior else None
@@ -138,15 +144,23 @@ def save_repairs(folder: Path, repairs) -> Path:
     return path
 
 
-def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None) -> Path:
+def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None,
+             defect_annotations: list[DefectAnnotation] | None = None) -> Path:
     index = data.photo_index().get('by_der', {})
     location = data.location_image if data.location_image.is_file() else ''
     location_meta = _read(data.location_image.with_suffix('.json')) or {} if location else {}
+    anns = data.annotations if defect_annotations is None else list(defect_annotations)
     payload = cad_data(
         data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs, data.triggers,
         location_image=location, photo_index=index, folder_label=label,
         excel_values=excel_values, location_meta=location_meta,
+        defect_annotations=anns,
     )
+    data.cad = payload
     path = data.folder / BASIC / CAD_FILE
     atomic_write_json(path, payload)
     return path
+
+
+def save_bridge_annotations(folder: Path, items: list[DefectAnnotation], *, ref_width_m: float = 0.0) -> Path:
+    return save_annotations(folder, items, ref_width_m=ref_width_m)

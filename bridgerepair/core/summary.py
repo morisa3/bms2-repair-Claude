@@ -224,13 +224,13 @@ def defect_entries(scan: dict | None, period: str, photo_index: dict | None = No
 
 
 def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=None, *, location_image='', photo_index=None,
-             folder_label='', excel_values=None, location_meta=None) -> dict:
+             folder_label='', excel_values=None, location_meta=None, defect_annotations=None) -> dict:
     """CAD 腳本用 JSON：完整對應 CAD 匯入六步驟：
     1. 導入位置圖（location_image, location_meta）
     2. 導入劣化圖片與下方劣化類型文字（repair_targets[*].photo_items, caption）
     3. 繪製基本橋梁尺寸—上構（護欄與橋面板：cad_geometry.upper）
     4. 繪製基本橋梁尺寸—下構（依梁橋／板橋繪製：superstructure, cad_geometry.lower）
-    5. 標註維修位置（repair_targets[*].no / component / code / location）
+    5. 標註維修位置（repair_targets[*].no / component / code / location + defect_annotations）
     6. 寫上說明文字（annotations, repair_targets[*].annotation_text）
     """
     basic = basic or {}
@@ -410,7 +410,14 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         'repaired': _pick('repaired'),
         'target_notes': target_notes,
     }
-    return {
+    from .annotations import DefectAnnotation, summarize_annotations
+    ann_objs = [
+        a if isinstance(a, DefectAnnotation) else DefectAnnotation.from_dict(a)
+        for a in (defect_annotations or [])
+        if isinstance(a, (DefectAnnotation, dict))
+    ]
+    ref_w = float(sec_model.full_width or 0.0)
+    out = {
         'schema': 'bridgerepair.cad/1',
         'inventory_id': str(inventory_id or ''),
         'folder': folder_label,
@@ -429,6 +436,10 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         'location_meta': dict(location_meta or {}),
         'site_fields': site_fields,
     }
+    if ann_objs:
+        out['defect_annotations'] = [a.to_cad_dict(ref_w) for a in ann_objs]
+        out['defect_annotation_summary'] = summarize_annotations(ann_objs)
+    return out
 
 
 def to_plain(value):

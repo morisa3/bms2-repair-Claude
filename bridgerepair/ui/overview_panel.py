@@ -383,6 +383,7 @@ class OverviewPanel(QWidget):
     open_list_requested = Signal()
     diagram_visibility_changed = Signal(bool)
     list_visibility_changed = Signal(bool)
+    annotations_changed = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -630,6 +631,8 @@ class OverviewPanel(QWidget):
         self.more_btn.setText('⋯ 更多')
         self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more_menu = QMenu(self.more_btn)
+        self.import_cad_btn = more_menu.addAction('📥 從 cad.json 還原設定…', self.import_cad_json_dialog)
+        more_menu.addSeparator()
         self.revert_btn = more_menu.addAction('↺ 還原未儲存修改', self._revert_edits)
         self.rewrite_btn = more_menu.addAction('🔄 依建檔資料重填總表列', self.rewrite_requested)
         more_menu.addSeparator()
@@ -661,6 +664,7 @@ class OverviewPanel(QWidget):
         self.section_diagram.span_index_changed.connect(lambda _si: self._refresh_plan_and_pier_views())
         self.section_diagram.maximize_toggled.connect(self.toggle_diagram_maximized)
         self.section_diagram.detach_toggled.connect(self.toggle_diagram_detached)
+        self.section_diagram.annotations_changed.connect(self.annotations_changed)
         QShortcut(QKeySequence('Ctrl+Shift+D'), self, self.toggle_diagram_maximized)
 
         self.detail_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -1179,8 +1183,66 @@ class OverviewPanel(QWidget):
         install_wheel_guard(self.form_host)
         auto_filled_solid = self._apply_solid_slab_rule(mark_dirty=True)
         self._refresh_section_view()
+        self.section_diagram.set_annotations(
+            data.annotations if data else [],
+            latest_scan=data.latest if data else None,
+        )
         self._update_detached_diagram_title()
         self._set_dirty(auto_filled_solid or bool(self._collect_edits()))
+
+    def import_cad_json_dialog(self):
+        """讓使用者手動選取任何 cad.json，將擴建分段、橫隔梁、橋墩、護欄與缺失標註還原至目前橋梁。"""
+        if self._current_bridge is None:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        import json
+        start_dir = str(self._current_data.folder) if self._current_data else ''
+        path, _ = QFileDialog.getOpenFileName(self, '選取 cad.json 還原設定', start_dir, 'CAD JSON (cad.json *.json)')
+        if not path:
+            return
+        try:
+            cad_obj = json.loads(Path(path).read_text(encoding='utf-8'))
+        except (OSError, ValueError) as err:
+            QMessageBox.warning(self, '讀取 cad.json 失敗', str(err))
+            return
+        if not isinstance(cad_obj, dict):
+            QMessageBox.warning(self, '讀取 cad.json 失敗', '檔案內容格式不正確。')
+            return
+        restored = self.apply_cad_json_dict(cad_obj)
+        if restored:
+            theme.show_toast(self.window(), f'✓ 已由 cad.json 還原 {restored} 項設定（按 Ctrl+S 存回總表）', kind='success')
+        else:
+            QMessageBox.information(self, '從 cad.json 還原設定', '此 cad.json 中未包含可還原的擴建／斷面／標註設定。')
+
+    def apply_cad_json_dict(self, cad_obj: dict) -> int:
+        """將 cad.json 物件內的擴建分段、橫隔梁、橋墩、護欄與缺失標註套用到目前畫面。"""
+        from ..core.annotations import DefectAnnotation
+        dims = cad_obj.get('dimensions') if isinstance(cad_obj.get('dimensions'), dict) else {}
+        count = 0
+        self._syncing_fields = True
+        try:
+            for k in _CAD_FALLBACK_KEYS:
+                val = str(dims.get(k, '') or '').strip()
+                if not val or k not in self._by_key:
+                    continue
+                if k == 'railing_type':
+                    val = normalize_railing_type(val)
+                self._set_text_of_key(k, val)
+                if k == 'section_group':
+                    self._applied_section_group = val
+                count += 1
+        finally:
+            self._syncing_fields = False
+        self._sync_widened_editor_from_fields(rebuild=True)
+        self._refresh_section_view()
+        if isinstance(cad_obj.get('defect_annotations'), list) and cad_obj['defect_annotations']:
+            anns = [DefectAnnotation.from_dict(x) for x in cad_obj['defect_annotations'] if isinstance(x, dict)]
+            if anns:
+                self.section_diagram.set_annotations(anns, latest_scan=self._current_data.latest if self._current_data else None)
+                self.annotations_changed.emit(anns)
+                count += len(anns)
+        self._set_dirty(bool(self._collect_edits()))
+        return count
 
     def _group_summary_text(self, title: str, items: list[tuple[int, str, str]], val_fn) -> str:
         vals = {k: str(val_fn(col, k) or '').strip() for col, k, _ in items}
@@ -1975,7 +2037,7 @@ class OverviewPanel(QWidget):
         self.section_diagram.set_plan_model(plan_model, span_lengths)
 
         has_pier = span_count >= 2
-        if self._pier_group_box is not None and (not self._pier_group_box.isHidden()) != has_pier:
+        if self._pier_group_box is not None:
             self._pier_group_box.setVisible(has_pier)
         self.section_diagram.set_pier_tab_visible(has_pier)
 
