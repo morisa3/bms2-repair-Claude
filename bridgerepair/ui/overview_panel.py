@@ -264,8 +264,88 @@ class _LocationPreviewDialog(QDialog):
         lay.addLayout(btns)
 
 
+class _CollapsibleGroupBox(QGroupBox):
+    """可折疊的 QGroupBox：保留所有子元件直接 parent 為本 QGroupBox，收合時顯示一行摘要。"""
+
+    toggled_collapse = Signal(bool)  # True = collapsed, False = expanded
+
+    def __init__(self, title: str, parent=None, *, collapsed: bool = False, summary: str = ''):
+        super().__init__(title, parent)
+        self._collapsed = False
+        self._summary_text = summary
+        self._header_widgets: set[QWidget] = set()
+        self._always_hidden: set[QWidget] = set()
+
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(8, 4, 8, 6)
+        self._outer.setSpacing(5)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(6)
+        self._toggle_btn = QPushButton('▾ 收合')
+        self._toggle_btn.setFlat(True)
+        self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toggle_btn.setStyleSheet(
+            'QPushButton{padding:1px 6px; min-width:0px; font-size:8.2pt; font-weight:bold; color:#475569; border:none;}'
+            'QPushButton:hover{color:#0067c0;}'
+        )
+        self._toggle_btn.clicked.connect(self.toggle_collapsed)
+
+        self._summary_lbl = QLabel(summary)
+        self._summary_lbl.setStyleSheet('color:#64748b; font-size:8.2pt;')
+        self._summary_lbl.setWordWrap(False)
+        self._summary_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+        bar.addWidget(self._summary_lbl, 1)
+        bar.addWidget(self._toggle_btn, 0, Qt.AlignmentFlag.AlignRight)
+        self._outer.addLayout(bar)
+        self._header_widgets.update({self._toggle_btn, self._summary_lbl})
+
+        if collapsed:
+            self._collapsed = True
+            self._toggle_btn.setText('▸ 展開')
+
+    def body_layout(self) -> QVBoxLayout:
+        return self._outer
+
+    def mark_always_hidden(self, widget: QWidget):
+        self._always_hidden.add(widget)
+
+    def set_summary(self, text: str):
+        self._summary_text = text
+        self._summary_lbl.setText(text)
+
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def apply_initial_collapse(self):
+        if self._collapsed:
+            self._apply_visibility(True)
+
+    def _apply_visibility(self, collapsed: bool):
+        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if child in self._header_widgets or child in self._always_hidden:
+                continue
+            child.setVisible(not collapsed)
+        self._toggle_btn.setText('▸ 展開' if collapsed else '▾ 收合')
+        self._summary_lbl.setVisible(bool(self._summary_text))
+
+    def set_collapsed(self, collapsed: bool, *, emit: bool = False):
+        collapsed = bool(collapsed)
+        if self._collapsed == collapsed:
+            return
+        self._collapsed = collapsed
+        self._apply_visibility(collapsed)
+        if emit:
+            self.toggled_collapse.emit(collapsed)
+
+    def toggle_collapsed(self):
+        self.set_collapsed(not self._collapsed, emit=True)
+
+
 class OverviewPanel(QWidget):
-    """總覽分頁：工作表分頁切換＋純橋名清單＋緊湊總表編輯回存＋右側即時斷面製圖區。"""
+    """總覽分頁：工作表分頁切換＋可收合純橋名清單＋折疊式緊湊表單＋右側即時斷面製圖區。"""
 
     bridge_selected = Signal(object)               # BridgeRow
     save_edits_requested = Signal(object, object)  # (BridgeRow, {col_int: new_text})
@@ -277,6 +357,7 @@ class OverviewPanel(QWidget):
     new_list_requested = Signal()
     open_list_requested = Signal()
     diagram_visibility_changed = Signal(bool)
+    list_visibility_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -284,6 +365,7 @@ class OverviewPanel(QWidget):
         self._sheets: list[str] = []
         self._visible_bridges: list[BridgeRow] = []
         self._active_sheet: str = ''
+        self._status_filter: str = 'all'  # 'all' | 'done' | 'todo'
         self._current_bridge: BridgeRow | None = None
         self._current_data = None
         self._current_location: Path | None = None
@@ -296,7 +378,11 @@ class OverviewPanel(QWidget):
         self._syncing_fields = False
         self._dirty = False
         self._diagram_visible = True
+        self._list_visible = True
         self._saved_detail_sizes: list[int] = [470, 460]
+        self._saved_list_sizes: list[int] = [185, 930]
+        self._collapsed_groups: set[str] = {'基本識別與定位'}
+        self._group_boxes: dict[str, _CollapsibleGroupBox] = {}
         self._section_model = SectionModel()
 
         # 斷面輔助控制項（於建立群組時綁定）
@@ -390,22 +476,31 @@ class OverviewPanel(QWidget):
         outer.setContentsMargins(6, 4, 6, 6)
         outer.setSpacing(5)
 
-        # ── 工作表切換列（對應 Excel 各 sheet）──
+        # ── 工作表切換列（左側附一鍵收合橋名清單鈕 Ctrl+B）──
         sheet_row = QHBoxLayout()
         sheet_row.setSpacing(6)
+        self.list_toggle_btn = QPushButton('☰ 清單')
+        self.list_toggle_btn.setCheckable(True)
+        self.list_toggle_btn.setChecked(True)
+        self.list_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.4pt;}')
+        self.list_toggle_btn.setToolTip('顯示／收合左側橋名清單（Ctrl+B），騰出更多空間編輯斷面與看圖')
+        self.list_toggle_btn.clicked.connect(self.toggle_list)
+        QShortcut(QKeySequence('Ctrl+B'), self, self.toggle_list)
+
         self.sheet_bar = QTabBar()
         self.sheet_bar.setExpanding(False)
         self.sheet_bar.setDrawBase(False)
         self.sheet_bar.currentChanged.connect(self._on_sheet_tab_changed)
+        sheet_row.addWidget(self.list_toggle_btn)
         sheet_row.addWidget(self.sheet_bar, 1)
         self.sheet_summary = QLabel('')
-        self.sheet_summary.setStyleSheet('color:#57606a; font-size:8.8pt;')
+        self.sheet_summary.setStyleSheet('color:#57606a; font-size:8.6pt;')
         sheet_row.addWidget(self.sheet_summary)
         outer.addLayout(sheet_row)
 
-        # ── 左欄：只顯示橋名的簡潔清單 ──
-        left = QWidget()
-        ll = QVBoxLayout(left)
+        # ── 左欄：可收合的純橋名清單 ＋ 狀態快篩膠囊 ──
+        self._left_pane = QWidget()
+        ll = QVBoxLayout(self._left_pane)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(4)
 
@@ -423,6 +518,19 @@ class OverviewPanel(QWidget):
         filter_row.addWidget(self.filter_edit, 1)
         filter_row.addWidget(self.add_bridge_btn)
 
+        # 狀態快篩（全部／已建檔／待建檔）
+        pill_row = QHBoxLayout()
+        pill_row.setSpacing(3)
+        self._filter_pills: dict[str, QPushButton] = {}
+        for key, label in (('all', '全部'), ('done', '已建檔'), ('todo', '待建檔')):
+            pb = QPushButton(label)
+            pb.setCheckable(True)
+            pb.setChecked(key == 'all')
+            pb.setStyleSheet('QPushButton{padding:1px 6px; min-width:0px; font-size:8pt; border-radius:4px;}')
+            pb.clicked.connect(lambda _c=False, k=key: self._set_status_filter(k))
+            self._filter_pills[key] = pb
+            pill_row.addWidget(pb, 1)
+
         self.bridge_list = QListWidget()
         self.bridge_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.bridge_list.setAlternatingRowColors(True)
@@ -433,10 +541,11 @@ class OverviewPanel(QWidget):
         hint.setStyleSheet('color:#64748b; font-size:8pt;')
 
         ll.addLayout(filter_row)
+        ll.addLayout(pill_row)
         ll.addWidget(self.bridge_list, 1)
         ll.addWidget(hint)
 
-        # ── 右側大區（上方共用標頭 ＋ 下方左右切分：中欄緊湊欄位 ｜ 右欄即時斷面製圖區）──
+        # ── 右側大區（精簡 2 排共用標頭 ＋ 下方左右切分：中欄可折疊表單 ｜ 右欄即時製圖區）──
         detail_area = QWidget()
         da_lay = QVBoxLayout(detail_area)
         da_lay.setContentsMargins(0, 0, 0, 0)
@@ -445,41 +554,38 @@ class OverviewPanel(QWidget):
         header_card = QFrame()
         header_card.setObjectName('BasicBar')
         hl = QVBoxLayout(header_card)
-        hl.setContentsMargins(8, 6, 8, 6)
+        hl.setContentsMargins(8, 5, 8, 5)
         hl.setSpacing(4)
 
+        # 標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換
         title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         self.detail_title = QLabel('請從左側點選橋梁名稱')
-        self.detail_title.setStyleSheet('font-size:11pt; font-weight:bold; color:#0f2c4c;')
-        self.dirty_badge = QLabel('● 尚有未儲存修改')
-        self.dirty_badge.setStyleSheet('color:#b45309; font-weight:bold; font-size:8.8pt;')
+        self.detail_title.setStyleSheet('font-size:11pt; font-weight:bold;')
+        self.detail_meta = QLabel('')
+        self.detail_meta.setStyleSheet('color:#64748b; font-size:8.4pt;')
+        self.detail_meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.dirty_badge = QLabel('● 未儲存')
+        self.dirty_badge.setStyleSheet('color:#b45309; font-weight:bold; font-size:8.5pt;')
         self.dirty_badge.hide()
         self.diagram_toggle_btn = QPushButton('隱藏斷面圖')
+        self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.4pt;}')
         self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時斷面製圖區，以騰出更多空間編輯欄位')
         self.diagram_toggle_btn.clicked.connect(self.toggle_diagram)
-        title_row.addWidget(self.detail_title, 1)
+        title_row.addWidget(self.detail_title)
+        title_row.addWidget(self.detail_meta, 1)
         title_row.addWidget(self.dirty_badge)
         title_row.addWidget(self.diagram_toggle_btn)
 
-        self.detail_meta = QLabel('')
-        self.detail_meta.setWordWrap(True)
-        self.detail_meta.setStyleSheet('color:#475569; font-size:8.5pt;')
-
-        actions_wrap = QWidget()
-        actions_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        actions = theme.FlowLayout(actions_wrap, hspacing=5, vspacing=4)
+        # 標頭第 2 排：高頻動作按鈕（低頻動作收進「⋯ 更多」選單，減少視覺雜訊）
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(5)
 
         self.save_btn = QPushButton('💾 儲存回總表')
-        self.save_btn.setToolTip('將目前編輯的欄位值寫回 Excel 總表對應列，並同步更新 cad.json')
+        self.save_btn.setToolTip('將目前編輯的欄位值寫回 Excel 總表對應列，並同步更新 cad.json（Ctrl+S）')
         self.save_btn.clicked.connect(self._save_edits)
         theme.send(self.save_btn)
-
-        self.revert_btn = QPushButton('↺ 還原')
-        self.revert_btn.clicked.connect(self._revert_edits)
-
-        self.rewrite_btn = QPushButton('🔄 依建檔重填')
-        self.rewrite_btn.setToolTip('用已掃描存檔的資料重新寫回這座橋的總表列（離線，不重掃網站）')
-        self.rewrite_btn.clicked.connect(self.rewrite_requested)
 
         self.location_btn = QPushButton('📍 位置圖')
         self.location_btn.setToolTip('預覽或重截這座橋的 GIS 位置圖')
@@ -489,15 +595,24 @@ class OverviewPanel(QWidget):
         self.cad_btn.setToolTip('整合基本資料、斷面尺寸、照片與位置圖重新產生 cad.json')
         self.cad_btn.clicked.connect(self.cad_requested)
 
-        self.folder_btn = QPushButton('📂 資料夾')
-        self.folder_btn.clicked.connect(self.open_folder_requested)
+        self.more_btn = QToolButton()
+        self.more_btn.setText('⋯ 更多')
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        more_menu = QMenu(self.more_btn)
+        self.revert_btn = more_menu.addAction('↺ 還原未儲存修改', self._revert_edits)
+        self.rewrite_btn = more_menu.addAction('🔄 依建檔資料重填總表列', self.rewrite_requested)
+        more_menu.addSeparator()
+        self.folder_btn = more_menu.addAction('📂 開啟本橋工作資料夾', self.open_folder_requested)
+        self.more_btn.setMenu(more_menu)
 
-        for b in (self.save_btn, self.revert_btn, self.rewrite_btn, self.location_btn, self.cad_btn, self.folder_btn):
-            actions.addWidget(b)
+        actions_row.addWidget(self.save_btn)
+        actions_row.addWidget(self.location_btn)
+        actions_row.addWidget(self.cad_btn)
+        actions_row.addWidget(self.more_btn)
+        actions_row.addStretch(1)
 
         hl.addLayout(title_row)
-        hl.addWidget(self.detail_meta)
-        hl.addWidget(actions_wrap)
+        hl.addLayout(actions_row)
         da_lay.addWidget(header_card)
 
         # 中欄：緊湊總表欄位編輯區
@@ -523,15 +638,16 @@ class OverviewPanel(QWidget):
         da_lay.addWidget(self.detail_splitter, 1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(left)
+        self.splitter.addWidget(self._left_pane)
         self.splitter.addWidget(detail_area)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 6)
         self.splitter.setSizes([185, 930])
         outer.addWidget(self.splitter, 1)
+        self._apply_filter_pill_styles()
         return page
 
-    # ------------------------------------------------------------ 即時斷面製圖區顯示／隱藏
+    # ------------------------------------------------------------ 側邊清單與製圖區顯示／隱藏
 
     def is_diagram_visible(self) -> bool:
         return self._diagram_visible
@@ -552,6 +668,58 @@ class OverviewPanel(QWidget):
 
     def toggle_diagram(self):
         self.set_diagram_visible(not self._diagram_visible, emit=True)
+
+    def is_list_visible(self) -> bool:
+        return self._list_visible
+
+    def set_list_visible(self, visible: bool, *, emit: bool = False):
+        visible = bool(visible)
+        if not visible and self._list_visible:
+            sizes = self.splitter.sizes()
+            if len(sizes) == 2 and sizes[0] > 0:
+                self._saved_list_sizes = sizes
+        self._list_visible = visible
+        self._left_pane.setVisible(visible)
+        self.list_toggle_btn.setChecked(visible)
+        self.list_toggle_btn.setText('☰ 清單' if visible else '☰ 展開清單')
+        if visible:
+            self.splitter.setSizes(self._saved_list_sizes or [185, 930])
+        if emit:
+            self.list_visibility_changed.emit(visible)
+
+    def toggle_list(self):
+        self.set_list_visible(not self._list_visible, emit=True)
+
+    def _set_status_filter(self, mode: str):
+        self._status_filter = mode if mode in ('all', 'done', 'todo') else 'all'
+        self._apply_filter_pill_styles()
+        self._rebuild_bridge_list()
+
+    def _apply_filter_pill_styles(self):
+        t = theme.tokens()
+        for key, btn in self._filter_pills.items():
+            active = key == self._status_filter
+            btn.setChecked(active)
+            if active:
+                btn.setStyleSheet(
+                    f'QPushButton{{background:{t["accent_soft"]}; color:{t["accent_fg"]}; '
+                    f'border:1px solid {t["accent"]}; font-weight:bold; padding:1px 6px; min-width:0px; font-size:8pt; border-radius:4px;}}'
+                )
+            else:
+                btn.setStyleSheet(
+                    f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
+                    f'border:1px solid {t["border"]}; padding:1px 6px; min-width:0px; font-size:8pt; border-radius:4px;}}'
+                )
+
+    def refresh_theme(self):
+        """切換日間／夜間主題時同步更新局部語意色與即時畫布。"""
+        t = theme.tokens()
+        self.sheet_summary.setStyleSheet(f'color:{t["text_muted"]}; font-size:8.6pt;')
+        self.detail_meta.setStyleSheet(f'color:{t["text_muted"]}; font-size:8.4pt;')
+        self._apply_filter_pill_styles()
+        self.section_diagram.update()
+        if hasattr(self.section_diagram, 'refresh_theme'):
+            self.section_diagram.refresh_theme()
 
     # ------------------------------------------------------------ 資料載入與工作表切換
 
@@ -604,13 +772,24 @@ class OverviewPanel(QWidget):
 
     def _rebuild_bridge_list(self, *_):
         q = self.filter_edit.text().strip().casefold()
-        pool = self._bridges if self._active_sheet == '__ALL__' else [b for b in self._bridges if b.sheet == self._active_sheet]
+        sheet_pool = self._bridges if self._active_sheet == '__ALL__' else [b for b in self._bridges if b.sheet == self._active_sheet]
+        done_total = sum(1 for b in sheet_pool if b.done)
+        todo_total = len(sheet_pool) - done_total
+        if hasattr(self, '_filter_pills'):
+            self._filter_pills['all'].setText(f'全部({len(sheet_pool)})')
+            self._filter_pills['done'].setText(f'已建檔({done_total})')
+            self._filter_pills['todo'].setText(f'待建檔({todo_total})')
+
+        pool = sheet_pool
+        if self._status_filter == 'done':
+            pool = [b for b in pool if b.done]
+        elif self._status_filter == 'todo':
+            pool = [b for b in pool if not b.done]
         if q:
             pool = [b for b in pool if q in b.name.casefold() or q in b.inventory_id.casefold()]
         self._visible_bridges = pool
 
-        done_cnt = sum(1 for b in pool if b.done)
-        self.sheet_summary.setText(f'共 {len(pool)} 座（已建檔 {done_cnt} 座）')
+        self.sheet_summary.setText(f'共 {len(sheet_pool)} 座（已建檔 {done_total} 座）')
         self.add_bridge_btn.setEnabled(bool(self._sheets))
 
         keep_key = self._current_bridge.key if self._current_bridge else None
@@ -750,6 +929,7 @@ class OverviewPanel(QWidget):
         self._by_key.clear()
         self._original_values.clear()
         self._virtual_originals.clear()
+        self._group_boxes.clear()
         self._pci_row_widget = None
         self._pci_type_box = None
         self._rule_hint_lbl = None
@@ -841,14 +1021,59 @@ class OverviewPanel(QWidget):
         self._refresh_section_view()
         self._set_dirty(auto_filled_solid or bool(self._collect_edits()))
 
+    def _group_summary_text(self, title: str, items: list[tuple[int, str, str]], val_fn) -> str:
+        vals = {k: str(val_fn(col, k) or '').strip() for col, k, _ in items}
+        if '基本識別' in title:
+            parts = [
+                f'編號 {vals["code"]}' if vals.get('code') else '',
+                vals.get('township', ''),
+                vals.get('grade', ''),
+                vals.get('route', ''),
+            ]
+            return '　｜　'.join(p for p in parts if p)
+        if '斷面尺寸' in title:
+            parts = [
+                vals.get('girder_type', ''),
+                f'{vals["spans"]} 跨' if vals.get('spans') else '',
+                f'全寬 {vals["full_width"]}m' if vals.get('full_width') else '',
+                f'{vals["girder_count"]} 支梁' if vals.get('girder_count') else '',
+            ]
+            return '　｜　'.join(p for p in parts if p)
+        if '前後期劣化' in title:
+            parts = [
+                f'最新 {vals["latest_date"]}' if vals.get('latest_date') else '',
+                f'淨高 {vals["height_now"].splitlines()[0]}' if vals.get('height_now') else '',
+            ]
+            if vals.get('new3') and vals['new3'] != '無':
+                parts.append('有本期 U≧3')
+            elif vals.get('prior3') and vals['prior3'] != '無':
+                parts.append('有前期 U≧3')
+            return '　｜　'.join(p for p in parts if p)
+        return ''
+
+    def _on_group_collapse_toggled(self, title: str, collapsed: bool, *, diagram_tab: int | None = None):
+        if collapsed:
+            self._collapsed_groups.add(title)
+        else:
+            self._collapsed_groups.discard(title)
+            if '斷面尺寸' in title:
+                self._refresh_section_view()
+            if diagram_tab is not None and self._diagram_visible:
+                self.section_diagram.show_tab(diagram_tab)
+
     def _add_group(
         self, title: str, items: list[tuple[int, str, str]], val_fn, *,
         is_section_group: bool, special_section_cols: dict | None = None,
     ):
-        box = QGroupBox(title, self.form_host)
-        outer = QVBoxLayout(box)
-        outer.setContentsMargins(8, 6, 8, 6)
-        outer.setSpacing(6)
+        summary = self._group_summary_text(title, items, val_fn)
+        start_collapsed = title in self._collapsed_groups
+        box = _CollapsibleGroupBox(title, self.form_host, collapsed=start_collapsed, summary=summary)
+        self._group_boxes[title] = box
+        tab_hint = 0 if is_section_group else None
+        box.toggled_collapse.connect(
+            lambda c, t=title, dt=tab_hint: self._on_group_collapse_toggled(t, c, diagram_tab=dt)
+        )
+        outer = box.body_layout()
 
         if is_section_group:
             # 擴建線索提醒條（僅在檢測紀錄提及擴建／拓寬且尚未填分組時顯示）
@@ -996,9 +1221,11 @@ class OverviewPanel(QWidget):
                 ed = QLineEdit(value)
                 ed.setMaximumWidth(86)
                 ed.setMinimumWidth(56)
+                ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                ed.setStyleSheet('font-family: Consolas, "Cascadia Mono", "Microsoft JhengHei UI", monospace;')
                 if key == 'serial':
                     ed.setReadOnly(True)
-                    ed.setStyleSheet('background:#f1f5f9; color:#64748b;')
+                    ed.setStyleSheet('background:#f1f5f9; color:#64748b; font-family: Consolas, monospace;')
                 elif key == 'cantilever_width':
                     ed.setToolTip('輸入懸臂板寬後，自動依剩餘寬度與主梁數量換算梁與梁間距與梁與梁間板寬')
                 elif key == 'railing_spacing':
@@ -1124,6 +1351,9 @@ class OverviewPanel(QWidget):
             gm.setColumnStretch(1, 1)
             outer.addLayout(gm)
 
+        if is_section_group and self._widened_store_edit is not None:
+            box.mark_always_hidden(self._widened_store_edit)
+        box.apply_initial_collapse()
         self.form_layout.addWidget(box)
 
     # ------------------------------------------------------------ 斷面規則與即時繪圖聯動
@@ -1498,14 +1728,20 @@ class OverviewPanel(QWidget):
             self._virtual_originals['diaphragm_data'] = dd_val
         self._by_key['diaphragm_data'] = self._diaphragm_store_edit
 
-        d_box = QGroupBox('橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）', self.form_host)
-        d_lay = QVBoxLayout(d_box)
-        d_lay.setContentsMargins(8, 6, 8, 6)
+        d_title = '橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）'
+        d_box = _CollapsibleGroupBox(d_title, self.form_host, collapsed=d_title in self._collapsed_groups)
+        self._group_boxes[d_title] = d_box
+        d_box.toggled_collapse.connect(
+            lambda c, t=d_title: self._on_group_collapse_toggled(t, c, diagram_tab=1)
+        )
+        d_lay = d_box.body_layout()
         d_lay.addWidget(self._diaphragm_store_edit)
+        d_box.mark_always_hidden(self._diaphragm_store_edit)
         self._diaphragm_editor = DiaphragmEditor(d_box)
         self._diaphragm_editor.spec_changed.connect(self._on_diaphragm_spec_changed)
         self._diaphragm_editor.view_plan_requested.connect(self._open_plan_diagram_tab)
         d_lay.addWidget(self._diaphragm_editor)
+        d_box.apply_initial_collapse()
         self.form_layout.addWidget(d_box)
 
         # 2. 橋墩與防落設施設計
@@ -1522,14 +1758,20 @@ class OverviewPanel(QWidget):
             self._virtual_originals['pier_data'] = pd_val
         self._by_key['pier_data'] = self._pier_store_edit
 
-        p_box = QGroupBox('橋墩與防落設施設計（下構立面圖）', self.form_host)
-        p_lay = QVBoxLayout(p_box)
-        p_lay.setContentsMargins(8, 6, 8, 6)
+        p_title = '橋墩與防落設施設計（下構立面圖）'
+        p_box = _CollapsibleGroupBox(p_title, self.form_host, collapsed=p_title in self._collapsed_groups)
+        self._group_boxes[p_title] = p_box
+        p_box.toggled_collapse.connect(
+            lambda c, t=p_title: self._on_group_collapse_toggled(t, c, diagram_tab=2)
+        )
+        p_lay = p_box.body_layout()
         p_lay.addWidget(self._pier_store_edit)
+        p_box.mark_always_hidden(self._pier_store_edit)
         self._pier_editor = PierEditor(p_box)
         self._pier_editor.spec_changed.connect(self._on_pier_spec_changed)
         self._pier_editor.view_pier_requested.connect(self._open_pier_diagram_tab)
         p_lay.addWidget(self._pier_editor)
+        p_box.apply_initial_collapse()
         self._pier_group_box = p_box
         self.form_layout.addWidget(p_box)
 
@@ -1596,12 +1838,22 @@ class OverviewPanel(QWidget):
                 span_count=span_count,
             )
             self.section_diagram.set_pier_model(model, pier_model)
+            p_box = self._group_boxes.get('橋墩與防落設施設計（下構立面圖）')
+            if p_box is not None:
+                af_txt = '含防落' if pier_model.has_anti_fall else '無防落'
+                p_box.set_summary(f'{pier_model.pier_type}　｜　{af_txt}　｜　墩高 {fmt_num(pier_model.pier_height_m, 2)}m')
+        d_box = self._group_boxes.get('橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）')
+        if d_box is not None:
+            d_cnt = len(plan_model.diaphragms)
+            d_box.set_summary(f'{plan_model.bridge_kind_label}　｜　{d_cnt} 道橫隔梁' if d_cnt else f'{plan_model.bridge_kind_label}　｜　無橫隔梁')
 
     def _on_diaphragm_spec_changed(self, spec: dict):
         if self._loading_form or self._syncing_fields:
             return
         self._set_text_of_key('diaphragm_data', format_diaphragm_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
+        if self._diagram_visible:
+            self.section_diagram.show_tab(1)
         self._set_dirty(bool(self._collect_edits()))
 
     def _on_pier_spec_changed(self, spec: dict):
@@ -1609,6 +1861,8 @@ class OverviewPanel(QWidget):
             return
         self._set_text_of_key('pier_data', format_pier_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
+        if self._diagram_visible:
+            self.section_diagram.show_tab(2)
         self._set_dirty(bool(self._collect_edits()))
 
     def _open_plan_diagram_tab(self):

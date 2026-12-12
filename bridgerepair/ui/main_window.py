@@ -238,6 +238,86 @@ class _DetachedPhotoWindow(QWidget):
         super().closeEvent(event)
 
 
+class _QuickJumpDialog(QDialog):
+    """Ctrl+K 快速跳橋面板：即時模糊搜尋所有工作表的橋梁名稱、編號與系統ID。"""
+
+    def __init__(self, bridges: list[BridgeRow], current: BridgeRow | None = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('快速跳至橋梁（Ctrl+K）')
+        self.resize(520, 380)
+        self._bridges = list(bridges)
+        self._filtered: list[BridgeRow] = []
+        self.chosen: BridgeRow | None = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(6)
+
+        self.query = QLineEdit()
+        self.query.setPlaceholderText('輸入橋梁名稱、編號、系統ID 或工作表…（↑↓ 選擇，Enter 跳轉，Esc 關閉）')
+        self.query.setClearButtonEnabled(True)
+        self.query.textChanged.connect(self._refilter)
+        self.query.returnPressed.connect(self._accept_current)
+
+        self.listing = QListWidget()
+        self.listing.setAlternatingRowColors(True)
+        self.listing.itemActivated.connect(lambda _it: self._accept_current())
+
+        self.count_lbl = QLabel('')
+        self.count_lbl.setStyleSheet('color:#64748b; font-size:8.3pt;')
+
+        lay.addWidget(self.query)
+        lay.addWidget(self.listing, 1)
+        lay.addWidget(self.count_lbl)
+
+        self.query.installEventFilter(self)
+        self._refilter('')
+        if current is not None and current in self._filtered:
+            self.listing.setCurrentRow(self._filtered.index(current))
+        self.query.setFocus()
+
+    def eventFilter(self, obj, event):
+        from PySide6.QtCore import QEvent
+        if obj is self.query and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                cnt = self.listing.count()
+                if cnt:
+                    cur = self.listing.currentRow()
+                    nxt = (cur + (1 if key == Qt.Key.Key_Down else -1)) % cnt
+                    self.listing.setCurrentRow(nxt)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _refilter(self, text: str):
+        q = shortcuts.norm(text)
+        if not q:
+            pool = self._bridges
+        else:
+            pool = [
+                b for b in self._bridges
+                if q in shortcuts.norm(b.name)
+                or q in shortcuts.norm(b.inventory_id)
+                or q in shortcuts.norm(b.values.get('code', ''))
+                or q in shortcuts.norm(b.sheet)
+            ]
+        self._filtered = pool
+        self.listing.clear()
+        for b in pool:
+            badge = '✓ ' if b.done else '○ '
+            meta = f'  [{b.sheet}' + (f'・ID:{b.inventory_id}' if b.inventory_id else '') + ']'
+            self.listing.addItem(f'{badge}{b.name}{meta}')
+        if pool:
+            self.listing.setCurrentRow(0)
+        self.count_lbl.setText(f'符合 {len(pool)} / 共 {len(self._bridges)} 座橋梁')
+
+    def _accept_current(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self._filtered):
+            self.chosen = self._filtered[row]
+            self.accept()
+
+
 class RepairWindow(QMainWindow):
     def __init__(self, settings: Settings | None = None, profile=None, start_url=SITE):
         super().__init__()
@@ -270,7 +350,7 @@ class RepairWindow(QMainWindow):
         top_outer.setContentsMargins(8, 5, 8, 5)
         top_outer.setSpacing(5)
 
-        # 第一層：總表選擇／新建 ＋ 快速切換橋梁與搜尋
+        # 第一層：總表選擇／新建 ＋ 快速切換橋梁 ＋ 雙模式滑軌（連網建檔／離線設計）
         row1 = QHBoxLayout()
         row1.setSpacing(6)
 
@@ -282,16 +362,17 @@ class RepairWindow(QMainWindow):
         list_menu.addAction('📂 開啟既有總表…', self.pick_list)
         list_menu.addAction('↻ 重新載入總表', lambda: self.reload_list())
         list_menu.addSeparator()
+        list_menu.addAction('📂 開啟目前橋梁資料夾', self.open_bridge_folder)
         list_menu.addAction('📂 開啟總表所在資料夾', self.open_list_folder)
         list_btn.setMenu(list_menu)
 
         self.list_label = QLabel()
-        self.list_label.setStyleSheet('font-weight:bold; color:#0f2c4c;')
+        self.list_label.setStyleSheet('font-weight:bold;')
         self.list_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         prev_b, next_b = QPushButton('◀'), QPushButton('▶')
-        prev_b.setFixedWidth(30)
-        next_b.setFixedWidth(30)
+        prev_b.setFixedWidth(28)
+        next_b.setFixedWidth(28)
         prev_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
         next_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
         prev_b.setToolTip('上一座（Ctrl+←）')
@@ -302,20 +383,57 @@ class RepairWindow(QMainWindow):
         QShortcut(QKeySequence('Ctrl+Right'), self, lambda: self.step_bridge(1))
 
         self.bridge_box = WheelSafeCombo()
-        self.bridge_box.setMinimumWidth(220)
-        self.bridge_box.setMaximumWidth(340)
+        self.bridge_box.setMinimumWidth(200)
+        self.bridge_box.setMaximumWidth(310)
         self.bridge_box.setMaxVisibleItems(30)
         self.bridge_box.currentIndexChanged.connect(self.bridge_changed)
 
         self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText('搜尋橋名／ID（Enter 跳至總表橋梁）')
+        self.search_box.setPlaceholderText('搜尋橋名／ID（Enter 跳轉・Ctrl+K 快速選橋）')
         self.search_box.setClearButtonEnabled(True)
         self.search_box.returnPressed.connect(self.search_local)
-        self.search_box.setMinimumWidth(180)
+        self.search_box.setMinimumWidth(160)
+        QShortcut(QKeySequence('Ctrl+K'), self, self.open_quick_jump)
 
-        self.site_toggle = QPushButton('隱藏網站')
-        self.site_toggle.setToolTip('建檔與下載照片完成後，可隱藏左側網站全螢幕離線作業')
-        self.site_toggle.clicked.connect(self.toggle_site)
+        # 雙模式切換（Segmented Control）：🌐 連網建檔 ｜ 📐 離線設計
+        mode_wrap = QFrame()
+        mode_wrap.setStyleSheet('QFrame{border:1px solid #cbd5e1; border-radius:6px; padding:1px;}')
+        mode_lay = QHBoxLayout(mode_wrap)
+        mode_lay.setContentsMargins(2, 1, 2, 1)
+        mode_lay.setSpacing(2)
+        self.mode_online_btn = QPushButton('🌐 連網建檔')
+        self.mode_offline_btn = QPushButton('📐 離線設計')
+        for mb in (self.mode_online_btn, self.mode_offline_btn):
+            mb.setCheckable(True)
+            mb.setStyleSheet('QPushButton{padding:3px 9px; min-width:0px; border:none; border-radius:4px;}')
+        self.mode_online_btn.setToolTip('顯示左側 BMS2 網站與連網建檔工具列（Ctrl+Shift+M 切換）')
+        self.mode_offline_btn.setToolTip('隱藏網站並收折連網工具列，全畫面專注斷面設計與比對（Ctrl+Shift+M 切換）')
+        self.mode_online_btn.clicked.connect(lambda: self.set_work_mode(True, toast=True))
+        self.mode_offline_btn.clicked.connect(lambda: self.set_work_mode(False, toast=True))
+        mode_lay.addWidget(self.mode_online_btn)
+        mode_lay.addWidget(self.mode_offline_btn)
+        QShortcut(QKeySequence('Ctrl+Shift+M'), self, self.toggle_site)
+
+        # 保留 site_toggle 參照以維持既有呼叫端與測試相容
+        self.site_toggle = self.mode_offline_btn
+
+        # 離線模式下的精簡連網入口（不佔用整列工具條）
+        self.online_tools_btn = QToolButton()
+        self.online_tools_btn.setText('🌐 連網工具')
+        self.online_tools_btn.setToolTip('離線模式下仍可快速呼叫建檔、下載照片、GIS 位置圖等連網作業')
+        self.online_tools_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        ot_menu = QMenu(self.online_tools_btn)
+        ot_menu.addAction('① 建立目前橋梁總表資料', lambda: self.build_bridges([self.current] if self.current else []))
+        ot_menu.addAction('② 下載目前橋梁系統照片', lambda: self.download_photos_for([self.current] if self.current else []))
+        ot_menu.addAction('③ 截取目前橋梁 GIS 位置圖', lambda: self.capture_gis(self.current, ask=True))
+        ot_menu.addAction('🔍 在網站查詢目前橋梁', lambda: (self.set_work_mode(True), self.search_site()))
+        self.online_tools_btn.setMenu(ot_menu)
+
+        self.theme_toggle = QPushButton('🌙')
+        self.theme_toggle.setFixedWidth(32)
+        self.theme_toggle.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
+        self.theme_toggle.setToolTip('切換日間／夜間主題（對照 ZWCAD 黑底更護眼）')
+        self.theme_toggle.clicked.connect(self.toggle_theme)
 
         self.log_toggle = QPushButton('紀錄')
         self.log_toggle.setCheckable(True)
@@ -323,7 +441,7 @@ class RepairWindow(QMainWindow):
         self.log_toggle.setToolTip('顯示／收合下方作業紀錄面板')
         self.log_toggle.toggled.connect(self.toggle_log)
 
-        settings_btn = QPushButton('⚙ 設定…')
+        settings_btn = QPushButton('⚙ 設定')
         settings_btn.setToolTip('設定工作資料夾、照片捷徑資料夾與 GIS 截圖參數')
         settings_btn.clicked.connect(self.edit_settings)
 
@@ -339,20 +457,22 @@ class RepairWindow(QMainWindow):
 
         row1.addWidget(list_btn)
         row1.addWidget(self.list_label)
-        row1.addSpacing(8)
+        row1.addSpacing(4)
         row1.addWidget(prev_b)
         row1.addWidget(self.bridge_box)
         row1.addWidget(next_b)
         row1.addWidget(self.search_box, 1)
-        row1.addWidget(self.site_toggle)
+        row1.addWidget(mode_wrap)
+        row1.addWidget(self.online_tools_btn)
+        row1.addWidget(self.theme_toggle)
         row1.addWidget(self.log_toggle)
         row1.addWidget(settings_btn)
         row1.addWidget(account)
 
-        # 第二層：主功能流程按鈕（自動換行，不爆版）
-        flow_wrap = QWidget()
-        flow_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        row2 = theme.FlowLayout(flow_wrap, hspacing=6, vspacing=4)
+        # 第二層：連網建檔流程工具列（切換至「離線設計」模式時自動收折，釋放垂直空間）
+        self._online_bar = QWidget()
+        self._online_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        row2 = theme.FlowLayout(self._online_bar, hspacing=6, vspacing=4)
 
         self.buttons = {}
         build = QToolButton()
@@ -397,18 +517,16 @@ class RepairWindow(QMainWindow):
         self.buttons['search'].setToolTip('在左側網站查詢橋名並開啟基本資料頁（需登入）')
         self.buttons['search'].clicked.connect(self.search_site)
 
-        self.buttons['folder'] = QPushButton('📂 開啟工作資料夾')
-        self.buttons['folder'].clicked.connect(self.open_bridge_folder)
-
         self.buttons['stop'] = QPushButton('■ 停止')
         self.buttons['stop'].setEnabled(False)
+        theme.danger(self.buttons['stop'])
         self.buttons['stop'].clicked.connect(self.request_stop)
 
-        for key in ('build', 'photos', 'gis', 'search', 'folder', 'stop'):
+        for key in ('build', 'photos', 'gis', 'search', 'stop'):
             row2.addWidget(self.buttons[key])
 
         top_outer.addLayout(row1)
-        top_outer.addWidget(flow_wrap)
+        top_outer.addWidget(self._online_bar)
 
         # ── 左：內嵌網站（可隱藏）；右：三個精簡主分頁（已移除「基本資料／位置圖」）──
         self.site = SiteView(self.profile, self)
@@ -430,12 +548,14 @@ class RepairWindow(QMainWindow):
         self.overview_panel.new_list_requested.connect(self.new_list)
         self.overview_panel.open_list_requested.connect(self.pick_list)
         self.overview_panel.diagram_visibility_changed.connect(self.toggle_diagram)
+        self.overview_panel.list_visibility_changed.connect(self.toggle_bridge_list)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
+        self.overview_panel.set_list_visible(self.settings.list_visible)
         self.tabs.addTab(self.overview_panel, '📋 總覽')
 
         self.compare = CompareView()
         self.compare.download_requested.connect(lambda: self.download_photos_for([self.current] if self.current else []))
-        self.compare.photo_copied.connect(lambda p: self.log(f'已複製比對照片至 05.otherPic：{Path(p).name}'))
+        self.compare.photo_copied.connect(self._on_compare_photo_copied)
         self.tabs.addTab(self.compare, '📊 比對模式（離線）')
 
         self.own_explorer = ShortcutPhotoExplorer()
@@ -521,8 +641,8 @@ class RepairWindow(QMainWindow):
         layout.addWidget(self.vsplitter, 1)
         self.setCentralWidget(central)
 
-        self.site.setVisible(self.settings.site_visible)
-        self.site_toggle.setText('隱藏網站' if self.settings.site_visible else '顯示網站')
+        self.set_work_mode(self.settings.site_visible, toast=False)
+        self._sync_theme_button()
         self.update_paths()
         self.resize(1520, 920)
         self._apply_site_splitter_sizes()
@@ -583,6 +703,45 @@ class RepairWindow(QMainWindow):
     def toggle_diagram(self, on: bool):
         self.settings.diagram_visible = bool(on)
         self.settings.save()
+
+    def toggle_bridge_list(self, on: bool):
+        self.settings.list_visible = bool(on)
+        self.settings.save()
+
+    def open_quick_jump(self):
+        if not self.bridges:
+            theme.show_toast(self, '尚未載入待維修橋梁總表', kind='warn')
+            return
+        dlg = _QuickJumpDialog(self.bridges, self.current, self)
+        if dlg.exec() and dlg.chosen is not None:
+            self.select_bridge(dlg.chosen)
+
+    def _on_compare_photo_copied(self, path_str: str):
+        name = Path(path_str).name
+        self.log(f'已複製比對照片至 05.otherPic：{name}')
+        theme.show_toast(self, f'✓ 已複製至 05.otherPic：{name}', kind='success')
+
+    def _sync_theme_button(self):
+        dark = theme.is_dark()
+        self.theme_toggle.setText('☀' if dark else '🌙')
+        self.theme_toggle.setToolTip(
+            '切換為日間明亮主題' if dark else '切換為夜間深色主題（對照 ZWCAD 黑底更護眼）'
+        )
+        self._apply_mode_button_styles()
+
+    def toggle_theme(self):
+        new_mode = 'light' if theme.is_dark() else 'dark'
+        theme.apply(QApplication.instance(), new_mode)
+        self.settings.theme_mode = new_mode
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        self._sync_theme_button()
+        self.overview_panel.refresh_theme()
+        if self.data is not None and self.current is not None:
+            self.compare.set_data(self.data, f'{self.current.sheet} {self.current.label}')
+        theme.show_toast(self, '🌙 已切換為夜間模式' if new_mode == 'dark' else '☀ 已切換為日間模式', kind='info')
 
     # ================================================================ 路徑與總表
     def update_paths(self):
@@ -1048,16 +1207,41 @@ class RepairWindow(QMainWindow):
                 credentials.LOGIN_FILL_JS % (json.dumps(saved[0]), json.dumps(saved[1]), 'true' if force else 'false')
             )
 
-    def toggle_site(self):
-        on = not self.settings.site_visible
+    def _apply_mode_button_styles(self):
+        t = theme.tokens()
+        active_css = (
+            f'QPushButton{{background:{t["accent"]}; color:#ffffff; font-weight:bold; '
+            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}}'
+        )
+        idle_css = (
+            f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
+            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}}'
+            f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}'
+        )
+        online = bool(self.settings.site_visible)
+        self.mode_online_btn.setChecked(online)
+        self.mode_offline_btn.setChecked(not online)
+        self.mode_online_btn.setStyleSheet(active_css if online else idle_css)
+        self.mode_offline_btn.setStyleSheet(idle_css if online else active_css)
+
+    def set_work_mode(self, online: bool, *, toast: bool = False):
+        on = bool(online)
         self.site.setVisible(on)
+        self._online_bar.setVisible(on)
+        self.online_tools_btn.setVisible(not on)
         self.settings.site_visible = on
-        self.site_toggle.setText('隱藏網站' if on else '顯示網站')
+        self._apply_mode_button_styles()
         if on:
             sizes = self.splitter.sizes()
             if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
                 total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)
                 self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
+        if toast:
+            msg = '🌐 已切換為連網建檔模式' if on else '📐 已切換為離線設計模式（已釋放網站與工具列空間）'
+            theme.show_toast(self, msg, kind='info')
+
+    def toggle_site(self):
+        self.set_work_mode(not self.settings.site_visible, toast=True)
 
     # ================================================================ 連網：查橋
     def ask_choice(self, wanted, bridges, reason=''):
@@ -1550,6 +1734,7 @@ class RepairWindow(QMainWindow):
             QMessageBox.warning(self, '依已建檔資料重填', str(error))
             return
         self.reload_list(quiet=True)
+        theme.show_toast(self, '✓ 已依建檔資料重填總表', kind='info')
 
     # ================================================================ 關閉
     def closeEvent(self, event):
@@ -1577,8 +1762,9 @@ class RepairWindow(QMainWindow):
 def main(argv=None):
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName(APP_TITLE)
-    theme.apply(app)
-    window = RepairWindow()
+    settings = Settings.load()
+    theme.apply(app, settings.theme_mode)
+    window = RepairWindow(settings)
     window.show()
     return app.exec()
 

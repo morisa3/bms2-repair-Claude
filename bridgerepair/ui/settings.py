@@ -29,6 +29,8 @@ class Settings:
     site_visible: bool = True
     log_visible: bool = True
     diagram_visible: bool = True
+    list_visible: bool = True
+    theme_mode: str = 'light'
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
 

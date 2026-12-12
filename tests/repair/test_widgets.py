@@ -789,6 +789,56 @@ def test_shortcut_explorer_rename_single_and_batch(tmp_path):
     assert len(removed2) == 2 and explorer.files == [] and explorer.list.count() == 0
 
 
+def test_ux_streamlining_collapsible_drawer_filters_and_quick_jump(tmp_path):
+    """UI/UX Pro Max 版面瘦身：折疊卡片記憶、側邊清單抽屜、狀態快篩、圖表連動與 Ctrl+K 快速跳橋。"""
+    from bridgerepair.ui.main_window import _QuickJumpDialog
+
+    lst = tmp_path / 'ux_pro.xlsx'
+    make_list(lst)
+    bridges, sheets = repair_list.read_workbook(lst)
+    bridges[1].done = True  # 四湖N40 標記為已建檔
+
+    panel = OverviewPanel()
+    panel.resize(1280, 800)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[1], None)
+
+    # 1. 基本識別與定位預設收合，斷面尺寸預設展開
+    basic_box = panel._group_boxes['基本識別與定位']
+    sec_box = next(b for k, b in panel._group_boxes.items() if '斷面尺寸' in k)
+    assert basic_box.is_collapsed()
+    assert not sec_box.is_collapsed()
+
+    # 展開後切換橋梁仍記憶狀態
+    basic_box.toggle_collapsed()
+    assert not basic_box.is_collapsed()
+    panel.show_bridge_detail(bridges[0], None)
+    assert not panel._group_boxes['基本識別與定位'].is_collapsed()
+
+    # 2. 左側橋名清單一鍵收合與展開
+    assert panel.is_list_visible()
+    panel.toggle_list()
+    assert not panel.is_list_visible() and panel._left_pane.isHidden()
+    panel.toggle_list()
+    assert panel.is_list_visible() and not panel._left_pane.isHidden()
+
+    # 3. 狀態快篩膠囊（全部 / 已建檔 / 待建檔）
+    panel._set_status_filter('done')
+    assert panel.bridge_list.count() == 1 and panel.bridge_list.item(0).text() == '四湖N40'
+    panel._set_status_filter('todo')
+    assert panel.bridge_list.count() == 1 and panel.bridge_list.item(0).text() == '過港橋'
+    panel._set_status_filter('all')
+    assert panel.bridge_list.count() == 2
+
+    # 4. Ctrl+K 快速跳橋面板模糊篩選
+    dlg = _QuickJumpDialog(bridges, bridges[0])
+    dlg.query.setText('鹿窟')
+    assert dlg.listing.count() == 1
+    dlg._accept_current()
+    assert dlg.chosen is not None and dlg.chosen.name == '鹿窟三號橋'
+
+
+
 
 
 

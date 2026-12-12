@@ -1442,3 +1442,8 @@ class SectionDiagramWidget(QWidget):
             QMessageBox.warning(self, '匯出PNG', f'無法存檔：{target}')
             return
         QMessageBox.information(self, '匯出PNG', f'已儲存斷面示意圖：\n{target}')
+
+    def refresh_theme(self):
+        for canvas in (self.bridge_canvas, self.detail_canvas, self.plan_canvas, self.pier_canvas):
+            canvas.update()
+        self.update()
