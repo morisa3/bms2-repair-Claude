@@ -1742,6 +1742,8 @@ class RepairWindow(QMainWindow):
             self.stop_requested = True
         if self._detached_photo_win is not None:
             self.reattach_own_photos()
+        if self.overview_panel.is_diagram_detached():
+            self.overview_panel.reattach_diagram()
         if self.site.isVisible():
             sizes = self.splitter.sizes()
             if len(sizes) == 2 and sizes[0] >= MIN_SITE_WIDTH:

@@ -34,6 +34,7 @@ class BridgeData:
     prior: dict | None = None
     repairs: list | None = None
     triggers: dict = field(default_factory=dict)       # {維修前檢測日期: 掃描 dict}
+    cad: dict = field(default_factory=dict)            # 01.brigdeFEdata\\cad.json（斷面／擴建／橫隔梁／橋墩備份來源）
 
     @property
     def inventory_id(self) -> str:
@@ -82,6 +83,9 @@ def _latest(folder: Path, prefix: str) -> Path | None:
 def load(folder) -> BridgeData:
     folder = Path(folder)
     data = BridgeData(folder, _read(folder / META) or {}, _read(folder / BASIC / BASIC_FILE) or {})
+    cad_obj = _read(folder / BASIC / CAD_FILE)
+    if isinstance(cad_obj, dict):
+        data.cad = cad_obj
     latest, prior = _latest(folder / DEFECTS, '最新期'), _latest(folder / DEFECTS, '前一期')
     data.latest = _read(latest) if latest else None
     data.prior = _read(prior) if prior else None

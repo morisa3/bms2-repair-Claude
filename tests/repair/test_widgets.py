@@ -837,6 +837,40 @@ def test_ux_streamlining_collapsible_drawer_filters_and_quick_jump(tmp_path):
     dlg._accept_current()
     assert dlg.chosen is not None and dlg.chosen.name == '鹿窟三號橋'
 
+    # 5. 工作表分頁列高度不被壓成 0，且可獨立切換各工作表
+    panel.show()
+    APP.processEvents()
+    assert panel.sheet_bar.height() >= 24
+    panel.sheet_bar.setCurrentIndex(1)
+    assert panel.bridge_list.count() == 1 and panel.bridge_list.item(0).text() == '鹿窟三號橋'
+
+    # 6. 繪圖區放大（⛶ 放大）與獨立視窗拆出／收回
+    panel.toggle_diagram_maximized()
+    assert panel.is_diagram_maximized() and panel.scroll.isHidden() and not panel.is_list_visible()
+    panel.toggle_diagram_maximized()
+    assert not panel.is_diagram_maximized() and not panel.scroll.isHidden() and panel.is_list_visible()
+    panel.toggle_diagram_detached()
+    assert panel.is_diagram_detached()
+    panel.reattach_diagram()
+    assert not panel.is_diagram_detached()
+
+    # 7. Excel 缺少擴建／橫隔梁／護欄欄位時，自動從 cad.json 還原不遺失
+    from bridgerepair.core import workspace as ws_mod
+    fake_data = ws_mod.BridgeData(
+        folder=tmp_path,
+        cad={
+            'dimensions': {
+                'section_group': '3+2',
+                'railing_type': '舊式穿透式護欄',
+            }
+        },
+    )
+    panel.show_bridge_detail(bridges[1], fake_data)
+    assert panel._section_model.is_widened and panel._section_model.section_group == '3+2'
+    assert panel._text_of_key('railing_type') == '舊式穿透式護欄'
+    assert panel._dirty
+
+
 
 
 

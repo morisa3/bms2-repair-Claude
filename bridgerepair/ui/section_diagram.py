@@ -1148,6 +1148,8 @@ class SectionDiagramWidget(QWidget):
     """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋PNG 匯出的即時製圖區。"""
 
     span_index_changed = Signal(int)
+    maximize_toggled = Signal()
+    detach_toggled = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1162,7 +1164,7 @@ class SectionDiagramWidget(QWidget):
 
         # ── 頂部工具條 ──
         bar = QHBoxLayout()
-        bar.setSpacing(6)
+        bar.setSpacing(5)
         self.title_lbl = QLabel('📐 即時工程製圖區')
         self.title_lbl.setStyleSheet('font-weight:bold; color:#0f2c4c;')
         self.view_box = WheelSafeCombo()
@@ -1179,11 +1181,22 @@ class SectionDiagramWidget(QWidget):
         self.export_btn = QPushButton('📤 匯出PNG')
         self.export_btn.setToolTip('將目前分頁所顯示的工程圖存成 PNG 檔供檢視')
         self.export_btn.clicked.connect(self.export_png)
+        self.max_btn = QPushButton('⛶ 放大')
+        self.max_btn.setCheckable(True)
+        self.max_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
+        self.max_btn.setToolTip('放大繪圖區佔滿整個工作區（方便檢視與標註，快捷鍵 Ctrl+Shift+D）')
+        self.max_btn.clicked.connect(self.maximize_toggled)
+        self.detach_btn = QPushButton('🗗 獨立視窗')
+        self.detach_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
+        self.detach_btn.setToolTip('將繪圖區拆出至獨立大視窗／副螢幕，關閉視窗自動收回')
+        self.detach_btn.clicked.connect(self.detach_toggled)
         bar.addWidget(self.title_lbl, 1)
         bar.addWidget(self.detail_seg_box)
         bar.addWidget(self.view_box)
         bar.addWidget(self.span_box)
         bar.addWidget(self.export_btn)
+        bar.addWidget(self.max_btn)
+        bar.addWidget(self.detach_btn)
         root.addLayout(bar)
 
         # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖(防落) ──
@@ -1442,6 +1455,16 @@ class SectionDiagramWidget(QWidget):
             QMessageBox.warning(self, '匯出PNG', f'無法存檔：{target}')
             return
         QMessageBox.information(self, '匯出PNG', f'已儲存斷面示意圖：\n{target}')
+
+    def set_maximized_state(self, maximized: bool):
+        maximized = bool(maximized)
+        self.max_btn.setChecked(maximized)
+        self.max_btn.setText('↩ 還原' if maximized else '⛶ 放大')
+
+    def set_detached_state(self, detached: bool):
+        detached = bool(detached)
+        self.detach_btn.setText('↩ 收回主窗' if detached else '🗗 獨立視窗')
+        self.max_btn.setVisible(not detached)
 
     def refresh_theme(self):
         for canvas in (self.bridge_canvas, self.detail_canvas, self.plan_canvas, self.pier_canvas):
