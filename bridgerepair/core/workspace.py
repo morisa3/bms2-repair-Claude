@@ -144,17 +144,53 @@ def save_repairs(folder: Path, repairs) -> Path:
     return path
 
 
+def collect_other_photos(folder: Path) -> list[dict]:
+    """掃描 05.otherPic 內的入圖照片（含相對路徑、像素寬高、長寬比與 %%U CAD 標題）。"""
+    from PIL import Image
+    from .photos import list_images
+
+    other_dir = Path(folder) / OTHER
+    if not other_dir.is_dir():
+        return []
+    out: list[dict] = []
+    for p in list_images(other_dir):
+        w_px, h_px = 0, 0
+        try:
+            with Image.open(p) as im:
+                w_px, h_px = im.size
+        except Exception:
+            pass
+        aspect = round(w_px / h_px, 4) if (w_px > 0 and h_px > 0) else 1.3333
+        caption = p.stem.replace('_', ' ').strip()
+        try:
+            rel = str(p.relative_to(folder))
+        except ValueError:
+            rel = p.name
+        out.append({
+            'path': str(p),
+            'relative_path': rel,
+            'filename': p.name,
+            'caption': caption,
+            'cad_caption': f'%%U{caption}' if caption else '',
+            'width_px': w_px,
+            'height_px': h_px,
+            'aspect': aspect,
+        })
+    return out
+
+
 def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None,
              defect_annotations: list[DefectAnnotation] | None = None) -> Path:
     index = data.photo_index().get('by_der', {})
     location = data.location_image if data.location_image.is_file() else ''
     location_meta = _read(data.location_image.with_suffix('.json')) or {} if location else {}
     anns = data.annotations if defect_annotations is None else list(defect_annotations)
+    selected_photos = collect_other_photos(data.folder)
     payload = cad_data(
         data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs, data.triggers,
         location_image=location, photo_index=index, folder_label=label,
         excel_values=excel_values, location_meta=location_meta,
-        defect_annotations=anns,
+        defect_annotations=anns, selected_photos=selected_photos,
     )
     data.cad = payload
     path = data.folder / BASIC / CAD_FILE

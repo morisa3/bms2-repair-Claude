@@ -550,6 +550,7 @@ class RepairWindow(QMainWindow):
         self.overview_panel.diagram_visibility_changed.connect(self.toggle_diagram)
         self.overview_panel.list_visibility_changed.connect(self.toggle_bridge_list)
         self.overview_panel.annotations_changed.connect(self.save_bridge_annotations)
+        self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
         self.tabs.addTab(self.overview_panel, '📋 總覽')
@@ -1747,6 +1748,93 @@ class RepairWindow(QMainWindow):
                                   excel_values=merged_vals, defect_annotations=anns)
         self.log(f'已更新 {path}')
         theme.show_toast(self, '✓ 已更新 cad.json', kind='info')
+
+    def export_zwcad_dialog(self):
+        """開啟 ZWCAD 標準版匯出設定對話框（選比例 1:50/1:100/1:200），匯出 .dxf 與 .scr 腳本。"""
+        if self.current is None:
+            return
+        from ..core import cad_export
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'匯出 ZWCAD 標準版素材包 — {self.current.name}')
+        dlg.resize(460, 260)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+
+        tip = QLabel(
+            '將依貴公司標準圖層（1/2/3/4/TEXT/DIM/0）匯出 1:1 向量 .dxf 圖塊\n'
+            '（橫斷面＋橋面板平面圖＋鋼筋外露 ANSI31 標註＋標準說明）及 ZWCAD 標準版 .scr 貼圖腳本。'
+        )
+        tip.setWordWrap(True)
+        tip.setStyleSheet('color:#475569;')
+        lay.addWidget(tip)
+
+        form = QFormLayout()
+        scale_box = WheelSafeCombo()
+        scale_box.addItem('1 : 50（小橋／細節強調）', 50)
+        scale_box.addItem('1 : 100（最常用標準比例）', 100)
+        scale_box.addItem('1 : 200（大跨／長橋）', 200)
+        scale_box.setCurrentIndex(1)
+        form.addRow('文字與標註比例：', scale_box)
+
+        chk_loc = QCheckBox('包含位置圖框、GPS 座標與指北針（.scr 自動貼入位置圖.png）')
+        chk_loc.setChecked(True)
+        chk_photos = QCheckBox('包含 05.otherPic 照片格陣與 %%U 標題（.scr 自動貼入照片）')
+        chk_photos.setChecked(True)
+        chk_open = QCheckBox('匯出完成後自動開啟 cad_export 資料夾')
+        chk_open.setChecked(True)
+        for chk in (chk_loc, chk_photos, chk_open):
+            form.addRow('', chk)
+        lay.addLayout(form)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText('🚀 立即匯出')
+        theme.primary(btns.button(QDialogButtonBox.StandardButton.Ok))
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        install_wheel_guard(dlg)
+
+        if not dlg.exec():
+            return
+
+        folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
+        if folder is None:
+            QMessageBox.warning(self, '匯出 ZWCAD', '無法建立本橋工作資料夾。')
+            return
+        merged_vals = dict(self.current.values)
+        for k, v in self.overview_panel.current_form_values().items():
+            if v:
+                merged_vals[k] = v
+        anns = self.overview_panel.section_diagram.annotations()
+        export_dir = folder / folders.BASIC / cad_export.EXPORT_SUBDIR
+        try:
+            res = cad_export.export_zwcad_package(
+                self.data,
+                self.current.name,
+                merged_vals,
+                export_dir=export_dir,
+                scale=int(scale_box.currentData() or 100),
+                annotations=anns,
+                include_location=chk_loc.isChecked(),
+                include_photos=chk_photos.isChecked(),
+            )
+        except Exception as err:
+            QMessageBox.warning(self, '匯出 ZWCAD 失敗', str(err))
+            return
+
+        self.log(
+            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，標註 {res.annotation_count} 處、'
+            f'照片 {res.photo_count} 張）→ {res.export_dir}'
+        )
+        theme.show_toast(
+            self,
+            f'✓ 已匯出 ZWCAD（1:{res.scale}・標註 {res.annotation_count} 處・照片 {res.photo_count} 張）',
+            kind='success',
+            ms=3500,
+        )
+        if chk_open.isChecked():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
 
     def rewrite_list_row(self):
         if not self.data or not self.current:

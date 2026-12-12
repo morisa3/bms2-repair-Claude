@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 10, 0, 0),
-    prodvers=(1, 10, 0, 0),
+    filevers=(1, 11, 0, 0),
+    prodvers=(1, 11, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', '公路橋梁檢測填報專案'),
             StringStruct('FileDescription', '公路橋梁維修設計助手（BMS2 維修資料搜尋建立）'),
-            StringStruct('FileVersion', '1.10.0.0'),
+            StringStruct('FileVersion', '1.11.0.0'),
             StringStruct('InternalName', 'BridgeRepair'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 BridgeFill'),
-            StringStruct('OriginalFilename', '公路橋梁維修助手-v1.10.000.exe'),
+            StringStruct('OriginalFilename', '公路橋梁維修助手-v1.11.000.exe'),
             StringStruct('ProductName', '公路橋梁維修設計助手'),
-            StringStruct('ProductVersion', '1.10.0.0')
+            StringStruct('ProductVersion', '1.11.0.0')
           ]
         )
       ]

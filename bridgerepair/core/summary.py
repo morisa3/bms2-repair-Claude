@@ -224,7 +224,7 @@ def defect_entries(scan: dict | None, period: str, photo_index: dict | None = No
 
 
 def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=None, *, location_image='', photo_index=None,
-             folder_label='', excel_values=None, location_meta=None, defect_annotations=None) -> dict:
+             folder_label='', excel_values=None, location_meta=None, defect_annotations=None, selected_photos=None) -> dict:
     """CAD 腳本用 JSON：完整對應 CAD 匯入六步驟：
     1. 導入位置圖（location_image, location_meta）
     2. 導入劣化圖片與下方劣化類型文字（repair_targets[*].photo_items, caption）
@@ -439,6 +439,8 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     if ann_objs:
         out['defect_annotations'] = [a.to_cad_dict(ref_w) for a in ann_objs]
         out['defect_annotation_summary'] = summarize_annotations(ann_objs)
+    if selected_photos:
+        out['selected_photos'] = list(selected_photos)
     return out
 
 

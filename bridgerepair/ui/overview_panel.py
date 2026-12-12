@@ -384,6 +384,7 @@ class OverviewPanel(QWidget):
     diagram_visibility_changed = Signal(bool)
     list_visibility_changed = Signal(bool)
     annotations_changed = Signal(list)
+    export_zwcad_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -627,6 +628,11 @@ class OverviewPanel(QWidget):
         self.cad_btn.setToolTip('整合基本資料、斷面尺寸、照片與位置圖重新產生 cad.json')
         self.cad_btn.clicked.connect(self.cad_requested)
 
+        self.export_zwcad_btn = QPushButton('🚀 匯出 ZWCAD')
+        self.export_zwcad_btn.setToolTip('匯出 ZWCAD 標準版可用的 .dxf 向量工程圖（含鋼筋外露標註與標準說明）與 .scr 貼圖腳本')
+        self.export_zwcad_btn.clicked.connect(self.export_zwcad_requested)
+        theme.primary(self.export_zwcad_btn)
+
         self.more_btn = QToolButton()
         self.more_btn.setText('⋯ 更多')
         self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -642,6 +648,7 @@ class OverviewPanel(QWidget):
         actions_row.addWidget(self.save_btn)
         actions_row.addWidget(self.location_btn)
         actions_row.addWidget(self.cad_btn)
+        actions_row.addWidget(self.export_zwcad_btn)
         actions_row.addWidget(self.more_btn)
         actions_row.addStretch(1)
 
@@ -1043,7 +1050,7 @@ class OverviewPanel(QWidget):
             self.detail_meta.setText('')
             self.section_diagram.set_model(SectionModel(), '')
             self._set_dirty(False)
-            for b in (self.save_btn, self.revert_btn, self.rewrite_btn, self.location_btn, self.cad_btn, self.folder_btn):
+            for b in (self.save_btn, self.revert_btn, self.rewrite_btn, self.location_btn, self.cad_btn, self.export_zwcad_btn, self.folder_btn):
                 b.setEnabled(False)
             return
 
@@ -1062,6 +1069,7 @@ class OverviewPanel(QWidget):
         self.location_btn.setEnabled(True)
         self.rewrite_btn.setEnabled(data is not None)
         self.cad_btn.setEnabled(data is not None)
+        self.export_zwcad_btn.setEnabled(True)
         self.folder_btn.setEnabled(True)
 
         headers = bridge.headers or [(idx + 1, k, k) for idx, k in enumerate(bridge.values.keys())]

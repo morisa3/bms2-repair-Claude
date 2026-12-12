@@ -655,3 +655,58 @@ def test_diaphragm_deck_plan_and_pier_models_with_cad_export(tmp_path):
     assert [d.code for d in pm_w.diaphragms if d.row_index == 1] == ['1D1-1', '1D1-2', '1D1-3', '1D1-4', '1D1-5', '1D1-6']
     assert [s.code for s in pm_w.slab_panels] == ['1S1-1', '1S1-2', '1S1-3', '1S2-1', '1S2-2', '1S2-3']
 
+
+def test_zwcad_dxf_and_scr_export(tmp_path):
+    """v1.11：ZWCAD 標準版一鍵匯出（.dxf 向量工程圖＋ANSI31 鋼筋外露標註＋標準說明＋.scr 貼圖腳本）。"""
+    import ezdxf
+    from PIL import Image
+    from bridgerepair.core import cad_export
+    from bridgerepair.core.annotations import VIEW_PIER, VIEW_PLAN, VIEW_SECTION, DefectAnnotation
+
+    folder = folders.ensure(tmp_path / '04.測試橋')
+    Image.new('RGB', (800, 600), 'green').save(folder / folders.LOCATION / workspace.LOCATION_FILE)
+    Image.new('RGB', (800, 600), 'gray').save(folder / folders.OTHER / 'S1橋面板_混凝土剝落鋼筋外露.jpg')
+    Image.new('RGB', (600, 800), 'blue').save(folder / folders.OTHER / 'P1墩柱_鋼筋外露.jpg')
+
+    data = workspace.load(folder)
+    selected = workspace.collect_other_photos(folder)
+    assert len(selected) == 2
+    assert any(p['cad_caption'] == '%%US1橋面板 混凝土剝落鋼筋外露' for p in selected)
+
+    excel_vals = {
+        'spans': '2', 'length': '30', 'distribution': '2@15M',
+        'full_width': '9.5', 'width_min': '8.5',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '4', 'girder_height': '1.0', 'girder_width': '0.35',
+        'cantilever_width': '0.8', 'inner_slab_width': '2.1', 't_haunch_height': '0.2',
+        'deck': '0.25', 'railing': '0.9', 'height_now': '3.5',
+        'lat': '23.720480', 'lon': '120.354034',
+    }
+    anns = [
+        DefectAnnotation(id='ann_001', view=VIEW_PLAN, span_index=1, x=2.0, y=4.5, width=1.5, height=0.8,
+                         target_no='No.1', component_code='1S1-2'),
+        DefectAnnotation(id='ann_002', view=VIEW_SECTION, span_index=1, x=7.2, y=0.4, width=1.0, height=0.5,
+                         side='R', target_no='No.2', component_code='1G4'),
+        DefectAnnotation(id='ann_003', view=VIEW_PIER, span_index=1, x=1.5, y=1.2, width=0.8, height=0.6,
+                         side='L', target_no='No.3', component_code='P1'),
+    ]
+    res = cad_export.export_zwcad_package(
+        data, '測試橋', excel_vals,
+        export_dir=folder / folders.BASIC / cad_export.EXPORT_SUBDIR,
+        scale=100, annotations=anns,
+    )
+    assert res.dxf_path.is_file() and res.attach_scr_path.is_file() and res.template_scr_path.is_file()
+    assert res.has_location and res.photo_count == 2 and res.annotation_count == 3
+
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    assert sum(1 for e in msp if e.dxftype() == 'HATCH') == 3
+    mtexts = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
+    assert any('A=1.50m*0.80m=1.20m²' in m for m in mtexts)
+    assert any('A=1.00m*0.50m=0.50m²' in m for m in mtexts)
+    assert any('A=0.80m*0.60m=0.48m²' in m for m in mtexts)
+    assert res.attach_scr_path.read_text(encoding='utf-8').count('-IMAGE') == 3
+    assert '-INSERT' in res.template_scr_path.read_text(encoding='utf-8')
+
+
