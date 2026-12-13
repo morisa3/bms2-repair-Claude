@@ -567,12 +567,8 @@ class RepairWindow(QMainWindow):
         self.own_explorer.jump_bridge_requested.connect(self.jump_to_current_shortcut)
         self.own_explorer.shortcut_activated.connect(self._on_explorer_shortcut_activated)
         self.own_explorer.detach_toggled.connect(self.toggle_own_photos_detached)
-        self.own_explorer.photo_renamed.connect(
-            lambda old_p, new_p: self.log(f'照片更名：{Path(old_p).name} → {Path(new_p).name}')
-        )
-        self.own_explorer.photo_deleted.connect(
-            lambda p: self.log(f'已刪除 05.otherPic 照片：{Path(p).name}')
-        )
+        self.own_explorer.photo_renamed.connect(self._on_other_photo_renamed)
+        self.own_explorer.photo_deleted.connect(self._on_other_photo_deleted)
 
         # 自行拍攝照片分頁容器：page 0 嵌於主視窗、page 1 拆出至副螢幕時的提示頁
         self._own_dock_page = QWidget()
@@ -723,7 +719,16 @@ class RepairWindow(QMainWindow):
     def _on_compare_photo_copied(self, path_str: str):
         name = Path(path_str).name
         self.log(f'已複製比對照片至 05.otherPic：{name}')
+        self.overview_panel.refresh_sheet_layout_photos()
         theme.show_toast(self, f'✓ 已複製至 05.otherPic：{name}', kind='success')
+
+    def _on_other_photo_renamed(self, old_p: str, new_p: str):
+        self.log(f'照片更名：{Path(old_p).name} → {Path(new_p).name}')
+        self.overview_panel.refresh_sheet_layout_photos()
+
+    def _on_other_photo_deleted(self, p: str):
+        self.log(f'已刪除 05.otherPic 照片：{Path(p).name}')
+        self.overview_panel.refresh_sheet_layout_photos()
 
     def _sync_theme_button(self):
         dark = theme.is_dark()

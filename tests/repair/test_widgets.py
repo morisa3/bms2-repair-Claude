@@ -585,7 +585,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
 
     assert not panel._dirty
     assert panel._diaphragm_editor is not None and panel._pier_editor is not None
-    assert panel.section_diagram.diagram_tabs.count() == 4
+    assert panel.section_diagram.diagram_tabs.count() == 5
 
     # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
     de = panel._diaphragm_editor
@@ -992,10 +992,31 @@ def test_sheet_layout_composer_v112(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
 
     sd = panel.section_diagram
-    assert sd.diagram_tabs.count() == 4
+    assert sd.diagram_tabs.count() == 5
+
+    # 測試 Tab 1 平面圖上構/下構切換與繪製
+    sd.show_tab(1)
+    sd.plan_layer_box.setCurrentIndex(1)  # 上構
+    assert sd.plan_canvas.layer_mode() == 'upper'
+    img_up = QImage(720, 480, QImage.Format.Format_ARGB32)
+    p_up = QPainter(img_up)
+    sd.plan_canvas.render_to(p_up, img_up.rect())
+    p_up.end()
+
+    # 測試 Tab 3 左側視圖／右側視圖與標註
     sd.show_tab(3)
+    sd.side_view_box.setCurrentIndex(0)
+    ann_l = sd.add_rebar_annotation()
+    assert ann_l.view == 'side_left'
+    sd.side_view_box.setCurrentIndex(1)
+    img_side = QImage(720, 420, QImage.Format.Format_ARGB32)
+    p_side = QPainter(img_side)
+    sd.side_canvas.render_to(p_side, img_side.rect())
+    p_side.end()
+
+    # 測試 Tab 4 出圖排版預覽（比例切換、新增附頁、旋轉 90°、圖面勾選、匯出訊號）
+    sd.show_tab(4)
     comp = sd.layout_composer
-    # 單跨橋梁不應有橋墩區塊
     assert comp.plan().block_of(sheet_layout.BLOCK_PIER) is None
 
     changed_events = []
@@ -1003,11 +1024,23 @@ def test_sheet_layout_composer_v112(tmp_path):
     panel.sheet_layout_changed.connect(changed_events.append)
     panel.export_layout_requested.connect(export_events.append)
 
-    # 切換比例至 1:200
     comp.scale_box.setCurrentIndex(2)
     assert comp.plan().scale == 200 and len(changed_events) >= 1
 
-    # 新增附頁並將目前選取區塊移至第 2 頁 (S-1a)
+    # 選取上構平面並旋轉 90°
+    up_idx = comp.block_box.findData('plan_upper')
+    assert up_idx >= 0
+    comp.block_box.setCurrentIndex(up_idx)
+    assert comp.rotate_btn.isEnabled()
+    comp.rotate_btn.click()
+    assert comp.plan().block_of(sheet_layout.BLOCK_PLAN_UPPER).rotation == 90
+
+    # 勾選啟用左側視圖、取消橫斷面
+    comp._view_checks[sheet_layout.BLOCK_SIDE_LEFT].setChecked(True)
+    comp._view_checks[sheet_layout.BLOCK_SECTION].setChecked(False)
+    assert comp.plan().block_of(sheet_layout.BLOCK_SIDE_LEFT).visible is True
+    assert comp.plan().block_of(sheet_layout.BLOCK_SECTION).visible is False
+
     prev_pages = comp.plan().page_count
     comp.add_page_btn.click()
     assert comp.plan().page_count == prev_pages + 1
@@ -1017,7 +1050,6 @@ def test_sheet_layout_composer_v112(tmp_path):
     sel = comp._selected_block()
     assert sel is not None and sel.x == 6.5 and sel.y == 12.0
 
-    # 驗證畫布繪製與匯出訊號
     img = QImage(900, 640, QImage.Format.Format_ARGB32)
     p = QPainter(img)
     comp.canvas.render_to(p, img.rect())

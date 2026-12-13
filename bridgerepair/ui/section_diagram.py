@@ -18,8 +18,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
-    VIEW_PIER, VIEW_PLAN, VIEW_SECTION, DefectAnnotation, detect_plan_component,
-    extract_rebar_targets, next_annotation_id, next_target_no, summarize_annotations,
+    PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    DefectAnnotation, detect_plan_component, extract_rebar_targets, next_annotation_id, next_target_no,
+    summarize_annotations,
 )
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import PierModel
@@ -31,7 +32,7 @@ from ..core.section import (
 )
 from ..core.sheet_layout import SheetLayoutPlan
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
-from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas
+from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas, SideElevationCanvas
 from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
 
@@ -1166,6 +1167,7 @@ class SectionDiagramWidget(QWidget):
     annotations_changed = Signal(list)       # list[DefectAnnotation]
     layout_changed = Signal(object)          # SheetLayoutPlan
     layout_export_requested = Signal(object) # SheetLayoutPlan
+    layout_refresh_photos_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1252,19 +1254,25 @@ class SectionDiagramWidget(QWidget):
         sec_lay.addWidget(self.canvas_split, 1)
         self.diagram_tabs.addTab(sec_page, '📐 橫斷面圖')
 
-        # Tab 1: 橋面板平面圖（橫隔梁）
+        # Tab 1: 橋面板平面圖（下構：主梁＋橫隔梁 ／ 上構：路面＋橋護欄）
         plan_page = QWidget()
         plan_lay = QVBoxLayout(plan_page)
         plan_lay.setContentsMargins(0, 4, 0, 0)
         plan_lay.setSpacing(5)
         self.plan_status_frame = QFrame()
         self.plan_status_frame.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #5b9bd5; border-radius:4px;}')
-        pl_lay = QVBoxLayout(self.plan_status_frame)
-        pl_lay.setContentsMargins(8, 5, 8, 5)
+        pl_lay = QHBoxLayout(self.plan_status_frame)
+        pl_lay.setContentsMargins(8, 4, 8, 4)
         self.plan_status_lbl = QLabel('請選擇橋梁檢視橋面板與橫隔梁平面圖')
         self.plan_status_lbl.setWordWrap(True)
         self.plan_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
-        pl_lay.addWidget(self.plan_status_lbl)
+        self.plan_layer_box = WheelSafeCombo()
+        self.plan_layer_box.addItem('下構：主梁＋橫隔梁', 'lower')
+        self.plan_layer_box.addItem('上構：路面＋橋護欄', 'upper')
+        self.plan_layer_box.setToolTip('切換橋面板平面圖顯示下構（主梁／橫隔梁）或上構（路面／護欄），各自獨立標註劣化位置')
+        self.plan_layer_box.currentIndexChanged.connect(self._on_plan_layer_changed)
+        pl_lay.addWidget(self.plan_status_lbl, 1)
+        pl_lay.addWidget(self.plan_layer_box)
         plan_lay.addWidget(self.plan_status_frame)
         self.plan_canvas = DeckPlanCanvas()
         plan_lay.addWidget(self.plan_canvas, 1)
@@ -1288,10 +1296,34 @@ class SectionDiagramWidget(QWidget):
         pier_lay.addWidget(self.pier_canvas, 1)
         self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖(防落)')
 
-        # Tab 3: 出圖排版預覽（鎖定 S-1~S-6(斗六).dxf 實測 79.4×55.4m @ 1:100 圖框）
+        # Tab 3: 左側視圖／右側視圖（上構護欄＋橋面板側面、下構主梁＋支承）
+        side_page = QWidget()
+        side_lay = QVBoxLayout(side_page)
+        side_lay.setContentsMargins(0, 4, 0, 0)
+        side_lay.setSpacing(5)
+        side_bar = QFrame()
+        side_bar.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #5b9bd5; border-radius:4px;}')
+        sb_lay = QHBoxLayout(side_bar)
+        sb_lay.setContentsMargins(8, 4, 8, 4)
+        self.side_status_lbl = QLabel('縱向側視圖（上構：護欄＋橋面板側面；下構：外緣主梁＋支承）— 可標註 xL/xR 與 Z 劣化位置')
+        self.side_status_lbl.setWordWrap(True)
+        self.side_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
+        self.side_view_box = WheelSafeCombo()
+        self.side_view_box.addItem('左側視圖 (L)', 'left')
+        self.side_view_box.addItem('右側視圖 (R)', 'right')
+        self.side_view_box.currentIndexChanged.connect(self._on_side_view_changed)
+        sb_lay.addWidget(self.side_status_lbl, 1)
+        sb_lay.addWidget(self.side_view_box)
+        side_lay.addWidget(side_bar)
+        self.side_canvas = SideElevationCanvas()
+        side_lay.addWidget(self.side_canvas, 1)
+        self.diagram_tabs.addTab(side_page, '📏 側視圖(左/右)')
+
+        # Tab 4: 出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）
         self.layout_composer = SheetLayoutComposer()
         self.layout_composer.layout_changed.connect(self.layout_changed)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
+        self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
 
         root.addWidget(self.diagram_tabs, 1)
@@ -1398,8 +1430,8 @@ class SectionDiagramWidget(QWidget):
         self.ann_panel.hide()
         root.addWidget(self.ann_panel)
 
-        # 綁定三個畫布的互動標註控制器
-        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay):
+        # 綁定四個畫布的互動標註控制器（橫斷面、平面、橋墩、側視）
+        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay, self.side_canvas.overlay):
             ov.selection_changed.connect(self._on_overlay_selection_changed)
             ov.annotation_changed.connect(self._on_overlay_annotation_changed)
 
@@ -1435,18 +1467,33 @@ class SectionDiagramWidget(QWidget):
     def _current_view_kind(self) -> str:
         idx = self.diagram_tabs.currentIndex()
         if idx == 1:
-            return VIEW_PLAN
+            return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
         if idx == 2:
             return VIEW_PIER
+        if idx == 3:
+            return VIEW_SIDE_RIGHT if self.side_canvas.side() == 'right' else VIEW_SIDE_LEFT
         return VIEW_SECTION
+
+    def _on_plan_layer_changed(self, _idx: int):
+        mode = str(self.plan_layer_box.currentData() or 'lower')
+        self.plan_canvas.set_layer_mode(mode)
+        self._sync_overlays()
+        self._refresh_ann_inspector()
+
+    def _on_side_view_changed(self, _idx: int):
+        sd = str(self.side_view_box.currentData() or 'left')
+        self.side_canvas.set_side(sd)
+        self._sync_overlays()
+        self._refresh_ann_inspector()
 
     def _on_tab_changed(self, idx: int):
         is_sec = idx == 0
         is_plan = idx == 1
-        is_layout = idx == 3
+        is_side = idx == 3
+        is_layout = idx == 4
         self.view_box.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
-        self.span_box.setVisible(is_plan and self.span_box.count() > 1)
+        self.span_box.setVisible((is_plan or is_side) and self.span_box.count() > 1)
         self.annotate_btn.setVisible(not is_layout)
         if hasattr(self, 'ann_panel'):
             self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
@@ -1462,6 +1509,7 @@ class SectionDiagramWidget(QWidget):
     def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None):
         self._plan_model = plan
         self.plan_canvas.set_model(plan)
+        self.side_canvas.set_models(self._model, plan)
         # 同步跨號切換器
         sc = max(1, plan.span_count)
         new_items = []
@@ -1590,7 +1638,7 @@ class SectionDiagramWidget(QWidget):
 
     def export_png(self):
         tab_idx = self.diagram_tabs.currentIndex()
-        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖', '出圖排版預覽')[tab_idx] if 0 <= tab_idx < 4 else '工程圖'
+        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖', '側視圖', '出圖排版預覽')[tab_idx] if 0 <= tab_idx < 5 else '工程圖'
         default_name = f'{self._bridge_name or "橋梁"}_{suffix}.png'
         target, _ = QFileDialog.getSaveFileName(self, f'匯出{suffix}', default_name, 'PNG 圖片 (*.png)')
         if not target:
@@ -1610,6 +1658,13 @@ class SectionDiagramWidget(QWidget):
             self.pier_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
             p.end()
         elif tab_idx == 3:
+            pix = QPixmap(1200, 720)
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self.side_canvas.render_to(p, QRectF(0, 0, 1200, 720).toRect())
+            p.end()
+        elif tab_idx == 4:
             pix = QPixmap(1280, 900)
             pix.fill(_BG)
             p = QPainter(pix)
@@ -1639,6 +1694,7 @@ class SectionDiagramWidget(QWidget):
         girder_height_m: float = 1.0,
         pier_height_m: float = 3.5,
         photo_count: int = 0,
+        photos: list[dict] | None = None,
         annotation_count: int = 0,
         saved_plan: SheetLayoutPlan | None = None,
     ):
@@ -1650,9 +1706,13 @@ class SectionDiagramWidget(QWidget):
             girder_height_m=girder_height_m,
             pier_height_m=pier_height_m,
             photo_count=photo_count,
+            photos=photos,
             annotation_count=annotation_count,
             saved_plan=saved_plan,
         )
+
+    def sync_sheet_layout_photos(self, photos: list[dict], *, emit: bool = True):
+        self.layout_composer.sync_photos(photos, emit=emit)
 
     def sheet_layout(self) -> SheetLayoutPlan:
         return self.layout_composer.plan()
@@ -1668,7 +1728,10 @@ class SectionDiagramWidget(QWidget):
         self.max_btn.setVisible(not detached)
 
     def refresh_theme(self):
-        for canvas in (self.bridge_canvas, self.detail_canvas, self.plan_canvas, self.pier_canvas, self.layout_composer.canvas):
+        for canvas in (
+            self.bridge_canvas, self.detail_canvas, self.plan_canvas,
+            self.pier_canvas, self.side_canvas, self.layout_composer.canvas,
+        ):
             canvas.update()
         self.update()
 
@@ -1680,9 +1743,10 @@ class SectionDiagramWidget(QWidget):
             self.annotate_btn.blockSignals(True)
             self.annotate_btn.setChecked(self._annotate_mode)
             self.annotate_btn.blockSignals(False)
-        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay):
+        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay, self.side_canvas.overlay):
             ov.set_enabled(self._annotate_mode)
-        self.ann_panel.setVisible(self._annotate_mode or bool(self._annotations))
+        is_layout = self.diagram_tabs.currentIndex() == 4
+        self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
         self._refresh_ann_inspector()
 
     def is_annotate_mode(self) -> bool:
@@ -1695,14 +1759,17 @@ class SectionDiagramWidget(QWidget):
         self._sync_overlays()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
-        self.ann_panel.setVisible(self._annotate_mode or bool(self._annotations))
+        is_layout = self.diagram_tabs.currentIndex() == 4
+        self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
 
     def annotations(self) -> list[DefectAnnotation]:
         return list(self._annotations)
 
     def _ref_width_for_view(self, view: str) -> float:
-        if view == VIEW_PLAN:
+        if view in PLAN_VIEWS:
             return max(2.0, float(self._plan_model.full_width_m or self._model.full_width or 8.5))
+        if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            return max(3.0, float(self._plan_model.span_length_m or 15.0))
         if view == VIEW_PIER:
             return max(2.0, float(self._pier_model.full_width_m or self._model.full_width or 8.5))
         return max(2.0, float(self._model.full_width or 8.5))
@@ -1714,6 +1781,7 @@ class SectionDiagramWidget(QWidget):
             self._annotations, span_index=si, selected_id=self._selected_ann_id, plan_model=self._plan_model,
         )
         self.pier_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
+        self.side_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
 
     def _selected_annotation(self) -> DefectAnnotation | None:
         if not self._selected_ann_id:
@@ -1749,11 +1817,11 @@ class SectionDiagramWidget(QWidget):
         w = min(max(0.10, round(w, 2)), max(0.20, round(ref_w * 0.8, 2)))
         h = max(0.10, round(h, 2))
 
-        if v == VIEW_PLAN:
+        if v in PLAN_VIEWS:
             span_l = max(3.0, float(self._plan_model.span_length_m or 15.0))
             x = round(max(0.0, (ref_w - w) / 2.0), 2)
             y = round(max(0.0, (span_l - h) / 2.0), 2)
-            comp = detect_plan_component(self._plan_model, x, y, w, h)
+            comp = detect_plan_component(self._plan_model, x, y, w, h) if v == VIEW_PLAN else '橋面／護欄(上構)'
             side = ''
         else:
             x = round(max(0.0, min(ref_w - w, 0.8)), 2)
@@ -1814,7 +1882,7 @@ class SectionDiagramWidget(QWidget):
         self._syncing_ann_ui = True
         try:
             ref_w = self._ref_width_for_view(ann.view)
-            is_elev = ann.view != VIEW_PLAN
+            is_elev = ann.view not in PLAN_VIEWS
             self.ann_side_box.setVisible(is_elev)
             self.ann_no_edit.setText(ann.target_no)
             self.ann_note_edit.setText(ann.note)
@@ -1839,7 +1907,7 @@ class SectionDiagramWidget(QWidget):
         if self._syncing_ann_ui:
             return
         ann = self._selected_annotation()
-        if ann is None or ann.view == VIEW_PLAN:
+        if ann is None or ann.view in PLAN_VIEWS:
             return
         ref_w = self._ref_width_for_view(ann.view)
         sd = str(self.ann_side_box.currentData() or 'L')
@@ -1865,11 +1933,12 @@ class SectionDiagramWidget(QWidget):
         ann.width = max(0.10, round(self.ann_w_spin.value(), 2))
         ann.height = max(0.10, round(self.ann_h_spin.value(), 2))
         ann.y = max(0.0, round(self.ann_y_spin.value(), 2))
-        if ann.view == VIEW_PLAN:
+        if ann.view in PLAN_VIEWS:
             ann.x = max(0.0, round(self.ann_x_spin.value(), 2))
-            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
-            if code:
-                ann.component_code = code
+            if ann.view == VIEW_PLAN:
+                code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+                if code:
+                    ann.component_code = code
         else:
             sd = str(self.ann_side_box.currentData() or 'L')
             ann.side = sd

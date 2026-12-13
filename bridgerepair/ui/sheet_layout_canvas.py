@@ -1,10 +1,10 @@
-"""互動式出圖排版預覽畫布（鎖定 S-1~S-6(斗六).dxf 實測 79.4×55.4m @ 1:100 圖框）。
+"""互動式出圖排版預覽畫布（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框與紅框尺寸）。
 
-讓工程師在進入 ZWCAD / AutoCAD 之前，直接於程式內視覺化監控剩餘版面空間：
-- 自由切換比例（1:50 / 1:100 / 1:200），即時觀察 1:1 橋梁圖塊於圖框內佔比
-- 滑鼠拖曳各區塊（位置圖、照片區、橫斷面、平面圖、橋墩圖、維修說明）
-- 自由新增附頁（S-1、S-1a、S-1b…）並將區塊跨頁移轉
-- 即時偵測超出有效圖框或區塊重疊，並一鍵依此排版匯出 ZWCAD / AutoCAD .dxf + .scr
+支援功能：
+- 每張 05.otherPic 照片各自生成獨立可拖曳框（實測 15.0×11.25），支援即時重掃更新檔名
+- 橋面板平面圖拆為「上構（路面＋橋護欄）」與「下構（主梁＋橫隔梁）」，兩者皆支援 0°/90°/180°/270° 旋轉
+- 支援左側視圖／右側視圖（上／下構）與可自選插入圖面快捷勾選列
+- 自由切換比例（1:50 / 1:100 / 1:200）、新增附頁（S-1、S-1a…）、即時重疊／超出紅框警示
 """
 from __future__ import annotations
 
@@ -24,27 +24,48 @@ from PySide6.QtWidgets import (
 from ..core.sheet_layout import (
     BLOCK_LOCATION,
     BLOCK_NOTES,
+    BLOCK_PHOTO,
     BLOCK_PHOTOS,
     BLOCK_PIER,
-    BLOCK_PLAN,
+    BLOCK_PLAN_LOWER,
+    BLOCK_PLAN_UPPER,
     BLOCK_SECTION,
+    BLOCK_SIDE_LEFT,
+    BLOCK_SIDE_RIGHT,
+    ROTATABLE_KINDS,
     LayoutBlock,
     SheetLayoutPlan,
     VALID_SCALES,
     build_default_layout,
     page_code,
+    sync_photo_blocks,
 )
 from bridgefill.ui import theme
 from .wheel_guard import WheelSafeCombo
 
 _KIND_STYLES: dict[str, tuple[str, str]] = {
     BLOCK_LOCATION: ('#0f766e', '#ccfbf1'),
+    BLOCK_PHOTO: ('#b45309', '#fef3c7'),
     BLOCK_PHOTOS: ('#b45309', '#fef3c7'),
     BLOCK_SECTION: ('#1d4ed8', '#dbeafe'),
-    BLOCK_PLAN: ('#4338ca', '#e0e7ff'),
+    BLOCK_PLAN_UPPER: ('#0284c7', '#e0f2fe'),
+    BLOCK_PLAN_LOWER: ('#4338ca', '#e0e7ff'),
     BLOCK_PIER: ('#6d28d9', '#ede9fe'),
+    BLOCK_SIDE_LEFT: ('#be185d', '#fce7f3'),
+    BLOCK_SIDE_RIGHT: ('#c2410c', '#ffedd5'),
     BLOCK_NOTES: ('#475569', '#f1f5f9'),
 }
+
+_TOGGLE_DEFS: tuple[tuple[str, str], ...] = (
+    (BLOCK_LOCATION, '位置圖'),
+    (BLOCK_PLAN_UPPER, '上構平面'),
+    (BLOCK_PLAN_LOWER, '下構平面'),
+    (BLOCK_SECTION, '橫斷面'),
+    (BLOCK_PIER, '橋墩圖'),
+    (BLOCK_SIDE_LEFT, '左側視'),
+    (BLOCK_SIDE_RIGHT, '右側視'),
+    (BLOCK_NOTES, '說明'),
+)
 
 
 class SheetLayoutCanvas(QWidget):
@@ -63,7 +84,6 @@ class SheetLayoutCanvas(QWidget):
         self._selected_id = ''
         self._dragging_id = ''
         self._drag_offset_m = (0.0, 0.0)
-        # 最近一次繪製的座標轉換快取
         self._sheet_rect = QRectF(20.0, 20.0, 400.0, 280.0)
         self._px_per_m = 5.0
 
@@ -107,22 +127,26 @@ class SheetLayoutCanvas(QWidget):
         return mx, my
 
     def _block_screen_rect(self, b: LayoutBlock, sheet_rect: QRectF, px_per_m: float) -> QRectF:
-        p_tl = self._model_to_screen(b.x, b.y + b.height, sheet_rect, px_per_m)
-        return QRectF(p_tl.x(), p_tl.y(), b.width * px_per_m, b.height * px_per_m)
+        bw, bh = b.effective_size()
+        p_tl = self._model_to_screen(b.x, b.y + bh, sheet_rect, px_per_m)
+        return QRectF(p_tl.x(), p_tl.y(), bw * px_per_m, bh * px_per_m)
 
     def _bad_block_ids(self) -> set[str]:
         bad: set[str] = set()
         sw, sh, tbh = self._plan.sheet_width_m, self._plan.sheet_height_m, self._plan.title_bar_h_m
         vis = self._plan.blocks_on_page(self._page)
         for b in vis:
-            if b.x < -0.05 or b.x + b.width > sw + 0.05 or b.y < tbh - 0.05 or b.y + b.height > sh + 0.05:
+            bw, bh = b.effective_size()
+            if b.x < -0.05 or b.x + bw > sw + 0.05 or b.y < tbh - 0.05 or b.y + bh > sh + 0.05:
                 bad.add(b.id)
         for i in range(len(vis)):
             a = vis[i]
+            aw, ah = a.effective_size()
             for j in range(i + 1, len(vis)):
                 c = vis[j]
-                ox = min(a.x + a.width, c.x + c.width) - max(a.x, c.x)
-                oy = min(a.y + a.height, c.y + c.height) - max(a.y, c.y)
+                cw, ch = c.effective_size()
+                ox = min(a.x + aw, c.x + cw) - max(a.x, c.x)
+                oy = min(a.y + ah, c.y + ch) - max(a.y, c.y)
                 if ox > 0.25 and oy > 0.25:
                     bad.add(a.id)
                     bad.add(c.id)
@@ -149,11 +173,9 @@ class SheetLayoutCanvas(QWidget):
         self._sheet_rect = sheet_rect
         self._px_per_m = px_per_m
 
-        # 紙張底色與陰影
         p.fillRect(sheet_rect.translated(3, 3), QColor(15, 23, 42, 45))
         p.fillRect(sheet_rect, paper)
 
-        # 輕量工程網格（每 5m * k）
         sw = self._plan.sheet_width_m
         sh = self._plan.sheet_height_m
         tbh = self._plan.title_bar_h_m
@@ -161,18 +183,16 @@ class SheetLayoutCanvas(QWidget):
         p.setPen(QPen(grid_c, 0.7, Qt.PenStyle.DotLine))
         gx = step
         while gx < sw - 0.1:
-            pt0 = self._model_to_screen(gx, tbh, sheet_rect, px_per_m)
-            pt1 = self._model_to_screen(gx, sh, sheet_rect, px_per_m)
-            p.drawLine(pt0, pt1)
+            p.drawLine(self._model_to_screen(gx, tbh, sheet_rect, px_per_m),
+                       self._model_to_screen(gx, sh, sheet_rect, px_per_m))
             gx += step
         gy = tbh + step
         while gy < sh - 0.1:
-            pt0 = self._model_to_screen(0.0, gy, sheet_rect, px_per_m)
-            pt1 = self._model_to_screen(sw, gy, sheet_rect, px_per_m)
-            p.drawLine(pt0, pt1)
+            p.drawLine(self._model_to_screen(0.0, gy, sheet_rect, px_per_m),
+                       self._model_to_screen(sw, gy, sheet_rect, px_per_m))
             gy += step
 
-        # 底部標準標題欄區
+        # 底部標題欄
         tb_h_px = tbh * px_per_m
         tb_rect = QRectF(sheet_rect.left(), sheet_rect.bottom() - tb_h_px, sheet_rect.width(), tb_h_px)
         p.fillRect(tb_rect, title_bg)
@@ -181,21 +201,19 @@ class SheetLayoutCanvas(QWidget):
         p.setFont(QFont('Microsoft JhengHei', 8, QFont.Weight.Bold))
         p.setPen(title_fg)
         p_tag = page_code(self._page)
-        title_txt = (
+        p.drawText(
+            tb_rect.adjusted(8, 0, -8, 0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             f'{self._bridge_name or "橋梁維修設計"}  ｜  比例 1:{self._plan.scale}  ｜  '
-            f'圖號 {p_tag}  ｜  標準圖框 {sw:.1f}×{sh:.1f}m'
+            f'圖號 {p_tag}  ｜  標準圖框 {sw:.1f}×{sh:.1f}m',
         )
-        p.drawText(tb_rect.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title_txt)
 
-        # 圖框外框線
         p.setPen(QPen(border_c, 1.6))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(sheet_rect)
 
-        # 繪製本頁所有可見區塊
         bad_ids = self._bad_block_ids()
-        vis = self._plan.blocks_on_page(self._page)
-        for b in vis:
+        for b in self._plan.blocks_on_page(self._page):
             br = self._block_screen_rect(b, sheet_rect, px_per_m)
             stroke_hex, fill_hex = _KIND_STYLES.get(b.kind, ('#475569', '#f1f5f9'))
             is_bad = b.id in bad_ids
@@ -212,15 +230,14 @@ class SheetLayoutCanvas(QWidget):
             p.setPen(QPen(stroke, 2.4 if is_sel else (1.8 if is_bad else 1.2)))
             p.drawRoundedRect(br, 4.0, 4.0)
 
-            # 選取四角控制點提示
             if is_sel:
                 p.setBrush(QBrush(stroke))
                 p.setPen(Qt.PenStyle.NoPen)
-                r = 3.2
                 for corner in (br.topLeft(), br.topRight(), br.bottomLeft(), br.bottomRight()):
-                    p.drawEllipse(corner, r, r)
+                    p.drawEllipse(corner, 3.2, 3.2)
 
-            # 區塊文字（圖名 + 實測寬高與座標）
+            bw, bh = b.effective_size()
+            rot_tag = f' ↻{b.rotation}°' if b.rotation else ''
             text_c = QColor('#f8fafc') if dark else QColor('#0f172a')
             sub_c = QColor('#cbd5e1') if dark else QColor('#475569')
             if is_bad and not dark:
@@ -228,35 +245,28 @@ class SheetLayoutCanvas(QWidget):
             inner = br.adjusted(4, 3, -4, -3)
             if inner.width() >= 24 and inner.height() >= 18:
                 p.setPen(text_c)
-                p.setFont(QFont('Microsoft JhengHei', 8, QFont.Weight.Bold))
-                if inner.height() >= 36:
-                    top_half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() * 0.56)
-                    bot_half = QRectF(inner.left(), inner.top() + inner.height() * 0.54, inner.width(), inner.height() * 0.46)
-                    p.drawText(top_half, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, b.label)
+                p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
+                if inner.height() >= 34:
+                    top_half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() * 0.58)
+                    bot_half = QRectF(inner.left(), inner.top() + inner.height() * 0.56, inner.width(), inner.height() * 0.44)
+                    p.drawText(top_half, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, f'{b.label}{rot_tag}')
                     p.setPen(sub_c)
                     p.setFont(QFont('Consolas', 7))
-                    p.drawText(
-                        bot_half,
-                        Qt.AlignmentFlag.AlignCenter,
-                        f'{b.width:.1f}×{b.height:.1f}m @ ({b.x:.1f},{b.y:.1f})',
-                    )
+                    p.drawText(bot_half, Qt.AlignmentFlag.AlignCenter, f'{bw:.1f}×{bh:.1f}m @ ({b.x:.1f},{b.y:.1f})')
                 else:
-                    p.drawText(inner, Qt.AlignmentFlag.AlignCenter, b.label)
+                    p.drawText(inner, Qt.AlignmentFlag.AlignCenter, f'{b.label}{rot_tag}')
 
-        # 左上角比例尺提示
         p.setPen(QColor('#94a3b8') if dark else QColor('#64748b'))
         p.setFont(QFont('Microsoft JhengHei', 7))
         p.drawText(
             QRectF(sheet_rect.left(), rf.top() + 2, sheet_rect.width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            f'拖曳區塊即可調整位置（對齊 0.5m・按住 Alt 精調 0.1m）｜有效繪圖區 {sw:.1f} × {(sh - tbh):.1f} m',
+            f'拖曳區塊調整位置（對齊 0.5m・按 Alt 精調 0.1m）｜有效繪圖區 {sw:.1f} × {(sh - tbh):.1f} m',
         )
 
     def _hit_test(self, pos: QPointF) -> LayoutBlock | None:
-        vis = self._plan.blocks_on_page(self._page)
-        for b in reversed(vis):
-            br = self._block_screen_rect(b, self._sheet_rect, self._px_per_m)
-            if br.contains(pos):
+        for b in reversed(self._plan.blocks_on_page(self._page)):
+            if self._block_screen_rect(b, self._sheet_rect, self._px_per_m).contains(pos):
                 return b
         return None
 
@@ -286,8 +296,7 @@ class SheetLayoutCanvas(QWidget):
             if blk is None:
                 return
             mx, my = self._screen_to_model(pos)
-            step = (0.1 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.5) * self._plan.k
-            step = max(0.05, step)
+            step = max(0.05, (0.1 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.5) * self._plan.k)
             nx = round((mx - self._drag_offset_m[0]) / step) * step
             ny = round((my - self._drag_offset_m[1]) / step) * step
             sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
@@ -296,8 +305,7 @@ class SheetLayoutCanvas(QWidget):
             self.update()
             self.layout_changed.emit()
             return
-        hit = self._hit_test(pos)
-        self.setCursor(Qt.CursorShape.OpenHandCursor if hit is not None else Qt.CursorShape.ArrowCursor)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if self._hit_test(pos) is not None else Qt.CursorShape.ArrowCursor)
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging_id:
@@ -307,10 +315,11 @@ class SheetLayoutCanvas(QWidget):
 
 
 class SheetLayoutComposer(QWidget):
-    """完整出圖排版預覽與多頁管理工具列 + 畫布 + 區塊屬性條。"""
+    """完整出圖排版預覽與多頁管理工具列 + 可選圖面勾選列 + 畫布 + 區塊屬性條（含旋轉）。"""
 
     layout_changed = Signal(object)     # SheetLayoutPlan
     export_requested = Signal(object)   # SheetLayoutPlan
+    refresh_photos_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -325,40 +334,46 @@ class SheetLayoutComposer(QWidget):
             'span_count': 1,
             'girder_height_m': 1.0,
             'pier_height_m': 3.5,
-            'photo_count': 0,
+            'photos': [],
             'annotation_count': 0,
         }
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 4, 0, 0)
-        root.setSpacing(5)
+        root.setSpacing(4)
 
-        # ── 頂部控制列：比例 / 頁碼 / 新增附頁 / 自動重排 / 依此排版匯出 ──
+        # ── 第 1 列：比例 / 頁碼 / 新增附頁 / 重掃照片 / 自動重排 / 依此排版匯出 ──
         top = QHBoxLayout()
-        top.setSpacing(6)
+        top.setSpacing(5)
         top.addWidget(QLabel('比例：'))
         self.scale_box = WheelSafeCombo()
-        self.scale_box.addItem('1 : 50（細節放大）', 50)
-        self.scale_box.addItem('1 : 100（標準常用）', 100)
-        self.scale_box.addItem('1 : 200（大跨／全橋）', 200)
+        self.scale_box.addItem('1 : 50', 50)
+        self.scale_box.addItem('1 : 100', 100)
+        self.scale_box.addItem('1 : 200', 200)
         self.scale_box.setCurrentIndex(1)
         self.scale_box.currentIndexChanged.connect(self._on_scale_changed)
         top.addWidget(self.scale_box)
 
-        top.addWidget(QLabel('圖頁：'))
+        top.addWidget(QLabel('頁：'))
         self.page_box = WheelSafeCombo()
         self.page_box.currentIndexChanged.connect(self._on_page_changed)
         top.addWidget(self.page_box)
 
-        self.add_page_btn = QPushButton('＋ 新增附頁')
-        self.add_page_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
-        self.add_page_btn.setToolTip('新增一張標準圖框附頁（S-1a / S-1b…），可將塞不下的平面或立面圖移過去')
+        self.add_page_btn = QPushButton('＋ 附頁')
+        self.add_page_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.add_page_btn.setToolTip('新增一張標準圖框附頁（S-1a / S-1b…）')
         self.add_page_btn.clicked.connect(self.add_page)
         top.addWidget(self.add_page_btn)
 
+        self.refresh_photos_btn = QPushButton('🔄 重掃照片')
+        self.refresh_photos_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.refresh_photos_btn.setToolTip('重新掃描 05.otherPic，立即更新照片框數量與更名後的標題')
+        self.refresh_photos_btn.clicked.connect(self.refresh_photos_requested)
+        top.addWidget(self.refresh_photos_btn)
+
         self.reflow_btn = QPushButton('⚡ 自動重排')
-        self.reflow_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
-        self.reflow_btn.setToolTip('依目前比例與橋梁尺寸重新自動配置（位置圖＋照片置頂，基本圖放入剩餘空間或自動分頁）')
+        self.reflow_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.reflow_btn.setToolTip('依 乾淨圖框.dxf 標準紅框重新自動排列所有區塊')
         self.reflow_btn.clicked.connect(self.auto_reflow)
         top.addWidget(self.reflow_btn)
 
@@ -366,16 +381,32 @@ class SheetLayoutComposer(QWidget):
 
         self.export_btn = QPushButton('🚀 依此排版匯出 ZWCAD')
         self.export_btn.setStyleSheet('QPushButton{padding:3px 10px; min-width:0px; font-weight:bold;}')
-        self.export_btn.setToolTip('將目前所見的圖框分頁與各區塊座標直接匯出成 ZWCAD / AutoCAD .dxf 與 .scr')
+        self.export_btn.setToolTip('依目前所見圖框、旋轉角度與勾選圖面匯出 .dxf 與 .scr')
         theme.primary(self.export_btn)
         self.export_btn.clicked.connect(lambda: self.export_requested.emit(self._plan))
         top.addWidget(self.export_btn)
         root.addLayout(top)
 
+        # ── 第 2 列：可自選插入圖面快捷勾選列 ──
+        toggle_bar = QHBoxLayout()
+        toggle_bar.setSpacing(8)
+        tl = QLabel('插入圖面：')
+        tl.setStyleSheet('color:#475569; font-size:8.2pt; font-weight:bold;')
+        toggle_bar.addWidget(tl)
+        self._view_checks: dict[str, QCheckBox] = {}
+        for kind, title in _TOGGLE_DEFS:
+            chk = QCheckBox(title)
+            chk.setStyleSheet('font-size:8.2pt;')
+            chk.toggled.connect(lambda on, k=kind: self._on_view_toggle_changed(k, on))
+            self._view_checks[kind] = chk
+            toggle_bar.addWidget(chk)
+        toggle_bar.addStretch(1)
+        root.addLayout(toggle_bar)
+
         # ── 空間監控狀態條 ──
         self.status_frame = QFrame()
         sf_lay = QVBoxLayout(self.status_frame)
-        sf_lay.setContentsMargins(8, 4, 8, 4)
+        sf_lay.setContentsMargins(8, 3, 8, 3)
         self.status_lbl = QLabel('請選擇橋梁檢視出圖排版預覽')
         self.status_lbl.setWordWrap(True)
         sf_lay.addWidget(self.status_lbl)
@@ -387,16 +418,16 @@ class SheetLayoutComposer(QWidget):
         self.canvas.layout_changed.connect(self._on_canvas_layout_changed)
         root.addWidget(self.canvas, 1)
 
-        # ── 底部區塊屬性微調條 ──
+        # ── 底部區塊屬性微調條（含旋轉 90°）──
         bot = QFrame()
         bot.setStyleSheet('QFrame{background:rgba(148,163,184,0.10); border:1px solid rgba(148,163,184,0.35); border-radius:4px;}')
         bl = QHBoxLayout(bot)
         bl.setContentsMargins(6, 4, 6, 4)
-        bl.setSpacing(6)
+        bl.setSpacing(5)
 
         bl.addWidget(QLabel('區塊：'))
         self.block_box = WheelSafeCombo()
-        self.block_box.setMinimumWidth(155)
+        self.block_box.setMinimumWidth(150)
         self.block_box.currentIndexChanged.connect(self._on_block_box_changed)
         bl.addWidget(self.block_box)
 
@@ -410,12 +441,18 @@ class SheetLayoutComposer(QWidget):
         self.y_spin.valueChanged.connect(self._on_coord_edited)
         bl.addWidget(self.y_spin)
 
-        bl.addWidget(QLabel('所在頁：'))
+        bl.addWidget(QLabel('頁：'))
         self.block_page_box = WheelSafeCombo()
         self.block_page_box.currentIndexChanged.connect(self._on_block_page_changed)
         bl.addWidget(self.block_page_box)
 
-        self.visible_chk = QCheckBox('顯示於出圖')
+        self.rotate_btn = QPushButton('↻ 旋轉 90°')
+        self.rotate_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.rotate_btn.setToolTip('旋轉平面圖方向（0° → 90° → 180° → 270°），方便橫向或直向排版')
+        self.rotate_btn.clicked.connect(self.rotate_selected_block)
+        bl.addWidget(self.rotate_btn)
+
+        self.visible_chk = QCheckBox('顯示')
         self.visible_chk.setChecked(True)
         self.visible_chk.toggled.connect(self._on_visible_toggled)
         bl.addWidget(self.visible_chk)
@@ -432,7 +469,7 @@ class SheetLayoutComposer(QWidget):
         sp.setDecimals(2)
         sp.setSingleStep(0.5)
         sp.setSuffix('m')
-        sp.setFixedWidth(76)
+        sp.setFixedWidth(74)
         return sp
 
     def plan(self) -> SheetLayoutPlan:
@@ -448,27 +485,48 @@ class SheetLayoutComposer(QWidget):
         girder_height_m: float = 1.0,
         pier_height_m: float = 3.5,
         photo_count: int = 0,
+        photos: list[dict] | None = None,
         annotation_count: int = 0,
         saved_plan: SheetLayoutPlan | None = None,
     ):
         self._bridge_name = bridge_name
+        photo_list = list(photos) if photos is not None else [
+            {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
+        ]
         self._context = {
             'full_width_m': max(2.0, float(full_width_m or 8.5)),
             'span_length_m': max(3.0, float(span_length_m or 15.0)),
             'span_count': max(1, int(span_count or 1)),
             'girder_height_m': max(0.0, float(girder_height_m or 0.0)),
             'pier_height_m': max(1.0, float(pier_height_m or 3.5)),
-            'photo_count': max(0, int(photo_count or 0)),
+            'photos': photo_list,
             'annotation_count': max(0, int(annotation_count or 0)),
         }
         if saved_plan is not None and saved_plan.blocks:
             plan = saved_plan
-            # 單跨橋梁嚴格隱藏／移除橋墩圖區塊
             if self._context['span_count'] < 2:
                 plan.blocks = [b for b in plan.blocks if b.kind != BLOCK_PIER]
+            # 確保舊版 sheet_layout.json 自動升級補齊新區塊（上構平面、左/右側視、獨立照片框）
+            sync_photo_blocks(plan, photo_list)
+            defaults = build_default_layout(**self._context, scale=plan.scale)
+            existing_kinds = {b.kind for b in plan.blocks}
+            for db in defaults.blocks:
+                if db.kind != BLOCK_PHOTO and db.kind not in existing_kinds:
+                    if db.kind == BLOCK_PIER and self._context['span_count'] < 2:
+                        continue
+                    plan.blocks.append(db)
         else:
-            plan = build_default_layout(**self._context, scale=self._plan.scale if self._plan.scale in VALID_SCALES else 100)
+            plan = build_default_layout(
+                **self._context,
+                scale=self._plan.scale if self._plan.scale in VALID_SCALES else 100,
+            )
         self.set_plan(plan, emit=False)
+
+    def sync_photos(self, photos: list[dict], *, emit: bool = True):
+        """即時同步 05.otherPic 照片清單（更名／增刪照片後立即反映到排版框）。"""
+        self._context['photos'] = list(photos)
+        sync_photo_blocks(self._plan, self._context['photos'])
+        self.set_plan(self._plan, emit=emit)
 
     def set_plan(self, plan: SheetLayoutPlan, *, emit: bool = False):
         self._plan = plan
@@ -480,6 +538,7 @@ class SheetLayoutComposer(QWidget):
                 self.scale_box.setCurrentIndex(idx)
             self._rebuild_page_combos()
             self._rebuild_block_combo()
+            self._sync_view_toggles()
         finally:
             self._syncing = False
         if not any(b.id == self._selected_id for b in self._plan.blocks):
@@ -490,6 +549,18 @@ class SheetLayoutComposer(QWidget):
         self._refresh_status()
         if emit:
             self.layout_changed.emit(self._plan)
+
+    def _sync_view_toggles(self):
+        is_multi = self._context.get('span_count', 1) >= 2
+        for kind, chk in self._view_checks.items():
+            blk = self._plan.block_of(kind)
+            if kind == BLOCK_PIER:
+                chk.setVisible(is_multi and blk is not None)
+            else:
+                chk.setVisible(blk is not None)
+            chk.blockSignals(True)
+            chk.setChecked(bool(blk and blk.visible))
+            chk.blockSignals(False)
 
     def _rebuild_page_combos(self):
         for box in (self.page_box, self.block_page_box):
@@ -505,7 +576,8 @@ class SheetLayoutComposer(QWidget):
         self.block_box.clear()
         for b in self._plan.blocks:
             tag = '' if b.visible else ' [隱藏]'
-            self.block_box.addItem(f'{b.label} ({page_code(b.page)}){tag}', b.id)
+            rot = f' {b.rotation}°' if b.rotation else ''
+            self.block_box.addItem(f'{b.label} ({page_code(b.page)}{rot}){tag}', b.id)
         idx = self.block_box.findData(self._selected_id)
         if idx >= 0:
             self.block_box.setCurrentIndex(idx)
@@ -521,6 +593,9 @@ class SheetLayoutComposer(QWidget):
             has = blk is not None
             for w in (self.x_spin, self.y_spin, self.block_page_box, self.visible_chk):
                 w.setEnabled(has)
+            can_rot = bool(blk is not None and blk.kind in ROTATABLE_KINDS)
+            self.rotate_btn.setEnabled(can_rot)
+            self.rotate_btn.setText(f'↻ 旋轉 ({blk.rotation}°)' if can_rot else '↻ 旋轉 90°')
             if blk is not None:
                 idx = self.block_box.findData(blk.id)
                 if idx >= 0:
@@ -540,17 +615,35 @@ class SheetLayoutComposer(QWidget):
         p_tag = page_code(self._page)
         if issues:
             self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:8.4pt; border:none;')
+            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:8.3pt; border:none;')
             shown = '；'.join(issues[:3])
             more = f'（另有 {len(issues) - 3} 項）' if len(issues) > 3 else ''
-            self.status_lbl.setText(f'⚠ {shown}{more} — 可拖曳調整、改用 1:200 或將區塊移至附頁')
+            self.status_lbl.setText(f'⚠ {shown}{more} — 可拖曳、旋轉 90°、取消未用圖面或移至附頁')
         else:
             self.status_frame.setStyleSheet('QFrame{background:#e7f6ea; border:1px solid #2e7d32; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#166534; font-weight:bold; font-size:8.4pt; border:none;')
+            self.status_lbl.setStyleSheet('color:#166534; font-weight:bold; font-size:8.3pt; border:none;')
+            ph_cnt = sum(1 for b in self._plan.blocks if b.kind == BLOCK_PHOTO and b.visible)
             self.status_lbl.setText(
                 f'✓ 排版空間充足｜目前 {p_tag}（共 {self._plan.page_count} 頁）｜'
-                f'比例 1:{self._plan.scale} 標準圖框 {sw:.1f}×{sh:.1f} m'
+                f'比例 1:{self._plan.scale} 標準圖框 {sw:.1f}×{sh:.1f}m｜入圖照片 {ph_cnt} 張'
             )
+
+    def _on_view_toggle_changed(self, kind: str, checked: bool):
+        if self._syncing:
+            return
+        blk = self._plan.block_of(kind)
+        if blk is None:
+            return
+        blk.visible = bool(checked)
+        self._syncing = True
+        try:
+            self._rebuild_block_combo()
+        finally:
+            self._syncing = False
+        self._sync_block_inspector()
+        self.canvas.update()
+        self._refresh_status()
+        self.layout_changed.emit(self._plan)
 
     def _on_scale_changed(self, _idx: int):
         if self._syncing:
@@ -589,6 +682,21 @@ class SheetLayoutComposer(QWidget):
         plan = build_default_layout(**self._context, scale=sc)
         self._page = 0
         self.set_plan(plan, emit=True)
+
+    def rotate_selected_block(self):
+        blk = self._selected_block()
+        if blk is None or blk.kind not in ROTATABLE_KINDS:
+            return
+        blk.rotate_90()
+        self._syncing = True
+        try:
+            self._rebuild_block_combo()
+        finally:
+            self._syncing = False
+        self._sync_block_inspector()
+        self.canvas.update()
+        self._refresh_status()
+        self.layout_changed.emit(self._plan)
 
     def _on_canvas_block_selected(self, block_id: str):
         self._selected_id = block_id
@@ -659,6 +767,7 @@ class SheetLayoutComposer(QWidget):
         self._syncing = True
         try:
             self._rebuild_block_combo()
+            self._sync_view_toggles()
         finally:
             self._syncing = False
         self.canvas.update()

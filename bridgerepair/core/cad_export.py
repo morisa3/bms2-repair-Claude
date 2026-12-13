@@ -25,9 +25,13 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
 from .annotations import (
+    PLAN_VIEWS,
     VIEW_PIER,
     VIEW_PLAN,
+    VIEW_PLAN_UPPER,
     VIEW_SECTION,
+    VIEW_SIDE_LEFT,
+    VIEW_SIDE_RIGHT,
     DefectAnnotation,
     summarize_annotations,
 )
@@ -44,15 +48,24 @@ from .section import (
     fmt_num,
 )
 from .sheet_layout import (
+    BASE_LOC_H_M,
+    BASE_LOC_W_M,
+    BASE_PHOTO_H_M,
+    BASE_PHOTO_W_M,
     BLOCK_LOCATION,
     BLOCK_NOTES,
+    BLOCK_PHOTO,
     BLOCK_PHOTOS,
     BLOCK_PIER,
-    BLOCK_PLAN,
+    BLOCK_PLAN_LOWER,
+    BLOCK_PLAN_UPPER,
     BLOCK_SECTION,
+    BLOCK_SIDE_LEFT,
+    BLOCK_SIDE_RIGHT,
     SheetLayoutPlan,
     build_default_layout,
     page_code,
+    sync_photo_blocks,
 )
 from .workspace import BridgeData, collect_other_photos
 
@@ -82,7 +95,9 @@ class ExportResult:
 
 
 def _setup_doc(doc):
-    """建立貴公司標準圖層、線型與中文字型樣式。"""
+    """建立貴公司標準圖層、線型、無單位設定（防止 AutoCAD/ZWCAD -INSERT 自動縮放）與中文字型樣式。"""
+    doc.header['$INSUNITS'] = 0      # Unitless：插入 乾淨圖框.dxf 時 1:1 精準對齊，不觸發 25.4x/100x 換算
+    doc.header['$MEASUREMENT'] = 1   # Metric
     if 'DASHED' not in doc.linetypes:
         doc.linetypes.add('DASHED', pattern=[0.6, 0.4, -0.2], description='Dashed')
     if 'CENTER' not in doc.linetypes:
@@ -216,7 +231,7 @@ def _draw_annotations_in_view(
         _add_text(msp, tag, rx, ry + rh + 0.12 * k, 0.30 * k, layer='1', align=TextEntityAlignment.BOTTOM_LEFT)
 
         # 定位尺寸引導線
-        if ann.view == VIEW_PLAN:
+        if ann.view in PLAN_VIEWS:
             _draw_hdim(msp, origin_x, rx, ry, f'X={ann.x:.2f}m', k=k * 0.85, layer='DIM', above=False)
             _draw_vdim(msp, rx, origin_y, ry, f'Y={ann.y:.2f}m', k=k * 0.85, layer='DIM', right=True)
         else:
@@ -489,10 +504,128 @@ def _draw_pier_elevation(
     return full_w, (y_cap_top - oy)
 
 
+def _draw_deck_plan_upper(
+    msp,
+    plan: DeckPlanModel,
+    ox: float,
+    oy: float,
+    anns: list[DefectAnnotation],
+    *,
+    scale: int,
+    k: float,
+    bridge_name: str = '',
+) -> tuple[float, float]:
+    """繪製橋面平面圖（上構：路面＋左右橋護欄＋起終端橋台／橋墩，對應竹園橋橋面修復示意圖）。"""
+    full_w = max(2.0, float(plan.full_width_m or 8.5))
+    span_l = max(3.0, float(plan.span_length_m or 15.0))
+    rw = max(0.30, float(plan.railing_width_m or 0.40))
+
+    # 起終端支承線與文字
+    sup_h = 0.65
+    _rect(msp, ox - 0.3, oy - sup_h, full_w + 0.6, sup_h, layer='4')
+    _rect(msp, ox - 0.3, oy + span_l, full_w + 0.6, sup_h, layer='4')
+    _add_text(msp, plan.start_support, ox + full_w / 2.0, oy - sup_h / 2.0, 0.34 * k,
+              layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
+    _add_text(msp, plan.end_support, ox + full_w / 2.0, oy + span_l + sup_h / 2.0, 0.34 * k,
+              layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
+
+    # 路面外框 + 左右橋護欄帶
+    _rect(msp, ox, oy, full_w, span_l, layer='2')
+    _rect(msp, ox, oy, rw, span_l, layer='2')
+    _rect(msp, ox + full_w - rw, oy, rw, span_l, layer='2')
+    # 車道中心線
+    msp.add_line((ox + full_w / 2.0, oy), (ox + full_w / 2.0, oy + span_l),
+                 dxfattribs={'layer': '4', 'linetype': 'CENTER'})
+
+    # 尺寸標註（cm）
+    _draw_hdim(msp, ox, ox + full_w, oy + span_l + sup_h + 0.6 * k,
+               f'{int(round(full_w * 100))}', ext_y=oy + span_l, k=k)
+    _draw_vdim(msp, ox + full_w + 0.8 * k, oy, oy + span_l,
+               f'{int(round(span_l * 100))}', ext_x=ox + full_w, k=k, right=True)
+
+    # 上構平面缺失標註
+    up_anns = [a for a in anns if a.view == VIEW_PLAN_UPPER and a.span_index == plan.span_index]
+    _draw_annotations_in_view(msp, up_anns, ox, oy, full_w, k=k)
+
+    title_prefix = f'{bridge_name}' if bridge_name else f'第{plan.span_index}跨'
+    _add_text(msp, f'%%U{title_prefix}橋面平面圖(上構：路面＋護欄) 1:{scale}', ox + full_w / 2.0,
+              oy - sup_h - 1.1 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    return full_w, span_l
+
+
+def _draw_side_elevation(
+    msp,
+    sec: SectionModel,
+    plan: DeckPlanModel,
+    ox: float,
+    oy: float,
+    anns: list[DefectAnnotation],
+    *,
+    side: str = 'left',
+    scale: int,
+    k: float,
+) -> tuple[float, float]:
+    """繪製縱向左側視圖或右側視圖（上構：護欄＋橋面板側面；下構：外緣主梁＋兩端支承）。"""
+    span_l = max(3.0, float(plan.span_length_m or 15.0))
+    rail_h = sec.railing_height if sec.railing_height > 0 else 0.85
+    deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (
+        sec.girder_height if sec.girder_height > 0 else 0.90
+    )
+    if sec.is_widened and sec.segments:
+        ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
+        g_h = max(ghs) if ghs else 0.90
+    sup_h = 1.4
+    sup_w = 0.9
+
+    y_gbot = oy + sup_h
+    y_dbot = y_gbot + g_h
+    y_dtop = y_dbot + deck_t
+    y_rtop = y_dtop + rail_h
+
+    # 兩端支承
+    l_lbl = plan.start_support if side == 'left' else plan.end_support
+    r_lbl = plan.end_support if side == 'left' else plan.start_support
+    _rect(msp, ox - sup_w * 0.3, oy, sup_w, sup_h, layer='4')
+    _rect(msp, ox + span_l - sup_w * 0.7, oy, sup_w, sup_h, layer='4')
+    _add_text(msp, l_lbl, ox + sup_w * 0.2, oy + sup_h * 0.5, 0.32 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
+    _add_text(msp, r_lbl, ox + span_l - sup_w * 0.2, oy + sup_h * 0.5, 0.32 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
+
+    # 下構：外緣主梁側面
+    if g_h > 0.02:
+        _rect(msp, ox, y_gbot, span_l, g_h, layer='3')
+    # 上構：橋面板側面 + 護欄立面
+    _rect(msp, ox, y_dbot, span_l, deck_t, layer='2')
+    _rect(msp, ox, y_dtop, span_l, rail_h, layer='2')
+
+    # 尺寸標註（cm）
+    _draw_hdim(msp, ox, ox + span_l, y_rtop + 0.8 * k, f'{int(round(span_l * 100))}', ext_y=y_rtop, k=k)
+    _draw_vdim(msp, ox + span_l + 0.7 * k, y_dbot, y_rtop, f'{int(round((deck_t + rail_h) * 100))}', ext_x=ox + span_l, k=k, right=True)
+    if g_h > 0.02:
+        _draw_vdim(msp, ox + span_l + 0.7 * k, y_gbot, y_dbot, f'{int(round(g_h * 100))}', ext_x=ox + span_l, k=k, right=True)
+
+    # 側視缺失標註（原點為左下角主梁底 (ox, y_gbot)）
+    target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
+    side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
+    _draw_annotations_in_view(msp, side_anns, ox, y_gbot, span_l, k=k)
+
+    side_name = '右側視圖' if side == 'right' else '左側視圖'
+    _add_text(msp, f'%%U{side_name} (上／下構・第{plan.span_index}跨) 1:{scale}', ox + span_l / 2.0,
+              oy - 1.1 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    return span_l, (y_rtop - oy)
+
+
 def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str:
     """依 S-1~S-6(斗六).dxf 標準格式產出鋼筋外露修補引線說明文字。"""
     no = ann.target_no or ann.id
-    loc = ann.component_code or ('橋面板' if ann.view == VIEW_PLAN else ('橋墩' if ann.view == VIEW_PIER else '主梁／上構'))
+    view_fallback = {
+        VIEW_PLAN: '橋面板／主梁(下構)',
+        VIEW_PLAN_UPPER: '橋面／護欄(上構)',
+        VIEW_PIER: '橋墩',
+        VIEW_SIDE_LEFT: '左側立面(上／下構)',
+        VIEW_SIDE_RIGHT: '右側立面(上／下構)',
+    }
+    loc = ann.component_code or view_fallback.get(ann.view, '主梁／上構')
     pos_txt = ann.position_tag(ref_width_m)
     lines = [
         no,
@@ -600,80 +733,126 @@ def export_zwcad_package(
         span_count=span_count,
         girder_height_m=float(sec.girder_height or 1.0),
         pier_height_m=float(pier.pier_height_m if pier is not None else 3.5),
-        photo_count=len(photos),
+        photos=photos,
         annotation_count=len(anns),
         scale=scale,
     )
+    if include_photos and photos and not active_plan.blocks_of(BLOCK_PHOTO):
+        sync_photo_blocks(active_plan, photos)
 
     doc = ezdxf.new('R2010')
     _setup_doc(doc)
     msp = doc.modelspace()
 
-    # ── 繪製各頁標準圖框（S-1、S-1a…）──
+    # ── 繪製各頁標準圖框（S-1、S-1a…，對齊 乾淨圖框.dxf 79.4×55.4）──
     _draw_sheet_frames(msp, active_plan, bridge_name)
 
     # 記錄 .scr 貼圖指令清單：(img_path, insert_x, insert_y, target_width_m)
     image_attachments: list[tuple[Path, float, float, float]] = []
 
-    # ── Zone 1: 橋梁位置圖框 ＋ GPS 座標 ＋ 指北針 ──
+    # ── Zone 1: 橋梁位置圖紅框（21.17×15.88 @ 1:100）＋ GPS 座標 ＋ 指北針 ──
     blk_loc = active_plan.block_of(BLOCK_LOCATION)
     if include_location and (blk_loc is None or blk_loc.visible):
-        bx, by = active_plan.block_model_origin(blk_loc) if blk_loc else (2.2 * k, active_plan.sheet_height_m - 14.2 * k)
-        loc_w = 12.0 * k
-        loc_h = 9.0 * k
+        bx, by = active_plan.block_model_origin(blk_loc) if blk_loc else (3.60 * k, active_plan.sheet_height_m - 19.53 * k)
+        loc_w = round(BASE_LOC_W_M * k, 2)
+        loc_h = round(BASE_LOC_H_M * k, 2)
         loc_x = bx
         loc_y = by + 2.4 * k
-        _rect(msp, loc_x, loc_y, loc_w, loc_h, layer='0')
-        _draw_north_arrow(msp, loc_x + loc_w - 1.2 * k, loc_y + loc_h - 1.5 * k, 0.65 * k)
-        _add_mtext(msp, '橋梁位置圖\nN.T.S.', loc_x + loc_w / 2.0 - 2.0 * k, loc_y - 0.35 * k, 0.59 * k, layer='0')
+        _rect(msp, loc_x, loc_y, loc_w, loc_h, layer='1')
+        _draw_north_arrow(msp, loc_x + loc_w - 1.5 * k, loc_y + loc_h - 1.8 * k, 0.75 * k)
+        _add_mtext(msp, '橋梁位置圖\nN.T.S.', loc_x + loc_w / 2.0 - 2.2 * k, loc_y - 0.35 * k, 0.59 * k, layer='0')
         lat = str(excel_values.get('lat') or '').strip()
         lon = str(excel_values.get('lon') or '').strip()
         if lat or lon:
-            _add_text(msp, f'橋頭GPS座標：N {lat or "—"} , E {lon or "—"}', loc_x, loc_y - 2.0 * k, 0.36 * k, layer='TEXT')
+            _add_text(msp, f'橋頭GPS座標：N {lat or "—"} , E {lon or "—"}', loc_x, loc_y - 2.05 * k, 0.38 * k, layer='TEXT')
         if loc_img is not None:
             image_attachments.append((loc_img, loc_x, loc_y, loc_w))
 
-    # ── Zone 2: 05.otherPic 照片格陣 ＋ %%U 標題 ──
-    blk_ph = active_plan.block_of(BLOCK_PHOTOS)
-    if include_photos and (blk_ph is None or blk_ph.visible):
-        px0, py0 = active_plan.block_model_origin(blk_ph) if blk_ph else (18.2 * k, active_plan.sheet_height_m - 14.2 * k)
-        ph_top_y = py0 + (blk_ph.height if blk_ph else 9.0 * k)
-        photo_col_w = 7.2 * k
-        photo_gap_x = 1.4 * k
-        photo_gap_y = 2.4 * k
-        for idx, ph in enumerate(photos):
-            col = idx % 3
-            row = idx // 3
-            aspect = max(0.5, min(2.2, float(ph.get('aspect') or 1.3333)))
-            pw = photo_col_w
-            ph_h = round(pw / aspect, 2)
-            px = px0 + col * (photo_col_w + photo_gap_x)
-            py = ph_top_y - ph_h - row * (photo_col_w / 1.33 + photo_gap_y)
-            _rect(msp, px, py, pw, ph_h, layer='0')
+    # ── Zone 2: 05.otherPic 獨立逐張照片紅框（15.00×11.25 @ 1:100）＋ 自動換行 %%U 標題 ──
+    photo_blocks = active_plan.blocks_of(BLOCK_PHOTO)
+    if include_photos and photos:
+        photos_by_fn = {str(p.get('filename') or ''): p for p in photos}
+        used_files: set[str] = set()
+        for idx, blk_ph in enumerate(photo_blocks):
+            if not blk_ph.visible:
+                continue
+            ph = photos_by_fn.get(blk_ph.photo_filename)
+            if ph is None:
+                rem = [p for p in photos if str(p.get('filename') or '') not in used_files]
+                ph = rem[0] if rem else None
+            if ph is None:
+                continue
+            used_files.add(str(ph.get('filename') or ''))
+            bx, by = active_plan.block_model_origin(blk_ph)
+            pw = round(BASE_PHOTO_W_M * k, 2)
+            ph_h = round(BASE_PHOTO_H_M * k, 2)
+            px = bx
+            py = by + max(0.0, blk_ph.height - ph_h)
+            _rect(msp, px, py, pw, ph_h, layer='1')
             cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
-            _add_text(msp, cap, px + pw / 2.0, py - 0.35 * k, 0.60 * k,
-                      layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+            # 以 MTEXT 限寬自動換行，徹底避免長檔名撞到隔壁照片框
+            _add_mtext(msp, cap, px + 0.25 * k, py - 0.25 * k, 0.52 * k, layer='TEXT', width=max(4.0 * k, pw - 0.5 * k))
             p_file = Path(ph['path'])
             if p_file.is_file():
                 image_attachments.append((p_file, px, py, pw))
 
-    # ── Zone 3: 全橋橫斷面圖 ──
+    def _place_rotatable_plan(blk_name: str, blk, draw_fn):
+        bx, by = active_plan.block_model_origin(blk)
+        rot = int(blk.rotation or 0) % 360
+        if rot == 0:
+            draw_fn(msp, bx + 1.4 * k, by + 1.8 * k)
+            return
+        eff_w, eff_h = blk.effective_size()
+        cx, cy = bx + eff_w / 2.0, by + eff_h / 2.0
+        dxf_blk = doc.blocks.new(name=blk_name)
+        draw_fn(dxf_blk, -full_w / 2.0, -span_len / 2.0)
+        msp.add_blockref(blk_name, (cx, cy), dxfattribs={'rotation': rot})
+
+    # ── Zone 3a: 橋面平面圖（上構：路面＋橋護欄，支援 0°/90°/180°/270° 旋轉）──
+    blk_up = active_plan.block_of(BLOCK_PLAN_UPPER)
+    if blk_up is not None and blk_up.visible:
+        _place_rotatable_plan(
+            'BRIDGE_PLAN_UPPER',
+            blk_up,
+            lambda target, ox, oy: _draw_deck_plan_upper(
+                target, plan, ox, oy, anns, scale=scale, k=k, bridge_name=bridge_name,
+            ),
+        )
+
+    # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉）──
+    blk_lo = active_plan.block_of(BLOCK_PLAN_LOWER)
+    if blk_lo is None or blk_lo.visible:
+        if blk_lo is not None:
+            _place_rotatable_plan(
+                'BRIDGE_PLAN_LOWER',
+                blk_lo,
+                lambda target, ox, oy: _draw_deck_plan(target, plan, ox, oy, anns, scale=scale, k=k),
+            )
+        else:
+            _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k)
+
+    # ── Zone 4: 全橋橫斷面圖 ──
     blk_sec = active_plan.block_of(BLOCK_SECTION)
     if blk_sec is None or blk_sec.visible:
         bx, by = active_plan.block_model_origin(blk_sec) if blk_sec else (2.2 * k, active_plan.title_bar_h_m + 2.2 * k)
         _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, anns, scale=scale, k=k)
-
-    # ── Zone 4: 橋面板平面圖 S1 ──
-    blk_plan = active_plan.block_of(BLOCK_PLAN)
-    if blk_plan is None or blk_plan.visible:
-        bx, by = active_plan.block_model_origin(blk_plan) if blk_plan else (20.0 * k, active_plan.title_bar_h_m + 2.2 * k)
-        _draw_deck_plan(msp, plan, bx + 1.4 * k, by + 1.8 * k, anns, scale=scale, k=k)
 
     # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製）──
     blk_pier = active_plan.block_of(BLOCK_PIER)
     if pier is not None and (blk_pier is None or blk_pier.visible):
         bx, by = active_plan.block_model_origin(blk_pier) if blk_pier else (36.0 * k, active_plan.title_bar_h_m + 2.2 * k)
         _draw_pier_elevation(msp, pier, bx + 1.2 * k, by + 1.4 * k, anns, scale=scale, k=k)
+
+    # ── Zone 5b: 左側視圖／右側視圖（上／下構；依使用者勾選繪製）──
+    blk_sl = active_plan.block_of(BLOCK_SIDE_LEFT)
+    if blk_sl is not None and blk_sl.visible:
+        bx, by = active_plan.block_model_origin(blk_sl)
+        _draw_side_elevation(msp, sec, plan, bx + 1.4 * k, by + 1.4 * k, anns, side='left', scale=scale, k=k)
+
+    blk_sr = active_plan.block_of(BLOCK_SIDE_RIGHT)
+    if blk_sr is not None and blk_sr.visible:
+        bx, by = active_plan.block_model_origin(blk_sr)
+        _draw_side_elevation(msp, sec, plan, bx + 1.4 * k, by + 1.4 * k, anns, side='right', scale=scale, k=k)
 
     # ── Zone 6: 標準維修說明（圖層 '2', 字高 0.45）＋ 通則說明（圖層 'TEXT', 字高 0.55）──
     blk_notes = active_plan.block_of(BLOCK_NOTES)

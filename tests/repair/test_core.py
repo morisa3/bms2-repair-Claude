@@ -769,9 +769,53 @@ def test_sheet_layout_and_multipage_dxf_export(tmp_path):
     assert res.page_count == 2 and res.dxf_path.is_file()
     doc = ezdxf.readfile(str(res.dxf_path))
     assert len(doc.audit().errors) == 0
+    assert doc.header.get('$INSUNITS') == 0
     texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
     assert any('圖號 S-1' in t for t in texts)
     assert any('圖號 S-1a' in t for t in texts)
+
+    # 5. v1.13：獨立照片框、更名同步、平面圖 90° 旋轉、上/下構平面與左/右側視圖可自選插入
+    p3 = sheet_layout.build_default_layout(
+        full_width_m=9.0, span_length_m=14.0, span_count=1,
+        photos=[
+            {'filename': 'A.jpg', 'caption': '舊標題A'},
+            {'filename': 'B.jpg', 'caption': '舊標題B'},
+        ],
+        scale=100,
+    )
+    ph_blks = p3.blocks_of(sheet_layout.BLOCK_PHOTO)
+    assert len(ph_blks) == 2 and ph_blks[0].width == 15.0
+    # 模擬 05.otherPic 更名 A.jpg → A_新名.jpg
+    sheet_layout.sync_photo_blocks(p3, [
+        {'filename': 'A_新名.jpg', 'caption': 'A 新名'},
+        {'filename': 'B.jpg', 'caption': '舊標題B'},
+    ])
+    assert any('A 新名' in b.label for b in p3.blocks_of(sheet_layout.BLOCK_PHOTO))
+
+    # 旋轉上構平面 90° 並啟用左側視圖、隱藏橫斷面
+    up_blk = p3.block_of(sheet_layout.BLOCK_PLAN_UPPER)
+    sl_blk = p3.block_of(sheet_layout.BLOCK_SIDE_LEFT)
+    sec_blk3 = p3.block_of(sheet_layout.BLOCK_SECTION)
+    assert up_blk is not None and sl_blk is not None and sec_blk3 is not None
+    w0, h0 = up_blk.effective_size()
+    up_blk.rotate_90()
+    assert up_blk.rotation == 90 and up_blk.effective_size() == (h0, w0)
+    sl_blk.visible = True
+    sec_blk3.visible = False
+
+    res3 = cad_export.export_zwcad_package(
+        workspace.load(folder), '旋轉側視橋', excel_vals,
+        export_dir=folder / folders.BASIC / 'cad_export_v113',
+        layout_plan=p3,
+    )
+    doc3 = ezdxf.readfile(str(res3.dxf_path))
+    assert len(doc3.audit().errors) == 0
+    inserts = list(doc3.modelspace().query('INSERT'))
+    assert any(ins.dxf.name == 'BRIDGE_PLAN_UPPER' and abs(ins.dxf.rotation - 90.0) < 0.01 for ins in inserts)
+    texts3 = [e.dxf.text for e in doc3.modelspace() if e.dxftype() == 'TEXT']
+    assert any('左側視圖' in t for t in texts3)
+    assert not any('橫斷面圖' in t for t in texts3)
+
 
 
 

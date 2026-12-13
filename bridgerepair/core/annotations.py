@@ -25,9 +25,14 @@ REPAIR_TYPE_REBAR = '鋼筋外露修補'
 UNIT_M2 = 'm2'
 
 VIEW_PLAN = 'plan'
+VIEW_PLAN_UPPER = 'plan_upper'
 VIEW_SECTION = 'section'
 VIEW_PIER = 'pier'
-VALID_VIEWS = (VIEW_PLAN, VIEW_SECTION, VIEW_PIER)
+VIEW_SIDE_LEFT = 'side_left'
+VIEW_SIDE_RIGHT = 'side_right'
+PLAN_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER)
+ELEVATION_VIEWS = (VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
+VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
 
 _REBAR_KEYWORDS = ('鋼筋外露', '保護層剝落', '鋼筋銹蝕', '鋼筋鏽蝕', '鋼筋裸露', '混凝土剝落')
 _SIZE_2D_RE = re.compile(
@@ -110,8 +115,8 @@ class DefectAnnotation:
         return 'L' if cx <= float(ref_width_m) / 2.0 else 'R'
 
     def update_auto_side(self, ref_width_m: float) -> str:
-        """拖動立面標註後依目前中心自動更新左側 (L) 或右側 (R)。"""
-        if self.view in (VIEW_SECTION, VIEW_PIER):
+        """拖動立面／側視標註後依目前中心自動更新左側 (L) 或右側 (R)。"""
+        if self.view in ELEVATION_VIEWS:
             cx = self.x + self.width / 2.0
             self.side = 'L' if cx <= float(ref_width_m) / 2.0 else 'R'
         else:
@@ -119,8 +124,8 @@ class DefectAnnotation:
         return self.side
 
     def position_tag(self, ref_width_m: float) -> str:
-        """工程圖面與清單用定位字串（平面：X/Y；立面：xL/xR 與 Z）。"""
-        if self.view == VIEW_PLAN:
+        """工程圖面與清單用定位字串（平面：X/Y；立面／側視：xL/xR 與 Z）。"""
+        if self.view in PLAN_VIEWS:
             return f'X={self.x:.2f}m, Y={self.y:.2f}m'
         sd = self.resolved_side(ref_width_m)
         if sd == 'R':
@@ -132,7 +137,7 @@ class DefectAnnotation:
         return f'{prefix} ({self.area_m2:.2f}m²)'
 
     def to_cad_dict(self, ref_width_m: float = 0.0) -> dict:
-        is_elev = self.view in (VIEW_SECTION, VIEW_PIER)
+        is_elev = self.view in ELEVATION_VIEWS
         sd = self.resolved_side(ref_width_m) if is_elev else ''
         return {
             'id': self.id,
@@ -171,7 +176,7 @@ class DefectAnnotation:
             y=_round2(float(raw.get('y') if raw.get('y') is not None else (raw.get('z') or 0.0))),
             width=max(0.10, _round2(float(raw.get('width') or 1.0))),
             height=max(0.10, _round2(float(raw.get('height') or 0.6))),
-            side=str(raw.get('side') or '') if view != VIEW_PLAN else '',
+            side=str(raw.get('side') or '') if view in ELEVATION_VIEWS else '',
             target_no=str(raw.get('target_no') or ''),
             der_id=str(raw.get('der_id') or ''),
             component_code=str(raw.get('component_code') or ''),
