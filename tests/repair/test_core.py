@@ -859,3 +859,46 @@ def test_cad_photo_resolution_detect_and_standardize(tmp_path):
     # 直式照片放進橫式框：等比縮放置中，不超出框
     dx, dy, w, h = cad_photos.fit_in_box(1200, 1600, 15.0, 11.25)
     assert abs(h - 11.25) < 1e-9 and w < 15.0 and abs(dx - (15.0 - w) / 2) < 1e-9 and dy == 0
+
+
+def test_layout_locked_to_yellow_frame_and_editable_notes(tmp_path):
+    """v2.0：排版鎖定在標準圖框黃色內框；通則說明可修改並存檔；說明框高度依文字長度自動調整。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+
+    plan = sheet_layout.build_default_layout(full_width_m=11.9, span_length_m=15.0, photo_count=6, scale=100)
+    assert plan.draw_rect == (0.6, 3.97, 78.6, 54.85)
+    assert plan.check_issues() == []
+    notes = plan.block_of(sheet_layout.BLOCK_NOTES)
+    # 拖曳鎖定：拉到黃框外會被夾回框內
+    assert plan.clamp_into_frame(notes, -10.0, -10.0) == (0.6, 3.97)
+    assert plan.clamp_into_frame(notes, 99.0, 99.0) == (round(78.6 - notes.width, 2), round(54.85 - notes.height, 2))
+    notes.x = 78.0
+    assert any('超出有效圖框' in s for s in plan.check_issues())
+    notes.x = 55.4
+
+    # 長說明文字 → 框高自動加大，往上長、不超出黃框
+    h0 = notes.height
+    long_note = '說明:\n' + '\n'.join(f'  {i}.' + '本工程施工時應依現地狀況與工地工程司指示辦理，' * 3 for i in range(1, 6))
+    plan.notes_text = long_note
+    assert sheet_layout.fit_notes_block(plan)
+    assert notes.height > h0 and not plan.block_out_of_frame(notes)
+
+    # 存檔還原保留自訂說明
+    folder = folders.ensure(tmp_path / '03.說明橋')
+    sheet_layout.save_sheet_layout(folder, plan)
+    loaded = sheet_layout.load_sheet_layout(folder)
+    assert loaded.notes_text == long_note and loaded.general_note == long_note
+
+    vals = {'spans': '1', 'length': '15', 'full_width': '11.9', 'girder_type': 'T型梁', 'girder_count': '5'}
+    res = cad_export.export_zwcad_package(
+        workspace.load(folder), '說明橋', vals,
+        export_dir=folder / folders.BASIC / cad_export.EXPORT_SUBDIR, layout_plan=loaded,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    note_mt = [e for e in doc.modelspace().query('MTEXT') if '本工程施工時應依現地狀況' in e.plain_text()]
+    assert len(note_mt) == 1
+    nb = loaded.block_of(sheet_layout.BLOCK_NOTES)
+    assert abs(note_mt[0].dxf.width - nb.width) < 1e-6        # 文字寬度＝說明框寬度，自動換行不超出
+    # 預設說明（未修改）仍輸出標準文字
+    assert sheet_layout.SheetLayoutPlan().general_note == sheet_layout.DEFAULT_GENERAL_NOTE

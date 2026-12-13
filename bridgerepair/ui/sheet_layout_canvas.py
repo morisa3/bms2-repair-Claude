@@ -12,7 +12,10 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
+    QPlainTextEdit,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -36,7 +39,10 @@ from ..core.sheet_layout import (
     LayoutBlock,
     SheetLayoutPlan,
     VALID_SCALES,
+    DEFAULT_GENERAL_NOTE,
+    NOTES_MIN_W,
     build_default_layout,
+    fit_notes_block,
     page_code,
     sync_photo_blocks,
 )
@@ -133,11 +139,9 @@ class SheetLayoutCanvas(QWidget):
 
     def _bad_block_ids(self) -> set[str]:
         bad: set[str] = set()
-        sw, sh, tbh = self._plan.sheet_width_m, self._plan.sheet_height_m, self._plan.title_bar_h_m
         vis = self._plan.blocks_on_page(self._page)
         for b in vis:
-            bw, bh = b.effective_size()
-            if b.x < -0.05 or b.x + bw > sw + 0.05 or b.y < tbh - 0.05 or b.y + bh > sh + 0.05:
+            if self._plan.block_out_of_frame(b):
                 bad.add(b.id)
         for i in range(len(vis)):
             a = vis[i]
@@ -178,7 +182,7 @@ class SheetLayoutCanvas(QWidget):
 
         sw = self._plan.sheet_width_m
         sh = self._plan.sheet_height_m
-        tbh = self._plan.title_bar_h_m
+        tbh = self._plan.draw_rect[1]   # 標題欄上緣＝黃色內框下緣
         step = max(2.0, 5.0 * self._plan.k)
         p.setPen(QPen(grid_c, 0.7, Qt.PenStyle.DotLine))
         gx = step
@@ -211,6 +215,13 @@ class SheetLayoutCanvas(QWidget):
         p.setPen(QPen(border_c, 1.6))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(sheet_rect)
+
+        # 黃色內框＝標準圖框可繪圖範圍（區塊拖曳鎖定在此框內）
+        dx0, dy0, dx1, dy1 = self._plan.draw_rect
+        d_tl = self._model_to_screen(dx0, dy1, sheet_rect, px_per_m)
+        d_br = self._model_to_screen(dx1, dy0, sheet_rect, px_per_m)
+        p.setPen(QPen(QColor('#d4a017'), 1.6, Qt.PenStyle.DashLine))
+        p.drawRect(QRectF(d_tl, d_br))
 
         bad_ids = self._bad_block_ids()
         for b in self._plan.blocks_on_page(self._page):
@@ -261,7 +272,8 @@ class SheetLayoutCanvas(QWidget):
         p.drawText(
             QRectF(sheet_rect.left(), rf.top() + 2, sheet_rect.width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            f'拖曳區塊調整位置（對齊 0.5m・按 Alt 精調 0.1m）｜有效繪圖區 {sw:.1f} × {(sh - tbh):.1f} m',
+            f'拖曳區塊調整位置（對齊 0.5m・按 Alt 精調 0.1m）｜鎖定於黃色內框 '
+            f'{self._plan.draw_rect[2] - self._plan.draw_rect[0]:.1f} × {self._plan.draw_rect[3] - self._plan.draw_rect[1]:.1f} m',
         )
 
     def _hit_test(self, pos: QPointF) -> LayoutBlock | None:
@@ -299,9 +311,7 @@ class SheetLayoutCanvas(QWidget):
             step = max(0.05, (0.1 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.5) * self._plan.k)
             nx = round((mx - self._drag_offset_m[0]) / step) * step
             ny = round((my - self._drag_offset_m[1]) / step) * step
-            sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
-            blk.x = round(max(-sw * 0.25, min(sw * 1.15, nx)), 2)
-            blk.y = round(max(-sh * 0.15, min(sh * 1.15, ny)), 2)
+            blk.x, blk.y = self._plan.clamp_into_frame(blk, nx, ny)
             self.update()
             self.layout_changed.emit()
             return
@@ -376,6 +386,12 @@ class SheetLayoutComposer(QWidget):
         self.reflow_btn.setToolTip('依 乾淨圖框.dxf 標準紅框重新自動排列所有區塊')
         self.reflow_btn.clicked.connect(self.auto_reflow)
         top.addWidget(self.reflow_btn)
+
+        self.notes_btn = QPushButton('✏ 編輯說明')
+        self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整）')
+        self.notes_btn.clicked.connect(self.edit_notes)
+        top.addWidget(self.notes_btn)
 
         top.addStretch(1)
 
@@ -530,6 +546,7 @@ class SheetLayoutComposer(QWidget):
 
     def set_plan(self, plan: SheetLayoutPlan, *, emit: bool = False):
         self._plan = plan
+        fit_notes_block(plan, int(self._context.get('annotation_count', 0) or 0))
         self._page = max(0, min(self._page, max(0, plan.page_count - 1)))
         self._syncing = True
         try:
@@ -652,6 +669,7 @@ class SheetLayoutComposer(QWidget):
         if new_scale not in VALID_SCALES or new_scale == self._plan.scale:
             return
         self._plan.scale = new_scale
+        fit_notes_block(self._plan, int(self._context.get('annotation_count', 0) or 0))
         self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
         self._refresh_status()
         self.layout_changed.emit(self._plan)
@@ -679,9 +697,59 @@ class SheetLayoutComposer(QWidget):
 
     def auto_reflow(self):
         sc = int(self.scale_box.currentData() or self._plan.scale or 100)
+        notes_text = self._plan.notes_text
         plan = build_default_layout(**self._context, scale=sc)
+        plan.notes_text = notes_text
         self._page = 0
         self.set_plan(plan, emit=True)
+
+    def edit_notes(self):
+        """編輯通則說明文字與說明框寬度；框高依文字長度自動調整。"""
+        blk = self._plan.block_of(BLOCK_NOTES)
+        k = self._plan.k
+        dlg = QDialog(self)
+        dlg.setWindowTitle('編輯出圖說明')
+        dlg.resize(620, 360)
+        lay = QVBoxLayout(dlg)
+        tip = QLabel('每行一段，前面空白會保留；匯出時依說明框寬度自動換行，框高自動加大，文字不會超出框。')
+        tip.setWordWrap(True)
+        tip.setStyleSheet('color:#475569;')
+        lay.addWidget(tip)
+        edit = QPlainTextEdit()
+        edit.setPlainText(self._plan.general_note)
+        lay.addWidget(edit, 1)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('說明框寬度：'))
+        width_spin = QDoubleSpinBox()
+        x0, _, x1, _ = self._plan.draw_rect
+        width_spin.setRange(round(NOTES_MIN_W * k, 1), round(x1 - x0, 1))
+        width_spin.setSingleStep(0.5)
+        width_spin.setSuffix(' m')
+        width_spin.setValue(blk.width if blk is not None else 22.0 * k)
+        width_spin.setEnabled(blk is not None)
+        row.addWidget(width_spin)
+        row.addStretch()
+        reset_btn = QPushButton('恢復標準說明')
+        reset_btn.clicked.connect(lambda: edit.setPlainText(DEFAULT_GENERAL_NOTE))
+        row.addWidget(reset_btn)
+        lay.addLayout(row)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        if not dlg.exec():
+            return
+        self.apply_notes(edit.toPlainText(), width_spin.value() if blk is not None else None)
+
+    def apply_notes(self, text: str, width: float | None = None):
+        text = str(text or '').rstrip()
+        self._plan.notes_text = '' if text.strip() == DEFAULT_GENERAL_NOTE.strip() else text
+        blk = self._plan.block_of(BLOCK_NOTES)
+        if blk is not None and width:
+            blk.width = round(float(width), 2)
+            x0, _, x1, _ = self._plan.draw_rect
+            blk.x = round(min(max(blk.x, x0), x1 - blk.width), 2)
+        self.set_plan(self._plan, emit=True)
 
     def rotate_selected_block(self):
         blk = self._selected_block()
@@ -730,8 +798,9 @@ class SheetLayoutComposer(QWidget):
         blk = self._selected_block()
         if blk is None:
             return
-        blk.x = round(self.x_spin.value(), 2)
-        blk.y = round(self.y_spin.value(), 2)
+        blk.x, blk.y = self._plan.clamp_into_frame(blk, self.x_spin.value(), self.y_spin.value())
+        if abs(blk.x - self.x_spin.value()) > 0.005 or abs(blk.y - self.y_spin.value()) > 0.005:
+            self._sync_block_inspector()
         self.canvas.update()
         self._refresh_status()
         self.layout_changed.emit(self._plan)

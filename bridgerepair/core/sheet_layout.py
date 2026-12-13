@@ -32,6 +32,23 @@ BASE_PHOTO_PITCH_Y_M = 13.37
 VALID_SCALES = (50, 100, 200)
 VALID_ROTATIONS = (0, 90, 180, 270)
 
+# 標準圖框 0.dwg 黃色內框（可繪圖範圍，相對頁面左下角，1:100）：由實際插入截圖以紅框座標校準量測
+BASE_DRAW_X0 = 0.60
+BASE_DRAW_Y0 = 3.97
+BASE_DRAW_X1 = 78.60
+BASE_DRAW_Y1 = 54.85
+
+DEFAULT_GENERAL_NOTE = (
+    '說明:\n'
+    '  1.各維修構件維修工法，報經工地工程司同意後，得依現地實際狀況於契約既有工項內調整，數量依實作數量結算。\n'
+    '  2.本工程構造物打除、土石挖方及回填方經工地工程司核對後，以開挖機工時數量計價。\n'
+    '  3.除另有註明外，平面及斷面尺寸單位為cm，高程及里程為m。'
+)
+NOTE_TEXT_H = 0.55          # 通則說明字高（1:100）
+CALLOUT_TEXT_H = 0.45       # 鋼筋外露明細字高（1:100）
+MTEXT_LINE_FACTOR = 1.67    # MTEXT 預設行距約為字高 1.67 倍
+NOTES_MIN_W = 12.0
+
 BLOCK_LOCATION = 'location'
 BLOCK_PHOTO = 'photo'
 BLOCK_PHOTOS = 'photos'           # 舊版單一照片群組（載入舊 json 向後相容）
@@ -129,6 +146,31 @@ class SheetLayoutPlan:
     scale: int = 100
     page_count: int = 1
     blocks: list[LayoutBlock] = field(default_factory=list)
+    notes_text: str = ''          # 使用者自訂通則說明（空白＝使用標準說明）
+
+    @property
+    def general_note(self) -> str:
+        return self.notes_text.strip('\n') if self.notes_text.strip() else DEFAULT_GENERAL_NOTE
+
+    @property
+    def draw_rect(self) -> tuple[float, float, float, float]:
+        """黃色內框（可繪圖範圍）(x0, y0, x1, y1)，相對頁面左下角。"""
+        k = self.k
+        return (round(BASE_DRAW_X0 * k, 3), round(BASE_DRAW_Y0 * k, 3),
+                round(BASE_DRAW_X1 * k, 3), round(BASE_DRAW_Y1 * k, 3))
+
+    def block_out_of_frame(self, b: 'LayoutBlock') -> bool:
+        x0, y0, x1, y1 = self.draw_rect
+        bw, bh = b.effective_size()
+        return b.x < x0 - 0.05 or b.x + bw > x1 + 0.05 or b.y < y0 - 0.05 or b.y + bh > y1 + 0.05
+
+    def clamp_into_frame(self, b: 'LayoutBlock', x: float, y: float) -> tuple[float, float]:
+        """拖曳時鎖定在黃色內框內（區塊比內框大時貼齊左／上緣）。"""
+        x0, y0, x1, y1 = self.draw_rect
+        bw, bh = b.effective_size()
+        x = x0 if bw >= x1 - x0 else min(max(x, x0), x1 - bw)
+        y = y1 - bh if bh >= y1 - y0 else min(max(y, y0), y1 - bh)
+        return round(x, 2), round(y, 2)
 
     @property
     def k(self) -> float:
@@ -168,15 +210,13 @@ class SheetLayoutPlan:
         return round(px + block.x, 2), round(py + block.y, 2)
 
     def check_issues(self) -> list[str]:
-        """檢查是否有區塊超出有效圖框（含底部標題欄）或同頁區塊重疊。"""
+        """檢查是否有區塊超出黃色內框（可繪圖範圍）或同頁區塊重疊。"""
         issues: list[str] = []
-        sw, sh, tbh = self.sheet_width_m, self.sheet_height_m, self.title_bar_h_m
         for p in range(self.page_count):
             vis = self.blocks_on_page(p)
             p_tag = page_code(p)
             for b in vis:
-                bw, bh = b.effective_size()
-                if b.x < -0.05 or b.x + bw > sw + 0.05 or b.y < tbh - 0.05 or b.y + bh > sh + 0.05:
+                if self.block_out_of_frame(b):
                     issues.append(f'{p_tag}「{b.label}」超出有效圖框範圍')
             for i in range(len(vis)):
                 a = vis[i]
@@ -198,6 +238,7 @@ class SheetLayoutPlan:
             'sheet_width_m': self.sheet_width_m,
             'sheet_height_m': self.sheet_height_m,
             'blocks': [b.to_dict() for b in self.blocks],
+            'notes_text': self.notes_text,
         }
 
     @classmethod
@@ -208,7 +249,57 @@ class SheetLayoutPlan:
         blocks = [LayoutBlock.from_dict(x) for x in (raw.get('blocks') or []) if isinstance(x, dict)]
         max_p = max((b.page for b in blocks), default=0)
         pc = max(1, int(raw.get('page_count') or 1), max_p + 1)
-        return cls(scale=sc, page_count=pc, blocks=blocks)
+        return cls(scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''))
+
+
+def _char_w(ch: str) -> float:
+    """標楷體字寬（相對字高）：全形／中文 1.0，半形約 0.55，空白 0.5。"""
+    if ch == ' ':
+        return 0.5
+    return 1.0 if ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef' else 0.55
+
+
+def mtext_line_count(text: str, char_h: float, width: float) -> int:
+    """估算 MTEXT 在指定寬度下自動換行後的總行數。"""
+    import math
+
+    total = 0
+    avail = max(char_h, float(width))
+    for para in str(text).split('\n'):
+        w = sum(_char_w(c) for c in para) * char_h
+        total += max(1, math.ceil(w / avail - 1e-9))
+    return total
+
+
+def mtext_height(text: str, char_h: float, width: float) -> float:
+    n = mtext_line_count(text, char_h, width)
+    return round(char_h + (n - 1) * char_h * MTEXT_LINE_FACTOR, 3)
+
+
+def notes_required_height(plan: 'SheetLayoutPlan', width: float, annotation_count: int = 0) -> float:
+    """說明區塊依文字長度所需的高度（與 cad_export 的排版規則一致）。"""
+    k = plan.k
+    h = 0.5 * k
+    if annotation_count:
+        h += 1.0 * k + 4.2 * k * annotation_count
+    h += 0.8 * k + mtext_height(plan.general_note, NOTE_TEXT_H * k, width) + 0.4 * k
+    return round(h, 2)
+
+
+def fit_notes_block(plan: 'SheetLayoutPlan', annotation_count: int = 0) -> bool:
+    """依說明文字長度自動調整說明區塊高度（寬度保留使用者設定），保持下緣位置往上長並鎖在黃色內框內。"""
+    blk = plan.block_of(BLOCK_NOTES)
+    if blk is None:
+        return False
+    k = plan.k
+    blk.width = round(max(NOTES_MIN_W * k, blk.width), 2)
+    need = notes_required_height(plan, blk.width, annotation_count)
+    if abs(need - blk.height) < 0.01:
+        return False
+    blk.height = need
+    _, y0, _, y1 = plan.draw_rect
+    blk.y = round(max(y0, min(blk.y, y1 - need)), 2)   # 保持下緣、往上長；頂到黃框才整體下移
+    return True
 
 
 def _default_photo_slot(idx: int, k: float, sh: float) -> tuple[float, float, float, float]:
@@ -440,7 +531,9 @@ def build_default_layout(
         page=0, x=notes_x, y=notes_y, width=notes_w, height=notes_h, visible=True,
     ))
 
-    return SheetLayoutPlan(scale=scale, page_count=page_count, blocks=blocks)
+    plan = SheetLayoutPlan(scale=scale, page_count=page_count, blocks=blocks)
+    fit_notes_block(plan, annotation_count)
+    return plan
 
 
 def load_sheet_layout(folder: Path | str | None) -> SheetLayoutPlan | None:

@@ -67,8 +67,12 @@ from .sheet_layout import (
     BLOCK_SECTION,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
+    CALLOUT_TEXT_H,
+    DEFAULT_GENERAL_NOTE,
+    NOTE_TEXT_H,
     SheetLayoutPlan,
     build_default_layout,
+    fit_notes_block,
     page_code,
     sync_photo_blocks,
 )
@@ -92,12 +96,7 @@ SHEET_NO_POS = (75.09, 2.55, 0.45)
 _CN_NUM = '一二三四五六七八九十'
 VALID_SCALES = (50, 100, 200)
 
-_STANDARD_GENERAL_NOTE = (
-    '說明:\n'
-    '  1.各維修構件維修工法，報經工地工程司同意後，得依現地實際狀況於契約既有工項內調整，數量依實作數量結算。\n'
-    '  2.本工程構造物打除、土石挖方及回填方經工地工程司核對後，以開挖機工時數量計價。\n'
-    '  3.除另有註明外，平面及斷面尺寸單位為cm，高程及里程為m。'
-)
+_STANDARD_GENERAL_NOTE = DEFAULT_GENERAL_NOTE   # 向後相容
 
 
 @dataclass
@@ -843,6 +842,7 @@ def export_zwcad_package(
     )
     if include_photos and photos and not active_plan.blocks_of(BLOCK_PHOTO):
         sync_photo_blocks(active_plan, photos)
+    fit_notes_block(active_plan, len(anns))   # 說明框高度依文字長度調整，文字不超出框
 
     doc = ezdxf.new('R2010')
     _setup_doc(doc)
@@ -971,24 +971,30 @@ def export_zwcad_package(
     # ── Zone 6: 標準維修說明（圖層 '2', 字高 0.45）＋ 通則說明（圖層 'TEXT', 字高 0.55）──
     blk_notes = active_plan.block_of(BLOCK_NOTES)
     if blk_notes is None or blk_notes.visible:
-        bx, by = active_plan.block_model_origin(blk_notes) if blk_notes else (active_plan.sheet_width_m - 24.0 * k, active_plan.title_bar_h_m + 2.2 * k)
+        if blk_notes:
+            bx, by = active_plan.block_model_origin(blk_notes)
+            notes_w = blk_notes.width
+        else:
+            bx, by = active_plan.sheet_width_m - 24.0 * k, active_plan.title_bar_h_m + 2.2 * k
+            notes_w = 22.0 * k
         note_top_y = by + (blk_notes.height if blk_notes else 12.0 * k) - 0.5 * k
         if anns:
             summary = summarize_annotations(anns)
-            _add_text(
+            _add_mtext(
                 msp,
                 f'%%U鋼筋外露修補明細（共 {summary["count"]} 處，合計 {summary["total_area_m2"]:.2f} m²）',
-                bx, note_top_y, 0.50 * k, layer='TEXT',
+                bx, note_top_y, 0.50 * k, layer='TEXT', width=notes_w,
             )
             cur_y = note_top_y - 1.0 * k
             for ann in anns:
                 txt = format_rebar_callout_mtext(ann, full_w)
-                _add_mtext(msp, txt, bx, cur_y, 0.45 * k, layer='2', width=18.0 * k)
+                _add_mtext(msp, txt, bx, cur_y, CALLOUT_TEXT_H * k, layer='2', width=notes_w)
                 cur_y -= 4.2 * k
         else:
             cur_y = note_top_y
 
-        _add_mtext(msp, _STANDARD_GENERAL_NOTE, bx, cur_y - 0.8 * k, 0.55 * k, layer='TEXT', width=26.0 * k)
+        # 通則說明：寬度＝說明框寬度（自動換行，不超出框），文字可於「出圖排版預覽」編輯
+        _add_mtext(msp, active_plan.general_note, bx, cur_y - 0.8 * k, NOTE_TEXT_H * k, layer='TEXT', width=notes_w)
 
     # 儲存 DXF
     safe_name = safe(bridge_name)
