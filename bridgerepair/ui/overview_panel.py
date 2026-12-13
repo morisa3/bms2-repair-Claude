@@ -503,6 +503,48 @@ class OverviewPanel(QWidget):
         lay.addStretch(2)
         return page
 
+    # ---- 響應式欄位格線：表單變窄時 3 欄 → 2 欄 → 1 欄，標籤與欄位不再被截斷 ----
+    def _register_resp_grid(self, grid, base_cols: int, min_col_px: int):
+        pairs = []
+        for i in range(grid.count()):
+            pos = grid.getItemPosition(i)
+            pairs.append((pos[0], pos[1], grid.itemAt(i).widget()))
+        pairs.sort(key=lambda x: (x[0], x[1]))
+        widgets = [w for _r, _c, w in pairs]
+        entry = {'grid': grid, 'pairs': list(zip(widgets[0::2], widgets[1::2])),
+                 'base': base_cols, 'min_px': min_col_px, 'cols': base_cols}
+        self._resp_grids.append(entry)
+        self._reflow_entry(entry)
+
+    def _layout_resp_grid(self, entry: dict, cols: int):
+        g = entry['grid']
+        while g.count():
+            g.takeAt(0)
+        idx = 0
+        for lbl, ed in entry['pairs']:
+            if lbl.isHidden() and ed.isHidden():
+                continue
+            r, c = divmod(idx, cols)
+            g.addWidget(lbl, r, c * 2)
+            g.addWidget(ed, r, c * 2 + 1)
+            idx += 1
+        for c in range(entry['base']):
+            g.setColumnStretch(c * 2 + 1, 1 if c < cols else 0)
+        entry['cols'] = cols
+
+    def _reflow_entry(self, entry: dict):
+        w = self.scroll.viewport().width() if hasattr(self, 'scroll') else 9999
+        cols = max(1, min(entry['base'], int(w // entry['min_px'])))
+        if cols != entry['cols']:
+            self._layout_resp_grid(entry, cols)
+
+    def eventFilter(self, obj, event):
+        from PySide6.QtCore import QEvent
+        if hasattr(self, 'scroll') and obj is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            for entry in list(self._resp_grids):
+                self._reflow_entry(entry)
+        return super().eventFilter(obj, event)
+
     def _build_workspace(self) -> QWidget:
         page = QWidget()
         outer = QVBoxLayout(page)
@@ -667,6 +709,9 @@ class OverviewPanel(QWidget):
         self.form_layout.setContentsMargins(0, 0, 4, 6)
         self.form_layout.setSpacing(6)
         self.scroll.setWidget(self.form_host)
+        self._resp_grids: list[dict] = []
+        self.scroll.viewport().installEventFilter(self)
+        self.scroll.setMinimumWidth(300)
 
         # 右欄：專屬即時工程製圖區（橫斷面＋橋面板平面圖＋橋墩立面圖；預設 60% 寬度，支援放大與拆出獨立視窗）
         self.section_diagram = SectionDiagramWidget()
@@ -1095,6 +1140,7 @@ class OverviewPanel(QWidget):
         self._section_save_btn = None
         self._section_short_grid = None
         self._section_short_pairs = []
+        self._resp_grids = []
         self._section_multi_pairs = []
         self._last_visible_short_keys = None
         self._widened_hint_lbl = None
@@ -1372,9 +1418,12 @@ class OverviewPanel(QWidget):
             self._section_save_btn.setEnabled(False)
             self._section_save_btn.clicked.connect(self._save_edits)
             hl.addWidget(self._rule_hint_lbl, 1)
-            hl.addWidget(self._auto_w_btn)
-            hl.addWidget(self._section_save_btn)
             outer.addWidget(helper)
+            helper_btns = QWidget()
+            hbf = theme.FlowLayout(helper_btns, hspacing=5, vspacing=4)
+            hbf.addWidget(self._auto_w_btn)
+            hbf.addWidget(self._section_save_btn)
+            outer.addWidget(helper_btns)
 
             # 擴建／分組斷面控制列 ＋ 單一斷面主梁起算方向
             sp_cols = special_section_cols or {}
@@ -1428,13 +1477,13 @@ class OverviewPanel(QWidget):
             self._single_origin_box.setToolTip('單一斷面主梁 G1 起始側（會標註於斷面圖與 cad.json）')
             self._single_origin_box.currentIndexChanged.connect(lambda _i: self._refresh_section_view())
 
-            grp_bar.addWidget(grp_lbl)
-            grp_bar.addWidget(self._group_edit, 1)
-            grp_bar.addWidget(self._apply_group_btn)
-            grp_bar.addWidget(preset_btn)
-            grp_bar.addWidget(self._single_origin_lbl)
-            grp_bar.addWidget(self._single_origin_box)
-            outer.addLayout(grp_bar)
+            grp_host = QWidget()
+            grp_flow = theme.FlowLayout(grp_host, hspacing=5, vspacing=4)
+            self._group_edit.setMinimumWidth(150)
+            for w_ in (grp_lbl, self._group_edit, self._apply_group_btn, preset_btn,
+                       self._single_origin_lbl, self._single_origin_box):
+                grp_flow.addWidget(w_)
+            outer.addWidget(grp_host)
 
             # 隱藏的 widened_section 儲存框（與 Excel「擴建斷面資料」欄雙向綁定）
             self._widened_store_edit = QLineEdit(ws_val)
@@ -1517,6 +1566,7 @@ class OverviewPanel(QWidget):
             if is_section_group:
                 self._section_short_grid = g3
             outer.addLayout(g3)
+            self._register_resp_grid(g3, 3, 170)
 
         if is_section_group:
             # 擴建／分組斷面專屬分段編輯區（僅在斷面分組含 '+' 時顯示）
@@ -1571,6 +1621,7 @@ class OverviewPanel(QWidget):
             g2.setColumnStretch(1, 1)
             g2.setColumnStretch(3, 1)
             outer.addLayout(g2)
+            self._register_resp_grid(g2, 2, 250)
 
         if compact_multi_items:
             gh = QGridLayout()
@@ -1595,6 +1646,7 @@ class OverviewPanel(QWidget):
             gh.setColumnStretch(1, 1)
             gh.setColumnStretch(3, 1)
             outer.addLayout(gh)
+            self._register_resp_grid(gh, 2, 250)
 
         if multi_items:
             gm = QGridLayout()
@@ -2193,19 +2245,13 @@ class OverviewPanel(QWidget):
                 if was_up:
                     self.form_host.setUpdatesEnabled(False)
                 try:
-                    g3 = self._section_short_grid
-                    while g3.count():
-                        g3.takeAt(0)
-                    vis_idx = 0
                     for key, lbl, ed in self._section_short_pairs:
                         show = key not in hidden
-                        if show:
-                            r, c = divmod(vis_idx, 3)
-                            g3.addWidget(lbl, r, c * 2)
-                            g3.addWidget(ed, r, c * 2 + 1)
-                            vis_idx += 1
                         lbl.setVisible(show)
                         ed.setVisible(show)
+                    for entry in self._resp_grids:
+                        if entry['grid'] is self._section_short_grid:
+                            self._layout_resp_grid(entry, entry['cols'])
                 finally:
                     if was_up:
                         self.form_host.setUpdatesEnabled(True)
@@ -2232,6 +2278,7 @@ class OverviewPanel(QWidget):
         self._section_save_btn = None
         self._section_short_grid = None
         self._section_short_pairs = []
+        self._resp_grids = []
         self._section_multi_pairs = []
         self._last_visible_short_keys = None
         self._widened_hint_lbl = None

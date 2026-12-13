@@ -441,12 +441,15 @@ class RepairWindow(QMainWindow):
         self.log_toggle.setToolTip('顯示／收合下方作業紀錄面板')
         self.log_toggle.toggled.connect(self.toggle_log)
 
-        settings_btn = QPushButton('⚙ 設定')
+        settings_btn = QPushButton('⚙')
+        settings_btn.setFixedWidth(32)
+        settings_btn.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
         settings_btn.setToolTip('設定工作資料夾、照片捷徑資料夾與 GIS 截圖參數')
         settings_btn.clicked.connect(self.edit_settings)
 
         account = QToolButton()
-        account.setText('👤 帳號')
+        account.setText('👤')
+        account.setStyleSheet('QToolButton{padding: 2px 6px;}')
         account.setToolTip('記住網站帳號密碼（Windows 認證管理員），登入頁自動填入')
         account.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         account_menu = QMenu(account)
@@ -465,7 +468,6 @@ class RepairWindow(QMainWindow):
         row1.addWidget(mode_wrap)
         row1.addWidget(self.online_tools_btn)
         row1.addWidget(self.theme_toggle)
-        row1.addWidget(self.log_toggle)
         row1.addWidget(settings_btn)
         row1.addWidget(account)
 
@@ -522,7 +524,18 @@ class RepairWindow(QMainWindow):
         theme.danger(self.buttons['stop'])
         self.buttons['stop'].clicked.connect(self.request_stop)
 
-        for key in ('build', 'photos', 'gis', 'search', 'stop'):
+        self._step_labels = {'build': '① 建立總表資料', 'photos': '② 下載系統照片', 'gis': '③ GIS 位置圖'}
+        for i, key in enumerate(('build', 'photos', 'gis')):
+            row2.addWidget(self.buttons[key])
+            if i < 2:
+                arrow = QLabel('›')
+                arrow.setStyleSheet('color:#94a3b8; font-size:13pt; padding:0 2px;')
+                row2.addWidget(arrow)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setStyleSheet('color:#cbd5e1;')
+        row2.addWidget(sep)
+        for key in ('search', 'stop'):
             row2.addWidget(self.buttons[key])
 
         top_outer.addLayout(row1)
@@ -624,7 +637,12 @@ class RepairWindow(QMainWindow):
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumBlockCount(3000)
-        self.log_box.setVisible(self.settings.log_visible)
+        self.log_box.setVisible(False)
+        self._log_unread = 0
+        self.log_toggle.setText('📜 紀錄')
+        self.log_toggle.setChecked(False)
+        self.log_toggle.setStyleSheet('QPushButton{padding:1px 8px; min-width:0px; border:none;}')
+        self.statusBar().addPermanentWidget(self.log_toggle)
 
         self.vsplitter = QSplitter(Qt.Orientation.Vertical)
         self.vsplitter.addWidget(self.splitter)
@@ -668,6 +686,11 @@ class RepairWindow(QMainWindow):
         line = f'{datetime.now():%H:%M:%S} {text}'
         self.log_box.appendPlainText(line)
         self.statusBar().showMessage(text, 8000)
+        if not self.log_box.isVisible():
+            self._log_unread += 1
+            self.log_toggle.setText(f'📜 紀錄 ({self._log_unread})')
+            if any(w in str(text) for w in ('失敗', '錯誤', '⚠')):
+                self.log_toggle.setChecked(True)
         try:
             LOG_DIR.mkdir(parents=True, exist_ok=True)
             with open(LOG_DIR / '維修助手紀錄.txt', 'a', encoding='utf-8') as handle:
@@ -699,6 +722,9 @@ class RepairWindow(QMainWindow):
     def toggle_log(self, on: bool):
         self.log_box.setVisible(on)
         self.settings.log_visible = on
+        if on:
+            self._log_unread = 0
+            self.log_toggle.setText('📜 紀錄')
 
     def toggle_diagram(self, on: bool):
         self.settings.diagram_visible = bool(on)
@@ -886,6 +912,22 @@ class RepairWindow(QMainWindow):
             self.overview_panel.select_bridge_silently(self.current)
         self.show_bridge()
 
+    def _refresh_steps(self):
+        """步驟條：依目前橋梁資料標示 ①②③ 完成狀態。"""
+        d = self.data
+        done = {
+            'build': d is not None,
+            'photos': bool(d is not None and d.photo_root.is_dir()
+                           and any(p.suffix.lower() in ('.jpg', '.jpeg', '.png') for p in d.photo_root.rglob('*'))),
+            'gis': bool(d is not None and d.location_image.is_file()),
+        }
+        for key, label in self._step_labels.items():
+            btn = self.buttons[key]
+            btn.setText(f'✔ {label}' if done[key] else label)
+            if key != 'build':
+                btn.setStyleSheet('color:#15803d; font-weight:bold;' if done[key] else '')
+            btn.setToolTip(btn.toolTip().split('｜')[0] + ('｜本橋已完成' if done[key] else '｜本橋尚未完成'))
+
     def step_bridge(self, delta):
         if self.bridges:
             self.bridge_box.setCurrentIndex((self.bridge_box.currentIndex() + delta) % len(self.bridges))
@@ -939,6 +981,7 @@ class RepairWindow(QMainWindow):
         title = f'{b.sheet} {b.label}' if b else ''
         self.compare.set_data(self.data, title)
         self.update_explorer_bridge_context()
+        self._refresh_steps()
 
     def update_explorer_bridge_context(self):
         b = self.current

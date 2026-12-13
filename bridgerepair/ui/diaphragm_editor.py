@@ -14,6 +14,7 @@ from ..core.diaphragm import (
     resolve_diaphragm_spec,
 )
 from ..core.section import KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, to_float
+from bridgefill.ui import theme
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 
@@ -71,13 +72,11 @@ class DiaphragmEditor(QWidget):
         self.view_btn.setToolTip('切換右側製圖區至「橋面板平面圖（橫隔梁）」')
         self.view_btn.clicked.connect(self.view_plan_requested)
 
-        bar.addWidget(self.enable_cb)
-        bar.addWidget(lbl_cnt)
-        bar.addWidget(self.row_count_spin)
-        bar.addWidget(self.preset_box, 1)
-        bar.addWidget(self.reset_btn)
-        bar.addWidget(self.view_btn)
-        root.addLayout(bar)
+        bar_host = QWidget(self)
+        bar_flow = theme.FlowLayout(bar_host, hspacing=5, vspacing=4)
+        for w_ in (self.enable_cb, lbl_cnt, self.row_count_spin, self.preset_box, self.reset_btn, self.view_btn):
+            bar_flow.addWidget(w_)
+        root.addWidget(bar_host)
 
         # ── 提示條 ──
         self.hint_lbl = QLabel('', self)
@@ -101,8 +100,11 @@ class DiaphragmEditor(QWidget):
             lbl.setStyleSheet('color:#334155; font-size:8.4pt;')
             dim_row.addWidget(lbl)
             dim_row.addWidget(ed)
-        dim_row.addStretch(1)
-        bl.addLayout(dim_row)
+        dim_host = QWidget(self.body_widget)
+        dim_flow = theme.FlowLayout(dim_host, hspacing=6, vspacing=4)
+        while dim_row.count():
+            dim_flow.addWidget(dim_row.takeAt(0).widget())
+        bl.addWidget(dim_host)
 
         quick_row = QHBoxLayout()
         quick_row.setSpacing(6)
@@ -115,11 +117,11 @@ class DiaphragmEditor(QWidget):
         self.inner_all_btn = QPushButton('全選梁間隔梁', self.body_widget)
         self.inner_all_btn.setToolTip('一鍵勾選所有啟用排位的「梁與梁之間」隔梁')
         self.inner_all_btn.clicked.connect(self._check_all_interior_bays)
-        quick_row.addWidget(self.cant_all_btn)
-        quick_row.addWidget(self.cant_ends_btn)
-        quick_row.addWidget(self.inner_all_btn)
-        quick_row.addStretch(1)
-        bl.addLayout(quick_row)
+        quick_host = QWidget(self.body_widget)
+        quick_flow = theme.FlowLayout(quick_host, hspacing=6, vspacing=4)
+        for w_ in (self.cant_all_btn, self.cant_ends_btn, self.inner_all_btn):
+            quick_flow.addWidget(w_)
+        bl.addWidget(quick_host)
 
         # 勾選矩陣外框
         self.matrix_frame = QFrame(self.body_widget)
