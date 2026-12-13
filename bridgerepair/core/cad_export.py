@@ -12,13 +12,17 @@
   - 'DIM'  (紅 1) : 工程尺寸標註線與定位座標標註
 - 匯出內容（01.brigdeFEdata\\cad_export\\）：
   1. {橋名}_工程圖.dxf       ：完整 1:1 向量工程圖（位置圖框＋指北針＋照片格陣＋橫斷面＋平面圖＋橋墩圖＋鋼筋外露標註＋標準說明）
-  2. 貼上位置圖與照片.scr    ：在 ZWCAD 打開 DXF 後直接拖曳進視窗，自動以 -IMAGE 貼齊位置圖與 05.otherPic 照片
-  3. 載入本橋到範本.scr      ：在既有的公司標準範本圖檔中直接拖曳進視窗，自動 -INSERT 圖塊並貼上位置圖與照片
+     位置圖與照片直接以 IMAGE 物件放在 DXF 內（照片框內等比置中，與照片 dpi 無關），開檔即完整。
+  2. images 資料夾           ：出圖用照片副本（EXIF 轉正、移除 dpi、長邊 1600px；DXF 以絕對路徑參照）
+  3. 載入本橋到範本.scr      ：在標準圖框 dwg 中拖進視窗，自動刪除本橋舊圖塊、插入新版到 S-n 欄位並凍結重複圖框
   4. ZWCAD使用說明.txt       ：簡明操作步驟
+- 文字樣式一律用「標楷體」(kaiu.ttf)，模型單位宣告為公分 ($INSUNITS=5)，與 乾淨圖框.dwg 一致，插入時不會被換算縮放。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import ezdxf
@@ -35,6 +39,7 @@ from .annotations import (
     DefectAnnotation,
     summarize_annotations,
 )
+from . import cad_photos
 from .diaphragm import DeckPlanModel, compute_deck_plan_model
 from .folders import BASIC, safe
 from .pier import PierModel, compute_pier_model, parse_clearance_m
@@ -70,6 +75,21 @@ from .sheet_layout import (
 from .workspace import BridgeData, collect_other_photos
 
 EXPORT_SUBDIR = 'cad_export'
+IMAGE_SUBDIR = 'images'
+TEMPLATE_SCR_NAME = '載入本橋到範本.scr'
+LEGACY_ATTACH_SCR_NAME = '貼上位置圖與照片.scr'   # v1.13 以前的貼圖腳本（照片已內嵌 DXF，匯出時移除）
+TEXT_STYLE = '標楷體'
+FRAME_LAYER = 'BMS-圖框'
+PHOTO_LAYER = 'BMS-照片'
+
+# 乾淨圖框.dwg 實測：每座橋一欄（S-1、S-2…），欄距 88.7；同一欄往下為 S-1a、S-1b…（列距 60.4）。
+# 本程式 DXF 第 1 頁左下角 (0,0) 對應 S-1 圖框外框左下角 = 圖框圖塊插入點 (0, 60.4) 再偏移 (-0.6026, -0.473)。
+FRAME_COL_STEP = 88.7
+FRAME_S1_ORIGIN = (-0.6026, 59.927)
+# 標題欄文字位置（相對本程式頁面左下角，1:100）：橋名＋修復示意圖、圖號
+TITLE_POS = (29.96, 1.41, 0.55)
+SHEET_NO_POS = (75.09, 2.55, 0.45)
+_CN_NUM = '一二三四五六七八九十'
 VALID_SCALES = (50, 100, 200)
 
 _STANDARD_GENERAL_NOTE = (
@@ -84,7 +104,7 @@ _STANDARD_GENERAL_NOTE = (
 class ExportResult:
     export_dir: Path
     dxf_path: Path
-    attach_scr_path: Path
+    attach_scr_path: Path | None
     template_scr_path: Path
     readme_path: Path
     scale: int
@@ -92,11 +112,44 @@ class ExportResult:
     annotation_count: int
     has_location: bool
     page_count: int = 1
+    sheet_no: int = 1
+    block_name: str = ''
+    photo_issues: dict = field(default_factory=dict)   # 檔名 → 原始照片格式問題（已於出圖副本中修正）
+
+
+def default_sheet_no(folder: Path | str | None) -> int:
+    """依橋梁資料夾編號（例如 04.馬光二號橋 → 4）推定標準圖框欄位 S-n；無編號時為 1。"""
+    if folder is None:
+        return 1
+    m = re.match(r'\s*(\d{1,3})', Path(folder).name)
+    n = int(m.group(1)) if m else 1
+    return n if n >= 1 else 1
+
+
+def frame_insert_point(sheet_no: int) -> tuple[float, float]:
+    """本橋 DXF 插入標準圖框 dwg 時的插入點（對齊 S-n 欄第一頁）。"""
+    x0, y0 = FRAME_S1_ORIGIN
+    return round(x0 + FRAME_COL_STEP * (max(1, int(sheet_no)) - 1), 4), y0
+
+
+def cad_block_base(bridge_name: str) -> str:
+    """CAD 圖塊名稱前綴（移除圖塊名稱不允許或會被 .scr 當成 Enter 的字元）。"""
+    s = re.sub(r'[<>/\\":;?*|,=`\s]+', '_', str(bridge_name or '橋梁')).strip('_') or '橋梁'
+    return f'BMS-{s}'
+
+
+def _wc_escape(s: str) -> str:
+    """AutoLISP wcmatch 萬用字元跳脫（# @ . * ? ~ [ ] - ,）。"""
+    return re.sub(r'([#@.*?~\[\],\-])', r'`\1', s)
+
+
+def _lisp_str(s: str) -> str:
+    return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
 def _setup_doc(doc):
     """建立貴公司標準圖層、線型、無單位設定（防止 AutoCAD/ZWCAD -INSERT 自動縮放）與中文字型樣式。"""
-    doc.header['$INSUNITS'] = 0      # Unitless：插入 乾淨圖框.dxf 時 1:1 精準對齊，不觸發 25.4x/100x 換算
+    doc.header['$INSUNITS'] = 5      # 公分：與 乾淨圖框.dwg 相同，插入時 1:1 不換算（無單位會被當英吋放大 2.54 倍）
     doc.header['$MEASUREMENT'] = 1   # Metric
     if 'DASHED' not in doc.linetypes:
         doc.linetypes.add('DASHED', pattern=[0.6, 0.4, -0.2], description='Dashed')
@@ -112,6 +165,9 @@ def _setup_doc(doc):
         ('TEXT', 1, 'CONTINUOUS'),
         ('DIM', 1, 'CONTINUOUS'),
         ('STEEL', 3, 'CONTINUOUS'),
+        ('TXT', 7, 'CONTINUOUS'),
+        (FRAME_LAYER, 7, 'CONTINUOUS'),
+        (PHOTO_LAYER, 7, 'CONTINUOUS'),
     )
     for name, color, lt in layer_defs:
         if name in doc.layers:
@@ -121,10 +177,14 @@ def _setup_doc(doc):
         else:
             doc.layers.add(name, color=color, linetype=lt)
 
+    # 文字一律標楷體（kaiu.ttf，Windows 內建；與 乾淨圖框.dwg 的「標楷體」樣式同名同字型）
     if 'STANDARD' in doc.styles:
         st = doc.styles.get('STANDARD')
-        st.dxf.font = 'msjh.ttc'
+        st.dxf.font = 'kaiu.ttf'
         st.dxf.bigfont = ''
+    if TEXT_STYLE not in doc.styles:
+        doc.styles.add(TEXT_STYLE, font='kaiu.ttf')
+    doc.set_raster_variables(frame=0, quality=1, units='cm')
 
 
 def _rect(msp, x: float, y: float, w: float, h: float, *, layer: str = '2', linetype: str | None = None):
@@ -137,23 +197,35 @@ def _rect(msp, x: float, y: float, w: float, h: float, *, layer: str = '2', line
 
 def _add_text(msp, text: str, x: float, y: float, height: float, *, layer: str = 'TEXT',
               align: TextEntityAlignment = TextEntityAlignment.LEFT):
-    ent = msp.add_text(text, height=max(0.08, height), dxfattribs={'layer': layer, 'style': 'STANDARD'})
+    ent = msp.add_text(text, height=max(0.08, height), dxfattribs={'layer': layer, 'style': TEXT_STYLE})
     ent.set_placement((x, y), align=align)
     return ent
 
 
 def _add_mtext(msp, text: str, x: float, y: float, height: float, *, layer: str = '2', width: float = 0.0):
     mt = msp.add_mtext(
-        text.replace('\n', '\\P'),
+        _mtext_underline(text).replace('\n', '\\P'),
         dxfattribs={
             'layer': layer,
-            'style': 'STANDARD',
+            'style': TEXT_STYLE,
             'char_height': max(0.08, height),
             'width': max(0.0, width),
         },
     )
     mt.set_location((x, y))
     return mt
+
+
+def _mtext_underline(text: str) -> str:
+    """MTEXT 不認得 TEXT 的 %%U 底線碼（會原樣顯示），逐行改成 MTEXT 的 \\L…\\l。"""
+    if '%%U' not in text and '%%u' not in text:
+        return text
+    lines = []
+    for line in text.split('\n'):
+        if '%%U' in line or '%%u' in line:
+            line = line.replace('%%U', '\\L').replace('%%u', '\\L') + '\\l'
+        lines.append(line)
+    return '\n'.join(lines)
 
 
 def _draw_hdim(msp, x1: float, x2: float, y: float, label: str, *, ext_y: float | None = None,
@@ -655,27 +727,38 @@ def _write_scr_text(path: Path, lines: list[str]) -> Path:
     return path
 
 
-def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str):
-    """繪製鎖定自 S-1~S-6(斗六).dxf 實測圖框（79.4×55.4m @ 1:100）之各頁外框與標題欄。"""
+def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str, sheet_no: int = 1):
+    """繪製各頁外框（圖層 BMS-圖框，插入標準圖框 dwg 時會被凍結）與標題欄文字（圖層 TXT，位置同 乾淨圖框.dwg）。"""
     k = layout_plan.k
     sw = layout_plan.sheet_width_m
     sh = layout_plan.sheet_height_m
     tbh = layout_plan.title_bar_h_m
     for p in range(max(1, layout_plan.page_count)):
         ox, oy = layout_plan.model_origin_of_page(p)
-        _rect(msp, ox, oy, sw, sh, layer='0')
-        _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer='0')
-        msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': '0'})
-        p_tag = page_code(p)
-        _add_text(
-            msp,
-            f'%%U{bridge_name} 維修設計圖 ｜ 比例 1:{layout_plan.scale} ｜ 圖號 {p_tag}',
-            ox + 1.5 * k,
-            oy + tbh * 0.42,
-            0.85 * k,
-            layer='TEXT',
-            align=TextEntityAlignment.MIDDLE_LEFT,
-        )
+        _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
+        _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer=FRAME_LAYER)
+        msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': FRAME_LAYER})
+        num = _CN_NUM[p] if p < len(_CN_NUM) else str(p + 1)
+        tx, ty, th = TITLE_POS
+        _add_text(msp, f'{bridge_name} 修復示意圖({num})', ox + tx * k, oy + ty * k, th * k, layer='TXT')
+        nx, ny, nh = SHEET_NO_POS
+        _add_text(msp, page_code(p, sheet_no), ox + nx * k, oy + ny * k, nh * k, layer='TXT')
+        _add_text(msp, f'比例 1:{layout_plan.scale}', ox + 1.5 * k, oy + tbh * 0.42, 0.45 * k,
+                  layer=FRAME_LAYER, align=TextEntityAlignment.MIDDLE_LEFT)
+
+
+def _embed_image(doc, msp, src: Path, dest: Path, box: tuple[float, float, float, float], def_name: str) -> bool:
+    """另存出圖用副本並以 IMAGE 物件放進 DXF：在框內等比縮放置中，尺寸明確寫入，不受照片 dpi 影響。"""
+    try:
+        w_px, h_px = cad_photos.save_normalized(src, dest)
+    except Exception:
+        return False
+    bx, by, bw, bh = box
+    dx, dy, w, h = cad_photos.fit_in_box(w_px, h_px, bw, bh)
+    idef = doc.add_image_def(filename=str(dest.resolve()), size_in_pixel=(w_px, h_px), name=def_name)
+    msp.add_image(image_def=idef, insert=(bx + dx, by + dy), size_in_units=(w, h),
+                  dxfattribs={'layer': PHOTO_LAYER})
+    return True
 
 
 def export_zwcad_package(
@@ -689,6 +772,7 @@ def export_zwcad_package(
     include_location: bool = True,
     include_photos: bool = True,
     layout_plan: SheetLayoutPlan | None = None,
+    sheet_no: int | None = None,
 ) -> ExportResult:
     """一鍵匯出 ZWCAD 標準版／AutoCAD 素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。"""
     if layout_plan is not None and layout_plan.scale in VALID_SCALES:
@@ -698,6 +782,26 @@ def export_zwcad_package(
     k = scale / 100.0
     export_dir = Path(export_dir)
     export_dir.mkdir(parents=True, exist_ok=True)
+    if sheet_no is None:
+        sheet_no = default_sheet_no(data.folder if data is not None else None)
+    sheet_no = max(1, int(sheet_no))
+    stamp = time.strftime('%Y%m%d%H%M%S')
+    block_base = cad_block_base(bridge_name)
+    block_name = f'{block_base}-{stamp}'
+    img_dir = export_dir / IMAGE_SUBDIR
+    if img_dir.is_dir():   # 清掉上一版的出圖照片副本（新版檔名帶時間戳記，CAD 不會沿用舊快取）
+        for old in img_dir.iterdir():
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+    legacy_scr = export_dir / LEGACY_ATTACH_SCR_NAME
+    if legacy_scr.is_file():
+        try:
+            legacy_scr.unlink()
+        except OSError:
+            pass
 
     sec = compute_section_model(excel_values)
     full_w = max(2.0, float(sec.full_width or 8.5))
@@ -745,10 +849,20 @@ def export_zwcad_package(
     msp = doc.modelspace()
 
     # ── 繪製各頁標準圖框（S-1、S-1a…，對齊 乾淨圖框.dxf 79.4×55.4）──
-    _draw_sheet_frames(msp, active_plan, bridge_name)
+    _draw_sheet_frames(msp, active_plan, bridge_name, sheet_no)
 
-    # 記錄 .scr 貼圖指令清單：(img_path, insert_x, insert_y, target_width_m)
-    image_attachments: list[tuple[Path, float, float, float]] = []
+    # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
+    img_seq = [0]
+    photo_issues: dict = {}
+
+    def _place_image(src: Path, box: tuple[float, float, float, float]) -> bool:
+        img_seq[0] += 1
+        idx = img_seq[0]
+        issues = cad_photos.inspect_photo(src).get('issues') or []
+        if issues:
+            photo_issues[src.name] = issues
+        dest = img_dir / cad_photos.cad_copy_name(idx, src, stamp)
+        return _embed_image(doc, msp, src, dest, box, f'{block_name}-{idx:02d}')
 
     # ── Zone 1: 橋梁位置圖紅框（21.17×15.88 @ 1:100）＋ GPS 座標 ＋ 指北針 ──
     blk_loc = active_plan.block_of(BLOCK_LOCATION)
@@ -766,7 +880,7 @@ def export_zwcad_package(
         if lat or lon:
             _add_text(msp, f'橋頭GPS座標：N {lat or "—"} , E {lon or "—"}', loc_x, loc_y - 2.05 * k, 0.38 * k, layer='TEXT')
         if loc_img is not None:
-            image_attachments.append((loc_img, loc_x, loc_y, loc_w))
+            _place_image(loc_img, (loc_x, loc_y, loc_w, loc_h))
 
     # ── Zone 2: 05.otherPic 獨立逐張照片紅框（15.00×11.25 @ 1:100）＋ 自動換行 %%U 標題 ──
     photo_blocks = active_plan.blocks_of(BLOCK_PHOTO)
@@ -794,7 +908,7 @@ def export_zwcad_package(
             _add_mtext(msp, cap, px + 0.25 * k, py - 0.25 * k, 0.52 * k, layer='TEXT', width=max(4.0 * k, pw - 0.5 * k))
             p_file = Path(ph['path'])
             if p_file.is_file():
-                image_attachments.append((p_file, px, py, pw))
+                _place_image(p_file, (px, py, pw, ph_h))
 
     def _place_rotatable_plan(blk_name: str, blk, draw_fn):
         bx, by = active_plan.block_model_origin(blk)
@@ -881,47 +995,31 @@ def export_zwcad_package(
     dxf_path = export_dir / f'{safe_name}_工程圖.dxf'
     doc.saveas(str(dxf_path))
 
-    # 產生 ZWCAD 標準版／AutoCAD 通用 .scr 腳本（FILEDIA/CMDDIA 保護 + Big5 cp950 + CRLF）
-    img_cmds: list[str] = []
-    for img_p, ix, iy, iw in image_attachments:
-        img_cmds.extend([
-            '-IMAGE',
-            'A',
-            _scr_path(img_p),
-            f'{ix:.3f},{iy:.3f}',
-            f'{iw:.3f}',
-            '0',
-        ])
-
-    attach_lines = [
-        'FILEDIA',
-        '0',
-        'CMDDIA',
-        '0',
-        *img_cmds,
-        'ZOOM',
-        'E',
-        'FILEDIA',
-        '1',
-        'CMDDIA',
-        '1',
-        '',
-    ]
-    attach_scr = export_dir / '貼上位置圖與照片.scr'
-    _write_scr_text(attach_scr, attach_lines)
-
+    # 「載入本橋到範本.scr」：刪除本橋舊圖塊 → 以新圖塊名稱插入（不會遇到「圖塊已存在」而沿用舊版）→ 凍結重複圖框
+    ins_x, ins_y = frame_insert_point(sheet_no)
+    ins_scale = 100.0 / float(scale)
+    old_filter = f'{_wc_escape(block_base)}-*,{_wc_escape(safe(bridge_name) + "_工程圖")}'
+    erase_lisp = (
+        '(progn (setq bms_ss (ssget "_X" (list (cons 0 "INSERT") (cons 2 '
+        + _lisp_str(old_filter)
+        + ')))) (if bms_ss (command "_.ERASE" bms_ss "")) (setq bms_ss nil) (princ))'
+    )
     tpl_lines = [
         'FILEDIA',
         '0',
         'CMDDIA',
         '0',
+        erase_lisp,
         '-INSERT',
-        _scr_path(dxf_path),
-        '0,0',
-        '1',
-        '1',
+        f'"{block_name}={dxf_path}"',
+        f'{ins_x:.4f},{ins_y:.4f}',
+        f'{ins_scale:g}',
+        f'{ins_scale:g}',
         '0',
-        *img_cmds,
+        '-LAYER',
+        'F',
+        FRAME_LAYER,
+        '',
         'ZOOM',
         'E',
         'FILEDIA',
@@ -930,23 +1028,29 @@ def export_zwcad_package(
         '1',
         '',
     ]
-    template_scr = export_dir / '載入本橋到範本.scr'
+    template_scr = export_dir / TEMPLATE_SCR_NAME
     _write_scr_text(template_scr, tpl_lines)
 
-    last_page = page_code(max(0, active_plan.page_count - 1))
-    page_desc = 'S-1' if active_plan.page_count <= 1 else f'S-1 ~ {last_page}（共 {active_plan.page_count} 頁）'
+    first_page = page_code(0, sheet_no)
+    last_page = page_code(max(0, active_plan.page_count - 1), sheet_no)
+    page_desc = first_page if active_plan.page_count <= 1 else f'{first_page} ~ {last_page}（共 {active_plan.page_count} 頁）'
+    issue_lines = ''.join(f'  ・{n}：{"、".join(v)}\r\n' for n, v in photo_issues.items())
     readme_text = (
-        f'【{bridge_name} — ZWCAD 標準版／AutoCAD 匯入說明（比例 1:{scale}，圖頁 {page_desc}）】\r\n'
+        f'【{bridge_name} — ZWCAD／AutoCAD 匯入說明（比例 1:{scale}，圖頁 {page_desc}）】\r\n'
         '\r\n'
-        '方式一（直接開啟檢視／排版，ZWCAD 與 AutoCAD 皆適用）：\r\n'
-        f'  1. 直接開啟「{dxf_path.name}」。\r\n'
-        '  2. 將「貼上位置圖與照片.scr」用滑鼠拖進繪圖區放開（或輸入 SCRIPT 選取），即自動貼齊位置圖與 05.otherPic 照片。\r\n'
+        '方式一（單獨開啟，已含照片與位置圖）：\r\n'
+        f'  直接開啟「{dxf_path.name}」即可，照片位於 images 資料夾（請勿搬移或刪除）。\r\n'
         '\r\n'
-        '方式二（插入貴公司標準圖框範本）：\r\n'
-        '  1. 先開啟貴公司標準範本圖（含圖框與 S50/S100/S200 樣式）。\r\n'
-        '  2. 將「載入本橋到範本.scr」拖進繪圖區放開（或輸入 SCRIPT 選取），即自動插入整套圖塊與照片。\r\n'
+        '方式二（放進公司標準圖框 dwg，多座橋共用一張 dwg）：\r\n'
+        '  1. 開啟標準圖框 dwg（乾淨圖框.dwg）。\r\n'
+        f'  2. 把「{TEMPLATE_SCR_NAME}」拖進繪圖區放開（或輸入 SCRIPT 選取）。\r\n'
+        f'     → 自動放到 {first_page} 欄位（插入點 {ins_x:.4f},{ins_y:.4f}），並凍結本程式的重複圖框圖層「{FRAME_LAYER}」。\r\n'
+        '     → 重新匯出後再執行一次即可更新：會先刪除本橋舊圖塊再插入新版，不必手動刪除圖塊。\r\n'
+        '  ※ 請勿直接把 .dxf 拖進 dwg：那樣插入點落在滑鼠位置，且同名圖塊不會更新。\r\n'
+        '  ※ 需 AutoCAD（LT 2024 以上）或 ZWCAD 支援 AutoLISP；不支援時請先手動刪除舊圖塊。\r\n'
         '\r\n'
         f'本批統計：圖頁 {page_desc}｜位置圖 {"有" if loc_img else "無"}｜照片 {len(photos)} 張｜鋼筋外露標註 {len(anns)} 處\r\n'
+        + (('\r\n原始照片格式問題（出圖副本已自動修正）：\r\n' + issue_lines) if issue_lines else '')
     )
     readme_path = export_dir / 'ZWCAD使用說明.txt'
     readme_path.write_text(readme_text, encoding='utf-8')
@@ -954,7 +1058,7 @@ def export_zwcad_package(
     return ExportResult(
         export_dir=export_dir,
         dxf_path=dxf_path,
-        attach_scr_path=attach_scr,
+        attach_scr_path=None,
         template_scr_path=template_scr,
         readme_path=readme_path,
         scale=scale,
@@ -962,4 +1066,7 @@ def export_zwcad_package(
         annotation_count=len(anns),
         has_location=loc_img is not None,
         page_count=max(1, active_plan.page_count),
+        sheet_no=sheet_no,
+        block_name=block_name,
+        photo_issues=photo_issues,
     )

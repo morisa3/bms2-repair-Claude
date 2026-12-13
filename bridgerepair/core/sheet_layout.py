@@ -47,12 +47,13 @@ BLOCK_NOTES = 'notes'
 ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER)
 
 
-def page_code(page_index: int) -> str:
-    """0 → 'S-1'，1 → 'S-1a'，2 → 'S-1b'…"""
+def page_code(page_index: int, sheet_no: int = 1) -> str:
+    """0 → 'S-1'，1 → 'S-1a'，2 → 'S-1b'…（sheet_no 為圖框欄位：S-2、S-2a…）"""
+    n = max(1, int(sheet_no or 1))
     if page_index <= 0:
-        return 'S-1'
+        return f'S-{n}'
     suffix = chr(ord('a') + min(25, page_index - 1))
-    return f'S-1{suffix}'
+    return f'S-{n}{suffix}'
 
 
 @dataclass

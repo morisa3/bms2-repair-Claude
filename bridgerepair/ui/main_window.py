@@ -1775,6 +1775,7 @@ class RepairWindow(QMainWindow):
         include_photos: bool = True,
         open_folder: bool = True,
         layout_plan=None,
+        sheet_no: int | None = None,
     ):
         if self.current is None:
             return
@@ -1801,13 +1802,16 @@ class RepairWindow(QMainWindow):
                 include_location=include_location,
                 include_photos=include_photos,
                 layout_plan=layout_plan,
+                sheet_no=sheet_no,
             )
         except Exception as err:
             QMessageBox.warning(self, '匯出 ZWCAD 失敗', str(err))
             return
+        for name, issues in (res.photo_issues or {}).items():
+            self.log(f'⚠ 照片 {name}：{"、".join(issues)}（出圖副本已自動修正；可在 05.otherPic 按「📐 統一出圖格式」修正原檔）')
 
         self.log(
-            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，'
+            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，圖框欄位 S-{res.sheet_no}，'
             f'標註 {res.annotation_count} 處、照片 {res.photo_count} 張）→ {res.export_dir}'
         )
         theme.show_toast(
@@ -1840,7 +1844,7 @@ class RepairWindow(QMainWindow):
 
         tip = QLabel(
             '將依貴公司標準圖框（79.4×55.4m @ 1:100）與圖層（1/2/3/4/TEXT/DIM/0）匯出\n'
-            '1:1 向量 .dxf 圖塊與 ZWCAD 標準版／AutoCAD 通用 .scr 貼圖腳本。'
+            '1:1 向量 .dxf（已含照片與位置圖、標楷體）與插入標準圖框 dwg 用的 .scr 腳本。'
         )
         tip.setWordWrap(True)
         tip.setStyleSheet('color:#475569;')
@@ -1855,9 +1859,18 @@ class RepairWindow(QMainWindow):
         scale_box.setCurrentIndex(sc_idx if sc_idx >= 0 else 1)
         form.addRow('文字與圖框比例：', scale_box)
 
-        chk_loc = QCheckBox('包含位置圖框、GPS 座標與指北針（.scr 自動貼入位置圖.png）')
+        from ..core import cad_export as _cx
+        sheet_box = QSpinBox()
+        sheet_box.setRange(1, 99)
+        sheet_box.setPrefix('S-')
+        cur_folder = self.data.folder if self.data is not None else None
+        sheet_box.setValue(_cx.default_sheet_no(cur_folder))
+        sheet_box.setToolTip('插入標準圖框 dwg 時放在第幾欄（S-1、S-2…；預設依橋梁資料夾編號）。同一欄往下自動接 S-na、S-nb…')
+        form.addRow('標準圖框欄位：', sheet_box)
+
+        chk_loc = QCheckBox('包含位置圖框、GPS 座標與指北針（位置圖.png 直接放進 DXF）')
         chk_loc.setChecked(True)
-        chk_photos = QCheckBox('包含 05.otherPic 照片格陣與 %%U 標題（.scr 自動貼入照片）')
+        chk_photos = QCheckBox('包含 05.otherPic 照片與底線標題（照片直接放進 DXF，依框等比置中）')
         chk_photos.setChecked(True)
         chk_open = QCheckBox('匯出完成後自動開啟 cad_export 資料夾')
         chk_open.setChecked(True)
@@ -1884,6 +1897,7 @@ class RepairWindow(QMainWindow):
             include_photos=chk_photos.isChecked(),
             open_folder=chk_open.isChecked(),
             layout_plan=use_plan,
+            sheet_no=int(sheet_box.value()),
         )
 
     def rewrite_list_row(self):

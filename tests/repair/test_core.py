@@ -695,7 +695,7 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
         export_dir=folder / folders.BASIC / cad_export.EXPORT_SUBDIR,
         scale=100, annotations=anns,
     )
-    assert res.dxf_path.is_file() and res.attach_scr_path.is_file() and res.template_scr_path.is_file()
+    assert res.dxf_path.is_file() and res.attach_scr_path is None and res.template_scr_path.is_file()
     assert res.has_location and res.photo_count == 2 and res.annotation_count == 3
 
     doc = ezdxf.readfile(str(res.dxf_path))
@@ -706,11 +706,21 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
     assert any('A=1.50m*0.80m=1.20m²' in m for m in mtexts)
     assert any('A=1.00m*0.50m=0.50m²' in m for m in mtexts)
     assert any('A=0.80m*0.60m=0.48m²' in m for m in mtexts)
-    attach_txt = res.attach_scr_path.read_bytes().decode('cp950')
+    # v1.14：位置圖與照片直接內嵌為 IMAGE，尺寸寫死在框內（不靠 .scr -IMAGE 比例）
+    images = list(msp.query('IMAGE'))
+    assert len(images) == 3
+    assert all(e.dxf.layer == cad_export.PHOTO_LAYER for e in images)
+    for img in images:
+        assert Path(img.image_def.dxf.filename).is_file()
+    assert doc.header.get('$INSUNITS') == 5
+    assert doc.styles.get(cad_export.TEXT_STYLE).dxf.font == 'kaiu.ttf'
+    assert all(e.dxf.style == cad_export.TEXT_STYLE for e in msp if e.dxftype() in ('TEXT', 'MTEXT'))
+    assert not any('%%U' in e.text for e in msp if e.dxftype() == 'MTEXT')
     tpl_txt = res.template_scr_path.read_bytes().decode('cp950')
-    assert attach_txt.count('-IMAGE') == 3
-    assert 'FILEDIA\r\n0' in attach_txt and 'FILEDIA\r\n1' in attach_txt
-    assert '-INSERT' in tpl_txt and 'CMDDIA\r\n0' in tpl_txt
+    assert '-INSERT' in tpl_txt and 'CMDDIA\r\n0' in tpl_txt and '-IMAGE' not in tpl_txt
+    assert f'"{res.block_name}={res.dxf_path}"' in tpl_txt
+    assert '"_.ERASE"' in tpl_txt and cad_export.FRAME_LAYER in tpl_txt
+    assert not (res.export_dir / cad_export.LEGACY_ATTACH_SCR_NAME).exists()
 
 
 def test_sheet_layout_and_multipage_dxf_export(tmp_path):
@@ -769,10 +779,14 @@ def test_sheet_layout_and_multipage_dxf_export(tmp_path):
     assert res.page_count == 2 and res.dxf_path.is_file()
     doc = ezdxf.readfile(str(res.dxf_path))
     assert len(doc.audit().errors) == 0
-    assert doc.header.get('$INSUNITS') == 0
+    assert doc.header.get('$INSUNITS') == 5
     texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
-    assert any('圖號 S-1' in t for t in texts)
-    assert any('圖號 S-1a' in t for t in texts)
+    assert 'S-5' in texts and 'S-5a' in texts   # 資料夾編號 05 → 標準圖框第 5 欄
+    assert any('修復示意圖(一)' in t for t in texts) and any('修復示意圖(二)' in t for t in texts)
+    assert res.sheet_no == 5
+    tpl = res.template_scr_path.read_bytes().decode('cp950')
+    x5, y5 = cad_export.frame_insert_point(5)
+    assert f'{x5:.4f},{y5:.4f}' in tpl and abs(x5 - (4 * 88.7 - 0.6026)) < 1e-6
 
     # 5. v1.13：獨立照片框、更名同步、平面圖 90° 旋轉、上/下構平面與左/右側視圖可自選插入
     p3 = sheet_layout.build_default_layout(
@@ -819,3 +833,29 @@ def test_sheet_layout_and_multipage_dxf_export(tmp_path):
 
 
 
+
+
+def test_cad_photo_resolution_detect_and_standardize(tmp_path):
+    """v1.14：JFIF 檔頭 72×72 解析度會讓 CAD 照片變超大；偵測並統一為無解析度標準格式（原檔備份）。"""
+    from PIL import Image
+    from bridgerepair.core import cad_photos
+
+    bad = tmp_path / '05.otherPic' / '06.坑洞.jpg'
+    good = tmp_path / '05.otherPic' / '01.橋頭.jpg'
+    bad.parent.mkdir(parents=True)
+    Image.new('RGB', (2560, 1920), (90, 90, 90)).save(bad, 'JPEG', dpi=(72, 72))
+    Image.new('RGB', (2048, 1536), (90, 90, 90)).save(good, 'JPEG')
+    assert any('72×72' in s for s in cad_photos.inspect_photo(bad)['issues'])
+    assert cad_photos.inspect_photo(good)['issues'] == []
+
+    done = cad_photos.standardize_in_place([bad], tmp_path / 'backup')
+    assert done == [bad]
+    assert cad_photos.inspect_photo(bad)['issues'] == []
+    with Image.open(bad) as im:
+        assert max(im.size) == cad_photos.STANDARD_MAX_SIDE
+    backups = list((tmp_path / 'backup').rglob('06.坑洞.jpg'))
+    assert len(backups) == 1 and cad_photos.inspect_photo(backups[0])['issues']
+
+    # 直式照片放進橫式框：等比縮放置中，不超出框
+    dx, dy, w, h = cad_photos.fit_in_box(1200, 1600, 15.0, 11.25)
+    assert abs(h - 11.25) < 1e-9 and w < 15.0 and abs(dx - (15.0 - w) / 2) < 1e-9 and dy == 0

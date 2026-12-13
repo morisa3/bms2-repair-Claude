@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QSlider, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..core import cad_photos
+from ..core.folders import BASIC
 from ..core.lnk import LnkError, parse_lnk
 from ..core.photos import IMAGE_EXT, list_images
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
@@ -759,6 +761,13 @@ class ShortcutPhotoExplorer(QWidget):
         self.delete_btn.setToolTip('刪除 05.otherPic 中選取的照片（快捷鍵 Delete，移至資源回收筒；僅在 05.otherPic 內顯示）')
         self.delete_btn.setStyleSheet('QPushButton{color:#b91c1c;} QPushButton:disabled{color:#94a3b8;}')
         self.delete_btn.hide()
+        self.std_btn = QPushButton('📐 統一出圖格式')
+        self.std_btn.setToolTip(
+            '把選取的照片轉成 CAD 出圖用標準格式：依 EXIF 轉正、移除檔頭解析度（72 dpi 會讓 CAD 照片變超大）、'
+            'MPO 轉一般 JPEG、長邊 2048px。原檔自動備份到 01.brigdeFEdata\\otherPic_原始檔備份。'
+        )
+        self.std_btn.clicked.connect(self.standardize_selected)
+        self.std_btn.hide()
         self.open_file_btn = QPushButton('以預設程式開啟')
         self.prev_photo_btn.clicked.connect(lambda: self.step_image(-1))
         self.next_photo_btn.clicked.connect(lambda: self.step_image(1))
@@ -769,6 +778,7 @@ class ShortcutPhotoExplorer(QWidget):
         prev_nav.addWidget(self.next_photo_btn)
         prev_nav.addStretch()
         prev_nav.addWidget(self.rename_btn)
+        prev_nav.addWidget(self.std_btn)
         prev_nav.addWidget(self.delete_btn)
         prev_nav.addWidget(self.open_file_btn)
 
@@ -1102,7 +1112,12 @@ class ShortcutPhotoExplorer(QWidget):
         except ValueError:
             pass
         dims = f'　{orig_w}×{orig_h}' if orig_w and orig_h else ''
-        self.caption.setText(f'{img_pos}{p.name}{dims}{"　" + stamp if stamp else ""}\n{p.parent}')
+        warn = ''
+        if self.is_in_other_pic():
+            issues = cad_photos.inspect_photo(p).get('issues') or []
+            if issues:
+                warn = '\n⚠ ' + '；'.join(issues) + '（可按「📐 統一出圖格式」修正）'
+        self.caption.setText(f'{img_pos}{p.name}{dims}{"　" + stamp if stamp else ""}\n{p.parent}{warn}')
 
     def _on_item_double_clicked(self, item: QListWidgetItem):
         row = self.list.row(item)
@@ -1235,6 +1250,43 @@ class ShortcutPhotoExplorer(QWidget):
         if self._other_pic_path is not None and self._current_path is not None and _is_within_dir(self._current_path, self._other_pic_path):
             return self._other_pic_path
         return self._current_path
+
+    def standardize_selected(self):
+        """把 05.otherPic 選取的照片就地轉為 CAD 出圖標準格式（原檔先備份）。"""
+        root = self._other_pic_delete_root()
+        if root is None:
+            QMessageBox.information(self, '統一出圖格式', '僅在 05.otherPic 資料夾內提供此功能，不會修改原始現場照片。')
+            return
+        paths = [self.entries[r].path for r in self._selected_image_rows()]
+        if not paths:
+            QMessageBox.information(self, '統一出圖格式', '請先選取照片（Ctrl+A 全選，Ctrl／Shift 可多選）。')
+            return
+        lines = []
+        for p in paths[:12]:
+            issues = cad_photos.inspect_photo(p).get('issues') or []
+            lines.append(f'• {p.name}：' + ('、'.join(issues) if issues else '格式正常'))
+        if len(paths) > 12:
+            lines.append(f'…（共 {len(paths)} 張）')
+        backup = root.parent / BASIC / 'otherPic_原始檔備份'
+        ans = QMessageBox.question(
+            self,
+            '統一出圖格式',
+            f'將 {len(paths)} 張照片轉為 CAD 出圖標準格式（EXIF 轉正、移除檔頭解析度、長邊 2048px）。\n'
+            f'原檔會先備份到：\n{backup}\n\n' + '\n'.join(lines),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            done = cad_photos.standardize_in_place(paths, backup)
+        except Exception as err:
+            QMessageBox.warning(self, '統一出圖格式', f'轉換失敗：{err}')
+            return
+        for p in done:
+            _cache_remove_path(str(p))
+        self.refresh_current()
+        QMessageBox.information(self, '統一出圖格式', f'已轉換 {len(done)} 張照片。\n原檔備份於：\n{backup}')
 
     def _delete_shortcut_triggered(self):
         if self.is_in_other_pic() and self._selected_image_rows():
@@ -1394,6 +1446,8 @@ class ShortcutPhotoExplorer(QWidget):
         else:
             self.rename_btn.setText('✏ 重新命名')
         self.delete_btn.setVisible(in_other)
+        self.std_btn.setVisible(in_other)
+        self.std_btn.setEnabled(in_other and has_sel_img)
         self.delete_btn.setEnabled(in_other and has_sel_img)
         if len(sel_rows) > 1:
             self.delete_btn.setText(f'🗑 刪除照片({len(sel_rows)})')
