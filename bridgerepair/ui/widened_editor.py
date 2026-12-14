@@ -43,7 +43,7 @@ class _SegmentTab(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(5)
         self.rule_lbl = QLabel('')
-        self.rule_lbl.setStyleSheet('color:#0f2c4c; font-size:8.2pt;')
+        self.rule_lbl.setStyleSheet('color:#0f2c4c; font-size:9pt;')
         self.rule_lbl.setWordWrap(True)
         top_bar.addWidget(self.rule_lbl, 1)
 
@@ -110,7 +110,7 @@ class _SegmentTab(QWidget):
         nl.addWidget(self.dir_box)
 
         self.label_preview = QLabel('')
-        self.label_preview.setStyleSheet('color:#0369a1; font-weight:bold; font-size:8.4pt; border:none;')
+        self.label_preview.setStyleSheet('color:#0369a1; font-weight:bold; font-size:9pt; border:none;')
         nl.addWidget(self.label_preview, 1)
         root.addWidget(self.num_frame)
 
@@ -135,7 +135,7 @@ class _SegmentTab(QWidget):
         ]
         for key, label, tip in field_defs:
             lbl = QLabel(label, self)
-            lbl.setStyleSheet('color:#334155; font-size:8.5pt;')
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
             lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             lbl.hide()
             ed = QLineEdit(self)
@@ -539,7 +539,7 @@ class WidenedSectionEditor(QFrame):
         p_head = QHBoxLayout()
         p_head.setSpacing(6)
         self.progress_title = QLabel('📋 擴建分段設定進度')
-        self.progress_title.setStyleSheet('font-weight:bold; color:#0f2c4c; font-size:8.5pt; border:none;')
+        self.progress_title.setStyleSheet('font-weight:bold; color:#0f2c4c; font-size:9pt; border:none;')
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -547,7 +547,7 @@ class WidenedSectionEditor(QFrame):
         self.progress_bar.setFormat('%p%')
         self.progress_bar.setStyleSheet(
             'QProgressBar{border:1px solid #cbd5e1; border-radius:4px; background:#f1f5f9; '
-            'text-align:center; font-size:7.8pt; color:#0f172a;}'
+            'text-align:center; font-size:9pt; color:#0f172a;}'
             'QProgressBar::chunk{background:#2563eb; border-radius:3px;}'
         )
         p_head.addWidget(self.progress_title)
@@ -566,7 +566,7 @@ class WidenedSectionEditor(QFrame):
 
         self.progress_next_lbl = QLabel('')
         self.progress_next_lbl.setWordWrap(True)
-        self.progress_next_lbl.setStyleSheet('color:#334155; font-size:8.2pt; border:none;')
+        self.progress_next_lbl.setStyleSheet('color:#334155; font-size:9pt; border:none;')
         pfl.addWidget(self.progress_next_lbl)
         root.addWidget(self.progress_frame)
 
@@ -616,7 +616,7 @@ class WidenedSectionEditor(QFrame):
         self.joint_host_lay.setContentsMargins(0, 0, 0, 0)
         self.joint_host_lay.setSpacing(5)
         self.total_lbl = QLabel('')
-        self.total_lbl.setStyleSheet('color:#1e293b; font-size:8.4pt; font-weight:bold;')
+        self.total_lbl.setStyleSheet('color:#1e293b; font-size:9pt; font-weight:bold;')
         self.joint_row.addWidget(self.joint_host)
         self.joint_row.addStretch()
         self.joint_row.addWidget(self.total_lbl)
@@ -668,7 +668,7 @@ class WidenedSectionEditor(QFrame):
                 joints.append(0.05)
             for i in range(max(0, len(segs) - 1)):
                 lbl = QLabel(f'接縫{i + 1}(m)')
-                lbl.setStyleSheet('color:#475569; font-size:8.4pt;')
+                lbl.setStyleSheet('color:#475569; font-size:9pt;')
                 ed = QLineEdit(fmt_num(joints[i], 3) if joints[i] is not None else '0.05')
                 ed.setMaximumWidth(56)
                 ed.setToolTip(f'段{i + 1} 與 段{i + 2} 之間的擴建分離縫寬度 (m)')
@@ -792,17 +792,17 @@ class WidenedSectionEditor(QFrame):
         bar_color = '#dc2626' if (step2_err or step3_err) else ('#16a34a' if pct == 100 else '#2563eb')
         self.progress_bar.setStyleSheet(
             'QProgressBar{border:1px solid #cbd5e1; border-radius:4px; background:#f1f5f9; '
-            'text-align:center; font-size:7.8pt; font-weight:bold; color:#0f172a;}'
+            'text-align:center; font-size:9pt; font-weight:bold; color:#0f172a;}'
             f'QProgressBar::chunk{{background:{bar_color}; border-radius:3px;}}'
         )
 
         def _style_chip(lbl: QLabel, text: str, state: str):
             lbl.setText(text)
             styles = {
-                'done': 'background:#dcfce7; color:#166534; border:1px solid #86efac; border-radius:3px; padding:2px 4px; font-size:7.9pt; font-weight:bold;',
-                'err': 'background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; border-radius:3px; padding:2px 4px; font-size:7.9pt; font-weight:bold;',
-                'todo': 'background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; border-radius:3px; padding:2px 4px; font-size:7.9pt;',
-                'wait': 'background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; border-radius:3px; padding:2px 4px; font-size:7.9pt;',
+                'done': 'background:#dcfce7; color:#166534; border:1px solid #86efac; border-radius:3px; padding:2px 4px; font-size:9pt; font-weight:bold;',
+                'err': 'background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; border-radius:3px; padding:2px 4px; font-size:9pt; font-weight:bold;',
+                'todo': 'background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; border-radius:3px; padding:2px 4px; font-size:9pt;',
+                'wait': 'background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; border-radius:3px; padding:2px 4px; font-size:9pt;',
             }
             lbl.setStyleSheet(styles[state])
 
@@ -836,21 +836,21 @@ class WidenedSectionEditor(QFrame):
 
         # 下一步操作提示
         if step2_err:
-            self.progress_next_lbl.setStyleSheet('color:#b91c1c; font-size:8.2pt; font-weight:bold; border:none;')
+            self.progress_next_lbl.setStyleSheet('color:#b91c1c; font-size:9pt; font-weight:bold; border:none;')
             self.progress_next_lbl.setText('⛔ 各段寬度＋接縫已超過全寬，請調整各段寬度或按「⚡ 依全寬分配段寬」。')
         elif step3_err:
             bad = [f'段{i + 1}' for i, e in enumerate(ex_list) if e]
-            self.progress_next_lbl.setStyleSheet('color:#b91c1c; font-size:8.2pt; font-weight:bold; border:none;')
+            self.progress_next_lbl.setStyleSheet('color:#b91c1c; font-size:9pt; font-weight:bold; border:none;')
             self.progress_next_lbl.setText(f'⛔ {"、".join(bad)} 內寬度分配超過段寬，請修正懸臂／梁寬或按「⚡ 依段寬配懸臂/間距」。')
         elif not step2_ok:
-            self.progress_next_lbl.setStyleSheet('color:#1d4ed8; font-size:8.2pt; border:none;')
+            self.progress_next_lbl.setStyleSheet('color:#1d4ed8; font-size:9pt; border:none;')
             self.progress_next_lbl.setText('➡ 下一步：確認各段寬度與接縫寬合計等於全寬（可按「⚡ 依全寬分配段寬」）。')
         elif not step3_ok:
             pending = [f'段{i + 1}（{reason}）' for i, (ok, reason) in enumerate(seg_results) if not ok]
-            self.progress_next_lbl.setStyleSheet('color:#1d4ed8; font-size:8.2pt; border:none;')
+            self.progress_next_lbl.setStyleSheet('color:#1d4ed8; font-size:9pt; border:none;')
             self.progress_next_lbl.setText(f'➡ 下一步：尚待完成 {"、".join(pending)}。')
         else:
-            self.progress_next_lbl.setStyleSheet('color:#166534; font-size:8.2pt; font-weight:bold; border:none;')
+            self.progress_next_lbl.setStyleSheet('color:#166534; font-size:9pt; font-weight:bold; border:none;')
             self.progress_next_lbl.setText('✓ 全部區段設定與主梁起算標註已完成！確認右側斷面圖無誤後，按上方「💾 儲存回總表」即可。')
 
     def _update_total_badge(self, *, total_exceeds: bool = False):
@@ -863,16 +863,16 @@ class WidenedSectionEditor(QFrame):
             diff = round(tot - fw, 3)
             over = total_exceeds or diff > 0.001
             if over:
-                self.total_lbl.setStyleSheet('color:#dc2626; font-size:8.4pt; font-weight:bold;')
+                self.total_lbl.setStyleSheet('color:#dc2626; font-size:9pt; font-weight:bold;')
                 self.total_lbl.setText(f'⛔ 合計 {tot:.2f} m ＞ 全寬 {fw:.2f} m（+{diff:.2f} m）')
             elif abs(diff) <= 0.005:
-                self.total_lbl.setStyleSheet('color:#166534; font-size:8.4pt; font-weight:bold;')
+                self.total_lbl.setStyleSheet('color:#166534; font-size:9pt; font-weight:bold;')
                 self.total_lbl.setText(f'✓ 合計 {tot:.2f} m ＝ 全寬 {fw:.2f} m')
             else:
-                self.total_lbl.setStyleSheet('color:#0f2c4c; font-size:8.4pt; font-weight:bold;')
+                self.total_lbl.setStyleSheet('color:#0f2c4c; font-size:9pt; font-weight:bold;')
                 self.total_lbl.setText(f'合計 {tot:.2f} m ／ 全寬 {fw:.2f} m（尚餘 {fw - tot:.2f} m）')
         else:
-            self.total_lbl.setStyleSheet('color:#475569; font-size:8.4pt;')
+            self.total_lbl.setStyleSheet('color:#475569; font-size:9pt;')
             self.total_lbl.setText(f'合計 {tot:.2f} m')
 
     def _on_origin_changed(self):

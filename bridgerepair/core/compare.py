@@ -875,13 +875,16 @@ def render_side_compare_html(
                 color = muted
             photo_html = f' <a href="{html.escape(href, quote=True)}" style="color:{color}; text-decoration:none; font-weight:bold;">{label}</a>'
 
+        _u_mark = ''
+        if highlight_diff and 'u' in r.diff_fields and r.diff_status == 'changed' and r.u_delta:
+            _u_mark = ' ▲' if r.u_delta > 0 else ' ▼'
         pos_bg = row_bg or f'background:{surface};'
         return (
             f'<td style="{cell_bd} text-align:center; {pos_bg} {base_fg}"><b>{_esc(r.position)}</b></td>'
             f'<td style="{_cell_style("d", "center")}">{_esc(r.d)}</td>'
             f'<td style="{_cell_style("e", "center")}">{_esc(r.e)}</td>'
             f'<td style="{_cell_style("r", "center")}">{_esc(r.r)}</td>'
-            f'<td style="{_cell_style("u", "center")}">{_esc(r.u)}</td>'
+            f'<td style="{_cell_style("u", "center")}">{_esc(r.u)}{_u_mark}</td>'
             f'<td style="{_cell_style("deterioration", "center")}">{_esc(r.deterioration)}</td>'
             f'<td style="{_cell_style("method", "left")}">{_esc(r.method)}</td>'
             f'<td style="{_cell_style("amount", "center")}">{_esc(r.amount)}</td>'

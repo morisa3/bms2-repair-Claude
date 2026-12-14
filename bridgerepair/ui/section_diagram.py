@@ -1353,10 +1353,10 @@ class SectionDiagramWidget(QWidget):
         self.ann_import_btn.setMenu(self._ann_import_menu)
 
         self.ann_summary_lbl = QLabel('鋼筋外露修補：0 處（合計 0.00 m²）')
-        self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:8.4pt; border:none;')
+        self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:9pt; border:none;')
 
         self.ann_hint_lbl = QLabel('拖動框可移動・拉角點改尺寸・Alt 精調 0.01m')
-        self.ann_hint_lbl.setStyleSheet('color:#64748b; font-size:8pt; border:none;')
+        self.ann_hint_lbl.setStyleSheet('color:#64748b; font-size:9pt; border:none;')
 
         ap_row1.addWidget(self.ann_add_btn)
         ap_row1.addWidget(self.ann_import_btn)
@@ -1384,27 +1384,27 @@ class SectionDiagramWidget(QWidget):
         self.ann_side_box.currentIndexChanged.connect(self._on_inspector_side_changed)
 
         self.ann_x_lbl = QLabel('X:')
-        self.ann_x_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        self.ann_x_lbl.setStyleSheet('border:none; font-size:9pt;')
         self.ann_x_spin = self._make_meter_spin(0.0, 200.0)
         self.ann_x_spin.valueChanged.connect(self._on_inspector_edited)
 
         self.ann_y_lbl = QLabel('Y:')
-        self.ann_y_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        self.ann_y_lbl.setStyleSheet('border:none; font-size:9pt;')
         self.ann_y_spin = self._make_meter_spin(0.0, 200.0)
         self.ann_y_spin.valueChanged.connect(self._on_inspector_edited)
 
         w_lbl = QLabel('寬W:')
-        w_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        w_lbl.setStyleSheet('border:none; font-size:9pt;')
         self.ann_w_spin = self._make_meter_spin(0.10, 50.0)
         self.ann_w_spin.valueChanged.connect(self._on_inspector_edited)
 
         h_lbl = QLabel('高H:')
-        h_lbl.setStyleSheet('border:none; font-size:8.3pt;')
+        h_lbl.setStyleSheet('border:none; font-size:9pt;')
         self.ann_h_spin = self._make_meter_spin(0.10, 50.0)
         self.ann_h_spin.valueChanged.connect(self._on_inspector_edited)
 
         self.ann_area_lbl = QLabel('= 0.00 m²')
-        self.ann_area_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:8.5pt; border:none;')
+        self.ann_area_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
 
         self.ann_note_edit = QLineEdit()
         self.ann_note_edit.setPlaceholderText('備註／構件說明…')

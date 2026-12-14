@@ -48,7 +48,7 @@ class DiaphragmEditor(QWidget):
         self.enable_cb.toggled.connect(self._on_enable_toggled)
 
         lbl_cnt = QLabel('排數：', self)
-        lbl_cnt.setStyleSheet('color:#334155; font-size:8.4pt;')
+        lbl_cnt.setStyleSheet('color:#334155; font-size:9pt;')
         self.row_count_spin = QSpinBox(self)
         self.row_count_spin.setRange(MIN_DIAPHRAGM_ROWS, MAX_DIAPHRAGM_ROWS)
         self.row_count_spin.setValue(3)
@@ -81,7 +81,7 @@ class DiaphragmEditor(QWidget):
         # ── 提示條 ──
         self.hint_lbl = QLabel('', self)
         self.hint_lbl.setWordWrap(True)
-        self.hint_lbl.setStyleSheet('color:#334155; font-size:8.3pt;')
+        self.hint_lbl.setStyleSheet('color:#334155; font-size:9pt;')
         root.addWidget(self.hint_lbl)
 
         # ── 細部內容容器 ──
@@ -97,7 +97,7 @@ class DiaphragmEditor(QWidget):
         self.height_edit = self._num_edit('0.60', '橫隔梁高度（m）')
         for lbl_txt, ed in (('端隔梁寬(m)', self.end_w_edit), ('中隔梁寬(m)', self.mid_w_edit), ('隔梁高(m)', self.height_edit)):
             lbl = QLabel(lbl_txt, self.body_widget)
-            lbl.setStyleSheet('color:#334155; font-size:8.4pt;')
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
             dim_row.addWidget(lbl)
             dim_row.addWidget(ed)
         dim_host = QWidget(self.body_widget)
@@ -198,18 +198,18 @@ class DiaphragmEditor(QWidget):
             return
 
         h0 = QLabel('隔梁排位（均分距離）', self.matrix_frame)
-        h0.setStyleSheet('font-weight:bold; color:#0f2c4c; font-size:8.2pt;')
+        h0.setStyleSheet('font-weight:bold; color:#0f2c4c; font-size:9pt;')
         self.matrix_layout.addWidget(h0, 0, 0)
         for c_idx, b in enumerate(self._bays, 1):
             hl = QLabel(b.label, self.matrix_frame)
             hl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             color = '#b45309' if (b.is_joint_side or b.is_joint_gap) else ('#0369a1' if b.is_cantilever else '#1e293b')
-            hl.setStyleSheet(f'font-weight:bold; color:{color}; font-size:8.1pt;')
+            hl.setStyleSheet(f'font-weight:bold; color:{color}; font-size:9pt;')
             self.matrix_layout.addWidget(hl, 0, c_idx)
 
         for r_idx, rd in enumerate(self._row_descs, 1):
             rcb = QCheckBox(rd.label, self.matrix_frame)
-            rcb.setStyleSheet('font-size:8.2pt; color:#1e293b; font-weight:bold;')
+            rcb.setStyleSheet('font-size:9pt; color:#1e293b; font-weight:bold;')
             rcb.toggled.connect(lambda checked, k=rd.row_key: self._on_row_toggled(k, checked))
             self.matrix_layout.addWidget(rcb, r_idx, 0)
             self._row_checks[rd.row_key] = rcb

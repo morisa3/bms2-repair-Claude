@@ -251,7 +251,7 @@ class _SideDetailPane(QWidget):
         self.copy_all_btn.hide()
         self.open_btn = QPushButton('以預設程式開啟')
         self.photo_caption = QLabel('')
-        self.photo_caption.setStyleSheet('color:#555; font-size:8.8pt;')
+        self.photo_caption.setStyleSheet('color:#555; font-size:9pt;')
         self.photo_caption.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )

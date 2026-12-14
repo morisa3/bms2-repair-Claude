@@ -121,12 +121,23 @@ class CompareView(QWidget):
             filter_row.addWidget(cb)
         root.addLayout(filter_row)
 
-        self.legend_label = QLabel(
-            '圖例：黃底＝本期新增或欄位實質變動｜紅底＝U 值上升｜藍底＝U 值下降｜綠底＝已維修／已消失｜橘底＝前期獨有'
-            '　｜　可直接拖曳選取文字按 Ctrl+C，或於儲存格按右鍵複製該格／該筆說明；點擊 [照片] 開啟離線詳情小窗'
+        def _chip(bg, fg, sym, text):
+            return (f'<span style="background:{bg}; color:{fg}; font-weight:bold;">&nbsp;{sym}&nbsp;</span>'
+                    f'&nbsp;{text}')
+        chips = '&nbsp;&nbsp;&nbsp;'.join((
+            _chip('#fef08a', '#713f12', '變', '新增／變動'),
+            _chip('#fecaca', '#991b1b', '▲', 'U 值上升'),
+            _chip('#dbeafe', '#1e40af', '▼', 'U 值下降'),
+            _chip('#dcfce7', '#166534', '✓', '已維修／已消失'),
+            _chip('#ffedd5', '#9a3412', '前', '前期獨有'),
+        ))
+        self.legend_label = QLabel(f'圖例：&nbsp;{chips}&nbsp;&nbsp;&nbsp;<span style="color:#6b7280;">（儲存格右鍵可複製；點 [照片] 開啟詳情）</span>')
+        self.legend_label.setTextFormat(Qt.TextFormat.RichText)
+        self.legend_label.setToolTip(
+            '可直接拖曳選取文字按 Ctrl+C，或於儲存格按右鍵複製該格／該筆說明；點擊 [照片] 開啟離線詳情小窗'
         )
         self.legend_label.setWordWrap(True)
-        self.legend_label.setStyleSheet('color:#475569; font-size:8.6pt;')
+        self.legend_label.setStyleSheet('color:#475569; font-size:9pt;')
         root.addWidget(self.legend_label)
 
         # ── 主並排檢核檢視區（QTextBrowser，完全離線、支援自由選取與右鍵複製）──

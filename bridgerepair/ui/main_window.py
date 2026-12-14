@@ -43,6 +43,7 @@ from ..core import folders, matching_bridge, photos, repair_list, shortcuts, wor
 from ..core.repair_list import BridgeRow, RepairListError
 from ..core.wording import heights_value, roc_year
 from ..version import VERSION
+from . import icons
 from .compare_view import CompareView
 from .gis_capture import GisError, capture_location
 from .new_list_dialog import NewListDialog
@@ -264,7 +265,7 @@ class _QuickJumpDialog(QDialog):
         self.listing.itemActivated.connect(lambda _it: self._accept_current())
 
         self.count_lbl = QLabel('')
-        self.count_lbl.setStyleSheet('color:#64748b; font-size:8.3pt;')
+        self.count_lbl.setStyleSheet('color:#64748b; font-size:9pt;')
 
         lay.addWidget(self.query)
         lay.addWidget(self.listing, 1)
@@ -549,6 +550,7 @@ class RepairWindow(QMainWindow):
             self.site.open(self.start_url)
 
         self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(lambda *_: icons.iconize_tree(self.tabs.currentWidget()))
 
         self.overview_panel = OverviewPanel()
         self.overview_panel.bridge_selected.connect(lambda b: self.select_bridge(b))
@@ -763,6 +765,7 @@ class RepairWindow(QMainWindow):
             '切換為日間明亮主題' if dark else '切換為夜間深色主題（對照 ZWCAD 黑底更護眼）'
         )
         self._apply_mode_button_styles()
+        icons.retint_all()
 
     def toggle_theme(self):
         new_mode = 'light' if theme.is_dark() else 'dark'
@@ -982,6 +985,7 @@ class RepairWindow(QMainWindow):
         self.compare.set_data(self.data, title)
         self.update_explorer_bridge_context()
         self._refresh_steps()
+        icons.iconize_tree(self)
 
     def update_explorer_bridge_context(self):
         b = self.current
@@ -1985,7 +1989,9 @@ def main(argv=None):
     app.setApplicationName(APP_TITLE)
     settings = Settings.load()
     theme.apply(app, settings.theme_mode)
+    icons.install(app)
     window = RepairWindow(settings)
+    icons.iconize_tree(window)
     window.show()
     return app.exec()
 

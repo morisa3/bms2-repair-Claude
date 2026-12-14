@@ -227,7 +227,7 @@ class _RenamePhotoDialog(QDialog):
         if not self._is_batch:
             src = self._paths[0]
             cur_lbl = QLabel(f'目前檔名：{src.name}', self)
-            cur_lbl.setStyleSheet('color:#475569; font-size:8.6pt;')
+            cur_lbl.setStyleSheet('color:#475569; font-size:9pt;')
             root.addWidget(cur_lbl)
 
             row = QHBoxLayout()
@@ -272,7 +272,7 @@ class _RenamePhotoDialog(QDialog):
 
         # 常用橋梁構件快捷標籤（一鍵帶入或插入）
         tag_lbl = QLabel('快捷標籤（點選插入）：', self)
-        tag_lbl.setStyleSheet('color:#64748b; font-size:8.2pt;')
+        tag_lbl.setStyleSheet('color:#64748b; font-size:9pt;')
         root.addWidget(tag_lbl)
         tag_row1 = QHBoxLayout()
         tag_row1.setSpacing(4)
@@ -280,7 +280,7 @@ class _RenamePhotoDialog(QDialog):
         tag_row2.setSpacing(4)
         for idx, tag in enumerate(_QUICK_PHOTO_TAGS):
             btn = QPushButton(tag, self)
-            btn.setStyleSheet('QPushButton{padding:2px 6px; font-size:8.2pt;}')
+            btn.setStyleSheet('QPushButton{padding:2px 6px; font-size:9pt;}')
             btn.clicked.connect(lambda _c=False, t=tag: self._insert_tag(t))
             (tag_row1 if idx < 5 else tag_row2).addWidget(btn)
         tag_row1.addStretch(1)
@@ -293,11 +293,11 @@ class _RenamePhotoDialog(QDialog):
             self.preview_box = QPlainTextEdit(self)
             self.preview_box.setReadOnly(True)
             self.preview_box.setMaximumHeight(130)
-            self.preview_box.setStyleSheet('background:#f8fafc; color:#334155; font-size:8.3pt;')
+            self.preview_box.setStyleSheet('background:#f8fafc; color:#334155; font-size:9pt;')
             root.addWidget(self.preview_box)
 
         self.err_lbl = QLabel('', self)
-        self.err_lbl.setStyleSheet('color:#dc2626; font-size:8.4pt;')
+        self.err_lbl.setStyleSheet('color:#dc2626; font-size:9pt;')
         self.err_lbl.hide()
         root.addWidget(self.err_lbl)
 
@@ -716,7 +716,7 @@ class ShortcutPhotoExplorer(QWidget):
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.path_label.setStyleSheet('color:#334155; padding:2px 4px; background:#f1f5f9; border-radius:4px;')
         self.info_label = QLabel('')
-        self.info_label.setStyleSheet('color:#555; font-size:8.8pt;')
+        self.info_label.setStyleSheet('color:#555; font-size:9pt;')
 
         status_row = QHBoxLayout()
         status_row.addWidget(self.path_label, 1)
@@ -750,7 +750,7 @@ class ShortcutPhotoExplorer(QWidget):
         self.caption = QLabel('')
         self.caption.setWordWrap(True)
         self.caption.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.caption.setStyleSheet('color:#475569; font-size:8.8pt;')
+        self.caption.setStyleSheet('color:#475569; font-size:9pt;')
 
         prev_nav = QHBoxLayout()
         self.prev_photo_btn = QPushButton('◀ 上一張')

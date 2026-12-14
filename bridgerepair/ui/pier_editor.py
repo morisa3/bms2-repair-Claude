@@ -61,7 +61,7 @@ class PierEditor(QWidget):
 
         self.hint_lbl = QLabel('')
         self.hint_lbl.setWordWrap(True)
-        self.hint_lbl.setStyleSheet('color:#334155; font-size:8.3pt;')
+        self.hint_lbl.setStyleSheet('color:#334155; font-size:9pt;')
         root.addWidget(self.hint_lbl)
 
         # ── 橋墩尺寸網格（依橋墩型式條件顯示欄位）──
@@ -91,7 +91,7 @@ class PierEditor(QWidget):
             ('col_spacing_m', '柱/樁距(m)', self.col_sp_edit),
         ):
             lbl = QLabel(title, self)
-            lbl.setStyleSheet('color:#334155; font-size:8.4pt;')
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
             lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             lbl.hide()
             ed.setParent(self)
@@ -149,7 +149,7 @@ class PierEditor(QWidget):
         self.inner_af_w_edit.setMaximumWidth(86)
         self.inner_af_h_edit = self._num_edit('0.40', '梁間防落高度（m）')
         self.inner_af_note = QLabel('')
-        self.inner_af_note.setStyleSheet('color:#78350f; font-size:8.0pt;')
+        self.inner_af_note.setStyleSheet('color:#78350f; font-size:9pt;')
 
         afg.addWidget(self.inner_af_cb, 0, 0)
         afg.addWidget(QLabel('寬(m)'), 0, 1)

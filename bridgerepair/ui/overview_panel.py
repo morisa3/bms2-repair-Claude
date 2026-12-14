@@ -287,13 +287,13 @@ class _CollapsibleGroupBox(QGroupBox):
         self._toggle_btn.setFlat(True)
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._toggle_btn.setStyleSheet(
-            'QPushButton{padding:1px 6px; min-width:0px; font-size:8.2pt; font-weight:bold; color:#475569; border:none;}'
+            'QPushButton{padding:1px 6px; min-width:0px; font-size:9pt; font-weight:bold; color:#475569; border:none;}'
             'QPushButton:hover{color:#0067c0;}'
         )
         self._toggle_btn.clicked.connect(self.toggle_collapsed)
 
         self._summary_lbl = QLabel(summary)
-        self._summary_lbl.setStyleSheet('color:#64748b; font-size:8.2pt;')
+        self._summary_lbl.setStyleSheet('color:#64748b; font-size:9pt;')
         self._summary_lbl.setWordWrap(False)
         self._summary_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
@@ -557,7 +557,7 @@ class OverviewPanel(QWidget):
         self.list_toggle_btn = QPushButton('☰ 清單')
         self.list_toggle_btn.setCheckable(True)
         self.list_toggle_btn.setChecked(True)
-        self.list_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.4pt;}')
+        self.list_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
         self.list_toggle_btn.setToolTip('顯示／收合左側橋名清單（Ctrl+B），騰出更多空間編輯斷面與看圖')
         self.list_toggle_btn.clicked.connect(self.toggle_list)
         QShortcut(QKeySequence('Ctrl+B'), self, self.toggle_list)
@@ -571,7 +571,7 @@ class OverviewPanel(QWidget):
         sheet_row.addWidget(self.list_toggle_btn)
         sheet_row.addWidget(self.sheet_bar, 1)
         self.sheet_summary = QLabel('')
-        self.sheet_summary.setStyleSheet('color:#57606a; font-size:8.6pt;')
+        self.sheet_summary.setStyleSheet('color:#57606a; font-size:9pt;')
         sheet_row.addWidget(self.sheet_summary)
         outer.addLayout(sheet_row)
 
@@ -603,7 +603,7 @@ class OverviewPanel(QWidget):
             pb = QPushButton(label)
             pb.setCheckable(True)
             pb.setChecked(key == 'all')
-            pb.setStyleSheet('QPushButton{padding:1px 6px; min-width:0px; font-size:8pt; border-radius:4px;}')
+            pb.setStyleSheet('QPushButton{padding:1px 6px; min-width:0px; font-size:9pt; border-radius:4px;}')
             pb.clicked.connect(lambda _c=False, k=key: self._set_status_filter(k))
             self._filter_pills[key] = pb
             pill_row.addWidget(pb, 1)
@@ -615,7 +615,7 @@ class OverviewPanel(QWidget):
         self.bridge_list.itemClicked.connect(self._on_list_item_clicked)
 
         hint = QLabel('綠字＝已建檔；Ctrl/Shift 可多選')
-        hint.setStyleSheet('color:#64748b; font-size:8pt;')
+        hint.setStyleSheet('color:#64748b; font-size:9pt;')
 
         ll.addLayout(filter_row)
         ll.addLayout(pill_row)
@@ -638,15 +638,15 @@ class OverviewPanel(QWidget):
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         self.detail_title = QLabel('請從左側點選橋梁名稱')
-        self.detail_title.setStyleSheet('font-size:11pt; font-weight:bold;')
+        self.detail_title.setStyleSheet('font-size:13.5pt; font-weight:bold;')
         self.detail_meta = QLabel('')
-        self.detail_meta.setStyleSheet('color:#64748b; font-size:8.4pt;')
+        self.detail_meta.setStyleSheet('color:#64748b; font-size:9pt;')
         self.detail_meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.dirty_badge = QLabel('● 未儲存')
-        self.dirty_badge.setStyleSheet('color:#b45309; font-weight:bold; font-size:8.5pt;')
+        self.dirty_badge.setStyleSheet('color:#b45309; font-weight:bold; font-size:9pt;')
         self.dirty_badge.hide()
         self.diagram_toggle_btn = QPushButton('隱藏斷面圖')
-        self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.4pt;}')
+        self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
         self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時斷面製圖區，以騰出更多空間編輯欄位')
         self.diagram_toggle_btn.clicked.connect(self.toggle_diagram)
         title_row.addWidget(self.detail_title)
@@ -904,19 +904,19 @@ class OverviewPanel(QWidget):
             if active:
                 btn.setStyleSheet(
                     f'QPushButton{{background:{t["accent_soft"]}; color:{t["accent_fg"]}; '
-                    f'border:1px solid {t["accent"]}; font-weight:bold; padding:1px 6px; min-width:0px; font-size:8pt; border-radius:4px;}}'
+                    f'border:1px solid {t["accent"]}; font-weight:bold; padding:1px 6px; min-width:0px; font-size:9pt; border-radius:4px;}}'
                 )
             else:
                 btn.setStyleSheet(
                     f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
-                    f'border:1px solid {t["border"]}; padding:1px 6px; min-width:0px; font-size:8pt; border-radius:4px;}}'
+                    f'border:1px solid {t["border"]}; padding:1px 6px; min-width:0px; font-size:9pt; border-radius:4px;}}'
                 )
 
     def refresh_theme(self):
         """切換日間／夜間主題時同步更新局部語意色與即時畫布。"""
         t = theme.tokens()
-        self.sheet_summary.setStyleSheet(f'color:{t["text_muted"]}; font-size:8.6pt;')
-        self.detail_meta.setStyleSheet(f'color:{t["text_muted"]}; font-size:8.4pt;')
+        self.sheet_summary.setStyleSheet(f'color:{t["text_muted"]}; font-size:9pt;')
+        self.detail_meta.setStyleSheet(f'color:{t["text_muted"]}; font-size:9pt;')
         self._apply_filter_pill_styles()
         self.section_diagram.update()
         if hasattr(self.section_diagram, 'refresh_theme'):
@@ -1396,7 +1396,7 @@ class OverviewPanel(QWidget):
             self._widened_hint_lbl = QLabel('')
             self._widened_hint_lbl.setWordWrap(True)
             self._widened_hint_lbl.setStyleSheet(
-                'background:#fffbeb; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:4px 6px; font-size:8.3pt;'
+                'background:#fffbeb; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:4px 6px; font-size:9pt;'
             )
             self._widened_hint_lbl.hide()
             outer.addWidget(self._widened_hint_lbl)
@@ -1408,7 +1408,7 @@ class OverviewPanel(QWidget):
             hl.setSpacing(5)
             self._rule_hint_lbl = QLabel('')
             self._rule_hint_lbl.setWordWrap(True)
-            self._rule_hint_lbl.setStyleSheet('color:#0f2c4c; font-size:8.4pt;')
+            self._rule_hint_lbl.setStyleSheet('color:#0f2c4c; font-size:9pt;')
             self._auto_w_btn = QPushButton('⚡ 依全寬自動分配')
             self._auto_w_btn.setToolTip('依全寬、主梁數量與大梁寬度自動分配懸臂板寬與梁與梁間板寬（絕不超過全寬）')
             self._auto_w_btn.clicked.connect(self._auto_distribute_width)
@@ -1439,7 +1439,7 @@ class OverviewPanel(QWidget):
             grp_bar = QHBoxLayout()
             grp_bar.setSpacing(5)
             grp_lbl = QLabel('斷面分組(擴建)：')
-            grp_lbl.setStyleSheet('color:#334155; font-size:8.5pt; font-weight:bold;')
+            grp_lbl.setStyleSheet('color:#334155; font-size:9pt; font-weight:bold;')
             self._group_edit = QLineEdit(sg_val)
             self._group_edit.setPlaceholderText('留空=單一；填 2+3 / 3+2 / 0+3 後按套用')
             self._group_edit.setToolTip(
@@ -1470,7 +1470,7 @@ class OverviewPanel(QWidget):
             preset_btn.setMenu(preset_menu)
 
             self._single_origin_lbl = QLabel('起算：')
-            self._single_origin_lbl.setStyleSheet('color:#475569; font-size:8.4pt;')
+            self._single_origin_lbl.setStyleSheet('color:#475569; font-size:9pt;')
             self._single_origin_box = WheelSafeCombo()
             self._single_origin_box.addItem('左→右 (G1起)', ORIGIN_LEFT)
             self._single_origin_box.addItem('右→左 (右G1)', ORIGIN_RIGHT)
@@ -1535,7 +1535,7 @@ class OverviewPanel(QWidget):
                 if col > 0:
                     self._original_values[col] = value
                 lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
+                lbl.setStyleSheet('color:#334155; font-size:9pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 ed = QLineEdit(value)
                 ed.setMaximumWidth(86)
@@ -1583,7 +1583,7 @@ class OverviewPanel(QWidget):
                 r, c = divmod(idx, 2)
                 value = val_fn(col, key)
                 lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
+                lbl.setStyleSheet('color:#334155; font-size:9pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if key == 'railing_type':
                     ed = WheelSafeCombo()
@@ -1633,7 +1633,7 @@ class OverviewPanel(QWidget):
                 if col > 0:
                     self._original_values[col] = value
                 lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
+                lbl.setStyleSheet('color:#334155; font-size:9pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=110)
                 ed.setPlainText(value)
@@ -1657,7 +1657,7 @@ class OverviewPanel(QWidget):
                 if col > 0:
                     self._original_values[col] = value
                 lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:8.6pt;')
+                lbl.setStyleSheet('color:#334155; font-size:9pt;')
                 lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
                 max_h = 110 if key in ('pci_dimensions', 'section') else 360
                 ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=max_h)

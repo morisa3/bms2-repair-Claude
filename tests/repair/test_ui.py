@@ -290,3 +290,41 @@ def test_remembered_login_is_filled(tmp_path, profile):
     finally:
         window.close()
         credentials.use(None)
+
+
+def test_emoji_buttons_become_line_icons():
+    """按鈕／選單／分頁開頭的表情符號換成線條圖示，文字保留；選單動作不得被刪除。"""
+    from PySide6.QtWidgets import QMenu, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget
+
+    from bridgerepair.ui import icons
+
+    assert icons.split_emoji('📂 開啟') == ('folder-open', '開啟')
+    assert icons.split_emoji('✏️ 缺失標註') == ('pencil', '缺失標註')
+    assert icons.split_emoji('✓ 套用') == (None, '✓ 套用')
+    assert set(icons.EMOJI_ICONS.values()) <= set(icons.SVGS)
+
+    root = QWidget()
+    lay = QVBoxLayout(root)
+    btn = QPushButton('🚀 匯出')
+    tool = QToolButton()
+    tool.setText('📁 總表')
+    menu = QMenu(tool)
+    act = menu.addAction('🔄 重填', lambda: None)
+    tool.setMenu(menu)
+    tabs = QTabWidget()
+    tabs.addTab(QWidget(), '📊 比對')
+    for w in (btn, tool, tabs):
+        lay.addWidget(w)
+    icons.iconize_tree(root)
+
+    assert btn.text() == '匯出' and not btn.icon().isNull()
+    assert tool.text() == '總表' and tool.toolButtonStyle() != tool.toolButtonStyle().ToolButtonIconOnly
+    assert act.text() == '重填' and not act.icon().isNull()
+    assert tabs.tabText(0) == '比對' and not tabs.tabIcon(0).isNull()
+    act.setEnabled(False)  # 物件仍存在
+
+    btn.setText('📜 紀錄 (3)')  # 之後再以表情符號 setText 也會在重繪前轉換
+    root.show()
+    pump(100)
+    assert btn.text() == '紀錄 (3)'
+    root.close()

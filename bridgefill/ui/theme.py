@@ -30,7 +30,7 @@ THEMES = {
         'gridline': '#eceff4',
         'text': '#1b1f24',
         'text_muted': '#57606a',
-        'text_disabled': '#94a3b8',
+        'text_disabled': '#6b7280',
         'accent': '#0067c0',
         'accent_hover': '#1474c9',
         'accent_pressed': '#00549e',
@@ -71,7 +71,7 @@ THEMES = {
         'export_bg': '#f8fbff',
         'export_bd': '#cfe0f5',
         'toolbar_bg': '#f5f8fc',
-        'splitter': '#dde3ec',
+        'splitter': '#cbd3de',
         'scroll_track': '#f1f5f9',
         'scroll_thumb': '#cbd5e1',
         'scroll_thumb_hover': '#94a3b8',
@@ -93,7 +93,7 @@ THEMES = {
         'gridline': '#293548',
         'text': '#f1f5f9',
         'text_muted': '#94a3b8',
-        'text_disabled': '#64748b',
+        'text_disabled': '#8a96a8',
         'accent': '#3b82f6',
         'accent_hover': '#60a5fa',
         'accent_pressed': '#2563eb',
@@ -264,6 +264,13 @@ _DARK_BORDER_MAP = {
 
 _CURRENT_MODE = 'light'
 _DIALOG_FILTER = None
+
+
+# 字級（四級）：次要 9pt≈12px、內文 9.5pt≈13px、區塊標題 10.5pt 粗體、橋名 13.5pt≈18px
+FS_SMALL = '9pt'
+FS_BODY = '9.5pt'
+FS_TITLE = '10.5pt'
+FS_HERO = '13.5pt'
 
 
 def _hex_expand(color: str) -> str:
@@ -468,14 +475,14 @@ QPushButton[primary="true"] {{
 }}
 QPushButton[primary="true"]:hover {{ background: {t['accent_hover']}; }}
 QPushButton[primary="true"]:pressed {{ background: {t['accent_pressed']}; }}
-QPushButton[primary="true"]:disabled {{ background: {t['accent_disabled']}; border-color: {t['accent_disabled']}; color: #ffffff; }}
+QPushButton[primary="true"]:disabled {{ background: {t['disabled_bg']}; border-color: {t['accent_disabled']}; color: {t['text_disabled']}; }}
 QPushButton[role="send"] {{
     background: {t['send']}; color: #ffffff; border: 1px solid {t['send_border']};
     font-weight: bold; font-size: 9.5pt; padding: 4px 14px; min-height: 22px;
 }}
 QPushButton[role="send"]:hover {{ background: {t['send_hover']}; }}
 QPushButton[role="send"]:pressed {{ background: {t['send_pressed']}; }}
-QPushButton[role="send"]:disabled {{ background: {t['send_disabled']}; border-color: {t['send_disabled']}; color: #e2e8f0; }}
+QPushButton[role="send"]:disabled {{ background: {t['disabled_bg']}; border-color: {t['send_disabled']}; color: {t['text_disabled']}; }}
 QPushButton[role="danger"] {{
     background: {t['danger_bg']}; color: {t['danger']}; border: 1px solid {t['danger']};
     font-weight: bold; font-size: 9.5pt; padding: 4px 12px; min-height: 22px;
@@ -512,7 +519,7 @@ QGroupBox {{
     font-weight: bold; border: 1px solid {t['border']}; border-radius: 8px;
     margin-top: 10px; padding: 12px 10px 10px 10px; background: {t['surface']}; color: {t['text']};
 }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color: {t['group_title']}; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color: {t['group_title']}; font-size: 10.5pt; }}
 QTableWidget, QListWidget {{
     background: {t['surface']}; color: {t['text']}; alternate-background-color: {t['surface_alt']};
     gridline-color: {t['gridline']}; border: 1px solid {t['border']}; border-radius: 6px;
@@ -525,6 +532,9 @@ QHeaderView::section {{
 QTableWidget::item:selected, QListWidget::item:selected {{ background: {t['sel_bg']}; color: {t['sel_fg']}; }}
 QScrollArea {{ border: none; background: transparent; }}
 QSplitter::handle {{ background: {t['splitter']}; }}
+QSplitter::handle:horizontal {{ width: 6px; }}
+QSplitter::handle:vertical {{ height: 6px; }}
+QSplitter::handle:hover {{ background: {t['accent']}; }}
 QStatusBar {{ background: {t['bg']}; color: {t['text_muted']}; }}
 QToolButton {{ color: {t['text']}; border: 1px solid transparent; padding: 4px 10px; min-height: 22px; border-radius: 6px; font-size: 9.5pt; }}
 QToolButton:hover {{ background: {t['surface_hover']}; border-color: {t['border']}; }}

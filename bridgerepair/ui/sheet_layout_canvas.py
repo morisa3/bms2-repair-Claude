@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -257,15 +257,23 @@ class SheetLayoutCanvas(QWidget):
             if inner.width() >= 24 and inner.height() >= 18:
                 p.setPen(text_c)
                 p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
-                if inner.height() >= 34:
-                    top_half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() * 0.58)
-                    bot_half = QRectF(inner.left(), inner.top() + inner.height() * 0.56, inner.width(), inner.height() * 0.44)
-                    p.drawText(top_half, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, f'{b.label}{rot_tag}')
+                label_txt = f'{b.label}{rot_tag}'
+                if inner.height() >= 36:
+                    sub_font = QFont('Consolas', 7)
+                    sub_fm = QFontMetricsF(sub_font)
+                    line_h = sub_fm.height()
+                    top_half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() - line_h * 2 - 2)
+                    p.drawText(top_half, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, label_txt)
                     p.setPen(sub_c)
-                    p.setFont(QFont('Consolas', 7))
-                    p.drawText(bot_half, Qt.AlignmentFlag.AlignCenter, f'{bw:.1f}×{bh:.1f}m @ ({b.x:.1f},{b.y:.1f})')
+                    p.setFont(sub_font)
+                    for k, line in enumerate((f'{bw:.1f}×{bh:.1f} m', f'@ ({b.x:.1f}, {b.y:.1f})')):
+                        r = QRectF(inner.left(), inner.bottom() - line_h * (2 - k), inner.width(), line_h)
+                        p.drawText(r, Qt.AlignmentFlag.AlignCenter,
+                                   sub_fm.elidedText(line, Qt.TextElideMode.ElideRight, inner.width()))
                 else:
-                    p.drawText(inner, Qt.AlignmentFlag.AlignCenter, f'{b.label}{rot_tag}')
+                    fm = QFontMetricsF(p.font())
+                    p.drawText(inner, Qt.AlignmentFlag.AlignCenter,
+                               fm.elidedText(label_txt, Qt.TextElideMode.ElideRight, inner.width()))
 
         p.setPen(QColor('#94a3b8') if dark else QColor('#64748b'))
         p.setFont(QFont('Microsoft JhengHei', 7))
@@ -315,7 +323,14 @@ class SheetLayoutCanvas(QWidget):
             self.update()
             self.layout_changed.emit()
             return
-        self.setCursor(Qt.CursorShape.OpenHandCursor if self._hit_test(pos) is not None else Qt.CursorShape.ArrowCursor)
+        hit = self._hit_test(pos)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if hit is not None else Qt.CursorShape.ArrowCursor)
+        if hit is not None:
+            bw, bh = hit.effective_size()
+            rot = f'，旋轉 {hit.rotation}°' if hit.rotation else ''
+            self.setToolTip(f'{hit.label}\n{bw:.1f} × {bh:.1f} m　位置 ({hit.x:.1f}, {hit.y:.1f}){rot}')
+        else:
+            self.setToolTip('')
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging_id:
@@ -407,12 +422,12 @@ class SheetLayoutComposer(QWidget):
         toggle_bar = QHBoxLayout()
         toggle_bar.setSpacing(8)
         tl = QLabel('插入圖面：')
-        tl.setStyleSheet('color:#475569; font-size:8.2pt; font-weight:bold;')
+        tl.setStyleSheet('color:#475569; font-size:9pt; font-weight:bold;')
         toggle_bar.addWidget(tl)
         self._view_checks: dict[str, QCheckBox] = {}
         for kind, title in _TOGGLE_DEFS:
             chk = QCheckBox(title)
-            chk.setStyleSheet('font-size:8.2pt;')
+            chk.setStyleSheet('font-size:9pt;')
             chk.toggled.connect(lambda on, k=kind: self._on_view_toggle_changed(k, on))
             self._view_checks[kind] = chk
             toggle_bar.addWidget(chk)
@@ -632,13 +647,13 @@ class SheetLayoutComposer(QWidget):
         p_tag = page_code(self._page)
         if issues:
             self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:8.3pt; border:none;')
+            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
             shown = '；'.join(issues[:3])
             more = f'（另有 {len(issues) - 3} 項）' if len(issues) > 3 else ''
             self.status_lbl.setText(f'⚠ {shown}{more} — 可拖曳、旋轉 90°、取消未用圖面或移至附頁')
         else:
             self.status_frame.setStyleSheet('QFrame{background:#e7f6ea; border:1px solid #2e7d32; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#166534; font-weight:bold; font-size:8.3pt; border:none;')
+            self.status_lbl.setStyleSheet('color:#166534; font-weight:bold; font-size:9pt; border:none;')
             ph_cnt = sum(1 for b in self._plan.blocks if b.kind == BLOCK_PHOTO and b.visible)
             self.status_lbl.setText(
                 f'✓ 排版空間充足｜目前 {p_tag}（共 {self._plan.page_count} 頁）｜'
