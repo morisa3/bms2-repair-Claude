@@ -88,6 +88,7 @@ class LayoutBlock:
     visible: bool = True
     rotation: int = 0             # 0 / 90 / 180 / 270 度（逆時針）
     photo_filename: str = ''      # kind == 'photo' 時對應 05.otherPic 檔名
+    ref: int = 0                  # 跨號（平面圖／側視圖：S1..Sn）或墩號（橋墩立面：P1..Pn-1）；0＝第 1 個
 
     def effective_size(self) -> tuple[float, float]:
         """旋轉 90° 或 270° 時，外接框寬高互換。"""
@@ -114,7 +115,13 @@ class LayoutBlock:
         }
         if self.photo_filename:
             d['photo_filename'] = self.photo_filename
+        if self.ref:
+            d['ref'] = int(self.ref)
         return d
+
+    @property
+    def ref_no(self) -> int:
+        return max(1, int(self.ref or 1))
 
     @classmethod
     def from_dict(cls, raw: dict) -> 'LayoutBlock':
@@ -136,6 +143,7 @@ class LayoutBlock:
             visible=bool(raw.get('visible', True)),
             rotation=rot,
             photo_filename=str(raw.get('photo_filename') or ''),
+            ref=max(0, int(raw.get('ref') or 0)),
         )
 
 
@@ -147,6 +155,7 @@ class SheetLayoutPlan:
     page_count: int = 1
     blocks: list[LayoutBlock] = field(default_factory=list)
     notes_text: str = ''          # 使用者自訂通則說明（空白＝使用標準說明）
+    confirmed_pages: list[int] = field(default_factory=list)   # 已確認配置的圖頁（0＝S-1）
 
     @property
     def general_note(self) -> str:
@@ -239,6 +248,7 @@ class SheetLayoutPlan:
             'sheet_height_m': self.sheet_height_m,
             'blocks': [b.to_dict() for b in self.blocks],
             'notes_text': self.notes_text,
+            'confirmed_pages': sorted({int(p) for p in self.confirmed_pages if 0 <= int(p) < self.page_count}),
         }
 
     @classmethod
@@ -249,7 +259,15 @@ class SheetLayoutPlan:
         blocks = [LayoutBlock.from_dict(x) for x in (raw.get('blocks') or []) if isinstance(x, dict)]
         max_p = max((b.page for b in blocks), default=0)
         pc = max(1, int(raw.get('page_count') or 1), max_p + 1)
-        return cls(scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''))
+        conf = []
+        for x in raw.get('confirmed_pages') or []:
+            try:
+                if 0 <= int(x) < pc:
+                    conf.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        return cls(scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''),
+                   confirmed_pages=sorted(set(conf)))
 
 
 def _char_w(ch: str) -> float:
@@ -532,6 +550,14 @@ def build_default_layout(
     ))
 
     plan = SheetLayoutPlan(scale=scale, page_count=page_count, blocks=blocks)
+    if span_count >= 2:   # 多跨：預設圖面為第 1 跨／P1，標籤加上跨號、墩號
+        for b in plan.blocks:
+            if b.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+                b.ref = 1
+                b.label = b.label.replace(' ', ' S1 ', 1)
+            elif b.kind == BLOCK_PIER:
+                b.ref = 1
+                b.label = '🏛 P1 橋墩立面圖(防落)'
     fit_notes_block(plan, annotation_count)
     return plan
 
@@ -552,3 +578,267 @@ def load_sheet_layout(folder: Path | str | None) -> SheetLayoutPlan | None:
 def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
     path = Path(folder) / BASIC / SHEET_LAYOUT_FILE
     return atomic_write_json(path, plan.to_dict())
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 圖面清單與逐頁配置（① 出圖數量 → ② 選擇插入圖面 → ③ 圖面排版 → ④ 確認配置）
+# ─────────────────────────────────────────────────────────────────────────────
+SPAN_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
+SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_SECTION, BLOCK_NOTES)
+
+_KIND_TITLES = {
+    BLOCK_LOCATION: '位置圖',
+    BLOCK_PLAN_UPPER: '上構平面',
+    BLOCK_PLAN_LOWER: '下構平面',
+    BLOCK_SECTION: '橫斷面',
+    BLOCK_PIER: '橋墩立面',
+    BLOCK_SIDE_LEFT: '左側視',
+    BLOCK_SIDE_RIGHT: '右側視',
+    BLOCK_NOTES: '說明',
+}
+
+
+@dataclass
+class DrawingItem:
+    """可插入出圖的一張圖面（圖面清單的一列）。"""
+
+    key: str          # 唯一鍵＝區塊 id
+    kind: str
+    ref: int          # 跨號／墩號（不適用為 0）
+    group: str        # 分組標題
+    title: str        # 例「S2 下構平面」「P2 橋墩立面」「📷 照片名稱」
+    photo_filename: str = ''
+
+
+def block_id_for(kind: str, ref: int = 0) -> str:
+    """區塊 id：第 1 跨／P1 沿用舊 id（相容舊 sheet_layout.json），其餘加 _s{n}／_p{n}。"""
+    r = max(1, int(ref or 1))
+    if kind in SPAN_KINDS:
+        return kind if r == 1 else f'{kind}_s{r}'
+    if kind == BLOCK_PIER:
+        return kind if r == 1 else f'{kind}_p{r}'
+    return kind
+
+
+def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
+    base = _KIND_TITLES.get(kind, kind)
+    r = max(1, int(ref or 1))
+    if kind in SPAN_KINDS:
+        return f'S{r} {base}' if span_count >= 2 else base
+    if kind == BLOCK_PIER:
+        return f'P{r} {base}'
+    return base
+
+
+def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> list[DrawingItem]:
+    """依跨數與照片列出可插入的圖面：位置圖、照片、各跨上／下構平面、橫斷面、各墩立面、各跨側視圖、說明。"""
+    sc = max(1, int(span_count or 1))
+    items: list[DrawingItem] = [DrawingItem(BLOCK_LOCATION, BLOCK_LOCATION, 0, '位置圖與照片', '位置圖')]
+    for i, ph in enumerate(photos or []):
+        fn = str(ph.get('filename') or f'photo_{i + 1}')
+        cap = str(ph.get('caption') or Path(fn).stem)
+        items.append(DrawingItem(f'photo_{i + 1}', BLOCK_PHOTO, 0, '位置圖與照片',
+                                 f'📷 {cap if len(cap) <= 18 else cap[:17] + "…"}', photo_filename=fn))
+    for s_no in range(1, sc + 1):
+        grp = f'第 {s_no} 跨（S{s_no}）' if sc >= 2 else '上構／下構'
+        for kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
+            items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, grp, drawing_title(kind, s_no, sc)))
+    items.append(DrawingItem(BLOCK_SECTION, BLOCK_SECTION, 0, '斷面與立面', '橫斷面'))
+    for p_no in range(1, sc):
+        items.append(DrawingItem(block_id_for(BLOCK_PIER, p_no), BLOCK_PIER, p_no, '斷面與立面',
+                                 drawing_title(BLOCK_PIER, p_no, sc)))
+    for s_no in range(1, sc + 1):
+        for kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+            items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, '側視圖', drawing_title(kind, s_no, sc)))
+    items.append(DrawingItem(BLOCK_NOTES, BLOCK_NOTES, 0, '說明', '維修說明與通則'))
+    return items
+
+
+def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: float,
+                   girder_height_m: float = 1.0, pier_height_m: float = 3.5) -> tuple[float, float]:
+    """各種圖面區塊的預設尺寸（與 build_default_layout 相同規則）。"""
+    fw = max(2.0, float(full_width_m or 8.5))
+    sl = max(3.0, float(span_length_m or 15.0))
+    gh = max(0.0, float(girder_height_m or 0.0))
+    total_elev_h = max(2.2, gh + 1.6)
+    if kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
+        return round(fw + 3.0 * k, 2), round(sl + 3.0 * k, 2)
+    if kind == BLOCK_SECTION:
+        return round(fw + 3.0 * k, 2), round(total_elev_h + 2.4 * k, 2)
+    if kind == BLOCK_PIER:
+        return round(fw + 3.0 * k, 2), round(max(3.5, pier_height_m + 2.2) + 2.2 * k, 2)
+    if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+        return round(sl + 3.0 * k, 2), round(max(3.2, total_elev_h + 1.2) + 2.4 * k, 2)
+    if kind == BLOCK_LOCATION:
+        return round(BASE_LOC_W_M * k, 2), round((BASE_LOC_H_M + 2.4) * k, 2)
+    if kind == BLOCK_PHOTO:
+        return round(BASE_PHOTO_W_M * k, 2), round((BASE_PHOTO_H_M + BASE_PHOTO_CAP_H_M) * k, 2)
+    if kind == BLOCK_NOTES:
+        return round(22.0 * k, 2), round(8.0 * k, 2)
+    return round(10.0 * k, 2), round(8.0 * k, 2)
+
+
+def _block_label(item: DrawingItem, w: float, h: float) -> str:
+    icons = {BLOCK_LOCATION: '📍', BLOCK_PLAN_UPPER: '🛣', BLOCK_PLAN_LOWER: '🗺', BLOCK_SECTION: '📐',
+             BLOCK_PIER: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
+    if item.kind == BLOCK_PHOTO:
+        return item.title
+    return f'{icons.get(item.kind, "")} {item.title}'.strip()
+
+
+def find_block(plan: SheetLayoutPlan, kind: str, ref: int = 0) -> LayoutBlock | None:
+    """依種類＋跨號／墩號找區塊（ref 0 與 1 視為同一個）。"""
+    want = max(1, int(ref or 1))
+    for b in plan.blocks:
+        if b.kind == kind and (kind not in SPAN_KINDS + (BLOCK_PIER,) or b.ref_no == want):
+            return b
+    return None
+
+
+def _free_spot(plan: SheetLayoutPlan, page: int, w: float, h: float, ignore_id: str = '') -> tuple[float, float]:
+    """在指定頁的黃色內框中，由左上往右下找第一個不重疊的位置（找不到則放左上）。"""
+    x0, y0, x1, y1 = plan.draw_rect
+    gap = 0.8 * plan.k
+    step = 0.5 * plan.k
+    others = [b for b in plan.blocks_on_page(page) if b.id != ignore_id]
+
+    def clash(x: float, y: float) -> bool:
+        for o in others:
+            ow, oh = o.effective_size()
+            if x < o.x + ow + gap and x + w + gap > o.x and y < o.y + oh + gap and y + h + gap > o.y:
+                return True
+        return False
+
+    y = y1 - gap - h
+    while y >= y0 + gap - 1e-6:
+        x = x0 + gap
+        while x + w <= x1 - gap + 1e-6:
+            if not clash(x, y):
+                return round(x, 2), round(y, 2)
+            x += step
+        y -= step
+    return round(x0 + gap, 2), round(max(y0, y1 - gap - h), 2)
+
+
+def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, context: dict | None = None) -> LayoutBlock:
+    """② 將圖面插入指定圖頁：已存在則移到該頁並顯示，否則依預設尺寸建立並找空位擺放。"""
+    ctx = dict(context or {})
+    page = max(0, int(page))
+    plan.page_count = max(plan.page_count, page + 1)
+    if item.kind == BLOCK_PHOTO:
+        blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
+    else:
+        blk = find_block(plan, item.kind, item.ref)
+    if blk is not None:
+        moved = blk.page != page or not blk.visible
+        blk.page = page
+        blk.visible = True
+        if moved:
+            blk.x, blk.y = _free_spot(plan, page, *blk.effective_size(), ignore_id=blk.id)
+        unconfirm_page(plan, page)
+        return blk
+    w, h = block_size_for(
+        item.kind, k=plan.k, full_width_m=ctx.get('full_width_m', 8.5), span_length_m=ctx.get('span_length_m', 15.0),
+        girder_height_m=ctx.get('girder_height_m', 1.0), pier_height_m=ctx.get('pier_height_m', 3.5),
+    )
+    x, y = _free_spot(plan, page, w, h)
+    blk = LayoutBlock(id=item.key, kind=item.kind, label=_block_label(item, w, h), page=page, x=x, y=y,
+                      width=w, height=h, visible=True, photo_filename=item.photo_filename,
+                      ref=item.ref if item.kind in SPAN_KINDS + (BLOCK_PIER,) else 0)
+    plan.blocks.append(blk)
+    unconfirm_page(plan, page)
+    return blk
+
+
+def remove_drawing(plan: SheetLayoutPlan, item: DrawingItem) -> bool:
+    """② 從圖頁取消插入（區塊保留位置但不出圖）。"""
+    if item.kind == BLOCK_PHOTO:
+        blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
+    else:
+        blk = find_block(plan, item.kind, item.ref)
+    if blk is None or not blk.visible:
+        return False
+    blk.visible = False
+    unconfirm_page(plan, blk.page)
+    return True
+
+
+def item_placement(plan: SheetLayoutPlan, item: DrawingItem) -> int | None:
+    """回傳圖面目前插入的圖頁（未插入回傳 None）。"""
+    if item.kind == BLOCK_PHOTO:
+        blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
+    else:
+        blk = find_block(plan, item.kind, item.ref)
+    return blk.page if (blk is not None and blk.visible) else None
+
+
+def add_sheet_page(plan: SheetLayoutPlan) -> int:
+    """① 新增一張圖頁（S-1a、S-1b…），回傳新頁索引。"""
+    plan.page_count += 1
+    return plan.page_count - 1
+
+
+def remove_sheet_page(plan: SheetLayoutPlan, page: int) -> bool:
+    """① 刪除圖頁：該頁圖面改為不出圖，後面圖頁往前遞補（至少保留 1 頁）。"""
+    page = int(page)
+    if plan.page_count <= 1 or not (0 <= page < plan.page_count):
+        return False
+    for b in plan.blocks:
+        if b.page == page:
+            b.visible = False
+            b.page = 0 if page > 0 else 0
+        elif b.page > page:
+            b.page -= 1
+    plan.confirmed_pages = sorted({(p - 1 if p > page else p) for p in plan.confirmed_pages if p != page})
+    plan.page_count -= 1
+    return True
+
+
+def unconfirm_page(plan: SheetLayoutPlan, page: int):
+    if page in plan.confirmed_pages:
+        plan.confirmed_pages = [p for p in plan.confirmed_pages if p != page]
+
+
+def page_issues(plan: SheetLayoutPlan, page: int) -> list[str]:
+    tag = page_code(page)
+    return [s for s in plan.check_issues() if s.startswith(tag + '「')]
+
+
+def confirm_page(plan: SheetLayoutPlan, page: int) -> list[str]:
+    """④ 確認圖頁配置：無超框／重疊才標為已確認，回傳問題清單（空＝已確認）。"""
+    issues = page_issues(plan, page)
+    if not plan.blocks_on_page(page):
+        issues = [f'{page_code(page)} 尚未插入任何圖面']
+    if not issues and page not in plan.confirmed_pages:
+        plan.confirmed_pages = sorted(set(plan.confirmed_pages) | {int(page)})
+    return issues
+
+
+def auto_arrange_page(plan: SheetLayoutPlan, page: int) -> bool:
+    """③ 本頁自動排版：位置圖與照片靠上、圖面由大到小逐列排放、說明放右下角，鎖在黃色內框內。"""
+    blocks = plan.blocks_on_page(page)
+    if not blocks:
+        return False
+    x0, y0, x1, y1 = plan.draw_rect
+    gap = 1.0 * plan.k
+    order = {BLOCK_LOCATION: 0, BLOCK_PHOTO: 1}
+    notes = [b for b in blocks if b.kind == BLOCK_NOTES]
+    rest = [b for b in blocks if b.kind != BLOCK_NOTES]
+    rest.sort(key=lambda b: (order.get(b.kind, 2), -b.effective_size()[1] if b.kind not in order else 0))
+    cur_x, cur_top, row_h = x0 + gap, y1 - gap, 0.0
+    for b in rest:
+        w, h = b.effective_size()
+        if cur_x + w > x1 - gap + 1e-6 and cur_x > x0 + gap:
+            cur_x = x0 + gap
+            cur_top -= row_h + gap
+            row_h = 0.0
+        b.x = round(cur_x, 2)
+        b.y = round(max(y0 + gap, cur_top - h) if h < y1 - y0 else y0, 2)
+        cur_x += w + gap
+        row_h = max(row_h, h)
+    for b in notes:
+        w, h = b.effective_size()
+        b.x = round(x1 - gap - w, 2)
+        b.y = round(y0 + gap, 2)
+    unconfirm_page(plan, page)
+    return True

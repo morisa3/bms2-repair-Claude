@@ -4,7 +4,7 @@ from __future__ import annotations
 import shutil
 import time
 
-from PySide6.QtCore import QEventLoop, QTimer, QUrl
+from PySide6.QtCore import QEventLoop, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
@@ -1042,10 +1042,27 @@ def test_sheet_layout_composer_v112(tmp_path):
     assert comp.plan().block_of(sheet_layout.BLOCK_PLAN_UPPER).rotation == 90
 
     # 勾選啟用左側視圖、取消橫斷面
-    comp._view_checks[sheet_layout.BLOCK_SIDE_LEFT].setChecked(True)
-    comp._view_checks[sheet_layout.BLOCK_SECTION].setChecked(False)
+    def _draw_item(key):
+        for i in range(comp.drawing_list.count()):
+            it = comp.drawing_list.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) == key:
+                return it
+        return None
+
+    _draw_item('side_left').setCheckState(Qt.CheckState.Checked)
+    _draw_item('section').setCheckState(Qt.CheckState.Unchecked)
     assert comp.plan().block_of(sheet_layout.BLOCK_SIDE_LEFT).visible is True
+    assert comp.plan().block_of(sheet_layout.BLOCK_SIDE_LEFT).page == comp._page
     assert comp.plan().block_of(sheet_layout.BLOCK_SECTION).visible is False
+
+    # ④ 確認本頁配置：無超框重疊時標示已確認，移動區塊後需重新確認
+    comp.arrange_btn.click()
+    comp.confirm_current_page()
+    cur_page = comp._page
+    if not sheet_layout.page_issues(comp.plan(), cur_page):
+        assert cur_page in comp.plan().confirmed_pages
+        comp._mark_page_changed()
+        assert cur_page not in comp.plan().confirmed_pages
 
     prev_pages = comp.plan().page_count
     comp.add_page_btn.click()

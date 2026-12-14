@@ -1296,3 +1296,28 @@ def compute_section_model(values: dict) -> SectionModel:
         exceeds_full_width=exceeds,
         warnings=warnings,
     )
+
+
+def pci_outline_points(cx: float, deck_bot_y: float, spec: dict, g_h: float) -> list[tuple[float, float]]:
+    """PCI 預力 I 梁 12 點多邊形（公尺座標，Y 軸向上）。"""
+    gtf = float(spec.get('GTF', 100)) / 100.0
+    gbf = float(spec.get('GBF', 55)) / 100.0
+    ght = g_h if g_h > 0.2 else float(spec.get('GHT', 170)) / 100.0
+    tft = float(spec.get('TFT', 15)) / 100.0
+    bft = float(spec.get('BFT', 24)) / 100.0
+    gwb = float(spec.get('GWB', 20)) / 100.0
+    h1 = float(spec.get('H1', 15)) / 100.0
+    h3 = float(spec.get('H3', 21)) / 100.0
+    flange_sum = tft + h1 + h3 + bft
+    if ght < flange_sum + 0.05:
+        ratio = max(0.3, (ght - 0.05) / max(flange_sum, 0.1))
+        tft, h1, h3, bft = tft * ratio, h1 * ratio, h3 * ratio, bft * ratio
+    pts_rel = [
+        (-gtf / 2, 0.0), (gtf / 2, 0.0),
+        (gtf / 2, -tft), (gwb / 2, -(tft + h1)),
+        (gwb / 2, -(ght - bft - h3)), (gbf / 2, -(ght - bft)),
+        (gbf / 2, -ght), (-gbf / 2, -ght),
+        (-gbf / 2, -(ght - bft)), (-gwb / 2, -(ght - bft - h3)),
+        (-gwb / 2, -(tft + h1)), (-gtf / 2, -tft),
+    ]
+    return [(cx + dx, deck_bot_y + dy) for dx, dy in pts_rel]

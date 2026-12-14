@@ -49,6 +49,7 @@ from .diaphragm import DeckPlanModel, compute_deck_plan_model
 from .folders import BASIC, safe
 from .pier import PierModel, compute_pier_model, parse_clearance_m
 from .section import (
+    pci_outline_points,
     KIND_PCI,
     KIND_SOLID_SLAB,
     KIND_T_GIRDER,
@@ -347,29 +348,7 @@ def _draw_annotations_in_view(
             _draw_vdim(msp, rx, origin_y, ry, f'Z={ann.y:.2f}m', k=k * 0.85, layer='DIM', right=True)
 
 
-def _pci_points_m(cx: float, deck_bot_y: float, spec: dict, g_h: float) -> list[tuple[float, float]]:
-    """PCI 預力 I 梁 12 點多邊形（公尺座標，Y 軸向上）。"""
-    gtf = float(spec.get('GTF', 100)) / 100.0
-    gbf = float(spec.get('GBF', 55)) / 100.0
-    ght = g_h if g_h > 0.2 else float(spec.get('GHT', 170)) / 100.0
-    tft = float(spec.get('TFT', 15)) / 100.0
-    bft = float(spec.get('BFT', 24)) / 100.0
-    gwb = float(spec.get('GWB', 20)) / 100.0
-    h1 = float(spec.get('H1', 15)) / 100.0
-    h3 = float(spec.get('H3', 21)) / 100.0
-    flange_sum = tft + h1 + h3 + bft
-    if ght < flange_sum + 0.05:
-        ratio = max(0.3, (ght - 0.05) / max(flange_sum, 0.1))
-        tft, h1, h3, bft = tft * ratio, h1 * ratio, h3 * ratio, bft * ratio
-    pts_rel = [
-        (-gtf / 2, 0.0), (gtf / 2, 0.0),
-        (gtf / 2, -tft), (gwb / 2, -(tft + h1)),
-        (gwb / 2, -(ght - bft - h3)), (gbf / 2, -(ght - bft)),
-        (gbf / 2, -ght), (-gbf / 2, -ght),
-        (-gbf / 2, -(ght - bft)), (-gwb / 2, -(ght - bft - h3)),
-        (-gwb / 2, -(tft + h1)), (-gtf / 2, -tft),
-    ]
-    return [(cx + dx, deck_bot_y + dy) for dx, dy in pts_rel]
+_pci_points_m = pci_outline_points
 
 
 def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: float, g_h: float,
@@ -498,9 +477,11 @@ def _draw_deck_plan(
             ty = oy + (y_bw0 + y_bw1) / 2.0
             txt = f'{lbl}(背牆)'
         else:
-            _rect(msp, ox - 0.3, oy + (-sup_h if at_start else span_l), full_w + 0.6, sup_h, layer='4')
-            ty = oy + (-sup_h / 2.0 if at_start else span_l + sup_h / 2.0)
-            txt = lbl
+            bh = cap if cap > 0 else sup_h          # 帽梁另一半投影：與跨內虛線投影同寬
+            _rect(msp, ox - 0.3, oy + (-bh if at_start else span_l), full_w + 0.6, bh, layer='4')
+            ty = oy + (-bh / 2.0 if at_start else span_l + bh / 2.0)
+            parts = str(lbl).split()
+            txt = f'{parts[-1] if parts else lbl}帽梁投影'
         if cap > 0:
             cy0 = gy0 if at_start else gy1 - cap
             _rect(msp, ox - 0.3, oy + cy0, full_w + 0.6, cap, layer='4', linetype='DASHED')
@@ -571,8 +552,9 @@ def _draw_pier_elevation(
     *,
     scale: int,
     k: float,
+    pier_no: int = 1,
 ) -> tuple[float, float]:
-    """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy）。"""
+    """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號）。"""
     full_w = max(2.0, float(pier.full_width_m or pier.cap_width_m or 8.5))
     foot_h = 0.55 if pier.has_footing else 0.0
     pier_h = max(1.0, pier.pier_height_m)
@@ -609,9 +591,9 @@ def _draw_pier_elevation(
                f'{int(round(pier_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 
     # 鋼筋外露標註
-    _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_PIER], ox, oy, full_w, k=k)
+    _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_PIER and a.span_index == pier_no], ox, oy, full_w, k=k)
 
-    _add_text(msp, f'%%U橋墩立面圖 ({pier.pier_type}) 1:{scale}', ox + full_w / 2.0,
+    _add_text(msp, f'%%UP{pier_no} 橋墩立面圖 ({pier.pier_type}) 1:{scale}', ox + full_w / 2.0,
               oy - 1.2 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
     return full_w, (y_cap_top - oy)
 
@@ -968,28 +950,43 @@ def export_zwcad_package(
         draw_fn(dxf_blk, -full_w / 2.0, -span_len / 2.0)
         msp.add_blockref(blk_name, (cx, cy), dxfattribs={'rotation': rot})
 
+    # 各跨平面模型（出圖排版可分別插入 S1、S2… 的上構／下構平面與側視圖）
+    _plans: dict[int, DeckPlanModel] = {1: plan}
+    support_kw = plan_support_kwargs(abut, pier.cap_short_m if pier is not None else None)
+
+    def _plan_of(ref: int) -> DeckPlanModel:
+        r = max(1, min(span_count, int(ref or 1)))
+        if r not in _plans:
+            _plans[r] = compute_deck_plan_model(
+                sec, excel_values.get('diaphragm_data'), span_index=r, span_count=span_count,
+                span_lengths=[span_len] * span_count, **support_kw,
+            )
+        return _plans[r]
+
+    def _visible_blocks(kind: str):
+        return [b for b in active_plan.blocks_of(kind) if b.visible and b.ref_no <= span_count]
+
     # ── Zone 3a: 橋面平面圖（上構：路面＋橋護欄，支援 0°/90°/180°/270° 旋轉）──
-    blk_up = active_plan.block_of(BLOCK_PLAN_UPPER)
-    if blk_up is not None and blk_up.visible:
+    for blk_up in _visible_blocks(BLOCK_PLAN_UPPER):
+        pm_up = _plan_of(blk_up.ref_no)
         _place_rotatable_plan(
-            'BRIDGE_PLAN_UPPER',
+            f'{block_name}-PLAN_UPPER_S{blk_up.ref_no}',
             blk_up,
-            lambda target, ox, oy: _draw_deck_plan_upper(
-                target, plan, ox, oy, anns, scale=scale, k=k, bridge_name=bridge_name,
+            lambda target, ox, oy, _pm=pm_up: _draw_deck_plan_upper(
+                target, _pm, ox, oy, anns, scale=scale, k=k, bridge_name=bridge_name,
             ),
         )
 
     # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉）──
-    blk_lo = active_plan.block_of(BLOCK_PLAN_LOWER)
-    if blk_lo is None or blk_lo.visible:
-        if blk_lo is not None:
-            _place_rotatable_plan(
-                'BRIDGE_PLAN_LOWER',
-                blk_lo,
-                lambda target, ox, oy: _draw_deck_plan(target, plan, ox, oy, anns, scale=scale, k=k),
-            )
-        else:
-            _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k)
+    if not active_plan.blocks_of(BLOCK_PLAN_LOWER):
+        _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k)
+    for blk_lo in _visible_blocks(BLOCK_PLAN_LOWER):
+        pm_lo = _plan_of(blk_lo.ref_no)
+        _place_rotatable_plan(
+            f'{block_name}-PLAN_LOWER_S{blk_lo.ref_no}',
+            blk_lo,
+            lambda target, ox, oy, _pm=pm_lo: _draw_deck_plan(target, _pm, ox, oy, anns, scale=scale, k=k),
+        )
 
     # ── Zone 4: 全橋橫斷面圖 ──
     blk_sec = active_plan.block_of(BLOCK_SECTION)
@@ -997,22 +994,23 @@ def export_zwcad_package(
         bx, by = active_plan.block_model_origin(blk_sec) if blk_sec else (2.2 * k, active_plan.title_bar_h_m + 2.2 * k)
         _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, anns, scale=scale, k=k)
 
-    # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製）──
-    blk_pier = active_plan.block_of(BLOCK_PIER)
-    if pier is not None and (blk_pier is None or blk_pier.visible):
-        bx, by = active_plan.block_model_origin(blk_pier) if blk_pier else (36.0 * k, active_plan.title_bar_h_m + 2.2 * k)
-        _draw_pier_elevation(msp, pier, bx + 1.2 * k, by + 1.4 * k, anns, scale=scale, k=k)
+    # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製；可分別插入 P1、P2…）──
+    if pier is not None:
+        pier_blocks = [b for b in active_plan.blocks_of(BLOCK_PIER) if b.visible and b.ref_no < span_count]
+        if not active_plan.blocks_of(BLOCK_PIER):
+            _draw_pier_elevation(msp, pier, 36.0 * k + 1.2 * k, active_plan.title_bar_h_m + 3.6 * k, anns,
+                                 scale=scale, k=k)
+        for blk_pier in pier_blocks:
+            bx, by = active_plan.block_model_origin(blk_pier)
+            _draw_pier_elevation(msp, pier, bx + 1.2 * k, by + 1.4 * k, anns, scale=scale, k=k,
+                                 pier_no=blk_pier.ref_no)
 
-    # ── Zone 5b: 左側視圖／右側視圖（上／下構；依使用者勾選繪製）──
-    blk_sl = active_plan.block_of(BLOCK_SIDE_LEFT)
-    if blk_sl is not None and blk_sl.visible:
-        bx, by = active_plan.block_model_origin(blk_sl)
-        _draw_side_elevation(msp, sec, plan, bx + 1.4 * k, by + 1.4 * k, anns, side='left', scale=scale, k=k)
-
-    blk_sr = active_plan.block_of(BLOCK_SIDE_RIGHT)
-    if blk_sr is not None and blk_sr.visible:
-        bx, by = active_plan.block_model_origin(blk_sr)
-        _draw_side_elevation(msp, sec, plan, bx + 1.4 * k, by + 1.4 * k, anns, side='right', scale=scale, k=k)
+    # ── Zone 5b: 左側視圖／右側視圖（上／下構；依使用者勾選繪製，各跨可分別插入）──
+    for kind, side in ((BLOCK_SIDE_LEFT, 'left'), (BLOCK_SIDE_RIGHT, 'right')):
+        for blk_sd in _visible_blocks(kind):
+            bx, by = active_plan.block_model_origin(blk_sd)
+            _draw_side_elevation(msp, sec, _plan_of(blk_sd.ref_no), bx + 1.4 * k, by + 1.4 * k, anns,
+                                 side=side, scale=scale, k=k)
 
     # ── Zone 6: 標準維修說明（圖層 '2', 字高 0.45）＋ 通則說明（圖層 'TEXT', 字高 0.55）──
     blk_notes = active_plan.block_of(BLOCK_NOTES)

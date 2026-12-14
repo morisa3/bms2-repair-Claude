@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -41,7 +43,19 @@ from ..core.sheet_layout import (
     VALID_SCALES,
     DEFAULT_GENERAL_NOTE,
     NOTES_MIN_W,
+    DrawingItem,
+    SPAN_KINDS,
+    add_sheet_page,
+    auto_arrange_page,
     build_default_layout,
+    confirm_page,
+    drawing_catalog,
+    item_placement,
+    page_issues,
+    place_drawing,
+    remove_drawing,
+    remove_sheet_page,
+    unconfirm_page,
     fit_notes_block,
     page_code,
     sync_photo_blocks,
@@ -61,18 +75,6 @@ _KIND_STYLES: dict[str, tuple[str, str]] = {
     BLOCK_SIDE_RIGHT: ('#c2410c', '#ffedd5'),
     BLOCK_NOTES: ('#475569', '#f1f5f9'),
 }
-
-_TOGGLE_DEFS: tuple[tuple[str, str], ...] = (
-    (BLOCK_LOCATION, '位置圖'),
-    (BLOCK_PLAN_UPPER, '上構平面'),
-    (BLOCK_PLAN_LOWER, '下構平面'),
-    (BLOCK_SECTION, '橫斷面'),
-    (BLOCK_PIER, '橋墩圖'),
-    (BLOCK_SIDE_LEFT, '左側視'),
-    (BLOCK_SIDE_RIGHT, '右側視'),
-    (BLOCK_NOTES, '說明'),
-)
-
 
 class SheetLayoutCanvas(QWidget):
     """單頁工程圖框互動拖曳畫布（Y 軸向上，原點為圖框左下角）。"""
@@ -367,7 +369,7 @@ class SheetLayoutComposer(QWidget):
         root.setContentsMargins(0, 4, 0, 0)
         root.setSpacing(4)
 
-        # ── 第 1 列：比例 / 頁碼 / 新增附頁 / 重掃照片 / 自動重排 / 依此排版匯出 ──
+        # ── 上方工具列：比例 / 重掃照片 / 編輯說明 / 全部重排 / 匯出 ──
         top = QHBoxLayout()
         top.setSpacing(5)
         top.addWidget(QLabel('比例：'))
@@ -379,28 +381,11 @@ class SheetLayoutComposer(QWidget):
         self.scale_box.currentIndexChanged.connect(self._on_scale_changed)
         top.addWidget(self.scale_box)
 
-        top.addWidget(QLabel('頁：'))
-        self.page_box = WheelSafeCombo()
-        self.page_box.currentIndexChanged.connect(self._on_page_changed)
-        top.addWidget(self.page_box)
-
-        self.add_page_btn = QPushButton('＋ 附頁')
-        self.add_page_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
-        self.add_page_btn.setToolTip('新增一張標準圖框附頁（S-1a / S-1b…）')
-        self.add_page_btn.clicked.connect(self.add_page)
-        top.addWidget(self.add_page_btn)
-
         self.refresh_photos_btn = QPushButton('🔄 重掃照片')
         self.refresh_photos_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
         self.refresh_photos_btn.setToolTip('重新掃描 05.otherPic，立即更新照片框數量與更名後的標題')
         self.refresh_photos_btn.clicked.connect(self.refresh_photos_requested)
         top.addWidget(self.refresh_photos_btn)
-
-        self.reflow_btn = QPushButton('⚡ 自動重排')
-        self.reflow_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
-        self.reflow_btn.setToolTip('依 乾淨圖框.dxf 標準紅框重新自動排列所有區塊')
-        self.reflow_btn.clicked.connect(self.auto_reflow)
-        top.addWidget(self.reflow_btn)
 
         self.notes_btn = QPushButton('✏ 編輯說明')
         self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
@@ -408,31 +393,95 @@ class SheetLayoutComposer(QWidget):
         self.notes_btn.clicked.connect(self.edit_notes)
         top.addWidget(self.notes_btn)
 
+        self.reflow_btn = QPushButton('↺ 恢復預設排版')
+        self.reflow_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.reflow_btn.setToolTip('捨棄目前配置，依 乾淨圖框.dxf 標準紅框重新產生全部圖頁')
+        self.reflow_btn.clicked.connect(self.auto_reflow)
+        top.addWidget(self.reflow_btn)
+
         top.addStretch(1)
 
         self.export_btn = QPushButton('🚀 依此排版匯出 ZWCAD')
         self.export_btn.setStyleSheet('QPushButton{padding:3px 10px; min-width:0px; font-weight:bold;}')
-        self.export_btn.setToolTip('依目前所見圖框、旋轉角度與勾選圖面匯出 .dxf 與 .scr')
+        self.export_btn.setToolTip('依各圖頁配置、旋轉角度匯出 .dxf 與 .scr')
         theme.primary(self.export_btn)
         self.export_btn.clicked.connect(lambda: self.export_requested.emit(self._plan))
         top.addWidget(self.export_btn)
         root.addLayout(top)
 
-        # ── 第 2 列：可自選插入圖面快捷勾選列 ──
-        toggle_bar = QHBoxLayout()
-        toggle_bar.setSpacing(8)
-        tl = QLabel('插入圖面：')
-        tl.setStyleSheet('color:#475569; font-size:9pt; font-weight:bold;')
-        toggle_bar.addWidget(tl)
-        self._view_checks: dict[str, QCheckBox] = {}
-        for kind, title in _TOGGLE_DEFS:
-            chk = QCheckBox(title)
-            chk.setStyleSheet('font-size:9pt;')
-            chk.toggled.connect(lambda on, k=kind: self._on_view_toggle_changed(k, on))
-            self._view_checks[kind] = chk
-            toggle_bar.addWidget(chk)
-        toggle_bar.addStretch(1)
-        root.addLayout(toggle_bar)
+        body = QHBoxLayout()
+        body.setSpacing(6)
+        root.addLayout(body, 1)
+
+        # ── 左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 → ④ 確認配置 ──
+        steps = QFrame()
+        steps.setObjectName('layoutSteps')
+        steps.setFixedWidth(268)
+        steps.setStyleSheet('QFrame#layoutSteps{background:rgba(148,163,184,0.08);'
+                            ' border:1px solid rgba(148,163,184,0.35); border-radius:4px;}')
+        sl = QVBoxLayout(steps)
+        sl.setContentsMargins(8, 6, 8, 8)
+        sl.setSpacing(4)
+
+        def _head(text: str) -> QLabel:
+            lb = QLabel(text)
+            lb.setStyleSheet('font-weight:bold; font-size:10pt; border:none; background:transparent;')
+            return lb
+
+        sl.addWidget(_head('① 出圖數量（圖頁）'))
+        self.page_list = QListWidget()
+        self.page_list.setMaximumHeight(118)
+        self.page_list.currentRowChanged.connect(self._on_page_row_changed)
+        sl.addWidget(self.page_list)
+        pr = QHBoxLayout()
+        pr.setSpacing(4)
+        self.add_page_btn = QPushButton('＋ 新增圖頁')
+        self.add_page_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:72px;}')
+        self.add_page_btn.setToolTip('新增一張標準圖框（S-1a、S-1b…）')
+        self.add_page_btn.clicked.connect(self.add_page)
+        pr.addWidget(self.add_page_btn)
+        self.remove_page_btn = QPushButton('－ 刪除圖頁')
+        self.remove_page_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:72px;}')
+        self.remove_page_btn.setToolTip('刪除目前圖頁（頁上圖面改為不出圖，後面圖頁往前遞補）')
+        self.remove_page_btn.clicked.connect(self.remove_page)
+        pr.addWidget(self.remove_page_btn)
+        pr.addStretch(1)
+        sl.addLayout(pr)
+
+        self.step2_lbl = _head('② 選擇要插入的圖面')
+        sl.addWidget(self.step2_lbl)
+        hint = QLabel('勾選＝放到目前圖頁；已在其他圖頁的圖面勾選後會移過來。')
+        hint.setWordWrap(True)
+        hint.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
+        sl.addWidget(hint)
+        self.drawing_list = QListWidget()
+        self.drawing_list.itemChanged.connect(self._on_drawing_item_changed)
+        sl.addWidget(self.drawing_list, 1)
+
+        sl.addWidget(_head('③ 圖面排版'))
+        hint3 = QLabel('在右側圖框拖曳區塊，或一鍵排列本頁。')
+        hint3.setWordWrap(True)
+        hint3.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
+        sl.addWidget(hint3)
+        self.arrange_btn = QPushButton('⚡ 自動排列本頁')
+        self.arrange_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px;}')
+        self.arrange_btn.clicked.connect(self.arrange_current_page)
+        sl.addWidget(self.arrange_btn)
+
+        sl.addWidget(_head('④ 確認圖面配置'))
+        self.confirm_btn = QPushButton('✓ 確認本頁配置')
+        self.confirm_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px; font-weight:bold;}')
+        self.confirm_btn.clicked.connect(self.confirm_current_page)
+        sl.addWidget(self.confirm_btn)
+        self.confirm_lbl = QLabel('')
+        self.confirm_lbl.setWordWrap(True)
+        self.confirm_lbl.setStyleSheet('font-size:9pt; border:none; background:transparent;')
+        sl.addWidget(self.confirm_lbl)
+        body.addWidget(steps)
+
+        right = QVBoxLayout()
+        right.setSpacing(4)
+        body.addLayout(right, 1)
 
         # ── 空間監控狀態條 ──
         self.status_frame = QFrame()
@@ -441,13 +490,13 @@ class SheetLayoutComposer(QWidget):
         self.status_lbl = QLabel('請選擇橋梁檢視出圖排版預覽')
         self.status_lbl.setWordWrap(True)
         sf_lay.addWidget(self.status_lbl)
-        root.addWidget(self.status_frame)
+        right.addWidget(self.status_frame)
 
         # ── 互動畫布 ──
         self.canvas = SheetLayoutCanvas()
         self.canvas.block_selected.connect(self._on_canvas_block_selected)
         self.canvas.layout_changed.connect(self._on_canvas_layout_changed)
-        root.addWidget(self.canvas, 1)
+        right.addWidget(self.canvas, 1)
 
         # ── 底部區塊屬性微調條（含旋轉 90°）──
         bot = QFrame()
@@ -483,12 +532,12 @@ class SheetLayoutComposer(QWidget):
         self.rotate_btn.clicked.connect(self.rotate_selected_block)
         bl.addWidget(self.rotate_btn)
 
-        self.visible_chk = QCheckBox('顯示')
+        self.visible_chk = QCheckBox('出圖')
         self.visible_chk.setChecked(True)
         self.visible_chk.toggled.connect(self._on_visible_toggled)
         bl.addWidget(self.visible_chk)
         bl.addStretch(1)
-        root.addWidget(bot)
+        right.addWidget(bot)
 
         self._rebuild_page_combos()
         self._refresh_status()
@@ -535,8 +584,13 @@ class SheetLayoutComposer(QWidget):
         }
         if saved_plan is not None and saved_plan.blocks:
             plan = saved_plan
-            if self._context['span_count'] < 2:
-                plan.blocks = [b for b in plan.blocks if b.kind != BLOCK_PIER]
+            sc = self._context['span_count']
+            # 跨數減少時移除不存在的跨／墩圖面（單跨無橋墩立面）
+            plan.blocks = [
+                b for b in plan.blocks
+                if not (b.kind == BLOCK_PIER and (sc < 2 or b.ref_no >= sc))
+                and not (b.kind in SPAN_KINDS and b.ref_no > sc)
+            ]
             # 確保舊版 sheet_layout.json 自動升級補齊新區塊（上構平面、左/右側視、獨立照片框）
             sync_photo_blocks(plan, photo_list)
             defaults = build_default_layout(**self._context, scale=plan.scale)
@@ -583,25 +637,162 @@ class SheetLayoutComposer(QWidget):
             self.layout_changed.emit(self._plan)
 
     def _sync_view_toggles(self):
-        is_multi = self._context.get('span_count', 1) >= 2
-        for kind, chk in self._view_checks.items():
-            blk = self._plan.block_of(kind)
-            if kind == BLOCK_PIER:
-                chk.setVisible(is_multi and blk is not None)
-            else:
-                chk.setVisible(blk is not None)
-            chk.blockSignals(True)
-            chk.setChecked(bool(blk and blk.visible))
-            chk.blockSignals(False)
+        """② 圖面清單：依目前圖頁勾選（舊名稱保留，供既有呼叫）。"""
+        self._rebuild_drawing_list()
+
+    def _catalog(self) -> list[DrawingItem]:
+        return drawing_catalog(int(self._context.get('span_count', 1) or 1), self._context.get('photos') or [])
+
+    def _rebuild_drawing_list(self):
+        lst = self.drawing_list
+        lst.blockSignals(True)
+        lst.clear()
+        cur = self._page
+        last_group = None
+        for item in self._catalog():
+            if item.group != last_group:
+                last_group = item.group
+                head = QListWidgetItem(item.group)
+                f = head.font()
+                f.setBold(True)
+                head.setFont(f)
+                head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                head.setForeground(QColor('#475569'))
+                lst.addItem(head)
+            on_page = item_placement(self._plan, item)
+            suffix = '' if on_page in (None, cur) else f'（在 {page_code(on_page)}）'
+            it = QListWidgetItem(f'  {item.title}{suffix}')
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if on_page == cur else Qt.CheckState.Unchecked)
+            if suffix:
+                it.setForeground(QColor('#94a3b8'))
+            it.setData(Qt.ItemDataRole.UserRole, item.key)
+            lst.addItem(it)
+        lst.blockSignals(False)
+        self.step2_lbl.setText(f'② 選擇要插入 {page_code(cur)} 的圖面')
+
+    def _item_by_key(self, key: str) -> DrawingItem | None:
+        return next((x for x in self._catalog() if x.key == key), None)
+
+    def _on_drawing_item_changed(self, it: QListWidgetItem):
+        if self._syncing:
+            return
+        item = self._item_by_key(str(it.data(Qt.ItemDataRole.UserRole) or ''))
+        if item is None:
+            return
+        if it.checkState() == Qt.CheckState.Checked:
+            prev = item_placement(self._plan, item)
+            blk = place_drawing(self._plan, item, self._page, context=self._context)
+            if prev is not None and prev != self._page:
+                unconfirm_page(self._plan, prev)
+            self._selected_id = blk.id
+        else:
+            remove_drawing(self._plan, item)
+        self._after_page_content_changed()
+
+    def _after_page_content_changed(self):
+        self._syncing = True
+        try:
+            self._rebuild_page_combos()
+            self._rebuild_block_combo()
+            self._rebuild_drawing_list()
+        finally:
+            self._syncing = False
+        self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
+        self._sync_block_inspector()
+        self._refresh_status()
+        self.layout_changed.emit(self._plan)
+
+    def _page_row_text(self, i: int) -> str:
+        n = len(self._plan.blocks_on_page(i))
+        mark = '✔ 已確認' if i in self._plan.confirmed_pages else '未確認'
+        return f'{page_code(i)}　{n} 張圖面　{mark}'
 
     def _rebuild_page_combos(self):
-        for box in (self.page_box, self.block_page_box):
-            box.blockSignals(True)
-            box.clear()
-            for i in range(max(1, self._plan.page_count)):
-                box.addItem(f'第 {i + 1} 頁 ({page_code(i)})', i)
-            box.setCurrentIndex(min(self._page, box.count() - 1))
-            box.blockSignals(False)
+        self.page_list.blockSignals(True)
+        self.page_list.clear()
+        for i in range(max(1, self._plan.page_count)):
+            it = QListWidgetItem(self._page_row_text(i))
+            if i in self._plan.confirmed_pages:
+                it.setForeground(QColor('#166534'))
+            self.page_list.addItem(it)
+        self.page_list.setCurrentRow(min(self._page, self.page_list.count() - 1))
+        self.page_list.blockSignals(False)
+        self.remove_page_btn.setEnabled(self._plan.page_count > 1)
+        box = self.block_page_box
+        box.blockSignals(True)
+        box.clear()
+        for i in range(max(1, self._plan.page_count)):
+            box.addItem(page_code(i), i)
+        blk = self._selected_block()
+        box.setCurrentIndex(min(blk.page if blk else self._page, box.count() - 1))
+        box.blockSignals(False)
+        self._refresh_confirm_label()
+
+    def _refresh_confirm_label(self):
+        tag = page_code(self._page)
+        if self._page in self._plan.confirmed_pages:
+            self.confirm_lbl.setStyleSheet('color:#166534; font-size:9pt; border:none; background:transparent;')
+            self.confirm_lbl.setText(f'✔ {tag} 配置已確認（移動或增減圖面後需重新確認）')
+        else:
+            issues = page_issues(self._plan, self._page)
+            self.confirm_lbl.setStyleSheet('color:#b45309; font-size:9pt; border:none; background:transparent;')
+            self.confirm_lbl.setText(f'{tag} 尚未確認' + (f'：{issues[0]}' if issues else ''))
+        n_conf = len([p for p in self._plan.confirmed_pages if p < self._plan.page_count])
+        self.export_btn.setToolTip(
+            f'依各圖頁配置匯出 .dxf 與 .scr（已確認 {n_conf}／{self._plan.page_count} 頁）')
+
+    def _select_page(self, page: int):
+        self._page = max(0, min(int(page), self._plan.page_count - 1))
+        self._syncing = True
+        try:
+            self.page_list.setCurrentRow(self._page)
+            self._rebuild_drawing_list()
+        finally:
+            self._syncing = False
+        vis = self._plan.blocks_on_page(self._page)
+        if vis and not any(b.id == self._selected_id for b in vis):
+            self._selected_id = vis[0].id
+        self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
+        self._sync_block_inspector()
+        self._refresh_confirm_label()
+        self._refresh_status()
+
+    def _on_page_row_changed(self, row: int):
+        if self._syncing or row < 0:
+            return
+        self._select_page(row)
+
+    def remove_page(self):
+        if remove_sheet_page(self._plan, self._page):
+            self._page = max(0, min(self._page, self._plan.page_count - 1))
+            self._after_page_content_changed()
+
+    def arrange_current_page(self):
+        auto_arrange_page(self._plan, self._page)
+        self._after_page_content_changed()
+
+    def confirm_current_page(self) -> list[str]:
+        issues = confirm_page(self._plan, self._page)
+        self._after_page_content_changed()
+        if issues:
+            self.confirm_lbl.setStyleSheet('color:#b91c1c; font-size:9pt; font-weight:bold; border:none; background:transparent;')
+            more = f'（另有 {len(issues) - 1} 項）' if len(issues) > 1 else ''
+            self.confirm_lbl.setText(f'⚠ 無法確認：{issues[0]}{more}')
+        return issues
+
+    def _mark_page_changed(self, page: int | None = None):
+        """③ 區塊移動／旋轉／隱藏後，該頁需重新確認。"""
+        p = self._page if page is None else page
+        if p in self._plan.confirmed_pages:
+            unconfirm_page(self._plan, p)
+            self._syncing = True
+            try:
+                self._rebuild_page_combos()
+            finally:
+                self._syncing = False
+        else:
+            self._refresh_confirm_label()
 
     def _rebuild_block_combo(self):
         self.block_box.blockSignals(True)
@@ -660,23 +851,6 @@ class SheetLayoutComposer(QWidget):
                 f'比例 1:{self._plan.scale} 標準圖框 {sw:.1f}×{sh:.1f}m｜入圖照片 {ph_cnt} 張'
             )
 
-    def _on_view_toggle_changed(self, kind: str, checked: bool):
-        if self._syncing:
-            return
-        blk = self._plan.block_of(kind)
-        if blk is None:
-            return
-        blk.visible = bool(checked)
-        self._syncing = True
-        try:
-            self._rebuild_block_combo()
-        finally:
-            self._syncing = False
-        self._sync_block_inspector()
-        self.canvas.update()
-        self._refresh_status()
-        self.layout_changed.emit(self._plan)
-
     def _on_scale_changed(self, _idx: int):
         if self._syncing:
             return
@@ -689,26 +863,9 @@ class SheetLayoutComposer(QWidget):
         self._refresh_status()
         self.layout_changed.emit(self._plan)
 
-    def _on_page_changed(self, _idx: int):
-        if self._syncing:
-            return
-        self._page = max(0, int(self.page_box.currentData() or 0))
-        self.canvas.set_page(self._page)
-        self._refresh_status()
-
     def add_page(self):
-        self._plan.page_count += 1
-        self._page = self._plan.page_count - 1
-        self._syncing = True
-        try:
-            self._rebuild_page_combos()
-            self.page_box.setCurrentIndex(self._page)
-        finally:
-            self._syncing = False
-        self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
-        self._sync_block_inspector()
-        self._refresh_status()
-        self.layout_changed.emit(self._plan)
+        self._page = add_sheet_page(self._plan)
+        self._after_page_content_changed()
 
     def auto_reflow(self):
         sc = int(self.scale_box.currentData() or self._plan.scale or 100)
@@ -771,6 +928,7 @@ class SheetLayoutComposer(QWidget):
         if blk is None or blk.kind not in ROTATABLE_KINDS:
             return
         blk.rotate_90()
+        self._mark_page_changed(blk.page)
         self._syncing = True
         try:
             self._rebuild_block_combo()
@@ -786,6 +944,7 @@ class SheetLayoutComposer(QWidget):
         self._sync_block_inspector()
 
     def _on_canvas_layout_changed(self):
+        self._mark_page_changed()
         self._sync_block_inspector()
         self._refresh_status()
         self.layout_changed.emit(self._plan)
@@ -797,12 +956,8 @@ class SheetLayoutComposer(QWidget):
         self._selected_id = bid
         blk = self._selected_block()
         if blk is not None and blk.page != self._page:
-            self._page = blk.page
-            self._syncing = True
-            try:
-                self.page_box.setCurrentIndex(min(self._page, self.page_box.count() - 1))
-            finally:
-                self._syncing = False
+            self._select_page(blk.page)
+            return
         self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
         self._sync_block_inspector()
         self._refresh_status()
@@ -814,6 +969,7 @@ class SheetLayoutComposer(QWidget):
         if blk is None:
             return
         blk.x, blk.y = self._plan.clamp_into_frame(blk, self.x_spin.value(), self.y_spin.value())
+        self._mark_page_changed(blk.page)
         if abs(blk.x - self.x_spin.value()) > 0.005 or abs(blk.y - self.y_spin.value()) > 0.005:
             self._sync_block_inspector()
         self.canvas.update()
@@ -829,17 +985,11 @@ class SheetLayoutComposer(QWidget):
         new_p = max(0, int(self.block_page_box.currentData() or 0))
         if new_p == blk.page:
             return
+        unconfirm_page(self._plan, blk.page)
+        unconfirm_page(self._plan, new_p)
         blk.page = new_p
         self._page = new_p
-        self._syncing = True
-        try:
-            self.page_box.setCurrentIndex(min(self._page, self.page_box.count() - 1))
-            self._rebuild_block_combo()
-        finally:
-            self._syncing = False
-        self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
-        self._refresh_status()
-        self.layout_changed.emit(self._plan)
+        self._after_page_content_changed()
 
     def _on_visible_toggled(self, checked: bool):
         if self._syncing:
@@ -848,12 +998,5 @@ class SheetLayoutComposer(QWidget):
         if blk is None:
             return
         blk.visible = bool(checked)
-        self._syncing = True
-        try:
-            self._rebuild_block_combo()
-            self._sync_view_toggles()
-        finally:
-            self._syncing = False
-        self.canvas.update()
-        self._refresh_status()
-        self.layout_changed.emit(self._plan)
+        unconfirm_page(self._plan, blk.page)
+        self._after_page_content_changed()

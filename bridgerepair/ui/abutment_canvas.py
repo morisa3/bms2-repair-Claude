@@ -432,7 +432,7 @@ def draw_abutment_in_section(
     deck_bot_y: float, scale: float, girder_spans_px: list[tuple[float, float]] | None = None,
     girder_bottoms_px: list[float] | None = None, af_blocks=None, stage: str = 'back',
     diaphragm_h_m: float = 0.0, girder_labels: list[str] | None = None, deck_top_y: float | None = None,
-    label: str = '橋台',
+    label: str = '橋台', bottom_spans_px: list[tuple[float, float]] | None = None,
 ):
     """橫斷面（面向橋台）上的橋台，分三階段繪製：
 
@@ -491,12 +491,15 @@ def draw_abutment_in_section(
 
     # front：支承、防落、主梁編號
     bots = list(girder_bottoms_px or [girder_bot_y] * len(spans))
+    # 預力 I 梁：支承與下翼板同寬、防落緊貼下翼板（bottom_spans_px＝下翼板範圍）
+    hug = bottom_spans_px is not None and len(bottom_spans_px) == len(spans)
+    b_spans = list(bottom_spans_px) if hug else spans
     p.save()
     if abut.bearing_h > 0:
         p.setBrush(BEARING_FILL)
         p.setPen(QPen(OUTLINE, 0.8))
-        for (gl, gr), gb in zip(spans, bots):
-            w = (gr - gl) * 0.7
+        for (gl, gr), gb in zip(b_spans, bots):
+            w = (gr - gl) * (1.0 if hug else 0.7)
             cx = (gl + gr) / 2.0
             p.drawRect(QRectF(cx - w / 2.0, gb, w, max(2.0, seat_y - gb)))
     if len(spans) >= 2 and diaphragm_h_m >= 0:
@@ -513,12 +516,12 @@ def draw_abutment_in_section(
         cap_h = max_anti_fall_height(g_h_m, abut.bearing_h, d_h)
         p.setBrush(AF_FILL)
         p.setPen(QPen(AF_EDGE, 1.3))
-        margin = 0.05 * scale
+        margin = 0.0 if hug else 0.05 * scale
         first = None
         for b in af_blocks:
             bx1 = origin_x + float(b.x_left) * scale
             bx2 = origin_x + float(b.x_right) * scale
-            for gl, gr in spans:          # 不與主梁重疊：夾在相鄰主梁淨距內
+            for gl, gr in b_spans:          # 不與主梁重疊：夾在相鄰主梁淨距內
                 if gl < bx2 and gr > bx1:
                     if (gl + gr) / 2.0 < (bx1 + bx2) / 2.0:
                         bx1 = max(bx1, gr + margin)

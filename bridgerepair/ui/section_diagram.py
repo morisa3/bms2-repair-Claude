@@ -625,12 +625,17 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         if abut is not None:
             gw_half = g_w * scale / 2.0
+            bot_spans = None
+            if m.kind == KIND_PCI and m.pci_spec and float(m.pci_spec.get('GBF') or 0) > 0:
+                bh = float(m.pci_spec.get('GBF')) / 100.0 * scale / 2.0
+                bot_spans = [(cx - bh, cx + bh) for cx in girder_centers_x]
             draw_abutment_in_section(
                 p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=deck_bot_y + g_h * scale,
                 deck_bot_y=deck_bot_y, scale=scale,
                 girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
                 af_blocks=self._af_blocks, stage='front', diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
                 girder_labels=list(m.girder_labels[:len(girder_centers_x)]),
+                bottom_spans_px=bot_spans,
             )
 
         # 4. 上方尺寸標註（全寬、淨寬）與右上角主梁起點標註（不與左上標題重疊）

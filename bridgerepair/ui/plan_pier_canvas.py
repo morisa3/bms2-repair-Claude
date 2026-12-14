@@ -12,7 +12,7 @@ from ..core.pier import (
     max_anti_fall_height,
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
-from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from ..core.section import KIND_PCI, KIND_SOLID_SLAB, SectionModel, fmt_num, pci_outline_points
 from ..core.abutment import BREAK_DEPTH_M
 from .abutment_canvas import draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
@@ -206,10 +206,13 @@ class DeckPlanCanvas(QWidget):
                 band = QRectF(deck_l - sup_ext, y_edge if at_start else y_edge - bh, draw_w + 2 * sup_ext, bh)
                 txt = f'{lbl}（背牆）'
             else:
+                # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
                 cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
-                bh = max(cap * sy, 18.0)
+                bh = max(cap * sy, 26.0) if cap > 0 else 18.0
                 band = QRectF(deck_l - sup_ext, span_b if at_start else span_t - bh, draw_w + 2 * sup_ext, bh)
-                txt = str(lbl)
+                code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
+                txt = f'{code}帽梁投影'
+                sup_h = max(sup_h, bh)
             p.setBrush(_SUPPORT_FILL)
             p.setPen(QPen(_SUPPORT_EDGE, 1.3))
             p.drawRect(band)
@@ -220,8 +223,9 @@ class DeckPlanCanvas(QWidget):
                 p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
             p.setPen(QColor('#1e3a8a'))
             p.drawText(band, Qt.AlignmentFlag.AlignCenter, txt)
+            if is_abut:
+                sup_h = max(sup_h, bh)
         p.restore()
-        sup_h = max(sup_h, 18.0)
 
         # 2. 橋面板外框與左右護欄帶
         deck_rect = QRectF(deck_l, deck_t, draw_w, draw_h)
@@ -431,6 +435,16 @@ class DeckPlanCanvas(QWidget):
         p.restore()
 
 
+def _girder_pci_spec(sec, g: dict) -> dict | None:
+    """主梁為預力 I 梁時回傳其 PCI 尺寸（cm），否則 None。"""
+    if g.get('kind') != KIND_PCI:
+        return None
+    if sec.is_widened:
+        seg = next((sg for sg in sec.segments if sg.index == g.get('segment')), None)
+        return dict(seg.pci_spec) if (seg is not None and seg.pci_spec) else None
+    return dict(sec.pci_spec) if sec.pci_spec else None
+
+
 class PierElevationCanvas(QWidget):
     """橋墩與防落設施立面圖畫布（支援樁排架式／單柱式／多柱式／牆壁式＋梁間與懸臂端防落）。"""
 
@@ -547,7 +561,13 @@ class PierElevationCanvas(QWidget):
             g_top = y_girder_bot - gh * scale
             p.setBrush(QColor('#dbeafe'))
             p.setPen(QPen(QColor('#3b82f6'), 1.0))
-            p.drawRect(QRectF(gx0, g_top, gw_px, max(8.0, gh * scale)))
+            spec = _girder_pci_spec(sec, g)
+            if spec:
+                # 預力 I 梁以 I 形斷面呈現（防落緊貼下翼板、支承與下翼板同寬）
+                pts = pci_outline_points(cx, 0.0, spec, gh)
+                p.drawPolygon(QPolygonF([QPointF(px(xm), y_girder_bot - gh * scale - ym * scale) for xm, ym in pts]))
+            else:
+                p.drawRect(QRectF(gx0, g_top, gw_px, max(8.0, gh * scale)))
             p.setFont(QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold))
             p.setPen(QColor('#1e40af'))
             p.drawText(QRectF(gx0 - 10, g_top, gw_px + 20, max(12.0, gh * scale)),

@@ -825,7 +825,7 @@ def test_sheet_layout_and_multipage_dxf_export(tmp_path):
     doc3 = ezdxf.readfile(str(res3.dxf_path))
     assert len(doc3.audit().errors) == 0
     inserts = list(doc3.modelspace().query('INSERT'))
-    assert any(ins.dxf.name == 'BRIDGE_PLAN_UPPER' and abs(ins.dxf.rotation - 90.0) < 0.01 for ins in inserts)
+    assert any(ins.dxf.name.endswith('-PLAN_UPPER_S1') and abs(ins.dxf.rotation - 90.0) < 0.01 for ins in inserts)
     texts3 = [e.dxf.text for e in doc3.modelspace() if e.dxftype() == 'TEXT']
     assert any('左側視圖' in t for t in texts3)
     assert not any('橫斷面圖' in t for t in texts3)
@@ -1078,3 +1078,85 @@ def test_abutment_backwall_span_extents_pier_cap_and_pci_diaphragm():
     pci.kind = section.KIND_PCI
     pci.pci_spec = {'GHT': 200.0, 'BFT': 20.0}
     assert abs(dg.pci_diaphragm_height_m(pci) - 1.8) < 1e-9
+
+
+def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
+    """多跨橋梁：① 出圖數量 → ② 每頁選擇插入圖面（S1 上構、S2 下構、P2 立面）→ ③ 自動排列 → ④ 確認，並依跨號／墩號出圖。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout as sl
+
+    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=3, scale=100)
+    assert plan.block_of(sl.BLOCK_PLAN_LOWER).ref_no == 1 and 'S1' in plan.block_of(sl.BLOCK_PLAN_LOWER).label
+    cat = {i.key: i for i in sl.drawing_catalog(3, [])}
+    assert {'plan_upper_s2', 'plan_lower_s3', 'pier', 'pier_p2', 'side_left_s3'} <= set(cat)
+    assert 'pier_p3' not in cat
+    assert cat['pier_p2'].title == 'P2 橋墩立面' and cat['plan_lower_s2'].title == 'S2 下構平面'
+
+    # ① 新增一頁 S-1a；② 只放 S2 下構與 P2 立面
+    for b in plan.blocks:
+        b.visible = False
+        b.page = 0
+    plan.page_count = 1
+    pg = sl.add_sheet_page(plan)
+    assert sl.page_code(pg) == 'S-1a'
+    ctx = {'full_width_m': 9.0, 'span_length_m': 20.0}
+    b_lo2 = sl.place_drawing(plan, cat['plan_lower_s2'], pg, context=ctx)
+    b_p2 = sl.place_drawing(plan, cat['pier_p2'], pg, context=ctx)
+    assert b_lo2.ref == 2 and b_p2.ref == 2 and b_lo2.id == 'plan_lower_s2'
+    assert sl.item_placement(plan, cat['plan_lower_s2']) == pg
+    assert sl.item_placement(plan, cat['plan_lower']) is None
+    # ③ 自動排列 → ④ 確認
+    assert sl.auto_arrange_page(plan, pg)
+    assert sl.confirm_page(plan, pg) == [] and pg in plan.confirmed_pages
+    assert 'S-1 尚未插入任何圖面' in sl.confirm_page(plan, 0)[0]
+    b_p2.x += 1.0
+    sl.unconfirm_page(plan, pg)
+    assert pg not in plan.confirmed_pages
+    # 保存／載入保留 ref 與已確認頁
+    sl.confirm_page(plan, pg)
+    re = sl.SheetLayoutPlan.from_dict(plan.to_dict())
+    assert sl.find_block(re, sl.BLOCK_PIER, 2).ref == 2 and re.confirmed_pages == [pg]
+    # 刪除第 1 頁：S-1a 往前遞補為 S-1
+    assert sl.remove_sheet_page(re, 0)
+    assert re.page_count == 1 and sl.find_block(re, sl.BLOCK_PIER, 2).page == 0 and re.confirmed_pages == [0]
+
+    folder = folders.ensure(tmp_path / '07.多跨橋')
+    excel_vals = {
+        'spans': '3', 'length': '60', 'distribution': '3@20M',
+        'full_width': '9.0', 'width_min': '8.0',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '4', 'girder_height': '1.2', 'girder_width': '0.4',
+        'cantilever_width': '0.7', 'inner_slab_width': '2.0', 'deck': '0.2', 'railing': '0.85',
+    }
+    res = cad_export.export_zwcad_package(
+        workspace.load(folder), '多跨橋', excel_vals,
+        export_dir=folder / folders.BASIC / 'cad_ms', layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
+    assert any('第2跨' in t for t in texts)
+    assert any('P2 橋墩立面圖' in t for t in texts)
+    assert not any('第1跨' in t for t in texts) and not any('P1 橋墩立面圖' in t for t in texts)
+    assert any('P1帽梁投影' in t or 'P2帽梁投影' in t for t in texts)
+
+
+def test_pci_anti_fall_hugs_bottom_flange_and_bearing_width():
+    from bridgerepair.core import pier as pr
+    from bridgerepair.core import section
+
+    sec = section.compute_section_model({
+        'girder_type': '預力I型梁', 'girder_material': '預力混凝土', 'full_width': '9.0', 'width_min': '8.0',
+        'girder_count': '4', 'girder_height': '2.0', 'girder_width': '1.1', 'cantilever_width': '0.95',
+        'inner_slab_width': '1.3', 'span_length': '35', 'girder_spacing': '2.4',
+    })
+    assert sec.kind == section.KIND_PCI and sec.pci_spec
+    gbf = float(sec.pci_spec['GBF']) / 100.0
+    pm = pr.compute_pier_model(sec, {'pier_type': '(單)柱式', 'has_anti_fall': True}, span_count=2, clearance_m=3.2)
+    assert all(abs(b.width - gbf) < 1e-6 for b in pm.bearings)          # 支承＝下翼板寬
+    inner = [b for b in pm.anti_fall_blocks if b.position == 'inner']
+    assert inner
+    gs = sorted(sec.flat_girders_cad(), key=lambda g: g['center_x_m'])
+    expect = (gs[1]['center_x_m'] - gs[0]['center_x_m']) - gbf
+    assert abs(inner[0].width - expect) < 1e-6                           # 緊貼下翼板
+    assert abs(inner[0].x_left - (gs[0]['center_x_m'] + gbf / 2.0)) < 1e-6

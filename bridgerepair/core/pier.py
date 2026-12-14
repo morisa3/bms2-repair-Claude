@@ -17,7 +17,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .section import KIND_SOLID_SLAB, SectionModel, fmt_num, to_float
+from .section import KIND_PCI, KIND_SOLID_SLAB, SectionModel, fmt_num, to_float
 
 PIER_PILE_BENT = '樁排架式'
 PIER_SINGLE_COL = '(單)柱式'
@@ -215,8 +215,29 @@ def max_anti_fall_height(girder_h_m: float, bearing_h_m: float, diaphragm_h_m: f
     return round(max(0.10, avail), 3)
 
 
+def girder_bottom_width_m(sec: SectionModel, g: dict | None = None) -> float:
+    """主梁底寬（m）：預力 I 梁＝下翼板寬 GBF，其他梁型＝梁寬。支承預設寬與此同寬，防落緊貼此寬。"""
+    gw = float((g or {}).get('width_m') or sec.girder_width or 0.35)
+    kind = (g or {}).get('kind') or sec.kind
+    if kind != KIND_PCI:
+        return gw
+    spec = None
+    if sec.is_widened and g is not None:
+        seg = next((sg for sg in sec.segments if sg.index == g.get('segment')), None)
+        spec = seg.pci_spec if seg is not None else None
+    else:
+        spec = sec.pci_spec
+    try:
+        gbf = float((spec or {}).get('GBF') or 0) / 100.0
+    except (TypeError, ValueError):
+        gbf = 0.0
+    return round(gbf, 3) if gbf > 0 else gw
+
+
 def default_inner_anti_fall_width(sec: SectionModel) -> float:
     """梁間防落預設寬度＝梁與梁間板寬（若未填則由主梁淨距計算）。"""
+    if not sec.is_widened and sec.kind == KIND_PCI and sec.girder_spacing > 0:
+        return round(max(0.0, sec.girder_spacing - girder_bottom_width_m(sec)), 3)   # 緊貼下翼板
     if not sec.is_widened:
         if sec.inner_slab_width > 0:
             return round(sec.inner_slab_width, 3)
@@ -228,8 +249,8 @@ def default_inner_anti_fall_width(sec: SectionModel) -> float:
         gl, gr = girders[i], girders[i + 1]
         if gl.get('segment') != gr.get('segment'):
             continue
-        w_l = float(gl.get('width_m') or 0.35)
-        w_r = float(gr.get('width_m') or 0.35)
+        w_l = girder_bottom_width_m(sec, gl)
+        w_r = girder_bottom_width_m(sec, gr)
         gap = (float(gr['center_x_m']) - w_r / 2.0) - (float(gl['center_x_m']) + w_l / 2.0)
         if gap > 0.05:
             gaps.append(gap)
@@ -439,10 +460,12 @@ def compute_pier_model(
     bearings: list[PierBearing] = []
     for g in girders:
         gw = max(0.20, float(g.get('width_m') or 0.35))
+        bw_bot = girder_bottom_width_m(sec, g)
         bearings.append(PierBearing(
             girder_label=str(g.get('label') or ''),
             center_x=float(g['center_x_m']),
-            width=min(gw, max(0.20, gw * 0.85)),
+            # 預力 I 梁：支承寬預設＝下翼板寬；其他梁型維持梁寬 85%
+            width=bw_bot if g.get('kind') == KIND_PCI else min(gw, max(0.20, gw * 0.85)),
             height=bearing_h,
         ))
 
@@ -471,8 +494,8 @@ def compute_pier_model(
                 gl, gr = girders[i], girders[i + 1]
                 if gl.get('segment') != gr.get('segment'):
                     continue
-                gl_w = max(0.15, float(gl.get('width_m') or 0.35))
-                gr_w = max(0.15, float(gr.get('width_m') or 0.35))
+                gl_w = max(0.15, girder_bottom_width_m(sec, gl))     # 預力 I 梁：緊貼下翼板
+                gr_w = max(0.15, girder_bottom_width_m(sec, gr))
                 x_gap_l = float(gl['center_x_m']) + gl_w / 2.0
                 x_gap_r = float(gr['center_x_m']) - gr_w / 2.0
                 clear_gap = max(0.0, x_gap_r - x_gap_l)
@@ -502,9 +525,9 @@ def compute_pier_model(
         # 2. 左懸臂端防落（緊貼最左主梁外側、坐落帽梁頂面）
         if lc_on:
             g0 = girders[0]
-            g0_w = max(0.15, float(g0.get('width_m') or 0.35))
+            g0_w = max(0.15, girder_bottom_width_m(sec, g0))
             g0_left = float(g0['center_x_m']) - g0_w / 2.0
-            gap_edge = 0.05
+            gap_edge = 0.0 if sec.kind == KIND_PCI else 0.05   # 預力 I 梁緊貼下翼板
             xr = g0_left - gap_edge
             xl = xr - lc_w
             if xl < cap_x_left - 0.02:
@@ -521,9 +544,9 @@ def compute_pier_model(
         # 3. 右懸臂端防落（緊貼最右主梁外側、坐落帽梁頂面）
         if rc_on:
             gn = girders[-1]
-            gn_w = max(0.15, float(gn.get('width_m') or 0.35))
+            gn_w = max(0.15, girder_bottom_width_m(sec, gn))
             gn_right = float(gn['center_x_m']) + gn_w / 2.0
-            gap_edge = 0.05
+            gap_edge = 0.0 if sec.kind == KIND_PCI else 0.05   # 預力 I 梁緊貼下翼板
             xl = gn_right + gap_edge
             xr = xl + rc_w
             if xr > cap_x_left + cap_w + 0.02:
