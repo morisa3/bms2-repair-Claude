@@ -902,3 +902,47 @@ def test_layout_locked_to_yellow_frame_and_editable_notes(tmp_path):
     assert abs(note_mt[0].dxf.width - nb.width) < 1e-6        # 文字寬度＝說明框寬度，自動換行不超出
     # 預設說明（未修改）仍輸出標準文字
     assert sheet_layout.SheetLayoutPlan().general_note == sheet_layout.DEFAULT_GENERAL_NOTE
+
+
+def test_photo_roots_multi_period_and_group(tmp_path):
+    """多個捷徑資料夾＋本期／前期標記：本期優先、分組名稱與工作表相符者優先、捷徑目標可定位。"""
+    from bridgerepair.core import photo_roots
+
+    now, prior = tmp_path / '115年拍攝', tmp_path / '114年拍攝'
+    (now / '北港' / '02. 19-053 四湖N40 1150119').mkdir(parents=True)
+    (now / '斗六' / '05. 19-099 四湖N40 1150120').mkdir(parents=True)      # 不同分組同名橋
+    real = tmp_path / '外接硬碟' / 'DCIM_四湖'
+    real.mkdir(parents=True)
+    (prior / '北港').mkdir(parents=True)
+    (prior / '北港' / '02. 19-053 四湖N40 1140105.lnk').write_bytes(lnk_bytes(str(real)))
+    (prior / '北港' / '03. 19-054 過港橋').mkdir()
+
+    roots = [str(prior), str(now), str(now), '']
+    periods = {str(now): '本期', str(prior): '前期', 'X': '本期', str(tmp_path): '亂寫'}
+    assert photo_roots.clean_roots(roots) == [str(prior), str(now)]
+    assert photo_roots.clean_periods(periods, roots) == {str(now): '本期', str(prior): '前期'}
+
+    hits = photo_roots.find_bridge_folders(roots, name='四湖N40', sheet='北港待維修橋梁總表', periods=periods)
+    assert [m.period for m in hits] == ['本期', '本期', '前期']
+    assert hits[0].trail == '北港 › 02. 19-053 四湖N40 1150119'        # 同期別：北港（工作表分組）優先
+    assert hits[2].path == real and hits[2].entry.via_link
+    assert hits[0].label.startswith('本期：')
+
+    by_code = photo_roots.find_bridge_folders(roots, code='19-054', periods=periods)
+    assert [m.entry.name for m in by_code] == ['03. 19-054 過港橋']
+    assert photo_roots.find_bridge_folders(roots) == []
+    assert photo_roots.find_bridge_folders([str(tmp_path / '不存在')], name='四湖N40') == []
+
+
+def test_settings_photo_roots_migrate(tmp_path):
+    from bridgerepair.ui.settings import Settings
+
+    path = tmp_path / 's.json'
+    path.write_text(json.dumps({'shortcut_root': 'D:/照片'}), encoding='utf-8')
+    s = Settings.load(path)
+    assert s.photo_roots() == ['D:/照片'] and s.photo_sync is True     # 舊版單一資料夾自動沿用
+    s.set_photo_roots(['E:/本期', 'D:/照片'], {'E:/本期': '本期', 'Z:/x': '前期'})
+    assert s.shortcut_root == 'E:/本期' and s.shortcut_periods == {'E:/本期': '本期'}
+    s.save(path)
+    again = Settings.load(path)
+    assert again.photo_roots() == ['E:/本期', 'D:/照片'] and again.shortcut_periods == {'E:/本期': '本期'}

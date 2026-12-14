@@ -16,7 +16,10 @@ DEFAULT_ROOT = WORKSPACE_DIR / 'repair'
 class Settings:
     list_path: str = ''                 # 待維修橋梁總表（xlsx）
     work_root: str = str(DEFAULT_ROOT)  # 維修設計資料夾根目錄
-    shortcut_root: str = ''             # 自行拍攝照片捷徑資料夾（例：待維修橋梁照片）
+    shortcut_root: str = ''             # 舊版單一捷徑資料夾（相容用；現在＝第一個根資料夾）
+    shortcut_roots: list = field(default_factory=list)   # 自行拍攝照片捷徑資料夾（可多個）
+    shortcut_periods: dict = field(default_factory=dict)  # {根資料夾: '本期'／'前期'}；沒記錄＝不分期
+    photo_sync: bool = True             # 自行拍攝照片同步鎖定目前橋梁（切換橋梁時自動開本橋資料夾）
     layout: str = 'nested'              # nested：總表\\工作表；joined：總表工作表 合成一層
     gis_width: int = 800
     gis_height: int = 600
@@ -42,6 +45,17 @@ class Settings:
             raw = {}
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in raw.items() if k in known})
+
+    def photo_roots(self) -> list[str]:
+        """所有捷徑根資料夾（舊設定只有 shortcut_root 時自動沿用）。"""
+        from ..core.photo_roots import clean_roots
+        return clean_roots(self.shortcut_roots or ([self.shortcut_root] if self.shortcut_root else []))
+
+    def set_photo_roots(self, roots, periods=None):
+        from ..core.photo_roots import clean_periods, clean_roots
+        self.shortcut_roots = clean_roots(roots)
+        self.shortcut_root = self.shortcut_roots[0] if self.shortcut_roots else ''
+        self.shortcut_periods = clean_periods(self.shortcut_periods if periods is None else periods, self.shortcut_roots)
 
     def save(self, path: Path = SETTINGS_FILE):
         path = Path(path)

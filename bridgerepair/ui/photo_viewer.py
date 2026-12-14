@@ -23,13 +23,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QFile, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSlider, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..core import cad_photos
+from ..core import cad_photos, photo_roots
 from ..core.folders import BASIC
 from ..core.lnk import LnkError, parse_lnk
 from ..core.photos import IMAGE_EXT, list_images
@@ -614,14 +615,107 @@ class ImageLabel(QLabel):
 
 # ================================================================ 捷徑資料夾檔案總管（自行拍攝照片）
 
+PERIOD_COLORS = {'本期': ('#0369a1', '#e0f2fe'), '前期': ('#b45309', '#fef3c7')}   # (文字, 底色)
+
+
+class RootsDialog(QDialog):
+    """管理自行拍攝照片的捷徑根資料夾（可多個）：新增、移除、上下移動、標記本期／前期。只記錄路徑，不動資料夾內容。"""
+
+    _PATH = Qt.ItemDataRole.UserRole
+    _PERIOD = Qt.ItemDataRole.UserRole + 1
+
+    def __init__(self, roots, periods=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('自行拍攝照片捷徑資料夾')
+        self.resize(640, 380)
+        hint = QLabel('可加入多個存放自行拍攝照片（或捷徑）的資料夾，並標為「本期」或「前期」。'
+                      '切換橋梁時會在所有資料夾內找本橋資料夾，依 本期 → 前期 → 不分期 釘在左側最上方。')
+        hint.setWordWrap(True)
+        self.list = QListWidget()
+        roots = photo_roots.clean_roots(roots)
+        periods = photo_roots.clean_periods(periods, roots)
+        for r in roots:
+            self._append(r, periods.get(r, ''))
+        if self.list.count():
+            self.list.setCurrentRow(0)
+
+        side = QVBoxLayout()
+        for text, fn in (('新增…', self._add), ('移除', self._remove), ('上移', lambda: self._move(-1)),
+                         ('下移', lambda: self._move(1)), ('設為本期', lambda: self._mark('本期')),
+                         ('設為前期', lambda: self._mark('前期')), ('不分期', lambda: self._mark(''))):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            side.addWidget(b)
+        side.addStretch()
+        row = QHBoxLayout()
+        row.addWidget(self.list, 1)
+        row.addLayout(side)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(hint)
+        lay.addLayout(row, 1)
+        lay.addWidget(buttons)
+
+    def _append(self, root, period=''):
+        item = QListWidgetItem()
+        item.setData(self._PATH, root)
+        self.list.addItem(item)
+        self._set_period(item, period)
+        return item
+
+    def _set_period(self, item, period):
+        item.setData(self._PERIOD, period)
+        root = item.data(self._PATH)
+        ok = photo_roots.resolve(root) is not None
+        item.setText(f"{photo_roots.period_tag(period) or '【不分期】'} {root}" + ('' if ok else '　（目前找不到，可能是網路磁碟未連線）'))
+        item.setForeground(QBrush(QColor(PERIOD_COLORS[period][0] if period in PERIOD_COLORS else '#1e293b')))
+
+    def _mark(self, period):
+        item = self.list.currentItem()
+        if item is not None:
+            self._set_period(item, period)
+
+    def _add(self):
+        cur = self.list.currentItem()
+        start = cur.data(self._PATH) if cur is not None else ''
+        path = QFileDialog.getExistingDirectory(self, '選擇自行拍攝照片的捷徑資料夾', start)
+        if path and path not in self.roots():
+            self.list.setCurrentItem(self._append(path))
+
+    def _remove(self):
+        row = self.list.currentRow()
+        if row >= 0:
+            self.list.takeItem(row)
+
+    def _move(self, step):
+        row = self.list.currentRow()
+        new = row + step
+        if row < 0 or not 0 <= new < self.list.count():
+            return
+        item = self.list.takeItem(row)
+        self.list.insertItem(new, item)
+        self.list.setCurrentRow(new)
+
+    def roots(self) -> list[str]:
+        return [self.list.item(i).data(self._PATH) for i in range(self.list.count())]
+
+    def periods(self) -> dict:
+        return photo_roots.clean_periods(
+            {self.list.item(i).data(self._PATH): self.list.item(i).data(self._PERIOD) for i in range(self.list.count())},
+            self.roots(),
+        )
+
+
 class ShortcutPhotoExplorer(QWidget):
     """自行拍攝照片的檔案總管瀏覽器：
     - 從捷徑根資料夾開始呈現資料夾／捷徑樹與格狀清單（不直接跳進最底層照片）。
     - 全非同步目錄列舉、視窗優先縮圖解碼、非同步大圖預覽，照片再多也不卡頓。
     """
 
-    pick_root_requested = Signal()
-    jump_bridge_requested = Signal()
+    roots_changed = Signal(list, dict)   # (根資料夾清單, {根資料夾: 本期／前期})
+    sync_toggled = Signal(bool)          # 同步鎖定本橋 開／關
     shortcut_activated = Signal(str)  # 點進 .lnk 捷徑時發送捷徑檔案路徑（可用於提示對應橋梁）
     detach_toggled = Signal()         # 切換「拆到副螢幕（獨立視窗）」／「收回主視窗」
     photo_renamed = Signal(str, str)  # (舊檔案路徑, 新檔案路徑)
@@ -631,6 +725,8 @@ class ShortcutPhotoExplorer(QWidget):
     _PATH_ROLE = Qt.ItemDataRole.UserRole + 1
     _KIND_ROLE = Qt.ItemDataRole.UserRole + 2
     _LABEL_ROLE = Qt.ItemDataRole.UserRole + 3
+    _BASE_ROLE = Qt.ItemDataRole.UserRole + 4    # 釘選的本橋資料夾：所屬根資料夾 (顯示名稱, 路徑)
+    MAX_PINNED = 8
 
     def __init__(self, parent=None, copy_label: str = '複製到 05.otherPic'):
         super().__init__(parent)
@@ -641,7 +737,13 @@ class ShortcutPhotoExplorer(QWidget):
         self._signals.thumb_ready.connect(self._on_thumb_ready)
         self._signals.preview_ready.connect(self._on_preview_ready)
 
-        self._root_path: Path | None = None
+        self._root_path: Path | None = None            # 第一個可用的根資料夾（「根目錄」按鈕）
+        self._roots: list[str] = []
+        self._periods: dict = {}
+        self._bridge = {'name': '', 'code': '', 'inventory': '', 'sheet': ''}
+        self._matches: list[photo_roots.Match] = []
+        self._located_for = None                         # 已定位過的橋（同一座橋不重複掃描）
+        self._sync = True
         self._other_pic_path: Path | None = None
         self._copy_target: Path | None = None
         self._current_path: Path | None = None
@@ -661,9 +763,9 @@ class ShortcutPhotoExplorer(QWidget):
         self._scroll_timer.timeout.connect(self._schedule_visible_thumbs)
 
         # ── 上方導覽工具列 ──
-        self.pick_root_btn = QPushButton('📂 選擇捷徑資料夾…')
-        self.pick_root_btn.setToolTip('選擇存放自行拍攝照片捷徑的根資料夾（例：待維修橋梁照片）')
-        self.pick_root_btn.clicked.connect(self.pick_root_requested)
+        self.pick_root_btn = QPushButton('📁 捷徑資料夾（0）…')
+        self.pick_root_btn.setToolTip('設定存放自行拍攝照片捷徑的資料夾（可加入多個，並標記本期／前期）')
+        self.pick_root_btn.clicked.connect(self.edit_roots)
 
         self.back_btn = QPushButton('⬅ 返回')
         self.back_btn.clicked.connect(self.go_back)
@@ -677,9 +779,17 @@ class ShortcutPhotoExplorer(QWidget):
         self.refresh_btn.setToolTip('重新整理目前資料夾')
         self.refresh_btn.clicked.connect(self.refresh_current)
 
-        self.jump_btn = QPushButton('🎯 目前橋梁捷徑')
-        self.jump_btn.setToolTip('直接開啟目前選取橋梁對應的捷徑資料夾')
-        self.jump_btn.clicked.connect(self.jump_bridge_requested)
+        self.jump_btn = QPushButton('🎯 定位本橋')
+        self.jump_btn.setToolTip('依本橋橋名、橋梁編號、二代系統ID，在所有捷徑資料夾內找本橋資料夾並開啟（本期優先）')
+        self.jump_btn.clicked.connect(lambda: self.locate_bridge(interactive=True))
+
+        self.sync_cb = QCheckBox('🔒 同步本橋')
+        self.sync_cb.setChecked(True)
+        self.sync_cb.setToolTip('勾選：主畫面切換橋梁時，照片自動跳到該橋的資料夾（本期優先）；\n'
+                                '不勾：維持目前瀏覽位置，左側釘選的本橋資料夾仍會更新')
+        self.sync_cb.toggled.connect(self.set_sync)
+        self.bridge_label = QLabel('本橋：（尚未選擇橋梁）')
+        self.bridge_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self.size_slider = QSlider(Qt.Orientation.Horizontal)
         self.size_slider.setRange(80, 260)
@@ -711,10 +821,14 @@ class ShortcutPhotoExplorer(QWidget):
         bar.addWidget(self.open_folder_button)
         bar.addWidget(self.detach_btn)
 
-        # ── 路徑與狀態列 ──
-        self.path_label = QLabel('尚未設定照片捷徑資料夾，請按左上「📂 選擇捷徑資料夾…」導入。')
+        # ── 本橋列（同步鎖定）＋路徑與狀態列 ──
+        bridge_row = QHBoxLayout()
+        bridge_row.setSpacing(8)
+        bridge_row.addWidget(self.bridge_label, 1)
+        bridge_row.addWidget(self.sync_cb)
+        self.path_label = QLabel('尚未設定照片捷徑資料夾，請按左上「📁 捷徑資料夾…」加入（可多個）。')
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.path_label.setStyleSheet('color:#334155; padding:2px 4px; background:#f1f5f9; border-radius:4px;')
+        self._style_path_label('')
         self.info_label = QLabel('')
         self.info_label.setStyleSheet('color:#555; font-size:9pt;')
 
@@ -803,6 +917,7 @@ class ShortcutPhotoExplorer(QWidget):
         layout.setContentsMargins(6, 4, 6, 6)
         layout.setSpacing(4)
         layout.addLayout(bar)
+        layout.addLayout(bridge_row)
         layout.addLayout(status_row)
         layout.addWidget(self.splitter, 1)
 
@@ -827,13 +942,36 @@ class ShortcutPhotoExplorer(QWidget):
     # ------------------------------------------------------------ 根目錄與目前橋梁
 
     def set_root(self, root_path: str | Path | None):
-        """設定捷徑根資料夾並回到根目錄顯示資料夾列表（不直接跳進照片）。"""
-        new_root = Path(root_path) if root_path else None
-        self._root_path = new_root
+        """相容舊介面：只設定一個捷徑根資料夾。"""
+        self.set_roots([str(root_path)] if root_path else [])
+
+    def roots(self) -> list[str]:
+        return list(self._roots)
+
+    def periods(self) -> dict:
+        return dict(self._periods)
+
+    def _root_label(self, root: str, base: Path | None = None) -> str:
+        name = (base or Path(root)).name or str(root)
+        tag = photo_roots.period_tag(self._periods.get(root, ''))
+        return f'{tag}{name}'
+
+    def set_roots(self, roots, *, periods=None, emit=False):
+        """設定捷徑根資料夾（可多個）與期別標記，回到第一個根資料夾（不直接跳進照片）。"""
+        self._roots = photo_roots.clean_roots(roots)
+        self._periods = photo_roots.clean_periods(self._periods if periods is None else periods, self._roots)
+        bases = [(r, photo_roots.resolve(r)) for r in self._roots]
+        first = next(((r, b) for r, b in bases if b is not None), None)
+        self._root_path = first[1] if first else None
+        self.pick_root_btn.setText(f'📁 捷徑資料夾（{len(self._roots)}）…')
         self._history.clear()
+        self._located_for = None
+        self._matches = []
         self._rebuild_tree()
-        if new_root and new_root.is_dir():
-            self._navigate_stack([(new_root.name or str(new_root), new_root)], record_history=False)
+        if emit:
+            self.roots_changed.emit(self.roots(), self.periods())
+        if first:
+            self._navigate_stack([(self._root_label(*first), first[1])], record_history=False)
         else:
             self._nav_stack = []
             self._current_path = None
@@ -843,43 +981,189 @@ class ShortcutPhotoExplorer(QWidget):
             self.preview.set_image(None, '（尚未選擇照片捷徑資料夾）')
             self.caption.setText('')
             self.path_label.setText(
-                f'找不到資料夾：{new_root}' if new_root else '尚未設定照片捷徑資料夾，請按左上「📂 選擇捷徑資料夾…」導入。'
+                f'找不到資料夾：{"；".join(self._roots)}' if self._roots
+                else '尚未設定照片捷徑資料夾，請按左上「📁 捷徑資料夾…」加入（可多個）。'
             )
+            self._style_path_label('')
             self.info_label.setText('')
             self._update_nav_buttons()
+        self.auto_locate()
+
+    def edit_roots(self):
+        dlg = RootsDialog(self._roots, self._periods, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.set_roots(dlg.roots(), periods=dlg.periods(), emit=True)
+
+    # ------------------------------------------------------------ 本橋同步鎖定
+
+    def set_sync(self, on: bool):
+        on = bool(on)
+        if self.sync_cb.isChecked() != on:
+            self.sync_cb.blockSignals(True)
+            self.sync_cb.setChecked(on)
+            self.sync_cb.blockSignals(False)
+        changed = on != self._sync
+        self._sync = on
+        if changed:
+            self.sync_toggled.emit(on)
+            if on:
+                self._located_for = None
+                self.auto_locate()
+
+    def set_bridge(self, name='', code='', inventory='', sheet=''):
+        """主畫面目前橋梁（同步鎖定）：更新本橋列；顯示中且勾選同步時立即定位並開啟本橋資料夾。"""
+        new = {'name': str(name or '').strip(), 'code': str(code or '').strip(),
+               'inventory': str(inventory or '').strip(), 'sheet': str(sheet or '').strip()}
+        if new != self._bridge:
+            self._bridge = new
+            self._located_for = None
+            self._matches = []
+            self._rebuild_tree()
+        self._update_bridge_label()
+        self.auto_locate()
+
+    def _bridge_key(self):
+        return tuple(self._bridge.values())
+
+    def _bridge_known(self) -> bool:
+        return any(self._bridge[k] for k in ('name', 'code', 'inventory'))
+
+    def _update_bridge_label(self):
+        b = self._bridge
+        parts = [p for p in (b['name'], b['code'] and f"編號 {b['code']}", b['inventory'] and f"ID {b['inventory']}") if p]
+        text = '本橋：' + ('・'.join(parts) if parts else '（尚未選擇橋梁）')
+        if self._located_for == self._bridge_key():
+            if self._matches:
+                cnt = {}
+                for m in self._matches:
+                    cnt[m.period or '不分期'] = cnt.get(m.period or '不分期', 0) + 1
+                text += '　｜　找到 ' + '、'.join(f'{k} {v}' for k, v in cnt.items()) + ' 個本橋資料夾（釘選於左側最上方）'
+            elif self._roots:
+                text += f'　｜　在 {len(self._roots)} 個捷徑資料夾內找不到本橋資料夾，請由左側手動選擇'
+        self.bridge_label.setText(text)
+
+    def auto_locate(self):
+        """顯示中（主視窗分頁或獨立視窗）才定位；同一座橋只掃描一次。未勾同步時只更新釘選、不換資料夾。"""
+        if not self.isVisible() or not self._roots or not self._bridge_known():
+            return
+        if self._located_for == self._bridge_key():
+            return
+        self.locate_bridge(interactive=False, open_first=self._sync)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self.auto_locate)
+
+    def locate_bridge(self, *, interactive=True, open_first=True):
+        """在所有捷徑資料夾內找本橋資料夾：全部釘在左側最上方（本期 → 前期 → 不分期），並開啟第一個。"""
+        if not self._roots:
+            if interactive:
+                self.edit_roots()
+            return None
+        if not self._bridge_known():
+            if interactive:
+                QMessageBox.information(self, '自行拍攝照片', '尚未選擇橋梁：請先在總覽點選一座橋梁，再按「定位本橋」。')
+            return None
+        self._located_for = self._bridge_key()
+        b = self._bridge
+        self._matches = photo_roots.find_bridge_folders(
+            self._roots, name=b['name'], code=b['code'], inventory=b['inventory'], sheet=b['sheet'],
+            periods=self._periods,
+        )[:self.MAX_PINNED]
+        self._rebuild_tree()
+        self._update_bridge_label()
+        if not self._matches:
+            if interactive:
+                QMessageBox.information(
+                    self, '自行拍攝照片',
+                    f'在 {len(self._roots)} 個捷徑資料夾內找不到「{b["name"] or b["code"] or b["inventory"]}」的資料夾，'
+                    '請由左側資料夾樹手動選擇。',
+                )
+            return None
+        if open_first or interactive:
+            self.open_match(0)
+        return self._matches[0]
+
+    def open_match(self, index=0):
+        if not 0 <= index < len(self._matches):
+            return
+        m = self._matches[index]
+        self._navigate_stack([(self._root_label(m.root, m.base), m.base), (m.trail, m.path)], record_history=True)
+
+    def pinned_matches(self) -> list:
+        return list(self._matches)
 
     def set_bridge_context(self, *, copy_target: Path | None, bridge_label: str = '', has_shortcut: bool = False):
         """更新目前橋梁的 05.otherPic 目標（不強迫改變使用者正在瀏覽的資料夾！）。"""
         self._copy_target = Path(copy_target) if copy_target else None
         self._other_pic_path = self._copy_target
-        self.jump_btn.setEnabled(has_shortcut)
-        self.jump_btn.setText(f'🎯 跳至 {bridge_label}' if (has_shortcut and bridge_label) else '🎯 目前橋梁捷徑')
         self._refresh_other_tree_node(bridge_label)
         self._update_nav_buttons()
 
     def open_shortcut_target(self, display_trail: list[tuple[str, Path]]):
-        """跳至指定捷徑資料夾（由「🎯 目前橋梁捷徑」觸發，保留從根目錄往下展開的麵包屑層級）。"""
+        """跳至指定資料夾（保留從根目錄往下展開的麵包屑層級）。"""
         if not display_trail:
             return
         self._navigate_stack(display_trail, record_history=True)
 
     # ------------------------------------------------------------ 資料夾樹
 
+    def _period_of_stack(self, stack) -> str:
+        """目前瀏覽位置屬於哪一期（依麵包屑最上層的根資料夾）。"""
+        if not stack:
+            return ''
+        top = os.path.normcase(str(stack[0][1]))
+        for r in self._roots:
+            base = photo_roots.resolve(r)
+            if base is not None and os.path.normcase(str(base)) == top:
+                return self._periods.get(r, '')
+        return ''
+
+    def _style_path_label(self, period: str):
+        fg, bg = PERIOD_COLORS.get(period, ('#334155', '#f1f5f9'))
+        self.path_label.setStyleSheet(f'color:{fg}; padding:2px 4px; background:{bg}; border-radius:4px;'
+                                      + (' font-weight:bold;' if period else ''))
+
     def _rebuild_tree(self):
         self._tree_gen += 1
         self._tree_nodes.clear()
         self.tree.clear()
         style = self.style()
-        if self._root_path and self._root_path.is_dir():
-            root_item = QTreeWidgetItem([self._root_path.name or str(self._root_path)])
+        for m in self._matches:
+            item = QTreeWidgetItem([f'📌 {m.label}'])
+            item.setIcon(0, _folder_icon(style, m.entry.via_link, 20))
+            item.setData(0, self._PATH_ROLE, str(m.path))
+            item.setData(0, self._KIND_ROLE, 'pinned')
+            item.setData(0, self._LABEL_ROLE, m.trail)
+            item.setData(0, self._BASE_ROLE, (self._root_label(m.root, m.base), str(m.base)))
+            item.setToolTip(0, f"{photo_roots.period_tag(m.period) or '【不分期】'} {m.root} › {m.trail}\n{m.path}")
+            if m.period in PERIOD_COLORS:
+                item.setForeground(0, QBrush(QColor(PERIOD_COLORS[m.period][0])))
+            f = item.font(0)
+            f.setBold(True)
+            item.setFont(0, f)
+            self._add_dummy(item)
+            self.tree.addTopLevelItem(item)
+        for r in self._roots:
+            base = photo_roots.resolve(r)
+            label = self._root_label(r, base)
+            root_item = QTreeWidgetItem([label + ('' if base else '（找不到，可能是網路磁碟未連線）')])
             root_item.setIcon(0, _folder_icon(style, False, 20))
-            root_item.setData(0, self._PATH_ROLE, str(self._root_path))
+            root_item.setData(0, self._PATH_ROLE, str(base) if base else '')
             root_item.setData(0, self._KIND_ROLE, 'folder')
-            root_item.setData(0, self._LABEL_ROLE, self._root_path.name or str(self._root_path))
-            self._add_dummy(root_item)
+            root_item.setData(0, self._LABEL_ROLE, label)
+            root_item.setToolTip(0, str(r))
+            period = self._periods.get(r, '')
+            if base is None:
+                root_item.setForeground(0, QBrush(QColor('#6b7280')))
+            elif period in PERIOD_COLORS:
+                root_item.setForeground(0, QBrush(QColor(PERIOD_COLORS[period][0])))
+            if base is not None:
+                self._add_dummy(root_item)
             self.tree.addTopLevelItem(root_item)
-            root_item.setExpanded(True)
-        self._refresh_other_tree_node('')
+            if base is not None and len(self._roots) == 1:
+                root_item.setExpanded(True)
+        self._refresh_other_tree_node(self._bridge.get('name', ''))
 
     def _refresh_other_tree_node(self, bridge_label: str):
         for i in range(self.tree.topLevelItemCount() - 1, -1, -1):
@@ -943,12 +1227,17 @@ class ShortcutPhotoExplorer(QWidget):
         # 從樹節點往上組合麵包屑堆疊
         trail: list[tuple[str, Path]] = []
         cur = item
+        top = item
         while cur is not None:
             p = cur.data(0, self._PATH_ROLE)
             lbl = cur.data(0, self._LABEL_ROLE) or cur.text(0)
             if p:
                 trail.insert(0, (str(lbl), Path(p)))
+            top = cur
             cur = cur.parent()
+        base = top.data(0, self._BASE_ROLE) if trail else None
+        if base:
+            trail.insert(0, (str(base[0]), Path(base[1])))
         if trail:
             self._navigate_stack(trail, record_history=True)
 
@@ -973,7 +1262,9 @@ class ShortcutPhotoExplorer(QWidget):
         self.preview.set_image(None, '（點選照片預覽；雙擊資料夾進入）')
         self.caption.setText('')
         crumb = '  ▸  '.join(name for name, _p in self._nav_stack)
-        self.path_label.setText(f'📁 {crumb}')
+        period = self._period_of_stack(self._nav_stack)
+        self.path_label.setText(f'📁 {crumb}' + (f'　（{period}照片）' if period else ''))
+        self._style_path_label(period)
         self.path_label.setToolTip(str(folder))
         self.info_label.setText('掃描資料夾中…')
         self._update_nav_buttons()
@@ -1146,7 +1437,8 @@ class ShortcutPhotoExplorer(QWidget):
 
     def go_home(self):
         if self._root_path and self._root_path.is_dir():
-            self._navigate_stack([(self._root_path.name or str(self._root_path), self._root_path)], record_history=True)
+            root = next((r for r in self._roots if photo_roots.resolve(r) == self._root_path), str(self._root_path))
+            self._navigate_stack([(self._root_label(root, self._root_path), self._root_path)], record_history=True)
 
     def refresh_current(self):
         if self._nav_stack:

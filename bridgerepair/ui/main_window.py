@@ -48,7 +48,7 @@ from .compare_view import CompareView
 from .gis_capture import GisError, capture_location
 from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
-from .photo_viewer import ShortcutPhotoExplorer
+from .photo_viewer import RootsDialog, ShortcutPhotoExplorer
 from .settings import PROFILE_DIR, Settings
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
@@ -150,11 +150,16 @@ class SettingsDialog(QDialog):
         root_row.addWidget(self.root_edit, 1)
         root_row.addWidget(root_btn)
 
-        self.shortcut_edit = QLineEdit(settings.shortcut_root)
-        sc_btn = QPushButton('瀏覽…')
-        sc_btn.clicked.connect(lambda: self._pick_dir(self.shortcut_edit, '選擇自行拍攝照片捷徑資料夾'))
+        self._photo_roots = settings.photo_roots()
+        self._photo_periods = dict(settings.shortcut_periods)
+        self.shortcut_label = QLabel()
+        self.shortcut_label.setWordWrap(True)
+        self._show_photo_roots()
+        sc_btn = QPushButton('管理…')
+        sc_btn.setToolTip('新增／移除自行拍攝照片的捷徑資料夾（可多個），並標記本期／前期')
+        sc_btn.clicked.connect(self._edit_photo_roots)
         sc_row = QHBoxLayout()
-        sc_row.addWidget(self.shortcut_edit, 1)
+        sc_row.addWidget(self.shortcut_label, 1)
         sc_row.addWidget(sc_btn)
 
         self.layout_box = WheelSafeCombo()
@@ -201,6 +206,17 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
         install_wheel_guard(self)
 
+    def _show_photo_roots(self):
+        from ..core.photo_roots import period_tag
+        lines = [f"{period_tag(self._photo_periods.get(r, '')) or '【不分期】'} {r}" for r in self._photo_roots]
+        self.shortcut_label.setText('\n'.join(lines) if lines else '（尚未設定）')
+
+    def _edit_photo_roots(self):
+        dlg = RootsDialog(self._photo_roots, self._photo_periods, self)
+        if dlg.exec():
+            self._photo_roots, self._photo_periods = dlg.roots(), dlg.periods()
+            self._show_photo_roots()
+
     def _pick_dir(self, target: QLineEdit, title: str):
         path = QFileDialog.getExistingDirectory(self, title, target.text().strip())
         if path:
@@ -210,7 +226,7 @@ class SettingsDialog(QDialog):
         s = self.settings
         if self.root_edit.text().strip():
             s.work_root = self.root_edit.text().strip()
-        s.shortcut_root = self.shortcut_edit.text().strip()
+        s.set_photo_roots(self._photo_roots, self._photo_periods)
         s.layout = 'joined' if self.layout_box.currentIndex() == 1 else 'nested'
         s.gis_width, s.gis_height, s.gis_zoom, s.gis_offset = (
             self.w.value(), self.h.value(), self.zoom.value(), self.offset.value(),
@@ -578,8 +594,9 @@ class RepairWindow(QMainWindow):
         self.tabs.addTab(self.compare, '📊 比對模式（離線）')
 
         self.own_explorer = ShortcutPhotoExplorer()
-        self.own_explorer.pick_root_requested.connect(self.pick_links)
-        self.own_explorer.jump_bridge_requested.connect(self.jump_to_current_shortcut)
+        self.own_explorer.set_sync(self.settings.photo_sync)
+        self.own_explorer.roots_changed.connect(self._on_photo_roots_changed)
+        self.own_explorer.sync_toggled.connect(self._on_photo_sync_toggled)
         self.own_explorer.shortcut_activated.connect(self._on_explorer_shortcut_activated)
         self.own_explorer.detach_toggled.connect(self.toggle_own_photos_detached)
         self.own_explorer.photo_renamed.connect(self._on_other_photo_renamed)
@@ -816,23 +833,32 @@ class RepairWindow(QMainWindow):
             QMessageBox.information(self, APP_TITLE, '尚未選擇總表。')
 
     def pick_links(self):
-        path = QFileDialog.getExistingDirectory(
-            self, '選擇自行拍攝照片的捷徑資料夾（例：待維修橋梁照片）',
-            self.settings.shortcut_root,
-        )
-        if path:
-            self.settings.shortcut_root = path
+        """管理自行拍攝照片的捷徑資料夾（可多個、可標本期／前期）。"""
+        self.own_explorer.edit_roots()
+
+    def _on_photo_roots_changed(self, roots, periods):
+        self.settings.set_photo_roots(roots, periods)
+        try:
             self.settings.save()
-            self.reload_links()
-            self.update_explorer_bridge_context()
+        except OSError:
+            pass
+        self.reload_links(refresh_explorer=False)
+        self.update_explorer_bridge_context()
+
+    def _on_photo_sync_toggled(self, on):
+        self.settings.photo_sync = bool(on)
+        try:
+            self.settings.save()
+        except OSError:
+            pass
 
     def edit_settings(self):
-        old_shortcut = self.settings.shortcut_root
+        old_roots = (self.settings.photo_roots(), dict(self.settings.shortcut_periods))
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec():
             dialog.apply()
             self.settings.save()
-            if self.settings.shortcut_root != old_shortcut:
+            if (self.settings.photo_roots(), dict(self.settings.shortcut_periods)) != old_roots:
                 self.reload_links()
             self.show_bridge()
 
@@ -872,12 +898,15 @@ class RepairWindow(QMainWindow):
             self.data = None
             self.show_bridge()
 
-    def reload_links(self):
-        root = self.settings.shortcut_root
-        self.links = shortcuts.scan_links(root) if root else []
-        self.own_explorer.set_root(root or None)
-        if root:
-            self.log(f'照片捷徑資料夾：{root}（掃描到 {len(self.links)} 個捷徑）')
+    def reload_links(self, refresh_explorer=True):
+        roots = self.settings.photo_roots()
+        self.links = []
+        for root in roots:
+            self.links.extend(shortcuts.scan_links(root))
+        if refresh_explorer:
+            self.own_explorer.set_roots(roots, periods=self.settings.shortcut_periods)
+        if roots:
+            self.log(f'照片捷徑資料夾 {len(roots)} 個（掃描到 {len(self.links)} 個捷徑）：' + '；'.join(roots))
 
     def restore_selection(self):
         last = self.settings.last_bridge
@@ -952,19 +981,10 @@ class RepairWindow(QMainWindow):
             self.statusBar().showMessage(f'總表中找不到「{self.search_box.text()}」；可按「🔍 查詢網站」查詢網站', 8000)
 
     def jump_to_current_shortcut(self):
-        b = self.current
-        if b is None:
-            return
-        link = self.link_of(b)
-        if link is None or not link.target:
-            QMessageBox.information(self, '自行拍攝照片', f'捷徑資料夾中找不到「{b.name}」對應的捷徑。')
-            return
-        root = Path(self.settings.shortcut_root) if self.settings.shortcut_root else link.path.parent
-        trail: list[tuple[str, Path]] = [(root.name or str(root), root)]
-        if link.group and (root / link.group).is_dir():
-            trail.append((link.group, root / link.group))
-        trail.append((link.path.stem, Path(link.target)))
-        self.own_explorer.open_shortcut_target(trail)
+        """自行拍攝照片：定位並開啟目前橋梁的資料夾（本期優先）。"""
+        if self.current is not None:
+            self.update_explorer_bridge_context()
+            self.own_explorer.locate_bridge(interactive=True)
 
     def _on_explorer_shortcut_activated(self, lnk_path: str):
         p = Path(lnk_path)
@@ -995,6 +1015,12 @@ class RepairWindow(QMainWindow):
             copy_target=(folder / folders.OTHER) if folder else None,
             bridge_label=b.name if b else '',
             has_shortcut=bool(link and link.target),
+        )
+        inventory = ''
+        if b is not None:
+            inventory = (self.data.inventory_id if self.data is not None else '') or b.inventory_id
+        self.own_explorer.set_bridge(
+            b.name if b else '', b.code if b else '', inventory, b.sheet if b else '',
         )
         self._update_detached_photo_title()
 

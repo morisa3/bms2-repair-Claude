@@ -328,3 +328,47 @@ def test_emoji_buttons_become_line_icons():
     pump(100)
     assert btn.text() == '紀錄 (3)'
     root.close()
+
+
+def test_own_photos_multi_roots_period_and_sync(tmp_path):
+    """自行拍攝照片：多個捷徑資料夾、本期／前期標示、同步鎖定本橋（切橋自動開本橋資料夾）。"""
+    from bridgerepair.ui.photo_viewer import ShortcutPhotoExplorer
+
+    now, prior = tmp_path / '本期照片', tmp_path / '前期照片'
+    for root, tag in ((now, '1150119'), (prior, '1140105')):
+        for name in ('四湖N40', '過港橋'):
+            d = root / '北港' / f'02. {name} {tag}'
+            d.mkdir(parents=True)
+            img = QImage(64, 48, QImage.Format.Format_RGB32)
+            img.fill(QColor('#7a8f6a'))
+            img.save(str(d / 'IMG_1.jpg'))
+    ex = ShortcutPhotoExplorer()
+    ex.resize(1200, 700)
+    ex.show()
+    pump(50)
+    ex.set_roots([str(prior), str(now)], periods={str(now): '本期', str(prior): '前期'})
+    assert ex.pick_root_btn.text().endswith('（2）…')
+
+    ex.set_bridge('四湖N40', '', '', '北港待維修橋梁總表')
+    pump(300)
+    pins = ex.pinned_matches()
+    assert [m.period for m in pins] == ['本期', '前期']
+    assert ex.tree.topLevelItem(0).text(0).startswith('📌 本期：')
+    assert ex._current_path == pins[0].path                               # 同步：自動開本期
+    assert '本期照片' in ex.path_label.text() and '找到 本期 1、前期 1' in ex.bridge_label.text()
+
+    ex._on_tree_clicked(ex.tree.topLevelItem(1), 0)                     # 點前期釘選
+    pump(200)
+    assert ex._current_path == pins[1].path and '前期照片' in ex.path_label.text()
+    assert ex.up_btn.isEnabled()                                          # 可回到前期根資料夾
+
+    ex.set_bridge('過港橋', '', '', '北港待維修橋梁總表')                # 切橋：跟著跳
+    pump(300)
+    assert '過港橋' in str(ex._current_path) and '1150119' in str(ex._current_path)
+
+    ex.set_sync(False)                                                    # 不同步：只更新釘選，不換資料夾
+    stay = ex._current_path
+    ex.set_bridge('四湖N40', '', '', '北港待維修橋梁總表')
+    pump(300)
+    assert ex._current_path == stay and ex.tree.topLevelItem(0).text(0).startswith('📌 本期：')
+    ex.close()
