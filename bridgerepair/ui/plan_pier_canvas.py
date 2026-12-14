@@ -54,12 +54,17 @@ _GROUND = QColor('#78716c')
 
 
 def _arrow_h(p: QPainter, x1: float, x2: float, y: float, label: str, color: QColor = _DIM,
-             above: bool = True, font_size: float = 8.0):
+             above: bool = True, font_size: float = 8.0, ext_from: float | None = None):
     if abs(x2 - x1) < 2:
         return
     if x1 > x2:
         x1, x2 = x2, x1
     p.save()
+    if ext_from is not None:                # 尺寸界線：箭頭終點延伸到被標註物件
+        p.setPen(QPen(color, 0.8))
+        over = -4.0 if ext_from > y else 4.0
+        for xx in (x1, x2):
+            p.drawLine(QPointF(xx, ext_from), QPointF(xx, y + over))
     p.setPen(QPen(color, 1.0))
     p.drawLine(QPointF(x1, y), QPointF(x2, y))
     a = min(5.0, (x2 - x1) * 0.25)
@@ -77,12 +82,17 @@ def _arrow_h(p: QPainter, x1: float, x2: float, y: float, label: str, color: QCo
 
 
 def _arrow_v(p: QPainter, x: float, y1: float, y2: float, label: str, color: QColor = _DIM,
-             right: bool = True, font_size: float = 8.0):
+             right: bool = True, font_size: float = 8.0, ext_from: float | None = None):
     if abs(y2 - y1) < 2:
         return
     if y1 > y2:
         y1, y2 = y2, y1
     p.save()
+    if ext_from is not None:                # 尺寸界線：箭頭終點延伸到被標註物件
+        p.setPen(QPen(color, 0.8))
+        over = -4.0 if ext_from > x else 4.0
+        for yy in (y1, y2):
+            p.drawLine(QPointF(ext_from, yy), QPointF(x + over, yy))
     p.setPen(QPen(color, 1.0))
     p.drawLine(QPointF(x, y1), QPointF(x, y2))
     a = min(5.0, (y2 - y1) * 0.25)
@@ -150,7 +160,7 @@ class DeckPlanCanvas(QWidget):
 
         # 繪圖區域（左留座標軸、右留跨長標註、上下留標題＋橋台/橋墩與全寬標註）
         pad_l = 72.0
-        pad_r = 98.0
+        pad_r = 150.0
         pad_t = 76.0
         pad_b = 62.0
         avail_w = max(120.0, rect.width() - pad_l - pad_r)
@@ -196,15 +206,19 @@ class DeckPlanCanvas(QWidget):
         # 1. 兩端支承：橋台＝背牆（位於跨長內、主梁端外側）；橋墩＝帽梁另一半投影（跨長外）
         sup_h = 22.0
         sup_ext = min(18.0, draw_w * 0.06)
+        abut = getattr(self, '_abut', None)
+        side_dims: list[tuple[float, float, str]] = []      # 圖面外側（右）尺寸：背牆、橋座 B2、帽梁投影
         p.save()
         for lbl, at_start in ((m.start_support, True), (m.end_support, False)):
             is_abut = str(lbl).startswith('橋台')
             if is_abut:
-                real = (gy0 if at_start else span_l - gy1) * sy
-                bh = max(real, 18.0)
+                real_m = gy0 if at_start else span_l - gy1
+                bh = max(real_m * sy, 18.0)
                 y_edge = deck_b if at_start else deck_t
                 band = QRectF(deck_l, y_edge if at_start else y_edge - bh, draw_w, bh)   # 橋台寬＝全寬（不外凸）
                 txt = f'{lbl}（背牆）'
+                if real_m > 0:
+                    side_dims.append((band.top(), band.bottom(), f'背牆 {fmt_num(real_m * 100, 1)}'))
             else:
                 # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
                 cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
@@ -212,6 +226,8 @@ class DeckPlanCanvas(QWidget):
                 band = QRectF(deck_l - sup_ext, span_b if at_start else span_t - bh, draw_w + 2 * sup_ext, bh)
                 code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
                 txt = f'{code}帽梁投影'
+                if cap > 0:
+                    side_dims.append((band.top(), band.bottom(), f'帽梁/2 {fmt_num(cap * 100, 1)}'))
                 sup_h = max(sup_h, bh)
             p.setBrush(_SUPPORT_FILL)
             p.setPen(QPen(_SUPPORT_EDGE, 1.3))
@@ -354,10 +370,7 @@ class DeckPlanCanvas(QWidget):
                     p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, txt)
 
         # 6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）：頭尾橫隔梁位於投影內，切齊主梁端
-        abut = getattr(self, '_abut', None)
         p.save()
-        p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
-        fm = QFontMetrics(p.font())
         for lbl, at_start in ((m.start_support, True), (m.end_support, False)):
             cap = float((m.start_cap_m if at_start else m.end_cap_m) or 0.0)
             if cap <= 0:
@@ -371,16 +384,20 @@ class DeckPlanCanvas(QWidget):
             if str(lbl).startswith('橋台') and abut is not None:
                 tag = f'{abut.seat_label} {fmt_num(cap * 100, 1)}'
             else:
-                tag = f'帽梁 {fmt_num(cap * 200, 1)}/2'
-            p.setPen(QColor('#44403c'))
-            tx = deck_r + ext - fm.horizontalAdvance(tag) - 2
-            ty = (y0 + cap_px - 3) if at_start else (y0 + fm.ascent() + 1)
-            p.drawText(QPointF(tx, ty), tag)
+                tag = f'帽梁/2 {fmt_num(cap * 100, 1)}'
+            side_dims.append((y0, y0 + cap_px, tag))
         p.restore()
 
-        # 7. 尺寸標註（上方全寬、右側跨長）
-        _arrow_h(p, deck_l, deck_r, span_t - sup_h - 10, f'全寬 {fmt_num(full_w, 2)} m', _DIM, above=True, font_size=8.2)
-        _arrow_v(p, deck_r + sup_ext + 10, span_t, span_b, f'跨長 {fmt_num(span_l, 2)} m', _DIM, right=True, font_size=8.2)
+        # 7. 尺寸標註（上方全寬；右側外緣：背牆＋B2／帽梁投影，再往外為跨長）
+        top_edge = min([span_t] + [ya for ya, _yb, _t in side_dims])
+        _arrow_h(p, deck_l, deck_r, span_t - sup_h - 10, f'全寬 {fmt_num(full_w, 2)} m', _DIM, above=True,
+                 font_size=8.2, ext_from=top_edge - 2)
+        dim_x = deck_r + sup_ext + 10
+        for ya, yb, t in side_dims:
+            _arrow_v(p, dim_x, ya, yb, t, _DIM, right=True, font_size=7.6, ext_from=deck_r + 2)
+        span_x = dim_x + (62 if side_dims else 0)
+        _arrow_v(p, span_x, span_t, span_b, f'跨長 {fmt_num(span_l, 2)} m', _DIM, right=True, font_size=8.2,
+                 ext_from=deck_r + 2)
 
         # 8. 左下角座標軸（完全比照圖 3.2-2：紅點＋Y軸里程增加方向↑＋X軸由左至右→）
         ax_x = rect.left() + 26.0

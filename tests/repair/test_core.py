@@ -1265,6 +1265,12 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
     band_xs = [x for e in msp_p.query('LWPOLYLINE') if e.dxf.layer == '4'
                for x, _y in e.get_points('xy')]
     assert band_xs and min(band_xs) >= -1e-6 and max(band_xs) <= 11.9 + 1e-6
+    # 背牆＋B2 寬度標在圖面外側，跨長再往外
+    dims = {e.dxf.text: e.dxf.insert.x for e in msp_p.query('TEXT') if e.dxf.layer == 'DIM'}
+    bw_cm = str(int(round(abut_p.backwall_w * 100)))
+    seat_cm = str(int(round(abut_p.seat_w * 100)))
+    assert bw_cm in dims and seat_cm in dims and '1500' in dims
+    assert 11.9 < dims[seat_cm] < dims['1500']
     trap = diaphragm.cantilever_diaphragm_profile(1.0, 0.0, 0.5, 0.1)
     assert trap == [(1.0, 0.0), (0.0, 0.0), (0.0, 0.1), (1.0, 0.5)]
 

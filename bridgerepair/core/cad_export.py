@@ -592,6 +592,7 @@ def _draw_deck_plan(
     gy0 = float(plan.girder_y0_m or 0.0)
     gy1 = float(plan.girder_y1_m or span_l) if plan.girder_y1_m > gy0 else span_l
     sup_h = 0.70
+    side_dims: list[tuple[float, float, str]] = []   # 右側外緣尺寸（cm）：背牆、橋座 B2、帽梁投影
     for lbl, at_start in ((plan.start_support, True), (plan.end_support, False)):
         cap = plan.start_cap_m if at_start else plan.end_cap_m
         if str(lbl).startswith('橋台') and (gy0 > 0 if at_start else gy1 < span_l):
@@ -599,16 +600,21 @@ def _draw_deck_plan(
             _rect(msp, ox, oy + y_bw0, full_w, y_bw1 - y_bw0, layer='4')   # 橋台寬＝全寬
             ty = oy + (y_bw0 + y_bw1) / 2.0
             txt = f'{lbl}(背牆)'
+            side_dims.append((oy + y_bw0, oy + y_bw1, f'{int(round((y_bw1 - y_bw0) * 100))}'))
         else:
             bh = cap if cap > 0 else sup_h          # 帽梁另一半投影：與跨內虛線投影同寬
             _rect(msp, ox - 0.3, oy + (-bh if at_start else span_l), full_w + 0.6, bh, layer='4')
             ty = oy + (-bh / 2.0 if at_start else span_l + bh / 2.0)
+            if cap > 0:
+                yb0 = oy + (-bh if at_start else span_l)
+                side_dims.append((yb0, yb0 + bh, f'{int(round(bh * 100))}'))
             parts = str(lbl).split()
             txt = f'{parts[-1] if parts else lbl}帽梁投影'
         if cap > 0:
             cy0 = gy0 if at_start else gy1 - cap
             ext = 0.0 if str(lbl).startswith('橋台') else 0.3
             _rect(msp, ox - ext, oy + cy0, full_w + 2 * ext, cap, layer='4', linetype='DASHED')
+            side_dims.append((oy + cy0, oy + cy0 + cap, f'{int(round(cap * 100))}'))
         _add_text(msp, txt, ox + full_w / 2.0, ty, 0.34 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
 
     # 橋面板外框與護欄帶（主梁範圍內）
@@ -647,7 +653,11 @@ def _draw_deck_plan(
     # 尺寸標註（cm）
     _draw_hdim(msp, ox, ox + full_w, oy + span_l + sup_h + 0.6 * k,
                f'{int(round(full_w * 100))}', ext_y=oy + span_l, k=k)
-    _draw_vdim(msp, ox + full_w + 0.8 * k, oy, oy + span_l,
+    dim_x = ox + full_w + 0.3 + 0.6 * k
+    for ya, yb, t in side_dims:
+        _draw_vdim(msp, dim_x, ya, yb, t, ext_x=ox + full_w, k=k, right=True)
+    span_x = dim_x + (1.4 * k if side_dims else 0.0)
+    _draw_vdim(msp, span_x, oy, oy + span_l,
                f'{int(round(span_l * 100))}', ext_x=ox + full_w, k=k, right=True)
 
     # 左下原點 X / Y 座標軸
