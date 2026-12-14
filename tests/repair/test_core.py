@@ -1286,3 +1286,50 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
              and abs(sorted(p[1] for p in e.get_points('xy'))[1] - (1.0 + 0.25 - 0.5)) > 1e-6]
     assert len(traps) >= 4
 
+
+
+def test_abutment_anti_fall_height_editable():
+    """v2.6.005：橋台防落高可另外指定（留空＝沿用橋墩）；橋墩未設防落時橋台仍可畫防落。"""
+    import ezdxf
+    from bridgerepair.core import abutment as ab, cad_export, pier as pr, section
+    sec = section.compute_section_model({
+        'full_width': '9.0', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '4',
+        'girder_height': '1.5', 'girder_width': '0.4', 'cantilever_width': '0.7', 'inner_slab_width': '2.0',
+        'deck': '0.2', 'spans': '2', 'distribution': '2@15M'})
+    a0 = ab.compute_abutment_model(sec, {'has_anti_fall': True}, clearance_m=3.0)
+    assert a0.af_height == 0.0 and a0.to_dict()['af_height_m'] == 0.0
+    a1 = ab.compute_abutment_model(sec, {'has_anti_fall': True, 'af_height_cm': 55}, clearance_m=3.0)
+    assert a1.af_height == 0.55
+    pm = pr.compute_pier_model(sec, {'has_anti_fall': True}, clearance_m=3.0, span_count=2)
+    assert all(b.height == 0.55 for b in ab.abutment_anti_fall_blocks(a1, pm.anti_fall_blocks))
+    assert [b.height for b in ab.abutment_anti_fall_blocks(a0, pm.anti_fall_blocks)] == \
+        [b.height for b in pm.anti_fall_blocks]
+
+    # DXF：橋墩未勾防落，橋台勾防落＋指定 55cm → A1 橫斷面仍畫出 55cm 防落
+    from bridgerepair.core import sheet_layout as sl
+    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=2, scale=100)
+    for b in plan.blocks:
+        b.visible = False
+    plan.page_count = 1
+    cat = {i.key: i for i in sl.drawing_catalog(2, [])}
+    sl.place_drawing(plan, cat['section_abut_a1'], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0})
+    import tempfile
+    from pathlib import Path
+    from bridgerepair.core import folders, workspace
+    tmp = Path(tempfile.mkdtemp())
+    folder = folders.ensure(tmp / '01.測試橋')
+    ev = {'spans': '2', 'length': '30', 'distribution': '2@15M', 'full_width': '9.0', 'girder_type': 'T型梁',
+          'girder_material': '鋼筋混凝土', 'girder_count': '4', 'girder_height': '1.5', 'girder_width': '0.4',
+          'cantilever_width': '0.7', 'inner_slab_width': '2.0', 'deck': '0.2', 'height_now': '3.0',
+          'abutment_data': ab.format_abutment_spec({'has_anti_fall': True, 'af_height_cm': 55}),
+          'pier_data': pr.format_pier_spec({'has_anti_fall': False})}
+    res = cad_export.export_zwcad_package(workspace.load(folder), '測試橋', ev, export_dir=tmp / 'cad', layout_plan=plan)
+    msp = ezdxf.readfile(str(res.dxf_path)).modelspace()
+    heights = set()
+    for e in msp.query('LWPOLYLINE'):
+        if e.dxf.layer != '3' or len(e) not in (4, 5):
+            continue
+        ys = sorted(p[1] for p in e.get_points('xy'))
+        heights.add(round(float(ys[-1] - ys[0]), 3))
+    # 端橫隔梁 1.2m：防落上限＝1.5＋0.15－1.2＝0.45m（指定 55cm 超過上限，以 45cm 繪製）
+    assert 0.45 in heights

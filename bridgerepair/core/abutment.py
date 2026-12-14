@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace as dc_replace
 from dataclasses import dataclass, field
 
 from .section import KIND_SOLID_SLAB, SectionModel
@@ -95,6 +96,7 @@ def default_abutment_spec(sec: SectionModel | None = None, *, site_abut_type: st
         'bearing_cm': 0 if is_slab else BEARING_CM,
         'clearance_m': round(float(clr), 2),
         'has_anti_fall': bool(has_anti_fall_hint),
+        'af_height_cm': '',                             # 橋台防落高（cm）；留空＝沿用橋墩防落設定
         'break_h_cm': int(round(BREAK_DEPTH_M * 100)),   # 水平截斷線：地面下深度（負值＝地面上）
         'break_v_on': False,                            # 垂直截斷線（省略背填土側）
         'break_v_cm': '',                               # 距橋座前緣（cm）；留空＝背牆後 50cm
@@ -147,6 +149,7 @@ class AbutmentModel:
     is_slab: bool = False
     clearance: float = 3.0            # 梁下淨高＝橋座頂高
     has_anti_fall: bool = False
+    af_height: float = 0.0            # 橋台防落高（m）；0＝沿用橋墩防落設定
     remaining_h: float = 2.6          # 淨高扣掉外緣突出高的剩餘高度
     break_h: float = BREAK_DEPTH_M    # 水平截斷線在地面下的深度（m；負值＝地面上）
     break_v_on: bool = False          # 垂直截斷線
@@ -266,6 +269,7 @@ class AbutmentModel:
             'clearance_m': round(self.clearance, 3),
             'remaining_h_m': round(self.remaining_h, 3),
             'has_anti_fall': self.has_anti_fall,
+            'af_height_m': round(self.af_height, 3),
             'break_lines': {'horizontal_below_ground_m': round(self.break_h, 3),
                             'vertical_on': self.break_v_on, 'vertical_x_m': round(self.break_v_x, 3)},
             'labels': {'seat': self.seat_label, 'top': self.top_label, 'ledge': self.ledge_label,
@@ -318,7 +322,13 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
     if brk_v_on and brk_vx < min_vx:
         brk_vx = min_vx
         warnings.append('垂直截斷線不可切到背牆，已移到背牆後 10cm')
+    raw_af = spec.get('af_height_cm')
+    af_h = 0.0 if raw_af in ('', None) else max(0.0, _f(raw_af, 0) / 100.0)
+    if 0 < af_h < 0.10:
+        af_h = 0.10
+        warnings.append('防落高至少 10cm')
     return AbutmentModel(
+        af_height=round(af_h, 3),
         abut_type=t, seat_w=seat, backwall_w=backwall, ledge_on=ledge_on, ledge_h=ledge_h,
         ledge_proj=ledge_proj, top_h=top_h, girder_depth=depth, deck_t=deck_extra, bearing_h=bearing,
         include_bearing=include_bearing, is_slab=is_slab, clearance=clr,
@@ -341,6 +351,14 @@ def clip_polygon_x_max(pts: list[tuple[float, float]], x_max: float) -> list[tup
             t = (x_max - a[0]) / (b[0] - a[0])
             out.append((x_max, a[1] + t * (b[1] - a[1])))
     return out
+
+
+def abutment_anti_fall_blocks(abut: AbutmentModel | None, blocks) -> list:
+    """橋台防落設施：位置沿用橋墩防落（梁間／懸臂端），高度可在橋台設計另外指定（af_height＞0）。"""
+    blocks = list(blocks or [])
+    if abut is None or abut.af_height <= 0:
+        return blocks
+    return [dc_replace(b, height=abut.af_height) for b in blocks]
 
 
 def default_pier_cap_short_m(abut: AbutmentModel | None) -> float:

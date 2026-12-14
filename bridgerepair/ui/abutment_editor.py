@@ -134,6 +134,19 @@ class AbutmentEditor(QWidget):
         brk.addWidget(self.brk_v_spin)
         brk.addStretch(1)
         root.addLayout(brk)
+        # 防落高（橋台另外指定；0＝沿用橋墩防落設定）
+        self.af_h_lbl = QLabel('防落高')
+        self.af_h_spin = _spin(0, 300, 5, ' cm',
+                               '橋台防落設施高度（cm）；「同橋墩」＝沿用「橋墩與防落設施設計」的防落高。'
+                               '防落＋橫隔梁總高不超過梁高＋支承高，超過時圖面自動限制')
+        self.af_h_spin.setSpecialValueText('同橋墩')
+        self.af_h_spin.valueChanged.connect(self._on_any_changed)
+        af_row = QHBoxLayout()
+        af_row.setSpacing(6)
+        af_row.addWidget(self.af_h_lbl)
+        af_row.addWidget(self.af_h_spin)
+        af_row.addStretch(1)
+        root.addLayout(af_row)
 
         self.calc_lbl = QLabel('')
         self.calc_lbl.setWordWrap(True)
@@ -200,6 +213,9 @@ class AbutmentEditor(QWidget):
             self.bearing_spin.setValue(int(round(float(sp.get('bearing_cm') or 0))))
             self.bearing_spin.setEnabled(not slab)
             self.af_cb.setChecked(bool(sp.get('has_anti_fall', False)))
+            raw_af = sp.get('af_height_cm')
+            self.af_h_spin.setValue(0 if raw_af in ('', None) else int(round(float(raw_af))))
+            self.af_h_spin.setEnabled(self.af_cb.isChecked())
             m0 = compute_abutment_model(self._sec, sp)
             self.brk_h_spin.setValue(int(round(m0.break_h * 100)))
             self.brk_v_cb.setChecked(bool(sp.get('break_v_on', False)))
@@ -245,6 +261,7 @@ class AbutmentEditor(QWidget):
             'bearing_cm': self.bearing_spin.value(),
             'clearance_m': round(self.clear_spin.value() / 100.0, 2),
             'has_anti_fall': bool(self.af_cb.isChecked()),
+            'af_height_cm': self.af_h_spin.value() or '',
             'break_h_cm': self.brk_h_spin.value(),
             'break_v_on': bool(self.brk_v_cb.isChecked()),
             'break_v_cm': self.brk_v_spin.value(),
@@ -257,6 +274,7 @@ class AbutmentEditor(QWidget):
         self.ledge_h_spin.setEnabled(self.ledge_cb.isChecked())
         self.ledge_p_spin.setEnabled(self.ledge_cb.isChecked())
         self.brk_v_spin.setEnabled(self.brk_v_cb.isChecked())
+        self.af_h_spin.setEnabled(self.af_cb.isChecked())
         self._refresh_calc()
         self.spec_changed.emit(dict(self._spec))
 
@@ -267,7 +285,7 @@ class AbutmentEditor(QWidget):
         cur = self._collect()
         fresh = default_abutment_spec(self._sec, site_abut_type=t, clearance_m=cur['clearance_m'],
                                       has_anti_fall_hint=cur['has_anti_fall'])
-        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'ledge_h_cm', 'break_h_cm', 'break_v_on'):
+        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'af_height_cm', 'ledge_h_cm', 'break_h_cm', 'break_v_on'):
             fresh[k] = cur[k]
         fresh['seat_cm'] = cur['seat_cm']
         self._spec = resolve_abutment_spec(self._sec, fresh, site_abut_type=t, clearance_m=cur['clearance_m'])

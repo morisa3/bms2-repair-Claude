@@ -44,10 +44,10 @@ from .annotations import (
     summarize_annotations,
 )
 from . import cad_photos
-from .abutment import AbutmentModel, compute_abutment_model, plan_support_kwargs
+from .abutment import AbutmentModel, abutment_anti_fall_blocks, compute_abutment_model, plan_support_kwargs
 from .diaphragm import DeckPlanModel, compute_deck_plan_model, end_cantilever_diaphragms
 from .folders import BASIC, safe
-from .pier import PierModel, compute_pier_model, girder_bottom_width_m, max_anti_fall_height, parse_clearance_m
+from .pier import PierModel, compute_pier_model, resolve_pier_spec, girder_bottom_width_m, max_anti_fall_height, parse_clearance_m
 from .section import (
     pci_outline_points,
     KIND_PCI,
@@ -1146,8 +1146,11 @@ def export_zwcad_package(
     # ── Zone 4b: A1／A2 橋台端橫斷面（含橋台、頭尾橫隔梁、支承、防落與截斷線）──
     abut_sec_blocks = [b for b in active_plan.blocks_of(BLOCK_SECTION_ABUT) if b.visible]
     if abut_sec_blocks:
-        af_src = pier if pier is not None else compute_pier_model(
-            sec, excel_values.get('pier_data'), clearance_m=clr, span_count=1, abut_seat_m=abut.seat_w)
+        # 橋台防落：位置沿用橋墩防落設定（橋墩本身未設防落時仍依其梁間／懸臂端配置計算），高度可另外指定
+        af_spec = resolve_pier_spec(sec, excel_values.get('pier_data'), clearance_m=clr)
+        af_spec['has_anti_fall'] = True
+        af_spec['bearing_height_m'] = abut.bearing_h
+        af_src = compute_pier_model(sec, af_spec, clearance_m=clr, span_count=span_count, abut_seat_m=abut.seat_w)
         for blk_a in abut_sec_blocks:
             a_no = blk_a.ref_no
             pm_a = _plan_of(1 if a_no == 1 else span_count)
@@ -1158,7 +1161,8 @@ def export_zwcad_package(
             depth = abut.bearing_h + abut.clearance + max(0.0, abut.break_h)
             _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, anns, scale=scale, k=k,
                                 abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
-                                af_blocks=af_src.anti_fall_blocks if af_src is not None else None)
+                                af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
+                                if af_src is not None else None)
 
     # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製；可分別插入 P1、P2…）──
     if pier is not None:

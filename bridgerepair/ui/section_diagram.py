@@ -25,7 +25,7 @@ from ..core.annotations import (
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms
-from ..core.pier import PierModel
+from ..core.pier import PierModel, max_anti_fall_height
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
     ORIGIN_CUSTOM, ORIGIN_RIGHT, PCI_TYPES, RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED,
@@ -1717,8 +1717,14 @@ class SectionDiagramWidget(QWidget):
                f'{abut.top_label} {fmt_num(abut.top_h * 100, 1)}cm｜梁下淨高 {fmt_num(abut.clearance, 2)}m')
         if abut.ledge_on:
             txt += f'＝{abut.ledge_label} {fmt_num(abut.ledge_h * 100, 1)}＋{fmt_num(abut.remaining_h * 100, 1)}cm'
-        if abut.warnings:
-            txt = '⚠ ' + '；'.join(abut.warnings) + '｜' + txt
+        warns = list(abut.warnings)
+        if abut.has_anti_fall and af_blocks:
+            cap = max_anti_fall_height(abut.girder_depth, abut.bearing_h, max(0.0, d_h))
+            if af_height_m > cap + 1e-6:
+                warns.append(f'防落高 {fmt_num(af_height_m * 100, 1)}cm 超過上限 {fmt_num(cap * 100, 1)}cm'
+                             f'（梁高＋支承高－橫隔梁高），圖面以 {fmt_num(cap * 100, 1)}cm 繪製')
+        if warns:
+            txt = '⚠ ' + '；'.join(warns) + '｜' + txt
         self.abut_status_lbl.setText(txt + '｜地面下基礎以折斷線省略')
 
     def _refresh_abut_canvas(self, *_):

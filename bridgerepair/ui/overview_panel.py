@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 
 from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
-from ..core.abutment import compute_abutment_model, format_abutment_spec, plan_support_kwargs
+from ..core.abutment import abutment_anti_fall_blocks, compute_abutment_model, format_abutment_spec, plan_support_kwargs
 from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m, resolve_pier_spec
 from ..core.repair_list import BridgeRow
 from ..core.section import (
@@ -2231,7 +2231,7 @@ class OverviewPanel(QWidget):
             pspec['bearing_height_m'] = abut_model.bearing_h
             af_pm = compute_pier_model(model, pspec, site_pier_type=site_pier, clearance_m=clr_m,
                                        span_count=span_count)
-            af_blocks = af_pm.anti_fall_blocks
+            af_blocks = abutment_anti_fall_blocks(abut_model, af_pm.anti_fall_blocks)
             af_h = max((b.height for b in af_blocks), default=0.40)
         self.section_diagram.set_abutment_model(model, abut_model, af_blocks=af_blocks, af_height_m=af_h)
         a_box = self._group_boxes.get('橋台設計（橋台立面圖）')
