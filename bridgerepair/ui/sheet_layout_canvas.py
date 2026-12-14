@@ -416,7 +416,7 @@ class SheetLayoutComposer(QWidget):
         # ── 左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 → ④ 確認配置 ──
         steps = QFrame()
         steps.setObjectName('layoutSteps')
-        steps.setFixedWidth(268)
+        steps.setFixedWidth(240)
         steps.setStyleSheet('QFrame#layoutSteps{background:rgba(148,163,184,0.08);'
                             ' border:1px solid rgba(148,163,184,0.35); border-radius:4px;}')
         sl = QVBoxLayout(steps)
@@ -501,15 +501,20 @@ class SheetLayoutComposer(QWidget):
         # ── 底部區塊屬性微調條（含旋轉 90°）──
         bot = QFrame()
         bot.setStyleSheet('QFrame{background:rgba(148,163,184,0.10); border:1px solid rgba(148,163,184,0.35); border-radius:4px;}')
-        bl = QHBoxLayout(bot)
-        bl.setContentsMargins(6, 4, 6, 4)
-        bl.setSpacing(5)
-
-        bl.addWidget(QLabel('區塊：'))
+        bot_v = QVBoxLayout(bot)
+        bot_v.setContentsMargins(6, 4, 6, 4)
+        bot_v.setSpacing(3)
+        b1 = QHBoxLayout()
+        b1.setSpacing(5)
+        b1.addWidget(QLabel('區塊：'))
         self.block_box = WheelSafeCombo()
         self.block_box.setMinimumWidth(150)
         self.block_box.currentIndexChanged.connect(self._on_block_box_changed)
-        bl.addWidget(self.block_box)
+        b1.addWidget(self.block_box, 1)
+        bot_v.addLayout(b1)
+        bl = QHBoxLayout()
+        bl.setSpacing(5)
+        bot_v.addLayout(bl)
 
         bl.addWidget(QLabel('X:'))
         self.x_spin = self._make_spin(-50.0, 250.0)
