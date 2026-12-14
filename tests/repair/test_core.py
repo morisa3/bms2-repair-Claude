@@ -1255,6 +1255,16 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
     assert not by_bay['R'].tip_at_left and not by_bay['s1R'].tip_at_left
     assert all(abs(d.tip_m - 0.1) < 1e-9 for d in cants)
     assert pm.to_cad_dict()['cant_tip_m'] == 0.1
+    # 平面圖：橋台背牆帶與橋座虛線帶不超出全寬（DXF）
+    abut_p = ab.compute_abutment_model(sec, {'abut_type': '重力式'}, clearance_m=3.0)
+    pm_p = diaphragm.compute_deck_plan_model(sec, dsp, span_index=1, span_count=1, span_lengths=[15.0],
+                                             **ab.plan_support_kwargs(abut_p))
+    doc_p = ezdxf.new()
+    msp_p = doc_p.modelspace()
+    cad_export._draw_deck_plan(msp_p, pm_p, 0.0, 0.0, [], scale=100, k=1.0)
+    band_xs = [x for e in msp_p.query('LWPOLYLINE') if e.dxf.layer == '4'
+               for x, _y in e.get_points('xy')]
+    assert band_xs and min(band_xs) >= -1e-6 and max(band_xs) <= 11.9 + 1e-6
     trap = diaphragm.cantilever_diaphragm_profile(1.0, 0.0, 0.5, 0.1)
     assert trap == [(1.0, 0.0), (0.0, 0.0), (0.0, 0.1), (1.0, 0.5)]
 

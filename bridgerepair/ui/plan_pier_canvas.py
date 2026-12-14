@@ -203,7 +203,7 @@ class DeckPlanCanvas(QWidget):
                 real = (gy0 if at_start else span_l - gy1) * sy
                 bh = max(real, 18.0)
                 y_edge = deck_b if at_start else deck_t
-                band = QRectF(deck_l - sup_ext, y_edge if at_start else y_edge - bh, draw_w + 2 * sup_ext, bh)
+                band = QRectF(deck_l, y_edge if at_start else y_edge - bh, draw_w, bh)   # 橋台寬＝全寬（不外凸）
                 txt = f'{lbl}（背牆）'
             else:
                 # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
@@ -366,13 +366,14 @@ class DeckPlanCanvas(QWidget):
             y0 = deck_b - cap_px if at_start else deck_t
             p.setBrush(QColor(120, 113, 108, 38))
             p.setPen(QPen(QColor('#57534e'), 1.1, Qt.PenStyle.DashLine))
-            p.drawRect(QRectF(deck_l - sup_ext, y0, draw_w + 2 * sup_ext, cap_px))
+            ext = 0.0 if str(lbl).startswith('橋台') else sup_ext     # 橋台橋座不超出全寬
+            p.drawRect(QRectF(deck_l - ext, y0, draw_w + 2 * ext, cap_px))
             if str(lbl).startswith('橋台') and abut is not None:
                 tag = f'{abut.seat_label} {fmt_num(cap * 100, 1)}'
             else:
                 tag = f'帽梁 {fmt_num(cap * 200, 1)}/2'
             p.setPen(QColor('#44403c'))
-            tx = deck_r + sup_ext - fm.horizontalAdvance(tag) - 2
+            tx = deck_r + ext - fm.horizontalAdvance(tag) - 2
             ty = (y0 + cap_px - 3) if at_start else (y0 + fm.ascent() + 1)
             p.drawText(QPointF(tx, ty), tag)
         p.restore()

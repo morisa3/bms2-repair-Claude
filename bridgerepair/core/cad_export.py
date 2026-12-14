@@ -596,7 +596,7 @@ def _draw_deck_plan(
         cap = plan.start_cap_m if at_start else plan.end_cap_m
         if str(lbl).startswith('橋台') and (gy0 > 0 if at_start else gy1 < span_l):
             y_bw0, y_bw1 = (0.0, gy0) if at_start else (gy1, span_l)
-            _rect(msp, ox - 0.3, oy + y_bw0, full_w + 0.6, y_bw1 - y_bw0, layer='4')
+            _rect(msp, ox, oy + y_bw0, full_w, y_bw1 - y_bw0, layer='4')   # 橋台寬＝全寬
             ty = oy + (y_bw0 + y_bw1) / 2.0
             txt = f'{lbl}(背牆)'
         else:
@@ -607,7 +607,8 @@ def _draw_deck_plan(
             txt = f'{parts[-1] if parts else lbl}帽梁投影'
         if cap > 0:
             cy0 = gy0 if at_start else gy1 - cap
-            _rect(msp, ox - 0.3, oy + cy0, full_w + 0.6, cap, layer='4', linetype='DASHED')
+            ext = 0.0 if str(lbl).startswith('橋台') else 0.3
+            _rect(msp, ox - ext, oy + cy0, full_w + 2 * ext, cap, layer='4', linetype='DASHED')
         _add_text(msp, txt, ox + full_w / 2.0, ty, 0.34 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
 
     # 橋面板外框與護欄帶（主梁範圍內）
