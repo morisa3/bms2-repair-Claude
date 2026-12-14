@@ -710,14 +710,18 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
     images = list(msp.query('IMAGE'))
     assert len(images) == 3
     assert all(e.dxf.layer == cad_export.PHOTO_LAYER for e in images)
-    for img in images:
-        assert Path(img.image_def.dxf.filename).is_file()
+    for img in images:   # 相對路徑：以 DXF 所在資料夾為基準
+        fn = img.image_def.dxf.filename
+        assert fn.startswith('images\\') and (res.dxf_path.parent / fn.replace('\\', '/')).is_file()
     assert doc.header.get('$INSUNITS') == 5
     assert doc.styles.get(cad_export.TEXT_STYLE).dxf.font == 'kaiu.ttf'
     assert all(e.dxf.style == cad_export.TEXT_STYLE for e in msp if e.dxftype() in ('TEXT', 'MTEXT'))
     assert not any('%%U' in e.text for e in msp if e.dxftype() == 'MTEXT')
     tpl_txt = res.template_scr_path.read_bytes().decode('cp950')
-    assert '-INSERT' in tpl_txt and 'CMDDIA\r\n0' in tpl_txt and '-IMAGE' not in tpl_txt
+    assert '-INSERT' in tpl_txt and 'CMDDIA\r\n0' in tpl_txt
+    # 插入範本後改寫本次圖片連結為 DXF 實際位置（images\\{時間戳記}_ 開頭），再重新載入
+    assert 'ACAD_IMAGE_DICT' in tpl_txt and 'entmod' in tpl_txt and '_Reload' in tpl_txt
+    assert tpl_txt.index('-INSERT') < tpl_txt.index('ACAD_IMAGE_DICT') < tpl_txt.index('-LAYER')
     assert f'"{res.block_name}={res.dxf_path}"' in tpl_txt
     assert '"_.ERASE"' in tpl_txt and cad_export.FRAME_LAYER in tpl_txt
     assert not (res.export_dir / cad_export.LEGACY_ATTACH_SCR_NAME).exists()
@@ -1389,7 +1393,7 @@ def test_repair_folder_photos_and_export(tmp_path):
     res = cad_export.export_zwcad_package(d, '測試橋', ev, export_dir=d.cad_export_dir())
     assert res.dxf_path.parent == repair / 'cad_export'
     doc = ezdxf.readfile(str(res.dxf_path))
-    files = [Path(idef.dxf.filename) for idef in doc.objects.query('IMAGEDEF')]
+    files = [res.dxf_path.parent / idef.dxf.filename.replace('\\', '/') for idef in doc.objects.query('IMAGEDEF')]
     assert files and all(repair / 'cad_export' / 'images' == f.parent for f in files)
     assert all(f.is_file() for f in files)
 

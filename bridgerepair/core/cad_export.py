@@ -13,7 +13,8 @@
 - 匯出內容（01.brigdeFEdata\\cad_export\\；有設定維修資料夾時為 {維修資料夾}\\cad_export\\）：
   1. {橋名}_工程圖.dxf       ：完整 1:1 向量工程圖（位置圖框＋指北針＋照片格陣＋橫斷面＋平面圖＋橋墩圖＋鋼筋外露標註＋標準說明）
      位置圖與照片直接以 IMAGE 物件放在 DXF 內（照片框內等比置中，與照片 dpi 無關），開檔即完整。
-  2. images 資料夾           ：出圖用照片副本（EXIF 轉正、移除 dpi、長邊 1600px；DXF 以絕對路徑參照）
+  2. images 資料夾           ：出圖用照片副本（EXIF 轉正、移除 dpi、長邊 1600px；DXF 以相對路徑 images\\… 參照，
+                               插入範本時 .scr 再改寫為實際位置）
   3. 載入本橋到範本.scr      ：在標準圖框 dwg 中拖進視窗，自動刪除本橋舊圖塊、插入新版到 S-n 欄位並凍結重複圖框
   4. ZWCAD使用說明.txt       ：簡明操作步驟
 - 文字樣式一律用「標楷體」(kaiu.ttf)，模型單位宣告為公分 ($INSUNITS=5)，與 乾淨圖框.dwg 一致，插入時不會被換算縮放。
@@ -890,6 +891,29 @@ def _scr_path(path: Path) -> str:
     return f'"{s}"'
 
 
+def _image_fix_lisp(export_dir: Path, stamp: str) -> list[str]:
+    """範本 dwg 插入本橋圖塊後，把本次匯出的圖片連結（DXF 內為相對路徑 images\\…）改成 DXF 實際位置並重新載入。
+
+    相對路徑在範本 dwg 會以範本所在資料夾為基準而找不到圖，因此插入後逐一改寫 ACAD_IMAGE_DICT 中
+    檔名以「images\\{本次時間戳記}_」開頭的 IMAGEDEF。重新載入另起一行，指令不支援時不影響改寫結果。
+    """
+    base = str(Path(export_dir).resolve())
+    if not base.endswith('\\'):
+        base += '\\'
+    prefix = f'{IMAGE_SUBDIR}\\{stamp}_'
+    fix = (
+        '(progn (setq bms_dict (dictsearch (namedobjdict) "ACAD_IMAGE_DICT"))'
+        ' (if bms_dict (progn (setq bms_dict (cdr (assoc -1 bms_dict)))'
+        ' (setq bms_e (dictnext bms_dict T))'
+        ' (while bms_e'
+        ' (setq bms_f (cdr (assoc 1 bms_e)))'
+        ' (if (and bms_f (= (strcase (substr bms_f 1 ' + str(len(prefix)) + ')) (strcase ' + _lisp_str(prefix) + ')))'
+        ' (entmod (subst (cons 1 (strcat ' + _lisp_str(base) + ' bms_f)) (assoc 1 bms_e) bms_e)))'
+        ' (setq bms_e (dictnext bms_dict))))) (setq bms_dict nil bms_e nil bms_f nil) (princ))'
+    )
+    return [fix, '(command "_.-IMAGE" "_Reload" "*")']
+
+
 def _write_scr_text(path: Path, lines: list[str]) -> Path:
     """以繁中 Windows CAD 相容的 Big5 (cp950) 寫入 .scr（若含罕見字則安全退回 UTF-8）。"""
     text = '\r\n'.join(lines)
@@ -928,7 +952,9 @@ def _embed_image(doc, msp, src: Path, dest: Path, box: tuple[float, float, float
         return False
     bx, by, bw, bh = box
     dx, dy, w, h = cad_photos.fit_in_box(w_px, h_px, bw, bh)
-    idef = doc.add_image_def(filename=str(dest.resolve()), size_in_pixel=(w_px, h_px), name=def_name)
+    # 相對路徑（images\\檔名）：以 DXF 所在資料夾為基準，cad_export 整包搬動或換電腦開 DXF 仍顯示；
+    # 插入範本 dwg 時由「載入本橋到範本.scr」改寫為實際位置（見 _image_fix_lisp）
+    idef = doc.add_image_def(filename=f'{dest.parent.name}\\{dest.name}', size_in_pixel=(w_px, h_px), name=def_name)
     msp.add_image(image_def=idef, insert=(bx + dx, by + dy), size_in_units=(w, h),
                   dxfattribs={'layer': PHOTO_LAYER})
     return True
@@ -1239,6 +1265,7 @@ def export_zwcad_package(
         f'{ins_scale:g}',
         f'{ins_scale:g}',
         '0',
+        *_image_fix_lisp(export_dir, stamp),
         '-LAYER',
         'F',
         FRAME_LAYER,
