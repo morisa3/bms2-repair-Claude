@@ -44,6 +44,7 @@ from .annotations import (
     summarize_annotations,
 )
 from . import cad_photos
+from .abutment import compute_abutment_model, plan_support_kwargs
 from .diaphragm import DeckPlanModel, compute_deck_plan_model
 from .folders import BASIC, safe
 from .pier import PierModel, compute_pier_model, parse_clearance_m
@@ -485,21 +486,32 @@ def _draw_deck_plan(
     full_w = max(2.0, float(plan.full_width_m or 8.5))
     span_l = max(3.0, float(plan.span_length_m or 15.0))
 
-    # 上下支承（起端 A1/P{s-1} 在底部、終端 P{s}/A2 在頂部）
+    # 跨長含背牆：主梁範圍 gy0～gy1；橋台端背牆實線、橋座虛線；橋墩端帽梁投影（短邊一半）虛線
+    gy0 = float(plan.girder_y0_m or 0.0)
+    gy1 = float(plan.girder_y1_m or span_l) if plan.girder_y1_m > gy0 else span_l
     sup_h = 0.70
-    _rect(msp, ox - 0.3, oy - sup_h, full_w + 0.6, sup_h, layer='4')
-    _rect(msp, ox - 0.3, oy + span_l, full_w + 0.6, sup_h, layer='4')
-    _add_text(msp, plan.start_support, ox + full_w / 2.0, oy - sup_h / 2.0, 0.34 * k,
-              layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
-    _add_text(msp, plan.end_support, ox + full_w / 2.0, oy + span_l + sup_h / 2.0, 0.34 * k,
-              layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
+    for lbl, at_start in ((plan.start_support, True), (plan.end_support, False)):
+        cap = plan.start_cap_m if at_start else plan.end_cap_m
+        if str(lbl).startswith('橋台') and (gy0 > 0 if at_start else gy1 < span_l):
+            y_bw0, y_bw1 = (0.0, gy0) if at_start else (gy1, span_l)
+            _rect(msp, ox - 0.3, oy + y_bw0, full_w + 0.6, y_bw1 - y_bw0, layer='4')
+            ty = oy + (y_bw0 + y_bw1) / 2.0
+            txt = f'{lbl}(背牆)'
+        else:
+            _rect(msp, ox - 0.3, oy + (-sup_h if at_start else span_l), full_w + 0.6, sup_h, layer='4')
+            ty = oy + (-sup_h / 2.0 if at_start else span_l + sup_h / 2.0)
+            txt = lbl
+        if cap > 0:
+            cy0 = gy0 if at_start else gy1 - cap
+            _rect(msp, ox - 0.3, oy + cy0, full_w + 0.6, cap, layer='4', linetype='DASHED')
+        _add_text(msp, txt, ox + full_w / 2.0, ty, 0.34 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
 
-    # 橋面板外框與護欄帶
-    _rect(msp, ox, oy, full_w, span_l, layer='2')
+    # 橋面板外框與護欄帶（主梁範圍內）
+    _rect(msp, ox, oy + gy0, full_w, gy1 - gy0, layer='2')
     if plan.railing_width_m > 0.05:
         rw = plan.railing_width_m
-        _rect(msp, ox, oy, rw, span_l, layer='4', linetype='DASHED')
-        _rect(msp, ox + full_w - rw, oy, rw, span_l, layer='4', linetype='DASHED')
+        _rect(msp, ox, oy + gy0, rw, gy1 - gy0, layer='4', linetype='DASHED')
+        _rect(msp, ox + full_w - rw, oy + gy0, rw, gy1 - gy0, layer='4', linetype='DASHED')
 
     # 擴建分離縫
     for jx, jw in plan.joints_x:
@@ -509,15 +521,15 @@ def _draw_deck_plan(
 
     # 主梁
     for g in plan.girders:
-        _rect(msp, ox + g.x_left, oy, max(0.10, g.width), span_l, layer='3')
+        _rect(msp, ox + g.x_left, oy + gy0, max(0.10, g.width), gy1 - gy0, layer='3')
         _add_text(msp, g.code, ox + g.center_x, oy + span_l * 0.52, 0.28 * k,
                   layer='3', align=TextEntityAlignment.MIDDLE_CENTER)
 
     # 橫隔梁
     for d in plan.diaphragms:
         t = max(0.15, d.thickness_m)
-        y0 = max(oy, oy + d.y_center_m - t / 2.0)
-        y1 = min(oy + span_l, oy + d.y_center_m + t / 2.0)
+        y0 = max(oy + gy0, oy + d.y_center_m - t / 2.0)
+        y1 = min(oy + gy1, oy + d.y_center_m + t / 2.0)
         _rect(msp, ox + d.x0, y0, max(0.05, d.x1 - d.x0), max(0.10, y1 - y0), layer='2')
         _add_text(msp, d.code, ox + (d.x0 + d.x1) / 2.0, (y0 + y1) / 2.0, 0.24 * k,
                   layer='2', align=TextEntityAlignment.MIDDLE_CENTER)
@@ -845,17 +857,20 @@ def export_zwcad_package(
         total_len = 15.0
     span_len = max(3.0, round(total_len / span_count, 2))
 
+    clr = parse_clearance_m(excel_values.get('height_now')) or parse_clearance_m(excel_values.get('height_prior'))
+    abut = compute_abutment_model(sec, excel_values.get('abutment_data'), clearance_m=clr)
+    pier: PierModel | None = None
+    if span_count >= 2:
+        pier = compute_pier_model(sec, excel_values.get('pier_data'), clearance_m=clr, span_count=span_count,
+                                  abut_seat_m=abut.seat_w)
     plan = compute_deck_plan_model(
         sec,
         excel_values.get('diaphragm_data'),
         span_index=1,
         span_count=span_count,
         span_lengths=[span_len] * span_count,
+        **plan_support_kwargs(abut, pier.cap_short_m if pier is not None else None),
     )
-    pier: PierModel | None = None
-    if span_count >= 2:
-        clr = parse_clearance_m(excel_values.get('height_now')) or parse_clearance_m(excel_values.get('height_prior'))
-        pier = compute_pier_model(sec, excel_values.get('pier_data'), clearance_m=clr, span_count=span_count)
 
     anns = list(annotations if annotations is not None else (data.annotations if data else []))
     photos = collect_other_photos(data.folder) if (include_photos and data is not None) else []

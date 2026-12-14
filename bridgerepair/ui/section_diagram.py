@@ -562,7 +562,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         if abut is not None:
             draw_abutment_in_section(p, abut, origin_x=origin_x, full_w=full_w,
                                      girder_bot_y=deck_bot_y + g_h * scale, deck_bot_y=deck_bot_y,
-                                     scale=scale, stage='back')
+                                     scale=scale, stage='back', deck_top_y=deck_top_y)
 
         # 1. 左右護欄（依 9 種工程標準欄杆型式繪製）
         _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
@@ -591,10 +591,17 @@ class _BridgeCrossSectionCanvas(QWidget):
                     cant = (rem - (g_cnt - 1) * inner) / 2.0
 
             for i in range(g_cnt):
-                cx_m = cant + g_w / 2.0 + i * (g_w + inner)
-                cx_px = origin_x + cx_m * scale
-                girder_centers_x.append(cx_px)
-
+                girder_centers_x.append(origin_x + (cant + g_w / 2.0 + i * (g_w + inner)) * scale)
+            if abut is not None:
+                # 端橫隔梁先畫（主梁中心到中心），主梁輪廓蓋上後即佔滿梁間
+                gw_half = g_w * scale / 2.0
+                draw_abutment_in_section(
+                    p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=deck_bot_y + g_h * scale,
+                    deck_bot_y=deck_bot_y, scale=scale, stage='diaphragm',
+                    girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
+                    diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
+                )
+            for i, cx_px in enumerate(girder_centers_x):
                 # T 梁：最左梁左側（懸臂側）垂直、最右梁右側（懸臂側）垂直，其餘面向梁間板側採 45° 斜板
                 self._draw_one_girder(
                     p, m.kind, cx_px, deck_bot_y, g_w, g_h, m.t_haunch_height, m.pci_spec, scale,
@@ -1616,7 +1623,9 @@ class SectionDiagramWidget(QWidget):
 
     def set_pier_model(self, sec: SectionModel, pier: PierModel):
         self._pier_model = pier
-        self.pier_canvas.set_models(sec, pier)
+        ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
+        self.pier_canvas.set_models(sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0)
+        self.side_canvas.set_pier(pier)
         if pier.warnings:
             self.pier_status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
             self.pier_status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; border:none;')
@@ -1633,7 +1642,7 @@ class SectionDiagramWidget(QWidget):
         self._abut_sec = sec
         self._abut_af_h = af_height_m
         ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
-        d_h = float(ends[0].height_m) if ends else 0.0
+        d_h = float(ends[0].height_m) if ends else -1.0     # -1＝無頭尾橫隔梁
         self.bridge_canvas.set_abutment(abut, af_blocks, d_h)
         self.plan_canvas.set_abutment(abut)
         self.side_canvas.set_abutment(abut)
@@ -1651,7 +1660,7 @@ class SectionDiagramWidget(QWidget):
         if abut is None:
             return
         end = str(self.abut_end_box.currentData() or 'A1')
-        thk, dh = 0.30, 0.0
+        thk, dh = 0.30, -1.0
         ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
         if ends:
             thk = max(0.15, float(ends[0].thickness_m or 0.30))

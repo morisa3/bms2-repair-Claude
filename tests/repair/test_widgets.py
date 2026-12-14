@@ -610,6 +610,12 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
         pe.type_box.setCurrentText(pt)
         assert panel.section_diagram._pier_model.pier_type == pt
     pe.type_box.setCurrentText(PIER_SINGLE_COL)
+    assert pe.cap_short_edit.isVisible() or not panel.isVisible()
+    pe.cap_short_edit.setText('1.5')
+    pe.cap_short_edit.editingFinished.emit()
+    assert abs(panel.section_diagram._pier_model.cap_short_m - 1.5) < 1e-9
+    pe.cap_short_edit.setText('')
+    pe.cap_short_edit.editingFinished.emit()
     pe.af_cb.setChecked(True)
     pe.lc_af_cb.setChecked(True)
     pe.lc_af_w_edit.setText('0.35')

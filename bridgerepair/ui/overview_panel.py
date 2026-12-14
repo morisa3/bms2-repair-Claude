@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 
 from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
-from ..core.abutment import compute_abutment_model, format_abutment_spec
+from ..core.abutment import compute_abutment_model, format_abutment_spec, plan_support_kwargs
 from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m, resolve_pier_spec
 from ..core.repair_list import BridgeRow
 from ..core.section import (
@@ -2162,49 +2162,9 @@ class OverviewPanel(QWidget):
         )
         si = max(1, min(span_count, self.section_diagram.current_span_index()))
         span_len_cur = span_lengths[si - 1] if span_lengths else (model.span_m or 15.0)
-
-        dd_raw = self._text_of_key('diaphragm_data')
-        if sync_editors and self._diaphragm_editor is not None:
-            self._diaphragm_editor.set_context_and_spec(model, dd_raw, span_length_m=span_len_cur)
-        plan_model = compute_deck_plan_model(
-            model,
-            dd_raw,
-            span_index=si,
-            span_count=span_count,
-            span_lengths=span_lengths,
-        )
-        self.section_diagram.set_plan_model(plan_model, span_lengths)
-
-        has_pier = span_count >= 2
-        if self._pier_group_box is not None:
-            self._pier_group_box.setVisible(has_pier)
-        self.section_diagram.set_pier_tab_visible(has_pier)
-
         site_pier, clr_m, has_af_hint = self._site_pier_context()
-        pd_raw = self._text_of_key('pier_data')
-        if has_pier:
-            if sync_editors and self._pier_editor is not None:
-                self._pier_editor.set_context_and_spec(
-                    model, pd_raw,
-                    site_pier_type=site_pier,
-                    clearance_m=clr_m,
-                    has_anti_fall_hint=has_af_hint,
-                    span_count=span_count,
-                )
-            pier_model = compute_pier_model(
-                model,
-                pd_raw,
-                site_pier_type=site_pier,
-                clearance_m=clr_m,
-                has_anti_fall_hint=has_af_hint,
-                span_count=span_count,
-            )
-            self.section_diagram.set_pier_model(model, pier_model)
-            p_box = self._group_boxes.get('橋墩與防落設施設計（下構立面圖）')
-            if p_box is not None:
-                af_txt = '含防落' if pier_model.has_anti_fall else '無防落'
-                p_box.set_summary(f'{pier_model.pier_type}　｜　{af_txt}　｜　墩高 {fmt_num(pier_model.pier_height_m, 2)}m')
-        # 橋台（兩端同型式）：防落位置沿用橋墩防落設定（梁間／懸臂端）
+
+        # 1. 橋台（兩端同型式）：先算，供橋墩帽梁短邊投影預設與跨長內背牆扣除
         ad_raw = self._text_of_key('abutment_data')
         site_abut = getattr(self, '_site_abut_type', '')
         if sync_editors and self._abut_editor is not None:
@@ -2214,6 +2174,56 @@ class OverviewPanel(QWidget):
         abut_model = compute_abutment_model(
             model, ad_raw, site_abut_type=site_abut, clearance_m=clr_m, has_anti_fall_hint=has_af_hint,
         )
+
+        # 2. 橋墩（多跨）：帽梁短邊投影長預設＝橋台 B2（B2+B3）× 2
+        has_pier = span_count >= 2
+        if self._pier_group_box is not None:
+            self._pier_group_box.setVisible(has_pier)
+        self.section_diagram.set_pier_tab_visible(has_pier)
+        pd_raw = self._text_of_key('pier_data')
+        pier_model = None
+        if has_pier:
+            if sync_editors and self._pier_editor is not None:
+                self._pier_editor.set_context_and_spec(
+                    model, pd_raw,
+                    site_pier_type=site_pier,
+                    clearance_m=clr_m,
+                    has_anti_fall_hint=has_af_hint,
+                    span_count=span_count,
+                    abut_seat_m=abut_model.seat_w,
+                )
+            pier_model = compute_pier_model(
+                model,
+                pd_raw,
+                site_pier_type=site_pier,
+                clearance_m=clr_m,
+                has_anti_fall_hint=has_af_hint,
+                span_count=span_count,
+                abut_seat_m=abut_model.seat_w,
+            )
+
+        # 3. 橋面板平面（跨長含背牆；橋墩端計入短邊投影長一半）
+        dd_raw = self._text_of_key('diaphragm_data')
+        if sync_editors and self._diaphragm_editor is not None:
+            self._diaphragm_editor.set_context_and_spec(model, dd_raw, span_length_m=span_len_cur)
+        plan_model = compute_deck_plan_model(
+            model,
+            dd_raw,
+            span_index=si,
+            span_count=span_count,
+            span_lengths=span_lengths,
+            **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
+        )
+        self.section_diagram.set_plan_model(plan_model, span_lengths)
+
+        if pier_model is not None:
+            self.section_diagram.set_pier_model(model, pier_model)
+            p_box = self._group_boxes.get('橋墩與防落設施設計（下構立面圖）')
+            if p_box is not None:
+                af_txt = '含防落' if pier_model.has_anti_fall else '無防落'
+                p_box.set_summary(f'{pier_model.pier_type}　｜　{af_txt}　｜　墩高 {fmt_num(pier_model.pier_height_m, 2)}m')
+
+        # 4. 橋台圖：防落位置沿用橋墩防落設定（梁間／懸臂端）
         af_blocks, af_h = [], 0.40
         if abut_model.has_anti_fall:
             pspec = resolve_pier_spec(model, pd_raw, site_pier_type=site_pier, clearance_m=clr_m)

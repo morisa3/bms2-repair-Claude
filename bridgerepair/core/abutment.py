@@ -3,7 +3,8 @@
 座標（單位 m）：x＝0 在橋座（放置主梁處）靠跨徑側的外緣，往背填土方向為正；y＝0 為梁下地面。
 - 橋座頂高＝梁下淨高 C；淨高分配＝外緣突出高（H2／HF4，若有）＋剩餘高度。
 - 背牆（胸牆）在橋座後方：重力式寬 30cm、懸臂式寬 B4；背牆前緣＝主梁梁端＝頭尾橫隔梁外緣（切齊）。
-- 背牆高 H1（重力式）／HF5（懸臂式）＝梁高（T 梁、I 梁，可選含／不含支承）或板厚（板橋，不含支承）。
+- 背牆高 H1（重力式）／HF5（懸臂式）＝梁高（T 梁、I 梁，可選含／不含支承）或板厚（板橋，不含支承）；
+  梁橋背牆頂再加橋面板厚，與橋面板頂齊平。
 - 外緣突出（重力式 H2、懸臂式 HF4）：高度預設 40cm，突出距離重力式 10cm、懸臂式 5cm，可取消；
   橋座寬（重力式 B2、懸臂式 B2+B3）含突出距離。
 - 地面以下基礎不全畫：剖面畫到地面下 break_depth 處以折斷線收尾。
@@ -156,7 +157,13 @@ class AbutmentModel:
 
     @property
     def backwall_top_y(self) -> float:
-        return self.clearance + self.top_h
+        """背牆頂與橋面板頂齊平（H1／HF5 以上再加橋面板厚）。"""
+        return self.superstructure_top_y
+
+    @property
+    def backwall_h(self) -> float:
+        """背牆自橋座頂起算的總高＝H1（HF5）＋橋面板厚。"""
+        return self.backwall_top_y - self.seat_y
 
     @property
     def superstructure_top_y(self) -> float:
@@ -235,6 +242,7 @@ class AbutmentModel:
             'ledge_h_m': round(self.ledge_h, 3),
             'ledge_proj_m': round(self.ledge_proj, 3),
             'top_h_m': round(self.top_h, 3),
+            'backwall_h_m': round(self.backwall_h, 3),
             'bearing_h_m': round(self.bearing_h, 3),
             'include_bearing': self.include_bearing,
             'clearance_m': round(self.clearance, 3),
@@ -261,7 +269,9 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
     warnings: list[str] = []
     bearing = 0.0 if is_slab else max(0.0, _f(spec.get('bearing_cm'), BEARING_CM) / 100.0)
     include_bearing = (not is_slab) and bool(spec.get('include_bearing', True))
-    top_h = depth + (bearing if include_bearing else 0.0)
+    if not include_bearing:
+        bearing = 0.0                  # 不含支承：主梁直接坐落橋座（H1＝梁高）
+    top_h = depth + bearing
 
     seat = spec['seat_cm'] / 100.0
     bw_default = CANTILEVER_BACKWALL_CM if t == ABUT_CANTILEVER else GRAVITY_BACKWALL_CM
@@ -285,3 +295,17 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
         has_anti_fall=bool(spec.get('has_anti_fall', False)),
         remaining_h=round(clr - lh, 3), warnings=warnings,
     )
+
+
+def default_pier_cap_short_m(abut: AbutmentModel | None) -> float:
+    """帽梁短邊投影長預設＝橋台 B2（或 B2+B3）的 2 倍。"""
+    seat = abut.seat_w if abut is not None else 0.60
+    return round(2.0 * seat, 3)
+
+
+def plan_support_kwargs(abut: AbutmentModel | None, pier_cap_short_m: float | None = None) -> dict:
+    """compute_deck_plan_model 的支承參數：背牆寬、橋座寬、帽梁短邊投影長。"""
+    if abut is None:
+        return {}
+    short = pier_cap_short_m if (pier_cap_short_m and pier_cap_short_m > 0) else default_pier_cap_short_m(abut)
+    return {'abut_backwall_m': abut.backwall_w, 'abut_seat_m': abut.seat_w, 'pier_cap_short_m': short}

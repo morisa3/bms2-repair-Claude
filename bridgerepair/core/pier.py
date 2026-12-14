@@ -116,7 +116,9 @@ class PierModel:
     pier_count: int = 0
     full_width_m: float = 8.5
     cap_x_left: float = 0.0
-    cap_width_m: float = 8.5
+    cap_width_m: float = 8.5          # 帽梁長邊投影長（橫橋向，預設＝全寬）
+    cap_short_m: float = 1.20         # 帽梁短邊投影長（順橋向，預設＝橋台 B2／B2+B3 × 2）
+    cap_short_auto: bool = True
     cap_height_m: float = 0.80
     cap_end_height_m: float = 0.55
     has_cap_beam: bool = True
@@ -154,6 +156,8 @@ class PierModel:
                 'enabled': self.has_cap_beam,
                 'x_left_m': round(self.cap_x_left, 3),
                 'width_m': round(self.cap_width_m, 3),
+                'long_projection_m': round(self.cap_width_m, 3),
+                'short_projection_m': round(self.cap_short_m, 3),
                 'height_m': round(self.cap_height_m, 3),
                 'end_height_m': round(self.cap_end_height_m, 3),
                 'tapered': self.pier_type == PIER_SINGLE_COL and self.cap_end_height_m < self.cap_height_m - 1e-3,
@@ -203,6 +207,12 @@ class PierModel:
                 ],
             },
         }
+
+
+def max_anti_fall_height(girder_h_m: float, bearing_h_m: float, diaphragm_h_m: float = 0.0) -> float:
+    """防落＋端橫隔梁總高不超過梁高＋支承高：回傳防落可用高度上限（m，最小 0.10）。"""
+    avail = float(girder_h_m or 0.0) + float(bearing_h_m or 0.0) - max(0.0, float(diaphragm_h_m or 0.0))
+    return round(max(0.10, avail), 3)
 
 
 def default_inner_anti_fall_width(sec: SectionModel) -> float:
@@ -269,6 +279,7 @@ def default_pier_spec(
         'v': 1,
         'pier_type': ptype,
         'cap_width_m': round(full_w, 2),
+        'cap_short_m': '',        # 留空＝橋台 B2（或 B2+B3）× 2
         'cap_height_m': cap_h,
         'cap_end_height_m': cap_end_h,
         'has_cap_beam': True,
@@ -342,6 +353,7 @@ def compute_pier_model(
     clearance_m: float | None = None,
     has_anti_fall_hint: bool = False,
     span_count: int = 1,
+    abut_seat_m: float | None = None,
 ) -> PierModel:
     """整合橫斷面與橋墩／防落設定，計算立面繪圖與 CAD 幾何模型。"""
     sc = max(1, int(span_count or 1))
@@ -355,6 +367,10 @@ def compute_pier_model(
     )
     ptype = normalize_pier_type(spec.get('pier_type'))
     cap_w = max(1.0, to_float(spec.get('cap_width_m')) or full_w)
+    raw_short = to_float(spec.get('cap_short_m'))
+    cap_short_auto = not (raw_short and raw_short > 0)
+    cap_short = round(2.0 * (abut_seat_m if (abut_seat_m and abut_seat_m > 0) else 0.60), 3) if cap_short_auto \
+        else max(0.3, float(raw_short))
     cap_h = max(0.25, to_float(spec.get('cap_height_m')) or 0.80)
     cap_end_h = to_float(spec.get('cap_end_height_m'))
     if cap_end_h is None or cap_end_h <= 0:
@@ -549,6 +565,8 @@ def compute_pier_model(
         full_width_m=full_w,
         cap_x_left=cap_x_left,
         cap_width_m=cap_w,
+        cap_short_m=cap_short,
+        cap_short_auto=cap_short_auto,
         cap_height_m=cap_h,
         cap_end_height_m=cap_end_h,
         has_cap_beam=has_cap,

@@ -21,7 +21,7 @@ from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_sca
 from bridgefill.site.pages import RepairRecord
 
 from .diaphragm import compute_deck_plan_model
-from .abutment import compute_abutment_model
+from .abutment import compute_abutment_model, plan_support_kwargs
 from .pier import compute_pier_model, parse_clearance_m
 from .section import RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_solid_slab, railing_spec_dict
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
@@ -317,18 +317,18 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     if sec_model.railing_type != RAILING_BLOCK_SPACED:
         hidden_dims = set(hidden_dims) | {'railing_spacing'}
     visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
-    deck_plan_model = compute_deck_plan_model(
-        sec_model,
-        dims.get('diaphragm_data'),
-        span_index=1,
-        span_count=span_count_int,
-        span_lengths=span_lengths_f or None,
-    )
     site_pier_type = cad.get('橋墩型式') or site_fields.get('橋墩型式', '')
     clearance_val = parse_clearance_m(dims.get('height_now')) or parse_clearance_m(dims.get('height_prior'))
     has_af_hint = any(
         '防落' in str(d.get('component') or '')
         for d in (latest_defects or [])
+    )
+    abut_model = compute_abutment_model(
+        sec_model,
+        dims.get('abutment_data'),
+        site_abut_type=cad.get('橋台型式') or site_fields.get('橋台型式', ''),
+        clearance_m=clearance_val,
+        has_anti_fall_hint=has_af_hint,
     )
     pier_model = compute_pier_model(
         sec_model,
@@ -337,6 +337,15 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
         clearance_m=clearance_val,
         has_anti_fall_hint=has_af_hint,
         span_count=span_count_int,
+        abut_seat_m=abut_model.seat_w,
+    )
+    deck_plan_model = compute_deck_plan_model(
+        sec_model,
+        dims.get('diaphragm_data'),
+        span_index=1,
+        span_count=span_count_int,
+        span_lengths=span_lengths_f or None,
+        **plan_support_kwargs(abut_model, pier_model.cap_short_m if span_count_int >= 2 else None),
     )
     lower_geom: dict = {
         'bridge_type': bridge_type,
@@ -402,13 +411,6 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     }
     if span_count_int >= 2:
         cad_geometry['pier'] = pier_model.to_cad_dict()
-    abut_model = compute_abutment_model(
-        sec_model,
-        dims.get('abutment_data'),
-        site_abut_type=cad.get('橋台型式') or site_fields.get('橋台型式', ''),
-        clearance_m=clearance_val,
-        has_anti_fall_hint=has_af_hint,
-    )
     cad_geometry['abutment'] = abut_model.to_dict()
     annotations = {
         'prior2': _pick('prior2'),

@@ -10,6 +10,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, Q
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..core.abutment import ABUT_CANTILEVER, ABUT_STUB, BREAK_DEPTH_M, AbutmentModel
+from ..core.pier import max_anti_fall_height
 from ..core.section import SectionModel, fmt_num
 
 ABUT_FILL = QColor('#e7e2d8')
@@ -115,6 +116,48 @@ def _dim_v(p: QPainter, x: float, y1: float, y2: float, label: str, *, right: bo
     p.restore()
 
 
+def profile_span_at(abut: AbutmentModel, y: float) -> tuple[float, float]:
+    """橋台剖面在高程 y 的水平範圍（局部 x 最小、最大）。"""
+    pts = abut.profile()
+    xs: list[float] = []
+    n = len(pts)
+    for i in range(n):
+        (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
+        if (y1 - y) * (y2 - y) <= 0 and abs(y2 - y1) > 1e-9:
+            xs.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+    if not xs:
+        return 0.0, abut.seat_w
+    return min(xs), max(xs)
+
+
+def draw_label_in_block(p: QPainter, r: QRectF, text: str, color: QColor = QColor('#1f2937')):
+    """把文字放進圖塊內：放得下就橫寫，太窄則逐字直書，必要時縮小字級。"""
+    p.save()
+    p.setPen(color)
+    for fsz in (8.6, 8.0, 7.4, 6.8, 6.2):
+        p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
+        fm = QFontMetrics(p.font())
+        if fm.horizontalAdvance(text) <= r.width() - 4 and fm.height() <= r.height():
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+            p.restore()
+            return
+        chars = [c for c in text.replace(' ', '')]
+        # 數字與英文合併為同一行（例：A1、P12）
+        lines: list[str] = []
+        for c in chars:
+            if lines and c.isascii() and lines[-1][-1:].isascii():
+                lines[-1] += c
+            else:
+                lines.append(c)
+        w = max(fm.horizontalAdvance(ln) for ln in lines)
+        if w <= r.width() - 2 and fm.height() * len(lines) <= r.height():
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, '\n'.join(lines))
+            p.restore()
+            return
+    p.drawText(r, Qt.AlignmentFlag.AlignCenter, '\n'.join(text.replace(' ', '')))
+    p.restore()
+
+
 def cm(v_m: float) -> str:
     return fmt_num(round(v_m * 100.0, 1), 1)
 
@@ -161,7 +204,7 @@ class AbutmentElevationCanvas(QWidget):
         self._sec = sec
         self._abut = abut
         self._diaph_thk = max(0.15, float(diaphragm_thickness_m or 0.30))
-        self._diaph_h = max(0.0, float(diaphragm_height_m or 0.0))
+        self._diaph_h = float(diaphragm_height_m) if diaphragm_height_m is not None else 0.0   # <0＝無端橫隔梁
         self._af_h = max(0.15, float(af_height_m or 0.40))
         self._support_label = support_label or '橋台 A1'
         self.update()
@@ -250,10 +293,6 @@ class AbutmentElevationCanvas(QWidget):
             p.setPen(QPen(OUTLINE, 1.2))
             dt = a.deck_t
             p.drawRect(QRectF(P(min_x, gb + a.girder_depth + dt), P(g_end, gb + a.girder_depth)))
-            # 引道版（虛線）位於背牆頂
-            p.setPen(QPen(MUTED, 1.0, Qt.PenStyle.DashLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(QRectF(P(a.seat_w, a.backwall_top_y + dt), P(max_x, a.backwall_top_y)))
             p.setPen(GIRDER_EDGE)
             p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
             p.drawText(QRectF(P(min_x, gb + a.girder_depth), P(g_end - self._diaph_thk, gb)),
@@ -278,7 +317,7 @@ class AbutmentElevationCanvas(QWidget):
             p.restore()
 
         # 頭尾橫隔梁：切齊背牆前緣（含在橋台內，位於橋座上方）
-        if not a.is_slab:
+        if not a.is_slab and self._diaph_h >= 0:
             d_top = gb + a.girder_depth
             d_h = self._diaph_h if self._diaph_h > 0 else a.girder_depth
             d_bot = max(gb, d_top - d_h)
@@ -296,6 +335,8 @@ class AbutmentElevationCanvas(QWidget):
 
         # 防落設施（梁間剪力榫，位於橋座頂、端橫隔梁前方）
         if a.has_anti_fall:
+            d_used = (self._diaph_h if self._diaph_h > 0 else a.girder_depth) if (not a.is_slab and self._diaph_h >= 0) else 0.0
+            af_h = min(self._af_h, max_anti_fall_height(a.girder_depth, a.bearing_h, d_used))
             lp = a.ledge_proj if a.ledge_on else 0.0
             x1 = lp + 0.05
             x2 = max(x1 + 0.10, g_end - (0 if a.is_slab else self._diaph_thk) - 0.05)
@@ -303,11 +344,11 @@ class AbutmentElevationCanvas(QWidget):
             p.save()
             p.setBrush(AF_FILL)
             p.setPen(QPen(AF_EDGE, 1.2, Qt.PenStyle.DashLine))
-            p.drawRect(QRectF(P(x1, a.seat_y + self._af_h), P(x2, a.seat_y)))
+            p.drawRect(QRectF(P(x1, a.seat_y + af_h), P(x2, a.seat_y)))
             p.setPen(AF_EDGE)
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
             p.drawText(QPointF(X(x1) - 2 - QFontMetrics(p.font()).horizontalAdvance('防落'),
-                               Y(a.seat_y + self._af_h / 2) + 4), '防落')
+                               Y(a.seat_y + af_h / 2) + 4), '防落')
             p.restore()
 
         # ── 尺寸標註 ──
@@ -323,7 +364,10 @@ class AbutmentElevationCanvas(QWidget):
         # 右側：背牆高 H1／HF5
         x_r = X(a.seat_w + a.backwall_w) + 16
         top_lbl = f'{a.top_label}={cm(a.top_h)}'
-        _dim_v(p, x_r, Y(a.seat_y), Y(a.backwall_top_y), top_lbl, right=True, ext_to=X(a.seat_w + a.backwall_w))
+        _dim_v(p, x_r, Y(a.seat_y), Y(a.seat_y + a.top_h), top_lbl, right=True, ext_to=X(a.seat_w + a.backwall_w))
+        if a.backwall_top_y - (a.seat_y + a.top_h) > 1e-3:
+            _dim_v(p, x_r, Y(a.seat_y + a.top_h), Y(a.backwall_top_y), f'板厚 {cm(a.deck_t)}', right=True,
+                   color=DIM2, ext_to=X(a.seat_w + a.backwall_w))
         # 左側：淨高分配（外緣突出＋剩餘高度＝梁下淨高）
         x_l1 = X(min(front_x, 0.0)) - 18
         x_l2 = x_l1 - 52
@@ -342,6 +386,7 @@ class AbutmentElevationCanvas(QWidget):
         else:
             note = (f'{a.top_label}＝梁高 {cm(a.girder_depth)}cm'
                     + (f'＋支承 {cm(a.bearing_h)}cm' if a.include_bearing else '（不含支承）'))
+            note += f'；背牆頂再加板厚 {cm(a.deck_t)}cm，與橋面板頂齊平'
         if a.abut_type == ABUT_STUB:
             note += '｜短塊式：無外緣突出'
         note += '｜地面下基礎以折斷線省略'
@@ -386,11 +431,15 @@ def draw_abutment_in_section(
     p: QPainter, abut: AbutmentModel, *, origin_x: float, full_w: float, girder_bot_y: float,
     deck_bot_y: float, scale: float, girder_spans_px: list[tuple[float, float]] | None = None,
     girder_bottoms_px: list[float] | None = None, af_blocks=None, stage: str = 'back',
-    diaphragm_h_m: float = 0.0, girder_labels: list[str] | None = None,
+    diaphragm_h_m: float = 0.0, girder_labels: list[str] | None = None, deck_top_y: float | None = None,
+    label: str = '橋台',
 ):
-    """橫斷面（面向橋台）上的橋台：stage='back' 畫橋台本體與背牆；stage='front' 畫端橫隔梁、支承與防落。
+    """橫斷面（面向橋台）上的橋台，分三階段繪製：
 
-    girder_spans_px：各主梁 (左緣, 右緣) 螢幕 x；af_blocks：PierModel.anti_fall_blocks（x 為 m，自左緣）。
+    - 'back'：橋台本體與背牆（背牆頂與橋面板頂齊平），畫在主梁之前；
+    - 'diaphragm'：端橫隔梁，自相鄰主梁中心到中心、畫在主梁之前，主梁輪廓蓋上後即佔滿梁間
+      （預力 I 梁隔梁底切平下翼板頂）；
+    - 'front'：支承、防落設施（防落＋橫隔梁總高不超過梁高＋支承高）與主梁編號。
     """
     ext = 0.25
     x1 = origin_x - ext * scale
@@ -398,20 +447,20 @@ def draw_abutment_in_section(
     seat_y = girder_bot_y + abut.bearing_h * scale
     ground_y = seat_y + abut.clearance * scale
     break_y = ground_y + BREAK_DEPTH_M * scale
+    top_y = deck_top_y if deck_top_y is not None else deck_bot_y
+    spans = list(girder_spans_px or [])
     if stage == 'back':
         p.save()
-        # 背牆（位於主梁之後）：橋座頂 → 梁頂（橋面板底）
         p.setBrush(QColor('#efebe4'))
         p.setPen(QPen(ABUT_EDGE, 1.0))
-        p.drawRect(QRectF(x1, deck_bot_y, x2 - x1, seat_y - deck_bot_y))
-        # 橋台牆身：橋座 → 地面下折斷處
+        p.drawRect(QRectF(x1, top_y, x2 - x1, seat_y - top_y))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ABUT_FILL)
         p.drawRect(QRectF(x1, seat_y, x2 - x1, break_y - seat_y))
         p.setPen(QPen(ABUT_EDGE, 1.4))
         p.drawLine(QPointF(x1, seat_y), QPointF(x2, seat_y))
-        p.drawLine(QPointF(x1, deck_bot_y), QPointF(x1, break_y))
-        p.drawLine(QPointF(x2, deck_bot_y), QPointF(x2, break_y))
+        p.drawLine(QPointF(x1, top_y), QPointF(x1, break_y))
+        p.drawLine(QPointF(x2, top_y), QPointF(x2, break_y))
         if abut.ledge_on and abut.ledge_h > 0:
             ly = seat_y + abut.ledge_h * scale
             p.setPen(QPen(ABUT_EDGE, 1.0))
@@ -421,15 +470,26 @@ def draw_abutment_in_section(
         draw_ground(p, x2, x2 + 30, ground_y)
         p.setPen(QPen(GROUND, 1.0, Qt.PenStyle.DashLine))
         p.drawLine(QPointF(x1, ground_y), QPointF(x2, ground_y))
-        p.setPen(QColor('#57534e'))
-        p.setFont(QFont('Microsoft JhengHei', 8.4, QFont.Weight.Bold))
-        p.drawText(QRectF(x1, seat_y + abut.ledge_h * scale, x2 - x1, ground_y - seat_y - abut.ledge_h * scale),
-                   Qt.AlignmentFlag.AlignCenter, f'橋台（{abut.abut_type}）')
+        lt = seat_y + abut.ledge_h * scale
+        draw_label_in_block(p, QRectF(x1, lt, x2 - x1, ground_y - lt), label, QColor('#57534e'))
         p.restore()
         return
 
-    # front：支承、端橫隔梁、防落
-    spans = list(girder_spans_px or [])
+    if stage == 'diaphragm':
+        if len(spans) < 2 or diaphragm_h_m < 0:
+            return
+        d_h = diaphragm_h_m if diaphragm_h_m > 0 else (girder_bot_y - deck_bot_y) / scale
+        d_bot = min(girder_bot_y, deck_bot_y + d_h * scale)
+        centers = [(gl + gr) / 2.0 for gl, gr in spans]
+        p.save()
+        p.setBrush(DIAPH_FILL)
+        p.setPen(QPen(DIAPH_EDGE, 1.2))
+        for c0, c1 in zip(centers[:-1], centers[1:]):
+            p.drawRect(QRectF(c0, deck_bot_y, c1 - c0, max(4.0, d_bot - deck_bot_y)))
+        p.restore()
+        return
+
+    # front：支承、防落、主梁編號
     bots = list(girder_bottoms_px or [girder_bot_y] * len(spans))
     p.save()
     if abut.bearing_h > 0:
@@ -439,31 +499,26 @@ def draw_abutment_in_section(
             w = (gr - gl) * 0.7
             cx = (gl + gr) / 2.0
             p.drawRect(QRectF(cx - w / 2.0, gb, w, max(2.0, seat_y - gb)))
-    if len(spans) >= 2:
-        d_bot = girder_bot_y - 0.05 * scale
-        if diaphragm_h_m > 0:
-            d_bot = min(d_bot, deck_bot_y + diaphragm_h_m * scale)
-        p.setBrush(QColor(253, 230, 138, 225))
-        p.setPen(QPen(DIAPH_EDGE, 1.2))
-        for (gl0, gr0), (gl1, gr1) in zip(spans[:-1], spans[1:]):
-            if gl1 - gr0 < 2:
-                continue
-            p.drawRect(QRectF(gr0, deck_bot_y, gl1 - gr0, max(4.0, d_bot - deck_bot_y)))
+    if len(spans) >= 2 and diaphragm_h_m >= 0:
+        d_h = diaphragm_h_m if diaphragm_h_m > 0 else (girder_bot_y - deck_bot_y) / scale
+        d_bot = min(girder_bot_y, deck_bot_y + d_h * scale)
+        gr0, gl1 = spans[0][1], spans[1][0]
         p.setPen(QColor('#78350f'))
         p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
-        gr0, gl1 = spans[0][1], spans[1][0]
         p.drawText(QRectF(gr0, deck_bot_y, gl1 - gr0, max(10.0, d_bot - deck_bot_y)),
                    Qt.AlignmentFlag.AlignCenter, '端橫隔梁')
     if abut.has_anti_fall and af_blocks:
+        g_h_m = (girder_bot_y - deck_bot_y) / scale
+        d_h = diaphragm_h_m if (diaphragm_h_m > 0 and len(spans) >= 2) else 0.0
+        cap_h = max_anti_fall_height(g_h_m, abut.bearing_h, d_h)
         p.setBrush(AF_FILL)
         p.setPen(QPen(AF_EDGE, 1.3))
-        margin = 0.10 * scale
+        margin = 0.05 * scale
         first = None
         for b in af_blocks:
             bx1 = origin_x + float(b.x_left) * scale
             bx2 = origin_x + float(b.x_right) * scale
-            # 不與主梁（含支承）重疊：夾在相鄰主梁淨距內
-            for gl, gr in spans:
+            for gl, gr in spans:          # 不與主梁重疊：夾在相鄰主梁淨距內
                 if gl < bx2 and gr > bx1:
                     if (gl + gr) / 2.0 < (bx1 + bx2) / 2.0:
                         bx1 = max(bx1, gr + margin)
@@ -471,14 +526,12 @@ def draw_abutment_in_section(
                         bx2 = min(bx2, gl - margin)
             if bx2 - bx1 < 3:
                 continue
-            bh = float(b.height) * scale
+            bh = min(float(b.height), cap_h) * scale
             p.drawRect(QRectF(bx1, seat_y - bh, bx2 - bx1, bh))
             if first is None:
-                first = (bx1, bx2, seat_y - bh, bh)
+                first = QRectF(bx1, seat_y - bh, bx2 - bx1, bh)
         if first is not None:
-            p.setPen(AF_EDGE)
-            p.setFont(QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold))
-            p.drawText(QRectF(first[0], first[2], first[1] - first[0], first[3]), Qt.AlignmentFlag.AlignCenter, '防落')
+            draw_label_in_block(p, first, '防落', AF_EDGE)
     if girder_labels:
         p.setFont(QFont('Microsoft JhengHei', 8, QFont.Weight.Bold))
         fm = QFontMetrics(p.font())
@@ -502,4 +555,5 @@ def side_profile_mapper(abut: AbutmentModel, *, end_x_px: float, girder_bot_y: f
 __all__ = [
     'AbutmentElevationCanvas', 'draw_abutment_in_section', 'draw_profile_mapped', 'draw_break_line',
     'draw_ground', 'section_abutment_extra_height', 'side_profile_mapper', 'break_line_points',
+    'profile_span_at', 'draw_label_in_block',
 ]

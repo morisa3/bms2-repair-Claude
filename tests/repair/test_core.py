@@ -1019,3 +1019,62 @@ def test_abutment_types_ranges_and_height_allocation():
     raw = ab.format_abutment_spec({'abut_type': '懸臂式', 'seat_cm': 55})
     assert ab.resolve_abutment_spec(sec, raw)['seat_cm'] == 55
     assert ab.compute_abutment_model(sec, raw, clearance_m=3).to_dict()['labels']['seat'] == 'B2+B3'
+
+
+def test_abutment_backwall_span_extents_pier_cap_and_pci_diaphragm():
+    from bridgerepair.core import abutment as ab
+    from bridgerepair.core import diaphragm as dg
+    from bridgerepair.core import pier as pr
+    from bridgerepair.core import section
+    from bridgerepair.core.section import KIND_T_GIRDER, SectionModel
+
+    sec = SectionModel()
+    sec.kind = KIND_T_GIRDER
+    sec.girder_height = 1.0
+    sec.deck_thickness = 0.2
+    g = ab.compute_abutment_model(sec, {'abut_type': '重力式', 'seat_cm': 60}, clearance_m=3.2)
+    # 1. 背牆頂與橋面板頂齊平（H1＋板厚）
+    assert abs(g.backwall_top_y - g.superstructure_top_y) < 1e-9
+    assert abs(g.backwall_h - (g.top_h + 0.2)) < 1e-9
+    nb = ab.compute_abutment_model(sec, {'abut_type': '重力式', 'include_bearing': False}, clearance_m=3.2)
+    assert nb.bearing_h == 0 and abs(nb.top_h - 1.0) < 1e-9
+
+    # 2. 帽梁短邊投影長預設＝2×B2；支承參數
+    assert abs(ab.default_pier_cap_short_m(g) - 1.2) < 1e-9
+    kw = ab.plan_support_kwargs(g)
+    assert kw == {'abut_backwall_m': g.backwall_w, 'abut_seat_m': 0.6, 'pier_cap_short_m': 1.2}
+    assert ab.plan_support_kwargs(g, 2.0)['pier_cap_short_m'] == 2.0
+
+    full = section.compute_section_model({
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '8.5', 'width_min': '7.5',
+        'girder_count': '3', 'girder_height': '1.2', 'girder_width': '0.5', 'cantilever_width': '1.0',
+        'inner_slab_width': '2.5', 'span_length': '20',
+    })
+    pm = pr.compute_pier_model(full, None, span_count=2, abut_seat_m=0.6, clearance_m=3.0)
+    assert abs(pm.cap_short_m - 1.2) < 1e-9
+    cad = pm.to_cad_dict()['cap_beam']
+    assert 'long_projection_m' in cad and abs(cad['short_projection_m'] - 1.2) < 1e-9
+
+    # 4. 跨長含背牆：A1 端主梁自背牆前緣起；P1 端伸至墩中心，頭尾隔梁落在支承投影內
+    plan = dg.compute_deck_plan_model(full, None, span_index=1, span_count=2, span_lengths=[20.0, 20.0], **kw)
+    assert abs(plan.girder_y0_m - g.backwall_w) < 1e-9 and abs(plan.girder_y1_m - 20.0) < 1e-9
+    assert abs(plan.start_cap_m - 0.6) < 1e-9 and abs(plan.end_cap_m - 0.6) < 1e-9
+    ends = [d for d in plan.diaphragms if d.is_end]
+    assert ends
+    y_min = min(d.y_center_m for d in ends)
+    y_max = max(d.y_center_m for d in ends)
+    assert abs(y_min - (plan.girder_y0_m + ends[0].thickness_m / 2)) < 1e-6
+    assert abs(y_max - (20.0 - ends[0].thickness_m / 2)) < 1e-6
+    assert y_max - ends[0].thickness_m / 2 >= 20.0 - plan.end_cap_m - 1e-9
+    p2 = dg.compute_deck_plan_model(full, None, span_index=2, span_count=2, span_lengths=[20.0, 20.0], **kw)
+    assert abs(p2.girder_y0_m) < 1e-9 and abs(p2.girder_y1_m - (20.0 - g.backwall_w)) < 1e-9
+
+    # 5. 防落＋橫隔梁總高不超過梁高＋支承高
+    assert abs(pr.max_anti_fall_height(2.0, 0.15, 1.6) - 0.55) < 1e-9
+    assert pr.max_anti_fall_height(1.0, 0.0, 1.5) == 0.10
+
+    # 6. 預力 I 梁隔梁高＝GHT－BFT
+    pci = SectionModel()
+    pci.kind = section.KIND_PCI
+    pci.pci_spec = {'GHT': 200.0, 'BFT': 20.0}
+    assert abs(dg.pci_diaphragm_height_m(pci) - 1.8) < 1e-9

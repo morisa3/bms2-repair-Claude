@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 
 from .section import (
-    KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, to_float,
+    KIND_PCI, KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, to_float,
 )
 
 MIN_DIAPHRAGM_ROWS = 1
@@ -137,6 +137,11 @@ class DeckPlanModel:
     end_width_m: float = 0.25
     mid_width_m: float = 0.20
     height_m: float = 0.60
+    height_auto: bool = False                 # 預力 I 梁：隔梁高＝GHT－BFT（隔梁底切齊下翼板頂）
+    girder_y0_m: float = 0.0                  # 主梁沿跨長起點（橋台端扣背牆寬；橋墩端＝墩中心）
+    girder_y1_m: float = 15.0                 # 主梁沿跨長終點
+    start_cap_m: float = 0.0                  # 起端支承投影長（橋台：橋座寬；橋墩：短邊投影長／2）
+    end_cap_m: float = 0.0
     bays: list[BayDescriptor] = field(default_factory=list)
     girders: list[PlanGirder] = field(default_factory=list)
     active_row_keys: list[str] = field(default_factory=list)
@@ -158,6 +163,11 @@ class DeckPlanModel:
             'end_width_m': round(self.end_width_m, 3),
             'mid_width_m': round(self.mid_width_m, 3),
             'height_m': round(self.height_m, 3),
+            'height_auto_pci': self.height_auto,
+            'girder_y0_m': round(self.girder_y0_m, 3),
+            'girder_y1_m': round(self.girder_y1_m, 3),
+            'start_cap_m': round(self.start_cap_m, 3),
+            'end_cap_m': round(self.end_cap_m, 3),
             'active_rows': list(self.active_row_keys),
             'girders': [
                 {
@@ -423,6 +433,25 @@ def _default_bays_for_section(sec: SectionModel, bays: list[BayDescriptor]) -> l
     return selected
 
 
+def pci_diaphragm_height_m(sec: SectionModel) -> float | None:
+    """預力 I 梁隔梁置於 DoIAPM 處、佔滿梁間，隔梁底切平下翼板 BFT 頂部：高＝GHT－BFT（m）。"""
+    specs: list[dict] = []
+    if sec.is_widened and sec.segments:
+        specs = [dict(sg.pci_spec) for sg in sec.segments if sg.kind == KIND_PCI and sg.pci_spec]
+    elif sec.kind == KIND_PCI and sec.pci_spec:
+        specs = [dict(sec.pci_spec)]
+    vals = []
+    for sp in specs:
+        try:
+            ght = float(sp.get('GHT') or 0)
+            bft = float(sp.get('BFT') or 0)
+        except (TypeError, ValueError):
+            continue
+        if ght > bft > 0:
+            vals.append((ght - bft) / 100.0)
+    return round(max(vals), 3) if vals else None
+
+
 def default_diaphragm_spec(
     sec: SectionModel,
     span_length_m: float | None = None,
@@ -439,6 +468,9 @@ def default_diaphragm_spec(
         if ghs:
             gh = max(ghs)
     dh = round(max(0.35, min(gh, gh * 0.8)), 2) if gh > 0 else 0.60
+    pci_dh = pci_diaphragm_height_m(sec)
+    if pci_dh:
+        dh = pci_dh
 
     if is_slab_only:
         return {
@@ -565,8 +597,15 @@ def compute_deck_plan_model(
     span_index: int = 1,
     span_count: int = 1,
     span_lengths: list[float] | None = None,
+    abut_backwall_m: float = 0.0,
+    abut_seat_m: float = 0.0,
+    pier_cap_short_m: float = 0.0,
 ) -> DeckPlanModel:
-    """整合橫斷面模型與橫隔梁配置，產出橋面板平面圖繪製與 CAD 用完整幾何＋編碼模型。"""
+    """整合橫斷面模型與橫隔梁配置，產出橋面板平面圖繪製與 CAD 用完整幾何＋編碼模型。
+
+    跨長含背牆：橋台端主梁自背牆前緣起算（扣背牆寬）；橋墩端主梁伸至墩中心（短邊投影長一半計入跨長）。
+    頭尾橫隔梁切齊主梁端，因此落在橋台橋座或橋墩帽梁投影內。
+    """
     sc = max(1, int(span_count or 1))
     si = max(1, min(sc, int(span_index or 1)))
     if span_lengths and len(span_lengths) >= si and span_lengths[si - 1] > 0:
@@ -591,6 +630,20 @@ def compute_deck_plan_model(
     end_w = max(0.10, float(spec.get('end_width_m') or 0.25))
     mid_w = max(0.10, float(spec.get('mid_width_m') or 0.20))
     dh = max(0.20, float(spec.get('height_m') or 0.60))
+    pci_dh = pci_diaphragm_height_m(sec)
+    if pci_dh:
+        dh = pci_dh
+    bw = max(0.0, float(abut_backwall_m or 0.0))
+    half_cap = max(0.0, float(pier_cap_short_m or 0.0)) / 2.0
+    start_is_abut = si == 1
+    end_is_abut = si >= sc
+    gy0 = bw if start_is_abut else 0.0
+    gy1 = span_len - (bw if end_is_abut else 0.0)
+    if gy1 - gy0 < 1.0:
+        gy0, gy1 = 0.0, span_len
+    start_cap = (float(abut_seat_m or 0.0) if start_is_abut else half_cap)
+    end_cap = (float(abut_seat_m or 0.0) if end_is_abut else half_cap)
+    glen = gy1 - gy0
     row_count = int(spec.get('row_count') or 0)
     enabled = bool(spec.get('enabled')) and bool(girders) and row_count > 0
 
@@ -613,11 +666,11 @@ def compute_deck_plan_model(
             active_rows.append(rd.row_key)
             thick = end_w if rd.is_end else mid_w
             if rd.y_ratio <= 1e-6:
-                yc = thick / 2.0
+                yc = gy0 + thick / 2.0
             elif rd.y_ratio >= 1.0 - 1e-6:
-                yc = max(thick / 2.0, span_len - thick / 2.0)
+                yc = max(gy0 + thick / 2.0, gy1 - thick / 2.0)
             else:
-                yc = span_len * rd.y_ratio
+                yc = gy0 + glen * rd.y_ratio
             row_y_list.append(yc)
             seq = 0
             for b in bays:
@@ -650,15 +703,15 @@ def compute_deck_plan_model(
             bay_id='ALL',
             x0=0.0,
             x1=full_w,
-            y0_m=0.0,
-            y1_m=span_len,
+            y0_m=gy0,
+            y1_m=gy1,
         ))
     else:
-        y_cuts = [0.0]
+        y_cuts = [gy0]
         for yc in sorted(row_y_list):
-            if yc > 0.35 and yc < span_len - 0.35:
+            if yc > gy0 + 0.35 and yc < gy1 - 0.35:
                 y_cuts.append(yc)
-        y_cuts.append(span_len)
+        y_cuts.append(gy1)
         for band_i in range(len(y_cuts) - 1):
             y0, y1 = y_cuts[band_i], y_cuts[band_i + 1]
             for b in interior_bays:
@@ -708,6 +761,11 @@ def compute_deck_plan_model(
         end_width_m=end_w,
         mid_width_m=mid_w,
         height_m=dh,
+        height_auto=bool(pci_dh),
+        girder_y0_m=gy0,
+        girder_y1_m=gy1,
+        start_cap_m=start_cap,
+        end_cap_m=end_cap,
         bays=bays,
         girders=girders,
         active_row_keys=active_rows,
