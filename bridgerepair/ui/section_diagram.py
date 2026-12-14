@@ -1910,6 +1910,7 @@ class SectionDiagramWidget(QWidget):
         photos: list[dict] | None = None,
         annotation_count: int = 0,
         saved_plan: SheetLayoutPlan | None = None,
+        callout_kinds=(),
     ):
         self.layout_composer.set_bridge_context(
             bridge_name=bridge_name,
@@ -1922,6 +1923,7 @@ class SectionDiagramWidget(QWidget):
             photos=photos,
             annotation_count=annotation_count,
             saved_plan=saved_plan,
+            callout_kinds=callout_kinds,
         )
 
     def sync_sheet_layout_photos(self, photos: list[dict], *, emit: bool = True):

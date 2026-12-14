@@ -64,6 +64,18 @@ BLOCK_SECTION_ABUT = 'section_abut'   # 橋台端橫斷面（含橋台；ref 1�
 
 ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER)
 
+CALLOUT_RESERVE_W_M = 13.0   # 圖面有缺失引線說明時，右側預留的文字寬度（1:100）
+_VIEW_TO_BLOCK = {
+    'section': BLOCK_SECTION, 'plan': BLOCK_PLAN_LOWER, 'plan_upper': BLOCK_PLAN_UPPER, 'pier': BLOCK_PIER,
+    'side_left': BLOCK_SIDE_LEFT, 'side_right': BLOCK_SIDE_RIGHT,
+}
+
+
+def callout_block_kinds(annotations) -> tuple[str, ...]:
+    """有缺失標註的圖面種類（這些圖面右側需預留引線說明文字的寬度）。"""
+    kinds = {_VIEW_TO_BLOCK.get(getattr(a, 'view', '')) for a in (annotations or [])}
+    return tuple(sorted(k for k in kinds if k))
+
 
 def page_code(page_index: int, sheet_no: int = 1) -> str:
     """0 → 'S-1'，1 → 'S-1a'，2 → 'S-1b'…（sheet_no 為圖框欄位：S-2、S-2a…）"""
@@ -295,24 +307,28 @@ def mtext_height(text: str, char_h: float, width: float) -> float:
     return round(char_h + (n - 1) * char_h * MTEXT_LINE_FACTOR, 3)
 
 
-def notes_required_height(plan: 'SheetLayoutPlan', width: float, annotation_count: int = 0) -> float:
-    """說明區塊依文字長度所需的高度（與 cad_export 的排版規則一致）。"""
+def notes_required_height(plan: 'SheetLayoutPlan', width: float, annotation_count: int = 0,
+                          listed_count: int = 0) -> float:
+    """說明區塊依文字長度所需的高度（與 cad_export 的排版規則一致）。
+
+    缺失說明改以引線標在各圖面旁，說明區只留一行合計；listed_count 為未畫在任何圖面、需列於說明區的筆數。
+    """
     k = plan.k
     h = 0.5 * k
-    if annotation_count:
-        h += 1.0 * k + 4.2 * k * annotation_count
+    if annotation_count or listed_count:
+        h += 1.0 * k + 4.2 * k * max(0, int(listed_count or 0))
     h += 0.8 * k + mtext_height(plan.general_note, NOTE_TEXT_H * k, width) + 0.4 * k
     return round(h, 2)
 
 
-def fit_notes_block(plan: 'SheetLayoutPlan', annotation_count: int = 0) -> bool:
+def fit_notes_block(plan: 'SheetLayoutPlan', annotation_count: int = 0, listed_count: int = 0) -> bool:
     """依說明文字長度自動調整說明區塊高度（寬度保留使用者設定），保持下緣位置往上長並鎖在黃色內框內。"""
     blk = plan.block_of(BLOCK_NOTES)
     if blk is None:
         return False
     k = plan.k
     blk.width = round(max(NOTES_MIN_W * k, blk.width), 2)
-    need = notes_required_height(plan, blk.width, annotation_count)
+    need = notes_required_height(plan, blk.width, annotation_count, listed_count)
     if abs(need - blk.height) < 0.01:
         return False
     blk.height = need
@@ -406,6 +422,7 @@ def build_default_layout(
     photos: list[dict] | None = None,
     annotation_count: int = 0,
     scale: int = 100,
+    callout_kinds=(),
 ) -> SheetLayoutPlan:
     """依 乾淨圖框.dxf 標準紅框與工程師做圖習慣產出初始排版（每張照片獨立框、上/下構平面圖分離、可選左/右側視圖）。"""
     scale = scale if scale in VALID_SCALES else 100
@@ -427,6 +444,16 @@ def build_default_layout(
     pier_w = round(fw + 3.0 * k, 2)
     pier_h = round(max(3.5, pier_height_m + 2.2) + 2.2 * k, 2)
     side_w = round(sl + 3.0 * k, 2)
+    co = round(CALLOUT_RESERVE_W_M * k, 2)
+    ck = set(callout_kinds or ())
+    lo_plan_w = round(plan_w + (co if BLOCK_PLAN_LOWER in ck else 0.0), 2)
+    up_plan_w = round(plan_w + (co if BLOCK_PLAN_UPPER in ck else 0.0), 2)
+    if BLOCK_SECTION in ck:
+        sec_w = round(sec_w + co, 2)
+    if BLOCK_PIER in ck:
+        pier_w = round(pier_w + co, 2)
+    side_l_w = round(side_w + (co if BLOCK_SIDE_LEFT in ck else 0.0), 2)
+    side_r_w = round(side_w + (co if BLOCK_SIDE_RIGHT in ck else 0.0), 2)
     side_h = round(max(3.2, total_elev_h + 1.2) + 2.4 * k, 2)
 
     # 1. 位置圖（依 乾淨圖框.dxf 實測 21.17 × 15.88 + 底部標題與座標 2.4）
@@ -472,7 +499,7 @@ def build_default_layout(
     avail_bot_h = max(0.0, top_used_y - (tbh + 1.2 * k))
 
     # 3a. 橋面平面圖（上構：路面＋護欄）
-    up_fits_p0 = (plan_h <= avail_bot_h and 3.6 * k + plan_w <= sw - pad)
+    up_fits_p0 = (plan_h <= avail_bot_h and 3.6 * k + up_plan_w <= sw - pad)
     if up_fits_p0:
         up_page, up_x, up_y = 0, round(3.6 * k, 2), round(tbh + 1.2 * k, 2)
     else:
@@ -481,32 +508,32 @@ def build_default_layout(
     blocks.append(LayoutBlock(
         id='plan_upper', kind=BLOCK_PLAN_UPPER,
         label=f'🛣 橋面平面圖(上構：路面＋護欄) ({fw:.1f}×{sl:.1f}m)',
-        page=up_page, x=up_x, y=up_y, width=plan_w, height=plan_h, visible=True,
+        page=up_page, x=up_x, y=up_y, width=up_plan_w, height=plan_h, visible=True,
     ))
 
     # 3b. 橋面板平面圖（下構：主梁＋隔梁）
-    lo_cand_x = round(up_x + plan_w + 3.0 * k, 2)
-    if up_page == 0 and plan_h <= avail_bot_h and lo_cand_x + plan_w <= sw - pad:
+    lo_cand_x = round(up_x + up_plan_w + 3.0 * k, 2)
+    if up_page == 0 and plan_h <= avail_bot_h and lo_cand_x + lo_plan_w <= sw - pad:
         lo_page, lo_x, lo_y = 0, lo_cand_x, round(tbh + 1.2 * k, 2)
     else:
         page_count = max(page_count, 2)
         lo_page = 1
-        lo_x = round(up_x + plan_w + 3.0 * k, 2) if up_page == 1 else round(3.6 * k, 2)
+        lo_x = round(up_x + up_plan_w + 3.0 * k, 2) if up_page == 1 else round(3.6 * k, 2)
         lo_y = round(max(tbh + 1.2 * k, sh - pad - plan_h), 2)
     blocks.append(LayoutBlock(
         id='plan_lower', kind=BLOCK_PLAN_LOWER,
         label=f'🗺 橋面板平面圖(下構：主梁＋隔梁) ({fw:.1f}×{sl:.1f}m)',
-        page=lo_page, x=lo_x, y=lo_y, width=plan_w, height=plan_h, visible=True,
+        page=lo_page, x=lo_x, y=lo_y, width=lo_plan_w, height=plan_h, visible=True,
     ))
 
     # 3c. 橫斷面圖
-    sec_cand_x = round(lo_x + plan_w + 3.0 * k, 2)
+    sec_cand_x = round(lo_x + lo_plan_w + 3.0 * k, 2)
     if lo_page == 0 and sec_h <= avail_bot_h and sec_cand_x + sec_w <= sw - pad:
         sec_page, sec_x, sec_y = 0, sec_cand_x, round(tbh + 1.2 * k + max(0.0, (avail_bot_h - sec_h) * 0.5), 2)
     else:
         page_count = max(page_count, 2)
         sec_page = 1
-        sec_x = round(min(sw - pad - sec_w, max(3.6 * k, lo_x + plan_w + 3.0 * k)), 2)
+        sec_x = round(min(sw - pad - sec_w, max(3.6 * k, lo_x + lo_plan_w + 3.0 * k)), 2)
         sec_y = round(max(tbh + 1.2 * k, sh - pad - sec_h), 2)
     blocks.append(LayoutBlock(
         id='section', kind=BLOCK_SECTION, label=f'📐 S1 橫斷面圖 ({fw:.1f}m)',
@@ -531,17 +558,17 @@ def build_default_layout(
     blocks.append(LayoutBlock(
         id='side_left', kind=BLOCK_SIDE_LEFT, label=f'📏 左側視圖(上/下構) ({sl:.1f}m)',
         page=side_page, x=round(3.6 * k, 2), y=round(tbh + 1.5 * k, 2),
-        width=side_w, height=side_h, visible=False,
+        width=side_l_w, height=side_h, visible=False,
     ))
     blocks.append(LayoutBlock(
         id='side_right', kind=BLOCK_SIDE_RIGHT, label=f'📏 右側視圖(上/下構) ({sl:.1f}m)',
-        page=side_page, x=round(3.6 * k + side_w + 2.5 * k, 2), y=round(tbh + 1.5 * k, 2),
-        width=side_w, height=side_h, visible=False,
+        page=side_page, x=round(3.6 * k + side_l_w + 2.5 * k, 2), y=round(tbh + 1.5 * k, 2),
+        width=side_r_w, height=side_h, visible=False,
     ))
 
     # 4. 維修說明與通則（置於右下角）
     notes_w = round(22.0 * k, 2)
-    notes_h = round(max(8.0, 4.5 + annotation_count * 3.8) * k, 2)
+    notes_h = round(8.0 * k, 2)
     notes_x = round(max(pad, sw - 2.0 * k - notes_w), 2)
     notes_y = round(tbh + 1.2 * k, 2)
     blocks.append(LayoutBlock(
@@ -668,8 +695,18 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> li
 
 def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: float,
                    girder_height_m: float = 1.0, pier_height_m: float = 3.5,
-                   clearance_m: float | None = None) -> tuple[float, float]:
+                   clearance_m: float | None = None, callout_kinds=()) -> tuple[float, float]:
     """各種圖面區塊的預設尺寸（與 build_default_layout 相同規則）。"""
+    w, h = _block_size(kind, k=k, full_width_m=full_width_m, span_length_m=span_length_m,
+                       girder_height_m=girder_height_m, pier_height_m=pier_height_m, clearance_m=clearance_m)
+    if kind in (callout_kinds or ()):
+        w = round(w + CALLOUT_RESERVE_W_M * k, 2)
+    return w, h
+
+
+def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: float,
+                girder_height_m: float = 1.0, pier_height_m: float = 3.5,
+                clearance_m: float | None = None) -> tuple[float, float]:
     fw = max(2.0, float(full_width_m or 8.5))
     sl = max(3.0, float(span_length_m or 15.0))
     gh = max(0.0, float(girder_height_m or 0.0))
@@ -757,7 +794,7 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
     w, h = block_size_for(
         item.kind, k=plan.k, full_width_m=ctx.get('full_width_m', 8.5), span_length_m=ctx.get('span_length_m', 15.0),
         girder_height_m=ctx.get('girder_height_m', 1.0), pier_height_m=ctx.get('pier_height_m', 3.5),
-        clearance_m=ctx.get('clearance_m'),
+        clearance_m=ctx.get('clearance_m'), callout_kinds=ctx.get('callout_kinds') or (),
     )
     x, y = _free_spot(plan, page, w, h)
     blk = LayoutBlock(id=item.key, kind=item.kind, label=_block_label(item, w, h), page=page, x=x, y=y,

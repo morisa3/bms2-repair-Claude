@@ -31,6 +31,7 @@ from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
 from ..core.abutment import abutment_anti_fall_blocks, compute_abutment_model, format_abutment_spec, plan_support_kwargs
 from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m, resolve_pier_spec
 from ..core.repair_list import BridgeRow
+from ..core.sheet_layout import callout_block_kinds
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
     ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, RAILING_BLOCK_SPACED, RAILING_TYPES, SectionModel,
@@ -1278,6 +1279,7 @@ class OverviewPanel(QWidget):
             pier_height_m=float(pier_m.pier_height_m or 3.5),
             photos=photos,
             annotation_count=len(self.section_diagram.annotations()),
+            callout_kinds=callout_block_kinds(self.section_diagram.annotations()),
             saved_plan=self._current_data.sheet_layout if self._current_data is not None else None,
         )
 

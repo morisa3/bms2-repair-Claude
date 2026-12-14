@@ -701,11 +701,16 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
     doc = ezdxf.readfile(str(res.dxf_path))
     assert len(doc.audit().errors) == 0
     msp = doc.modelspace()
-    assert sum(1 for e in msp if e.dxftype() == 'HATCH') == 3
+    hatches = [e for e in msp if e.dxftype() == 'HATCH']
+    pat = sorted(h.dxf.pattern_name for h in hatches if not h.dxf.solid_fill)
+    assert pat == ['ANSI31', 'ANSI31', 'ANSI37']        # 立面斜線、平面仰視交叉線
+    assert sum(1 for h in hatches if h.dxf.solid_fill) == 3   # 每處缺失一個引線端點
+    texts = {e.dxf.text for e in msp if e.dxftype() == 'TEXT'}
+    assert {'150', '80', '200', '450'} <= texts          # 平面：位置 X/Y＋尺寸（cm）
     mtexts = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
-    assert any('A=1.50m*0.80m=1.20m²' in m for m in mtexts)
-    assert any('A=1.00m*0.50m=0.50m²' in m for m in mtexts)
-    assert any('A=0.80m*0.60m=0.48m²' in m for m in mtexts)
+    assert any('A=1.5m*0.8m=1.20m²' in m for m in mtexts)
+    assert any('A=1m*0.5m=0.50m²' in m for m in mtexts)
+    assert any('A=0.8m*0.6m=0.48m²' in m for m in mtexts)
     # v1.14：位置圖與照片直接內嵌為 IMAGE，尺寸寫死在框內（不靠 .scr -IMAGE 比例）
     images = list(msp.query('IMAGE'))
     assert len(images) == 3
@@ -725,6 +730,56 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
     assert f'"{res.block_name}={res.dxf_path}"' in tpl_txt
     assert '"_.ERASE"' in tpl_txt and cad_export.FRAME_LAYER in tpl_txt
     assert not (res.export_dir / cad_export.LEGACY_ATTACH_SCR_NAME).exists()
+
+
+def test_leader_callouts_group_same_number(tmp_path):
+    """v2.6.008：缺失以引線標註於圖面右側，同編號共用一則說明與一條引線，數量合併算式。"""
+    import ezdxf
+    from bridgerepair.core import cad_export
+    from bridgerepair.core.annotations import VIEW_PLAN, VIEW_SIDE_LEFT, DefectAnnotation
+
+    folder = folders.ensure(tmp_path / '04.引線橋')
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '1', 'length': '12', 'full_width': '8', 'girder_type': 'T型梁', 'girder_count': '3',
+        'girder_height': '0.9', 'girder_width': '0.35', 'cantilever_width': '0.8', 'inner_slab_width': '2.5',
+        'deck': '0.2', 'railing': '0.9',
+    }
+    anns = [DefectAnnotation(id=f'a{i}', view=VIEW_PLAN, span_index=1, x=1.0 + i * 1.5, y=3.0, width=0.5,
+                             height=0.5, target_no='No.4', component_code='S1橋面板') for i in range(5)]
+    anns.append(DefectAnnotation(id='side', view=VIEW_SIDE_LEFT, span_index=1, x=2.0, y=0.1, width=1.0,
+                                 height=0.3, target_no='No.5'))
+    assert cad_export.group_quantity_formula(anns[:5]) == 'A=0.5m*0.5m*5=1.25m²'
+    res = cad_export.export_zwcad_package(data, '引線橋', excel_vals, export_dir=tmp_path / 'out',
+                                          scale=100, annotations=anns, include_photos=False,
+                                          include_location=False)
+    msp = ezdxf.readfile(str(res.dxf_path)).modelspace()
+    mt = [e for e in msp if e.dxftype() == 'MTEXT' and 'No.4' in e.plain_text()]
+    assert len(mt) == 1
+    txt = mt[0].plain_text()
+    assert txt.startswith('No.4') and 'A=0.5m*0.5m*5=1.25m²' in txt and '維修位置:S1橋面板' in txt
+    # 側視圖未勾選 → 該筆列於說明區（舊格式）
+    assert any('No.5' in e.plain_text() for e in msp if e.dxftype() == 'MTEXT')
+    assert sum(1 for e in msp if e.dxftype() == 'HATCH' and e.dxf.solid_fill) == 5
+    # 引線：每處一條垂直落線到同一條水平線
+    x_txt = mt[0].dxf.insert[0]
+    rails = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '2'
+             and abs(e.dxf.start[1] - e.dxf.end[1]) < 1e-9 and e.dxf.end[0] > x_txt]
+    assert len(rails) == 1
+    rail_y = rails[0].dxf.start[1]
+    drops = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '2'
+             and abs(e.dxf.start[0] - e.dxf.end[0]) < 1e-9 and abs(e.dxf.end[1] - rail_y) < 1e-9]
+    assert len(drops) == 5
+    # 有引線說明的圖面，預設排版右側預留文字寬度
+    from bridgerepair.core import sheet_layout
+    kinds = sheet_layout.callout_block_kinds(anns)
+    assert kinds == (sheet_layout.BLOCK_PLAN_LOWER, sheet_layout.BLOCK_SIDE_LEFT)
+    plain = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12)
+    wide = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12, callout_kinds=kinds)
+    lo = sheet_layout.BLOCK_PLAN_LOWER
+    assert wide.block_of(lo).width - plain.block_of(lo).width == sheet_layout.CALLOUT_RESERVE_W_M
+    sec = sheet_layout.BLOCK_SECTION
+    assert wide.block_of(sec).width == plain.block_of(sec).width
 
 
 def test_sheet_layout_and_multipage_dxf_export(tmp_path):

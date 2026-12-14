@@ -80,7 +80,9 @@ from .sheet_layout import (
     NOTE_TEXT_H,
     SheetLayoutPlan,
     build_default_layout,
+    callout_block_kinds,
     fit_notes_block,
+    mtext_height,
     page_code,
     sync_photo_blocks,
 )
@@ -321,6 +323,75 @@ def _draw_north_arrow(msp, cx: float, cy: float, r: float):
     _add_text(msp, 'N', cx, cy + r * 1.4, r * 0.9, layer='0', align=TextEntityAlignment.BOTTOM_CENTER)
 
 
+CALLOUT_W_M = 11.0            # 引線說明文字寬度（1:100，自動換行）
+_ANN_DRAWN: set[str] = set()  # 本次匯出已在圖面以引線標註的缺失 id（其餘列入說明區）
+
+
+def _cm(v: float) -> str:
+    return f'{int(round(abs(v) * 100))}'
+
+
+def _ann_key(ann: DefectAnnotation) -> str:
+    return ann.target_no or ann.id
+
+
+def _fmt_m(v: float) -> str:
+    return f'{v:.2f}'.rstrip('0').rstrip('.') + 'm'
+
+
+def group_quantity_formula(group: list[DefectAnnotation]) -> str:
+    """同一編號多處缺失的數量算式（依個人標註習慣：A=0.5m*0.5m*5=1.25m²）。"""
+    rtype = normalize_repair_type(group[0].repair_type)
+    if rtype == REPAIR_TYPE_VEG:
+        return f'數量:{len(group)}處'
+    if rtype == REPAIR_TYPE_CRACK:
+        lens: dict[str, int] = {}
+        for a in group:
+            key = _fmt_m(a.quantity)
+            lens[key] = lens.get(key, 0) + 1
+        terms = [f'{l}*{n}' if n > 1 else l for l, n in lens.items()]
+        total = sum(a.quantity for a in group)
+        if len(group) == 1:
+            return f'L={total:.2f}m'
+        return f'L={"+".join(terms)}={total:.2f}m'
+    sizes: dict[tuple[str, str], int] = {}
+    for a in group:
+        key = (_fmt_m(a.width), _fmt_m(a.height))
+        sizes[key] = sizes.get(key, 0) + 1
+    terms = [f'{w}*{h}*{n}' if n > 1 else f'{w}*{h}' for (w, h), n in sizes.items()]
+    total = sum(a.area_m2 for a in group)
+    return f'A={"+".join(terms)}={total:.2f}m²'
+
+
+def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:
+    """引線說明文字：No.x／維修位置／劣化類型／維修工法／數量算式（同編號合併一則）。
+
+    位置已由圖上的連續尺寸標出，維修位置只寫構件；未填構件時才以圖面名稱＋座標表示。
+    """
+    first = group[0]
+    lines = format_rebar_callout_mtext(first, ref_width_m).split('\n')
+    locs = list(dict.fromkeys(a.component_code for a in group if a.component_code))
+    if locs:
+        lines[1] = f'維修位置:{"、".join(locs)}'
+    else:
+        pos = '、'.join(dict.fromkeys(a.position_tag(ref_width_m) for a in group))
+        view_loc = lines[1].split(':', 1)[1].split('（', 1)[0]
+        lines[1] = f'維修位置:{view_loc}（{pos}）'
+    for i, ln in enumerate(lines):
+        if ln.startswith(('A=', 'L=', '數量:')):
+            lines[i] = group_quantity_formula(group)
+    lines = [ln for ln in lines if not ln.startswith('備註:')]
+    notes = list(dict.fromkeys(a.note for a in group if a.note))
+    if notes:
+        lines.append('備註:' + '；'.join(notes))
+    return '\n'.join(lines)
+
+
+def _leader_dot(msp, x: float, y: float, r: float, layer: str = '2'):
+    h = msp.add_hatch(color=256, dxfattribs={'layer': layer})
+    h.paths.add_edge_path().add_arc((x, y), r, 0, 360)
+
+
 def _draw_annotations_in_view(
     msp,
     anns: list[DefectAnnotation],
@@ -329,8 +400,17 @@ def _draw_annotations_in_view(
     ref_width_m: float,
     *,
     k: float,
+    text_x: float | None = None,
+    top_y: float | None = None,
 ):
-    """在指定圖面原點 (左下角 origin_x, origin_y) 繪製鋼筋外露修補 ANSI31 紅斜線框與定位標註。"""
+    """在指定圖面原點 (左下角 origin_x, origin_y) 繪製缺失範圍、位置／尺寸標註（cm）與引線說明。
+
+    依個人標註習慣：修補範圍以斜線（平面仰視為交叉線）填充；範圍下方、左側以連續尺寸標出距參考邊的位置與
+    範圍尺寸；同一編號的缺失共用一條引線（垂直落到各處中心＋水平線），說明文字靠圖面右側、左對齊。
+    """
+    if not anns:
+        return
+    groups: dict[str, list[DefectAnnotation]] = {}
     for ann in anns:
         rx = origin_x + ann.x
         ry = origin_y + ann.y
@@ -357,38 +437,75 @@ def _draw_annotations_in_view(
             msp.add_circle((rx + rw / 2, ry + rh / 2 + rr * 0.3), rr, dxfattribs={'layer': '1'})
             msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '1'})
         else:
-            # 鋼筋外露：修補外框 + ANSI31 紅色斜線填充（圖層 '1'）
+            # 鋼筋外露／剝落：修補外框 + 填充（立面 ANSI31 斜線；平面仰視 ANSI37 交叉線）（圖層 '1'）
             _rect(msp, rx, ry, rw, rh, layer='1')
             hatch = msp.add_hatch(dxfattribs={'layer': '1'})
-            hatch.set_pattern_fill('ANSI31', scale=max(0.15, 0.25 * k))
+            hatch.set_pattern_fill('ANSI37' if ann.view == VIEW_PLAN else 'ANSI31', scale=max(0.15, 0.25 * k))
             hatch.paths.add_polyline_path(
                 [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
                 is_closed=True,
             )
 
-        # 編號與數量標籤
-        if rtype == REPAIR_TYPE_CRACK:
-            tag = f'{ann.target_no or ann.id} 裂縫 ({ann.quantity_text()})'
-        elif rtype == REPAIR_TYPE_VEG:
-            tag = f'{ann.target_no or ann.id} 木本植生 ({ann.quantity_text()})'
-        else:
-            tag = f'{ann.target_no or ann.id} ({ann.width:.2f}×{ann.height:.2f}={ann.area_m2:.2f}m²)'
-        _add_text(msp, tag, rx, ry + rh + 0.12 * k, 0.30 * k, layer='1', align=TextEntityAlignment.BOTTOM_LEFT)
+        groups.setdefault(_ann_key(ann), []).append(ann)
+        _ANN_DRAWN.add(ann.id)
 
-        # 定位尺寸引導線
-        if ann.view in PLAN_VIEWS:
-            _draw_hdim(msp, origin_x, rx, ry, f'X={ann.x:.2f}m', k=k * 0.85, layer='DIM', above=False)
-            _draw_vdim(msp, rx, origin_y, ry, f'Y={ann.y:.2f}m', k=k * 0.85, layer='DIM', right=True)
+    # 位置＋尺寸連續標註（cm）：同一列（底緣同高）的缺失串成一條水平連續尺寸，自參考邊起算；
+    # 垂直方向於該列最左一處標「距底＋高度」，同列高度不同者另於右側標高度
+    dk = k * 0.8
+    rows: list[list[DefectAnnotation]] = []
+    for ann in sorted(anns, key=lambda a: (a.y, a.x)):
+        for row in rows:
+            if abs(row[0].y - ann.y) < 0.05:
+                row.append(ann)
+                break
         else:
-            sd = ann.resolved_side(ref_width_m)
-            if sd == 'R':
-                right_x = origin_x + ref_width_m
-                _draw_hdim(msp, rx + rw, right_x, ry, f'xR={ann.x_right_m(ref_width_m):.2f}m',
-                           k=k * 0.85, layer='DIM', above=False)
-            else:
-                _draw_hdim(msp, origin_x, rx, ry, f'xL={ann.x_left_m():.2f}m',
-                           k=k * 0.85, layer='DIM', above=False)
-            _draw_vdim(msp, rx, origin_y, ry, f'Z={ann.y:.2f}m', k=k * 0.85, layer='DIM', right=True)
+            rows.append([ann])
+    for row in rows:
+        row.sort(key=lambda a: a.x)
+        y_bot = origin_y + min(a.y for a in row)
+        y_b = y_bot - 0.35 * k
+        xs = sorted({round(origin_x + a.x, 4) for a in row} | {round(origin_x + a.x + a.width, 4) for a in row})
+        right_ref = row[0].view not in PLAN_VIEWS and all(a.resolved_side(ref_width_m) == 'R' for a in row)
+        xs = xs + [origin_x + ref_width_m] if right_ref else [origin_x] + xs
+        for xa, xb in zip(xs, xs[1:]):
+            _draw_hdim(msp, xa, xb, y_b, _cm(xb - xa), ext_y=y_bot, k=dk, layer='DIM', above=False)
+        first = row[0]
+        rx, ry = origin_x + first.x, origin_y + first.y
+        x_l = rx - 0.35 * k
+        _draw_vdim(msp, x_l, origin_y, ry, _cm(first.y), ext_x=rx, k=dk, layer='DIM', right=False)
+        _draw_vdim(msp, x_l, ry, ry + first.height, _cm(first.height), ext_x=rx, k=dk, layer='DIM', right=False)
+        for a in row[1:]:
+            if abs(a.height - first.height) > 0.005:
+                xr = origin_x + a.x + a.width
+                _draw_vdim(msp, xr + 0.35 * k, origin_y + a.y, origin_y + a.y + a.height, _cm(a.height),
+                           ext_x=xr, k=dk, layer='DIM', right=True)
+
+    # 引線說明：同編號共用一條引線，文字靠圖面右側由上往下排列（盡量與缺失同高，避免重疊）
+    th = CALLOUT_TEXT_H * k
+    tw = CALLOUT_W_M * k
+    tx = text_x if text_x is not None else origin_x + ref_width_m + 2.0 * k
+    centers = {key: [(origin_x + a.x + a.width / 2.0, origin_y + a.y + a.height / 2.0) for a in g]
+               for key, g in groups.items()}
+    tops = {key: max(origin_y + a.y + a.height for a in g) for key, g in groups.items()}
+    order = sorted(groups, key=lambda key: -tops[key])
+    region_top = max(origin_y + a.y + a.height for a in anns)
+    cur_top = top_y if top_y is not None else region_top + 1.2 * k
+    gap = 0.15 * k
+    for key in order:
+        group = groups[key]
+        txt = format_group_callout(group, ref_width_m)
+        want_rail = tops[key] + 0.6 * k   # 水平引線在該編號最上方缺失之上，各處垂直落線
+        t_top = min(want_rail + th + gap, cur_top)
+        rail_y = t_top - th - gap
+        _add_mtext(msp, txt, tx, t_top, th, layer='2', width=tw)
+        head_w = max(len(txt.split('\n', 1)[0]), 4) * th * 0.9
+        x_min = min(c[0] for c in centers[key])
+        msp.add_line((min(x_min, tx), rail_y), (tx + head_w, rail_y), dxfattribs={'layer': '2'})
+        for cx, cy in centers[key]:
+            if abs(cy - rail_y) > 1e-6:
+                msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '2'})
+            _leader_dot(msp, cx, cy, 0.06 * k)
+        cur_top = t_top - mtext_height(txt, th, tw) - 0.6 * k
 
 
 _pci_points_m = pci_outline_points
@@ -503,7 +620,8 @@ def _draw_cross_section(
 
     # 鋼筋外露標註（S1 橫斷面）
     if abut is None:
-        _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w, k=k)
+        _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w, k=k,
+                                  text_x=ox + full_w + 2.2 * k)
 
     # 圖名
     title = (f'%%U{abut_label} 橫斷面圖（含橋台・{abut.abut_type}） 1:{scale}' if abut is not None
@@ -670,7 +788,8 @@ def _draw_deck_plan(
 
     # 鋼筋外露標註
     plan_anns = [a for a in anns if a.view == VIEW_PLAN and a.span_index == plan.span_index]
-    _draw_annotations_in_view(msp, plan_anns, ox, oy, full_w, k=k)
+    _draw_annotations_in_view(msp, plan_anns, ox, oy, full_w, k=k, text_x=ox + full_w + 0.3 + 3.0 * k,
+                              top_y=oy + span_l + 0.6 * k)
 
     # 圖名
     _add_text(msp, f'%%U橋面板平面圖 (第{plan.span_index}跨) 1:{scale}', ox + full_w / 2.0,
@@ -741,7 +860,8 @@ def _draw_pier_elevation(
                f'{int(round(pier_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 
     # 鋼筋外露標註
-    _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_PIER and a.span_index == pier_no], ox, oy, full_w, k=k)
+    _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_PIER and a.span_index == pier_no], ox, oy, full_w, k=k,
+                              text_x=ox + full_w + 1.8 * k)
 
     _add_text(msp, f'%%UP{pier_no} 橋墩立面圖 ({pier.pier_type}) 1:{scale}', ox + full_w / 2.0,
               oy - 1.2 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
@@ -789,7 +909,8 @@ def _draw_deck_plan_upper(
 
     # 上構平面缺失標註
     up_anns = [a for a in anns if a.view == VIEW_PLAN_UPPER and a.span_index == plan.span_index]
-    _draw_annotations_in_view(msp, up_anns, ox, oy, full_w, k=k)
+    _draw_annotations_in_view(msp, up_anns, ox, oy, full_w, k=k, text_x=ox + full_w + 1.8 * k,
+                              top_y=oy + span_l + 0.6 * k)
 
     title_prefix = f'{bridge_name}' if bridge_name else f'第{plan.span_index}跨'
     _add_text(msp, f'%%U{title_prefix}橋面平面圖(上構：路面＋護欄) 1:{scale}', ox + full_w / 2.0,
@@ -851,7 +972,7 @@ def _draw_side_elevation(
     # 側視缺失標註（原點為左下角主梁底 (ox, y_gbot)）
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
     side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
-    _draw_annotations_in_view(msp, side_anns, ox, y_gbot, span_l, k=k)
+    _draw_annotations_in_view(msp, side_anns, ox, y_gbot, span_l, k=k, text_x=ox + span_l + 1.8 * k)
 
     side_name = '右側視圖' if side == 'right' else '左側視圖'
     _add_text(msp, f'%%U{side_name} (上／下構・第{plan.span_index}跨) 1:{scale}', ox + span_l / 2.0,
@@ -1042,6 +1163,7 @@ def export_zwcad_package(
         photos=photos,
         annotation_count=len(anns),
         scale=scale,
+        callout_kinds=callout_block_kinds(anns),
     )
     if include_photos and photos and not active_plan.blocks_of(BLOCK_PHOTO):
         sync_photo_blocks(active_plan, photos)
@@ -1055,6 +1177,7 @@ def export_zwcad_package(
     _draw_sheet_frames(msp, active_plan, bridge_name, sheet_no)
 
     # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
+    _ANN_DRAWN.clear()
     img_seq = [0]
     photo_issues: dict = {}
 
@@ -1209,6 +1332,9 @@ def export_zwcad_package(
                                  side=side, scale=scale, k=k)
 
     # ── Zone 6: 標準維修說明（圖層 '2', 字高 0.45）＋ 通則說明（圖層 'TEXT', 字高 0.55）──
+    # 已在圖面以引線標註者不再重複列於說明區；未繪出的（圖面未勾選）才列出明細
+    listed = [a for a in anns if a.id not in _ANN_DRAWN]
+    fit_notes_block(active_plan, len(anns), len(listed))
     blk_notes = active_plan.block_of(BLOCK_NOTES)
     if blk_notes is None or blk_notes.visible:
         if blk_notes:
@@ -1229,7 +1355,7 @@ def export_zwcad_package(
                 bx, note_top_y, 0.50 * k, layer='TEXT', width=notes_w,
             )
             cur_y = note_top_y - 1.0 * k
-            for ann in anns:
+            for ann in listed:
                 txt = format_rebar_callout_mtext(ann, full_w)
                 _add_mtext(msp, txt, bx, cur_y, CALLOUT_TEXT_H * k, layer='2', width=notes_w)
                 cur_y -= 4.2 * k

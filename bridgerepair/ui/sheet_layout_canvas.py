@@ -575,6 +575,7 @@ class SheetLayoutComposer(QWidget):
         photos: list[dict] | None = None,
         annotation_count: int = 0,
         saved_plan: SheetLayoutPlan | None = None,
+        callout_kinds=(),
     ):
         self._bridge_name = bridge_name
         photo_list = list(photos) if photos is not None else [
@@ -588,6 +589,7 @@ class SheetLayoutComposer(QWidget):
             'pier_height_m': max(1.0, float(pier_height_m or 3.5)),
             'photos': photo_list,
             'annotation_count': max(0, int(annotation_count or 0)),
+            'callout_kinds': tuple(callout_kinds or ()),
         }
         if saved_plan is not None and saved_plan.blocks:
             plan = saved_plan
