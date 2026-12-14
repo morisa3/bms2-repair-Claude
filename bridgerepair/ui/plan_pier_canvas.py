@@ -776,40 +776,48 @@ class PierElevationCanvas(QWidget):
         if cut_px is not None:
             cap_r_px = min(cap_r_px, cut_px)
         cut_tag = '（截斷）' if cut_px is not None else ''
-        _arrow_h(p, cap_l_px, cap_r_px, y_deck_top - 12.0, f'帽梁寬 {fmt_num(pm.cap_width_m, 2)} m{cut_tag}', _DIM, above=True, font_size=8.2)
+        _arrow_h(p, cap_l_px, cap_r_px, y_deck_top - 12.0, f'帽梁寬 {fmt_num(pm.cap_width_m, 2)} m{cut_tag}', _DIM, above=True, font_size=8.2,
+                 ext_from=y_cap_top)
 
         # 左側垂直標註：帽梁高 ＋ 墩高
         left_dim_x = min(cap_l_px, px(0.0)) - 12.0
+        shaft_l_px = px(pm.shafts[0].x_left) - 2 if pm.shafts else cap_l_px - 2
         if pm.has_cap_beam and cap_h > 0:
             if pm.pier_type == PIER_SINGLE_COL and pm.cap_end_height_m < pm.cap_height_m - 0.01:
                 _arrow_v(p, left_dim_x, y_cap_top, y_cap_top + pm.cap_end_height_m * scale,
-                         f'端高 {fmt_num(pm.cap_end_height_m, 2)}', _DIM, right=False, font_size=7.6)
+                         f'端高 {fmt_num(pm.cap_end_height_m, 2)}', _DIM, right=False, font_size=7.6,
+                         ext_from=cap_l_px - 2)
                 _arrow_v(p, cap_r_px + 12.0, y_cap_top, y_cap_bot,
-                         f'帽梁高 {fmt_num(pm.cap_height_m, 2)} m', _DIM, right=True, font_size=7.8)
+                         f'帽梁高 {fmt_num(pm.cap_height_m, 2)} m', _DIM, right=True, font_size=7.8,
+                         ext_from=(px(pm.shafts[-1].x_right) + 2) if pm.shafts else cap_r_px + 2)
             else:
                 _arrow_v(p, left_dim_x, y_cap_top, y_cap_bot,
-                         f'帽梁 {fmt_num(pm.cap_height_m, 2)}m', _DIM, right=False, font_size=7.8)
+                         f'帽梁 {fmt_num(pm.cap_height_m, 2)}m', _DIM, right=False, font_size=7.8,
+                         ext_from=cap_l_px - 2)
         _arrow_v(p, left_dim_x, y_cap_bot, y_pier_bot,
                  f'墩高 {fmt_num(pm.pier_height_m, 2)}m' + ('（截斷）' if pm.break_h_on else ''),
-                 _DIM, right=False, font_size=8.0)
+                 _DIM, right=False, font_size=8.0, ext_from=shaft_l_px)
 
         # 右側垂直標註：防落高度（若有）
         if pm.has_anti_fall and pm.anti_fall_blocks:
             ref_af = pm.anti_fall_blocks[-1]
             _arrow_v(p, cap_r_px + 12.0, y_cap_top - ref_af.height * scale, y_cap_top,
-                     f'防落高 {fmt_num(ref_af.height, 2)}m', _AF_EDGE, right=True, font_size=7.6)
+                     f'防落高 {fmt_num(ref_af.height, 2)}m', _AF_EDGE, right=True, font_size=7.6,
+                     ext_from=min(px(ref_af.x_right), cap_r_px) + 2)
 
         # 底部標註：柱徑／牆寬 ＋ 柱距／樁距
         dim_y_bot = y_ground + 16.0
         if pm.shafts:
             s0 = pm.shafts[0]
             w_lbl = '牆寬' if pm.pier_type == PIER_WALL else ('樁徑' if pm.pier_type == PIER_PILE_BENT else '柱寬')
-            _arrow_h(p, px(s0.x_left), px(s0.x_right), dim_y_bot, f'{w_lbl} {fmt_num(s0.width, 2)}m', _DIM, above=False, font_size=7.8)
+            _arrow_h(p, px(s0.x_left), px(s0.x_right), dim_y_bot, f'{w_lbl} {fmt_num(s0.width, 2)}m', _DIM, above=False, font_size=7.8,
+                     ext_from=y_ground)
             if len(pm.shafts) >= 2:
                 s1 = pm.shafts[1]
                 sp_lbl = '樁距' if pm.pier_type == PIER_PILE_BENT else '柱距'
                 _arrow_h(p, px(s0.center_x), px(s1.center_x), dim_y_bot + 21.0,
-                         f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（共{pm.col_count}支）', _DIM, above=False, font_size=7.8)
+                         f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（共{pm.col_count}支）', _DIM, above=False, font_size=7.8,
+                         ext_from=y_ground)
         self.overlay.paint(p)
 
     def _draw_legend(self, p: QPainter, rect: QRect, has_af: bool):
@@ -1034,10 +1042,13 @@ class SideElevationCanvas(QWidget):
             draw_label_in_block(p, r_lab, txt)
 
         # 尺寸標註（跨長含背牆；橋墩端計至墩中心）
-        _arrow_h(p, ox, ox + draw_w, y_rail_top - 12, f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=True, font_size=8.2)
+        _arrow_h(p, ox, ox + draw_w, y_rail_top - 12, f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=True, font_size=8.2,
+                 ext_from=y_rail_top - 2)
         dim_x = ox + draw_w + max(ext_r * sx, 0.0) + 14
-        _arrow_v(p, dim_x, y_rail_top, y_deck_bot, f'上構 {fmt_num(rail_h + deck_t, 2)}m', _DIM, right=True, font_size=7.6)
+        _arrow_v(p, dim_x, y_rail_top, y_deck_bot, f'上構 {fmt_num(rail_h + deck_t, 2)}m', _DIM, right=True, font_size=7.6,
+                 ext_from=ox + draw_w + 2)
         if g_h > 0.02:
-            _arrow_v(p, dim_x, y_deck_bot, y_girder_bot, f'主梁 {fmt_num(g_h, 2)}m', _DIM, right=True, font_size=7.6)
+            _arrow_v(p, dim_x, y_deck_bot, y_girder_bot, f'主梁 {fmt_num(g_h, 2)}m', _DIM, right=True, font_size=7.6,
+                     ext_from=ox + draw_w + 2)
 
         self.overlay.paint(p)

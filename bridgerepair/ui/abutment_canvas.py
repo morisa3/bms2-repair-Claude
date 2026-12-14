@@ -396,7 +396,8 @@ class AbutmentElevationCanvas(QWidget):
         if a.ledge_on and a.ledge_h > 0:
             _dim_v(p, x_l1, Y(a.seat_y), Y(a.seat_y - a.ledge_h), f'{a.ledge_label}={cm(a.ledge_h)}',
                    right=False, ext_to=X(0.0))
-            _dim_v(p, x_l1, Y(a.seat_y - a.ledge_h), Y(0.0), f'{cm(a.remaining_h)}', right=False, color=DIM2)
+            _dim_v(p, x_l1, Y(a.seat_y - a.ledge_h), Y(0.0), f'{cm(a.remaining_h)}', right=False, color=DIM2,
+                   ext_to=X(min(front_x, 0.0)))
         _dim_v(p, x_l2, Y(a.seat_y), Y(0.0), f'梁下淨高 {fmt_num(a.clearance, 2)}m',
                right=False, color=DIM, ext_to=X(min(front_x, 0.0)))
 
