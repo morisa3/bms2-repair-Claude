@@ -1,0 +1,246 @@
+"""橋台設計輸入表單：重力式（含半重力式）／短塊式／懸臂式，橋座寬下拉選單、外緣突出與支承選項。"""
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+)
+
+from ..core.abutment import (
+    ABUT_CANTILEVER, ABUT_STUB, ABUT_TYPES, LEDGE_H_CM, LEDGE_PROJ_CM, compute_abutment_model,
+    default_abutment_spec, normalize_abutment_type, resolve_abutment_spec, seat_choices,
+)
+from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from .wheel_guard import WheelSafeCombo, install_wheel_guard
+
+
+def _spin(lo: int, hi: int, step: int, suffix: str, tip: str) -> QSpinBox:
+    sp = QSpinBox()
+    sp.setRange(lo, hi)
+    sp.setSingleStep(step)
+    sp.setSuffix(suffix)
+    sp.setToolTip(tip)
+    sp.setMinimumWidth(84)
+    return sp
+
+
+class AbutmentEditor(QWidget):
+    """橋台型式與尺寸設定；任何變更即發出 spec_changed(dict)。"""
+
+    spec_changed = Signal(dict)
+    view_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._loading = False
+        self._sec = SectionModel()
+        self._site_type = ''
+        self._clearance_m: float | None = None
+        self._has_af_hint = False
+        self._spec: dict = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        lbl = QLabel('橋台型式：')
+        lbl.setStyleSheet('font-weight:bold; color:#0f2c4c;')
+        self.type_box = WheelSafeCombo()
+        self.type_box.addItems(list(ABUT_TYPES))
+        self.type_box.setToolTip('重力式（半重力式視為重力式）、短塊式、懸臂式')
+        self.type_box.currentIndexChanged.connect(self._on_type_changed)
+        self.view_btn = QPushButton('🏗 看橋台圖')
+        self.view_btn.setToolTip('切換右側製圖區至「橋台立面圖」')
+        self.view_btn.clicked.connect(self.view_requested)
+        bar.addWidget(lbl)
+        bar.addWidget(self.type_box, 1)
+        bar.addWidget(self.view_btn)
+        root.addLayout(bar)
+
+        self.hint_lbl = QLabel('')
+        self.hint_lbl.setWordWrap(True)
+        self.hint_lbl.setStyleSheet('color:#334155; font-size:9pt;')
+        root.addWidget(self.hint_lbl)
+
+        g = QGridLayout()
+        g.setHorizontalSpacing(6)
+        g.setVerticalSpacing(4)
+        self.seat_lbl = QLabel('B2')
+        self.seat_box = WheelSafeCombo()
+        self.seat_box.setToolTip('放置主梁的橋座寬（含外緣突出距離）')
+        self.seat_box.currentIndexChanged.connect(self._on_any_changed)
+        self.backwall_lbl = QLabel('背牆寬')
+        self.backwall_spin = _spin(15, 80, 5, ' cm', '背牆（胸牆）寬：重力式 30cm、懸臂式 B4')
+        self.backwall_spin.valueChanged.connect(self._on_any_changed)
+        self.clear_lbl = QLabel('梁下淨高')
+        self.clear_spin = _spin(30, 3000, 10, ' cm', '梁下淨高＝外緣突出高（若有）＋剩餘高度；預設帶入本期／前期梁下淨高')
+        self.clear_spin.valueChanged.connect(self._on_any_changed)
+        g.addWidget(self.seat_lbl, 0, 0)
+        g.addWidget(self.seat_box, 0, 1)
+        g.addWidget(self.backwall_lbl, 0, 2)
+        g.addWidget(self.backwall_spin, 0, 3)
+        g.addWidget(self.clear_lbl, 0, 4)
+        g.addWidget(self.clear_spin, 0, 5)
+
+        self.ledge_cb = QCheckBox('外緣突出')
+        self.ledge_cb.setToolTip('橋座外緣突出（重力式 H2、懸臂式 HF4）；取消勾選則無突出')
+        self.ledge_cb.toggled.connect(self._on_any_changed)
+        self.ledge_h_spin = _spin(10, 150, 5, ' cm', '外緣突出高度（預設 40cm）')
+        self.ledge_h_spin.valueChanged.connect(self._on_any_changed)
+        self.ledge_p_lbl = QLabel('突出距離')
+        self.ledge_p_spin = _spin(0, 50, 1, ' cm', '外緣突出距離（重力式預設 10cm、懸臂式 B1 預設 5cm），含在橋座寬內')
+        self.ledge_p_spin.valueChanged.connect(self._on_any_changed)
+        self.ledge_h_lbl = QLabel('高')
+        g.addWidget(self.ledge_cb, 1, 0)
+        g.addWidget(self.ledge_h_lbl, 1, 2)
+        g.addWidget(self.ledge_h_spin, 1, 3)
+        g.addWidget(self.ledge_p_lbl, 1, 4)
+        g.addWidget(self.ledge_p_spin, 1, 5)
+
+        self.bearing_cb = QCheckBox('H1 含支承')
+        self.bearing_cb.setToolTip('T 梁／I 梁：背牆高 H1（HF5）＝梁高＋支承高；不勾選則只取梁高。板橋不含支承。')
+        self.bearing_cb.toggled.connect(self._on_any_changed)
+        self.bearing_spin = _spin(0, 60, 1, ' cm', '支承高度')
+        self.bearing_spin.valueChanged.connect(self._on_any_changed)
+        self.af_cb = QCheckBox('設有防落設施')
+        self.af_cb.setToolTip('橋台橋座上的防落設施（位置與尺寸沿用「橋墩與防落設施設計」的梁間／懸臂端設定）')
+        self.af_cb.toggled.connect(self._on_any_changed)
+        g.addWidget(self.bearing_cb, 2, 0)
+        g.addWidget(QLabel('支承高'), 2, 2)
+        g.addWidget(self.bearing_spin, 2, 3)
+        g.addWidget(self.af_cb, 2, 4, 1, 2)
+        for c in (1, 3, 5):
+            g.setColumnStretch(c, 1)
+        root.addLayout(g)
+
+        self.calc_lbl = QLabel('')
+        self.calc_lbl.setWordWrap(True)
+        self.calc_lbl.setStyleSheet('color:#0369a1; font-size:9pt;')
+        root.addWidget(self.calc_lbl)
+        install_wheel_guard(self)
+
+    # ── 對外 ──
+    def set_context_and_spec(self, sec: SectionModel, raw_spec, *, site_abut_type: str = '',
+                             clearance_m: float | None = None, has_anti_fall_hint: bool = False):
+        self._sec = sec
+        self._site_type = site_abut_type or ''
+        self._clearance_m = clearance_m
+        self._has_af_hint = bool(has_anti_fall_hint)
+        self._spec = resolve_abutment_spec(sec, raw_spec, site_abut_type=self._site_type,
+                                           clearance_m=clearance_m, has_anti_fall_hint=self._has_af_hint)
+        self._apply()
+
+    def current_spec(self) -> dict:
+        return dict(self._spec)
+
+    # ── 內部 ──
+    def _is_slab(self) -> bool:
+        return self._sec.kind == KIND_SOLID_SLAB and not self._sec.is_widened
+
+    def _fill_seat_choices(self, t: str, value: int):
+        self.seat_box.blockSignals(True)
+        self.seat_box.clear()
+        for c in seat_choices(t):
+            self.seat_box.addItem(f'{c} cm', c)
+        idx = self.seat_box.findData(int(value))
+        self.seat_box.setCurrentIndex(idx if idx >= 0 else 0)
+        self.seat_box.blockSignals(False)
+
+    def _apply(self):
+        self._loading = True
+        try:
+            sp = self._spec
+            t = normalize_abutment_type(sp.get('abut_type'))
+            self.type_box.setCurrentIndex(max(0, self.type_box.findText(t)))
+            cant = t == ABUT_CANTILEVER
+            stub = t == ABUT_STUB
+            self.seat_lbl.setText('B2+B3' if cant else 'B2')
+            self.seat_box.setToolTip('懸臂式放置主梁的 B2+B3：40～80cm，每 5cm' if cant
+                                     else '放置主梁的 B2：40～100cm，每 10cm（含外緣突出距離）')
+            self._fill_seat_choices(t, int(sp.get('seat_cm') or 60))
+            self.backwall_lbl.setText('B4' if cant else '背牆寬')
+            self.backwall_spin.setValue(int(round(float(sp.get('backwall_cm') or 30))))
+            self.clear_spin.setValue(int(round(float(sp.get('clearance_m') or 3.0) * 100)))
+            for w in (self.ledge_cb, self.ledge_h_spin, self.ledge_p_spin, self.ledge_h_lbl, self.ledge_p_lbl):
+                w.setVisible(not stub)
+            self.ledge_cb.setText('外緣突出 HF4' if cant else '外緣突出 H2')
+            self.ledge_p_lbl.setText('B1' if cant else '突出距離')
+            on = bool(sp.get('ledge_on', True))
+            self.ledge_cb.setChecked(on)
+            self.ledge_h_spin.setValue(int(round(float(sp.get('ledge_h_cm') or LEDGE_H_CM))))
+            self.ledge_p_spin.setValue(int(round(float(sp.get('ledge_proj_cm') or LEDGE_PROJ_CM.get(t, 10)))))
+            self.ledge_h_spin.setEnabled(on)
+            self.ledge_p_spin.setEnabled(on)
+            slab = self._is_slab()
+            self.bearing_cb.setText('HF5 含支承' if cant else 'H1 含支承')
+            self.bearing_cb.setChecked(bool(sp.get('include_bearing', True)) and not slab)
+            self.bearing_cb.setEnabled(not slab)
+            self.bearing_spin.setValue(int(round(float(sp.get('bearing_cm') or 0))))
+            self.bearing_spin.setEnabled(not slab)
+            self.af_cb.setChecked(bool(sp.get('has_anti_fall', False)))
+            hint = '重力式（半重力式視為重力式）' if t not in (ABUT_STUB, ABUT_CANTILEVER) else t
+            if self._site_type:
+                hint += f'｜系統基本資料橋台型式：{self._site_type}'
+            self.hint_lbl.setText(hint)
+            self._refresh_calc()
+        finally:
+            self._loading = False
+
+    def _refresh_calc(self):
+        m = compute_abutment_model(self._sec, self._spec)
+        if m.is_slab:
+            top = f'{m.top_label}＝板厚 {fmt_num(m.girder_depth * 100, 1)}（不含支承）'
+        else:
+            top = f'{m.top_label}＝梁高 {fmt_num(m.girder_depth * 100, 1)}' + (
+                f'＋支承 {fmt_num(m.bearing_h * 100, 1)}' if m.include_bearing else '（不含支承）')
+            top += f'＝{fmt_num(m.top_h * 100, 1)} cm'
+        if m.ledge_on:
+            alloc = (f'梁下淨高 {fmt_num(m.clearance * 100, 1)}＝{m.ledge_label} {fmt_num(m.ledge_h * 100, 1)}'
+                     f'＋剩餘 {fmt_num(m.remaining_h * 100, 1)} cm')
+        else:
+            alloc = f'梁下淨高 {fmt_num(m.clearance * 100, 1)} cm（無外緣突出）'
+        txt = f'{top}｜{alloc}'
+        if m.warnings:
+            txt += '\n⚠ ' + '；'.join(m.warnings)
+        self.calc_lbl.setText(txt)
+
+    def _collect(self) -> dict:
+        t = normalize_abutment_type(self.type_box.currentText())
+        return {
+            'v': 1,
+            'abut_type': t,
+            'seat_cm': int(self.seat_box.currentData() or 60),
+            'backwall_cm': self.backwall_spin.value(),
+            'ledge_on': bool(self.ledge_cb.isChecked()) and t != ABUT_STUB,
+            'ledge_h_cm': self.ledge_h_spin.value(),
+            'ledge_proj_cm': self.ledge_p_spin.value(),
+            'include_bearing': bool(self.bearing_cb.isChecked()),
+            'bearing_cm': self.bearing_spin.value(),
+            'clearance_m': round(self.clear_spin.value() / 100.0, 2),
+            'has_anti_fall': bool(self.af_cb.isChecked()),
+        }
+
+    def _on_any_changed(self, *_):
+        if self._loading:
+            return
+        self._spec = self._collect()
+        self.ledge_h_spin.setEnabled(self.ledge_cb.isChecked())
+        self.ledge_p_spin.setEnabled(self.ledge_cb.isChecked())
+        self._refresh_calc()
+        self.spec_changed.emit(dict(self._spec))
+
+    def _on_type_changed(self, _idx: int):
+        if self._loading:
+            return
+        t = normalize_abutment_type(self.type_box.currentText())
+        cur = self._collect()
+        fresh = default_abutment_spec(self._sec, site_abut_type=t, clearance_m=cur['clearance_m'],
+                                      has_anti_fall_hint=cur['has_anti_fall'])
+        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'ledge_h_cm'):
+            fresh[k] = cur[k]
+        fresh['seat_cm'] = cur['seat_cm']
+        self._spec = resolve_abutment_spec(self._sec, fresh, site_abut_type=t, clearance_m=cur['clearance_m'])
+        self._apply()
+        self.spec_changed.emit(dict(self._spec))

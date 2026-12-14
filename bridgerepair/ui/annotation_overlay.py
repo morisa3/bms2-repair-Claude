@@ -11,9 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 
 from ..core.annotations import (
+    REPAIR_TYPE_CRACK,
+    REPAIR_TYPE_VEG,
+    normalize_repair_type,
     VIEW_PLAN,
     DefectAnnotation,
     detect_plan_component,
@@ -32,6 +35,44 @@ _HANDLE_FILL = QColor('#ffffff')
 _HANDLE_EDGE = QColor('#b91c1c')
 _BADGE_BG = QColor(153, 27, 27, 220)
 _BADGE_FG = QColor('#ffffff')
+_CRACK_LINE = QColor('#7c2d12')
+_CRACK_BADGE = QColor(124, 45, 18, 225)
+_VEG_FILL = QColor(22, 163, 74, 55)
+_VEG_EDGE = QColor('#15803d')
+_VEG_BADGE = QColor(21, 128, 61, 225)
+
+
+def _zigzag(r: QRectF) -> QPainterPath:
+    """沿框的長邊畫鋸齒狀裂縫線。"""
+    path = QPainterPath()
+    horiz = r.width() >= r.height()
+    length = r.width() if horiz else r.height()
+    n = max(4, int(length / 9.0))
+    amp = (r.height() if horiz else r.width()) * 0.35
+    for i in range(n + 1):
+        t = i / n
+        off = (amp if i % 2 else -amp) * (0.6 + 0.4 * ((i * 37) % 5) / 4.0) if 0 < i < n else 0.0
+        if horiz:
+            pt = QPointF(r.left() + t * r.width(), r.center().y() + off)
+        else:
+            pt = QPointF(r.center().x() + off, r.top() + t * r.height())
+        if i == 0:
+            path.moveTo(pt)
+        else:
+            path.lineTo(pt)
+    return path
+
+
+def _tree(p: QPainter, r: QRectF):
+    """框中央畫樹木符號（木本植生）。"""
+    size = max(8.0, min(r.width(), r.height()) * 0.8)
+    cx, cy = r.center().x(), r.center().y()
+    p.setPen(QPen(QColor('#78350f'), max(1.2, size * 0.08)))
+    p.drawLine(QPointF(cx, cy + size * 0.45), QPointF(cx, cy - size * 0.05))
+    p.setPen(QPen(_VEG_EDGE, 1.0))
+    p.setBrush(QColor('#22c55e'))
+    for dx, dy, rr in ((0.0, -0.22, 0.26), (-0.18, -0.05, 0.2), (0.18, -0.05, 0.2)):
+        p.drawEllipse(QPointF(cx + dx * size, cy + dy * size), rr * size, rr * size)
 
 _HANDLE_CURSORS: dict[str, Qt.CursorShape] = {
     'tl': Qt.CursorShape.SizeFDiagCursor,
@@ -151,10 +192,28 @@ class InteractiveAnnotationOverlay(QObject):
             is_sel = ann.id == self._selected_id
             r = tf.rect_to_px(ann.x, ann.y, ann.width, ann.height)
 
-            # 斜線填充＋外框
-            p.setBrush(QBrush(_ANN_FILL_SEL if is_sel else _ANN_FILL, Qt.BrushStyle.BDiagPattern))
-            p.setPen(QPen(_ANN_EDGE_SEL if is_sel else _ANN_EDGE, 2.0 if is_sel else 1.4))
-            p.drawRect(r)
+            rtype = normalize_repair_type(ann.repair_type)
+            badge_bg = _BADGE_BG
+            if rtype == REPAIR_TYPE_CRACK:
+                # 裂縫：淡框＋沿長邊的鋸齒線
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(_CRACK_LINE, 1.0 if not is_sel else 1.6, Qt.PenStyle.DotLine))
+                p.drawRect(r)
+                p.setPen(QPen(_CRACK_LINE, 2.4 if is_sel else 1.8))
+                p.drawPath(_zigzag(r))
+                badge_bg = _CRACK_BADGE
+            elif rtype == REPAIR_TYPE_VEG:
+                # 木本植生：綠色框＋樹木符號
+                p.setBrush(_VEG_FILL)
+                p.setPen(QPen(_VEG_EDGE, 2.0 if is_sel else 1.4, Qt.PenStyle.DashLine))
+                p.drawRect(r)
+                _tree(p, r)
+                badge_bg = _VEG_BADGE
+            else:
+                # 鋼筋外露：斜線填充＋外框
+                p.setBrush(QBrush(_ANN_FILL_SEL if is_sel else _ANN_FILL, Qt.BrushStyle.BDiagPattern))
+                p.setPen(QPen(_ANN_EDGE_SEL if is_sel else _ANN_EDGE, 2.0 if is_sel else 1.4))
+                p.drawRect(r)
 
             # 角落標籤徽章
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
@@ -165,7 +224,7 @@ class InteractiveAnnotationOverlay(QObject):
             bx = r.left()
             by = r.top() - th - 2 if r.top() - th - 2 >= 24 else r.top() + 2
             badge_rect = QRectF(bx, by, tw, th)
-            p.setBrush(_BADGE_BG)
+            p.setBrush(badge_bg)
             p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(badge_rect, 3, 3)
             p.setPen(_BADGE_FG)
@@ -192,7 +251,7 @@ class InteractiveAnnotationOverlay(QObject):
         fm = QFontMetrics(font)
 
         # 修補框寬×高與面積標註（底部置中）
-        wh_txt = f'{ann.width:.2f}×{ann.height:.2f}m = {ann.area_m2:.2f}m²'
+        wh_txt = f'{ann.width:.2f}×{ann.height:.2f}m → {ann.quantity_text()}'
         wh_w = fm.horizontalAdvance(wh_txt)
         p.setPen(_ANN_DIM)
         p.drawText(QPointF(r.center().x() - wh_w / 2.0, r.bottom() + fm.ascent() + 3), wh_txt)

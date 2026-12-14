@@ -5,12 +5,15 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from ..core.abutment import AbutmentModel
 from ..core.annotations import VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
 from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from ..core.abutment import BREAK_DEPTH_M
+from .abutment_canvas import draw_ground, draw_profile_mapped, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 
 _BG = QColor('#ffffff')
@@ -106,6 +109,10 @@ class DeckPlanCanvas(QWidget):
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
+    def set_abutment(self, abut: AbutmentModel | None):
+        self._abut = abut
+        self.update()
+
     def set_model(self, model: DeckPlanModel):
         self._model = model
         self.update()
@@ -187,8 +194,14 @@ class DeckPlanCanvas(QWidget):
         p.drawRoundedRect(bot_sup, 5, 5)
         p.setFont(QFont('Microsoft JhengHei', 8.8, QFont.Weight.Bold))
         p.setPen(QColor('#1e3a8a'))
-        p.drawText(top_sup, Qt.AlignmentFlag.AlignCenter, m.end_support)
-        p.drawText(bot_sup, Qt.AlignmentFlag.AlignCenter, m.start_support)
+        abut_m = getattr(self, '_abut', None)
+
+        def _sup_txt(lbl: str) -> str:
+            if abut_m is not None and str(lbl).startswith('橋台'):
+                return f'{lbl}（{abut_m.abut_type}・背牆）'
+            return lbl
+        p.drawText(top_sup, Qt.AlignmentFlag.AlignCenter, _sup_txt(m.end_support))
+        p.drawText(bot_sup, Qt.AlignmentFlag.AlignCenter, _sup_txt(m.start_support))
 
         # 2. 橋面板外框與左右護欄帶
         deck_rect = QRectF(deck_l, deck_t, draw_w, draw_h)
@@ -315,6 +328,28 @@ class DeckPlanCanvas(QWidget):
                         fm = QFontMetrics(p.font())
                         line_w = max(fm.horizontalAdvance(ln) for ln in txt.splitlines())
                     p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, txt)
+
+        # 6b. 橋台橋座（主梁端擱置範圍；頭尾橫隔梁位於橋座內，切齊背牆）
+        abut = getattr(self, '_abut', None)
+        if abut is not None:
+            seat_px = max(abut.seat_w * sy, 26.0)
+            p.save()
+            p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
+            for lbl, at_top in ((m.end_support, True), (m.start_support, False)):
+                if not str(lbl).startswith('橋台'):
+                    continue
+                y0 = deck_t if at_top else deck_b - seat_px
+                seat_rect = QRectF(deck_l - sup_ext, y0, draw_w + 2 * sup_ext, seat_px)
+                p.setBrush(QColor(120, 113, 108, 38))
+                p.setPen(QPen(QColor('#57534e'), 1.1, Qt.PenStyle.DashLine))
+                p.drawRect(seat_rect)
+                p.setPen(QColor('#44403c'))
+                tag = f'{abut.seat_label} {fmt_num(abut.seat_w * 100, 1)}'
+                fm = QFontMetrics(p.font())
+                tx = deck_r + sup_ext - fm.horizontalAdvance(tag) - 2
+                ty = (y0 + fm.ascent() + 1) if at_top else (y0 + seat_px - 3)
+                p.drawText(QPointF(tx, ty), tag)
+            p.restore()
 
         # 7. 尺寸標註（上方全寬、右側跨長）
         _arrow_h(p, deck_l, deck_r, deck_t - sup_h - 10, f'全寬 {fmt_num(full_w, 2)} m', _DIM, above=True, font_size=8.2)
@@ -690,6 +725,10 @@ class SideElevationCanvas(QWidget):
         self._plan = plan
         self.update()
 
+    def set_abutment(self, abut: AbutmentModel | None):
+        self._abut = abut
+        self.update()
+
     def set_side(self, side: str):
         self._side = 'right' if side == 'right' else 'left'
         self.overlay.view_kind = VIEW_SIDE_RIGHT if self._side == 'right' else VIEW_SIDE_LEFT
@@ -726,17 +765,28 @@ class SideElevationCanvas(QWidget):
         if sec.is_widened and sec.segments:
             ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
             g_h = max(ghs) if ghs else 0.90
+        left_sup_lbl = plan.start_support if self._side == 'left' else plan.end_support
+        right_sup_lbl = plan.end_support if self._side == 'left' else plan.start_support
+        abut = getattr(self, '_abut', None)
+        l_abut = abut is not None and str(left_sup_lbl).startswith('橋台')
+        r_abut = abut is not None and str(right_sup_lbl).startswith('橋台')
         sup_h = 1.6
+        ext_l = ext_r = 0.0
+        if abut is not None and (l_abut or r_abut):
+            sup_h = abut.bearing_h + abut.clearance + BREAK_DEPTH_M
+            ext = max(x for x, _y in abut.profile()) - abut.seat_w + 0.3
+            ext_l = ext if l_abut else 0.0
+            ext_r = ext if r_abut else 0.0
         total_h = sup_h + g_h + deck_t + rail_h
 
         pad_l, pad_r, pad_t, pad_b = 76.0, 96.0, 52.0, 56.0
         avail_w = max(140.0, rect.width() - pad_l - pad_r)
         avail_h = max(120.0, rect.height() - pad_t - pad_b)
-        sx = avail_w / span_l
+        sx = avail_w / (span_l + ext_l + ext_r)
         sy = min(avail_h / max(2.0, total_h), sx * 2.2)
         draw_w = span_l * sx
         draw_h = total_h * sy
-        ox = rect.left() + pad_l + (avail_w - draw_w) / 2.0
+        ox = rect.left() + pad_l + ext_l * sx + (avail_w - (span_l + ext_l + ext_r) * sx) / 2.0
         y_bot = rect.top() + pad_t + (avail_h + draw_h) / 2.0
         y_girder_bot = y_bot - sup_h * sy
         y_deck_bot = y_girder_bot - g_h * sy
@@ -746,20 +796,37 @@ class SideElevationCanvas(QWidget):
         # 座標原點為左下角主梁底 (0, 0)
         self.overlay.set_transform(WorldTransform(ox, y_girder_bot, sx, sy, span_l, max(1.0, g_h + deck_t + rail_h)))
 
-        # 兩端支承（左：A1/P{s-1}，右：P{s}/A2；右側視圖方向相反）
-        left_sup_lbl = plan.start_support if self._side == 'left' else plan.end_support
-        right_sup_lbl = plan.end_support if self._side == 'left' else plan.start_support
+        # 兩端支承（左：A1/P{s-1}，右：P{s}/A2；右側視圖方向相反）；橋台端改畫橋台型式外形
         sup_w = max(24.0, min(52.0, draw_w * 0.08))
-        p.setBrush(_SUPPORT_FILL)
-        p.setPen(QPen(_SUPPORT_EDGE, 1.3))
-        l_sup = QRectF(ox - sup_w * 0.35, y_girder_bot, sup_w, sup_h * sy)
-        r_sup = QRectF(ox + draw_w - sup_w * 0.65, y_girder_bot, sup_w, sup_h * sy)
-        p.drawRect(l_sup)
-        p.drawRect(r_sup)
-        p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
-        p.setPen(QColor('#1e3a8a'))
-        p.drawText(l_sup, Qt.AlignmentFlag.AlignCenter, left_sup_lbl)
-        p.drawText(r_sup, Qt.AlignmentFlag.AlignCenter, right_sup_lbl)
+        end_diaph_rects: list[QRectF] = []
+        if abut is not None and (l_abut or r_abut):
+            y_ground = y_girder_bot + (abut.bearing_h + abut.clearance) * sy
+            draw_ground(p, ox - ext_l * sx, ox + draw_w + ext_r * sx, y_ground)
+        for lbl, is_abut, at_left in ((left_sup_lbl, l_abut, True), (right_sup_lbl, r_abut, False)):
+            if is_abut:
+                mapper = side_profile_mapper(abut, end_x_px=ox if at_left else ox + draw_w,
+                                             girder_bot_y=y_girder_bot, sx=sx, sy=sy, at_left=at_left)
+                draw_profile_mapped(p, abut, mapper, break_amp=4.0)
+                c = mapper(abut.seat_w / 2.0, abut.clearance / 2.0)
+                p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
+                p.setPen(QColor('#44403c'))
+                p.drawText(QRectF(c.x() - 40, c.y() - 20, 80, 40), Qt.AlignmentFlag.AlignCenter,
+                           f'{lbl}\n{abut.abut_type}')
+                # 頭尾橫隔梁（外緣主梁後方，虛線）：切齊背牆，位於橋座上方
+                if g_h > 0.02 and plan.enabled:
+                    thk = max(4.0, max(0.15, float(plan.end_width_m or 0.25)) * sx)
+                    x_end = ox if at_left else ox + draw_w
+                    dh = min(g_h, float(plan.height_m or g_h))
+                    end_diaph_rects.append(QRectF(x_end if at_left else x_end - thk, y_deck_bot, thk, dh * sy))
+                continue
+            sup = (QRectF(ox - sup_w * 0.35, y_girder_bot, sup_w, sup_h * sy) if at_left
+                   else QRectF(ox + draw_w - sup_w * 0.65, y_girder_bot, sup_w, sup_h * sy))
+            p.setBrush(_SUPPORT_FILL)
+            p.setPen(QPen(_SUPPORT_EDGE, 1.3))
+            p.drawRect(sup)
+            p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
+            p.setPen(QColor('#1e3a8a'))
+            p.drawText(sup, Qt.AlignmentFlag.AlignCenter, lbl)
 
         # 下構：外緣主梁側面
         if g_h > 0.02:
@@ -769,6 +836,12 @@ class SideElevationCanvas(QWidget):
             p.setPen(QColor('#14532d'))
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
             p.drawText(QRectF(ox, y_deck_bot, draw_w, g_h * sy), Qt.AlignmentFlag.AlignCenter, '下構：外緣主梁側面')
+        for xr in end_diaph_rects:
+            p.save()
+            p.setBrush(QColor(253, 230, 138, 150))
+            p.setPen(QPen(QColor('#b45309'), 1.0, Qt.PenStyle.DashLine))
+            p.drawRect(xr)
+            p.restore()
 
         # 上構：橋面板側面 + 護欄立面
         p.setBrush(QColor('#e2e8f0'))

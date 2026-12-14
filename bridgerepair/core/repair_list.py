@@ -73,6 +73,7 @@ COLUMNS = {
     'widened_section': ('擴建斷面資料', '分段斷面資料'),
     'diaphragm_data': ('橫隔梁配置資料', '橫隔梁資料', '隔梁配置資料'),
     'pier_data': ('橋墩設計資料', '橋墩資料', '橋墩尺寸資料'),
+    'abutment_data': ('橋台設計資料', '橋台資料', '橋台尺寸資料'),
     'section': ('橫斷面尺寸表(估算)',),
     'height_prior': ('前期梁下淨高(m)', '前期梁下/橋下淨高(m)'),
     'height_now': ('本期梁下淨高(m)', '本期梁下/橋下淨高(m)'),
@@ -103,7 +104,7 @@ CHECK_FILL = 'FFF8CBAD'                                          # 與系統不�
 GENERATED = '維修助手產生'
 GENERATED_RE = re.compile(r'(?:維修|填報)助手產生.*?識別碼 ([0-9a-f]{8})', re.S)
 WRAP_FIELDS = ('prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired', 'height_prior', 'height_now',
-               'girder_count', 'section', 'pci_dimensions', 'widened_section', 'diaphragm_data', 'pier_data')
+               'girder_count', 'section', 'pci_dimensions', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data')
 
 # 新建總表範本（以最新待維修橋梁總表含斷面細部欄位為基底）
 TEMPLATE_HEADERS: tuple[str, ...] = (
@@ -144,6 +145,7 @@ TEMPLATE_HEADERS: tuple[str, ...] = (
     '擴建斷面資料',
     '橫隔梁配置資料',
     '橋墩設計資料',
+    '橋台設計資料',
     '前期梁下淨高(m)',
     '本期梁下淨高(m)',
     '前期觀測劣化\n(U=2)',
@@ -166,7 +168,7 @@ TEMPLATE_WIDTHS: dict[str, float] = {
     'railing_type': 22, 'railing': 12, 'railing_spacing': 12, 'deck': 12, 'girder_height': 12,
     'girder_width': 12, 'girder_spacing': 13, 'cantilever_width': 12, 'inner_slab_width': 14,
     't_haunch_height': 15, 'pci_dimensions': 34, 'widened_section': 34,
-    'diaphragm_data': 30, 'pier_data': 30,
+    'diaphragm_data': 30, 'pier_data': 30, 'abutment_data': 30,
     'section': 20, 'height_prior': 15, 'height_now': 15,
     'prior2': 36, 'prior3': 36, 'new2': 36, 'new3': 36,
     'repairs': 32, 'repaired': 26, 'latest_date': 14, 'prior_date': 14,

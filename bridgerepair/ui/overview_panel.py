@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 
 from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
-from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m
+from ..core.abutment import compute_abutment_model, format_abutment_spec
+from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m, resolve_pier_spec
 from ..core.repair_list import BridgeRow
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
@@ -40,8 +41,9 @@ from ..core.section import (
 )
 from ..core.summary import detect_widened_hints
 from .diaphragm_editor import DiaphragmEditor
+from .abutment_editor import AbutmentEditor
 from .pier_editor import PierEditor
-from .section_diagram import SectionDiagramWidget
+from .section_diagram import TAB_ABUT, SectionDiagramWidget
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .widened_editor import WidenedSectionEditor
 
@@ -345,7 +347,8 @@ class _CollapsibleGroupBox(QGroupBox):
 
 
 _CAD_FALLBACK_KEYS: tuple[str, ...] = (
-    'section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'railing_type', 'railing_spacing',
+    'section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data', 'railing_type',
+    'railing_spacing',
 )
 
 
@@ -439,6 +442,8 @@ class OverviewPanel(QWidget):
         self._pier_store_edit: QLineEdit | None = None
         self._pier_group_box: QGroupBox | None = None
         self._pier_editor: PierEditor | None = None
+        self._abut_store_edit: QLineEdit | None = None
+        self._abut_editor: AbutmentEditor | None = None
         self._single_origin_lbl: QLabel | None = None
         self._single_origin_box: QComboBox | None = None
         self._widened_hints: list[str] = []
@@ -1154,6 +1159,8 @@ class OverviewPanel(QWidget):
         self._pier_store_edit = None
         self._pier_group_box = None
         self._pier_editor = None
+        self._abut_store_edit = None
+        self._abut_editor = None
         self._single_origin_lbl = None
         self._single_origin_box = None
         self._widened_hints = detect_widened_hints(
@@ -1179,7 +1186,7 @@ class OverviewPanel(QWidget):
 
         # 保留 section_group、widened_section、diaphragm_data、pier_data 給專屬編輯區，不落入「其他總表欄位」
         special_section_cols = {}
-        for sk in ('section_group', 'widened_section', 'diaphragm_data', 'pier_data'):
+        for sk in ('section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data'):
             if sk in by_key:
                 scol, slbl = by_key[sk]
                 special_section_cols[sk] = (scol, slbl)
@@ -2097,6 +2104,36 @@ class OverviewPanel(QWidget):
         self._pier_group_box = p_box
         self.form_layout.addWidget(p_box)
 
+        # 3. 橋台設計（橋台立面圖）
+        ad_col = special_cols.get('abutment_data', (0, ''))[0]
+        ad_val = val_fn(ad_col, 'abutment_data')
+        if ad_col > 0:
+            self._original_values[ad_col] = ad_val
+        self._abut_store_edit = QLineEdit(ad_val)
+        self._abut_store_edit.hide()
+        if ad_col > 0:
+            self._editors[ad_col] = ('abutment_data', self._abut_store_edit)
+        else:
+            self._virtual_editors['abutment_data'] = self._abut_store_edit
+            self._virtual_originals['abutment_data'] = ad_val
+        self._by_key['abutment_data'] = self._abut_store_edit
+
+        a_title = '橋台設計（橋台立面圖）'
+        a_box = _CollapsibleGroupBox(a_title, self.form_host, collapsed=a_title in self._collapsed_groups)
+        self._group_boxes[a_title] = a_box
+        a_box.toggled_collapse.connect(
+            lambda c, t=a_title: self._on_group_collapse_toggled(t, c, diagram_tab=TAB_ABUT)
+        )
+        a_lay = a_box.body_layout()
+        a_lay.addWidget(self._abut_store_edit)
+        a_box.mark_always_hidden(self._abut_store_edit)
+        self._abut_editor = AbutmentEditor(a_box)
+        self._abut_editor.spec_changed.connect(self._on_abut_spec_changed)
+        self._abut_editor.view_requested.connect(self._open_abut_diagram_tab)
+        a_lay.addWidget(self._abut_editor)
+        a_box.apply_initial_collapse()
+        self.form_layout.addWidget(a_box)
+
     def _site_pier_context(self) -> tuple[str, float | None, bool]:
         """從已建檔基本資料／梁下淨高／最新檢測紀錄讀取橋墩型式、代表淨高與防落線索。"""
         site_pier = ''
@@ -2107,8 +2144,11 @@ class OverviewPanel(QWidget):
             cad = bvals.get('cad') or {}
             sf = bvals.get('site_fields') or {}
             site_pier = str(cad.get('橋墩型式') or sf.get('橋墩型式') or '').strip()
+            self._site_abut_type = str(cad.get('橋台型式') or sf.get('橋台型式') or '').strip()
             rows = (data.latest or {}).get('rows') or []
             has_af_hint = any('防落' in str(r.get('component') or '') for r in rows if isinstance(r, dict))
+        else:
+            self._site_abut_type = ''
         clr = parse_clearance_m(self._text_of_key('height_now')) or parse_clearance_m(self._text_of_key('height_prior'))
         return site_pier, clr, has_af_hint
 
@@ -2164,6 +2204,31 @@ class OverviewPanel(QWidget):
             if p_box is not None:
                 af_txt = '含防落' if pier_model.has_anti_fall else '無防落'
                 p_box.set_summary(f'{pier_model.pier_type}　｜　{af_txt}　｜　墩高 {fmt_num(pier_model.pier_height_m, 2)}m')
+        # 橋台（兩端同型式）：防落位置沿用橋墩防落設定（梁間／懸臂端）
+        ad_raw = self._text_of_key('abutment_data')
+        site_abut = getattr(self, '_site_abut_type', '')
+        if sync_editors and self._abut_editor is not None:
+            self._abut_editor.set_context_and_spec(
+                model, ad_raw, site_abut_type=site_abut, clearance_m=clr_m, has_anti_fall_hint=has_af_hint,
+            )
+        abut_model = compute_abutment_model(
+            model, ad_raw, site_abut_type=site_abut, clearance_m=clr_m, has_anti_fall_hint=has_af_hint,
+        )
+        af_blocks, af_h = [], 0.40
+        if abut_model.has_anti_fall:
+            pspec = resolve_pier_spec(model, pd_raw, site_pier_type=site_pier, clearance_m=clr_m)
+            pspec['has_anti_fall'] = True
+            pspec['bearing_height_m'] = abut_model.bearing_h
+            af_pm = compute_pier_model(model, pspec, site_pier_type=site_pier, clearance_m=clr_m,
+                                       span_count=span_count)
+            af_blocks = af_pm.anti_fall_blocks
+            af_h = max((b.height for b in af_blocks), default=0.40)
+        self.section_diagram.set_abutment_model(model, abut_model, af_blocks=af_blocks, af_height_m=af_h)
+        a_box = self._group_boxes.get('橋台設計（橋台立面圖）')
+        if a_box is not None:
+            af_txt = '含防落' if abut_model.has_anti_fall else '無防落'
+            a_box.set_summary(f'{abut_model.abut_type}　｜　{abut_model.seat_label} '
+                              f'{fmt_num(abut_model.seat_w * 100, 1)}cm　｜　{af_txt}')
         d_box = self._group_boxes.get('橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）')
         if d_box is not None:
             d_cnt = len(plan_model.diaphragms)
@@ -2186,6 +2251,21 @@ class OverviewPanel(QWidget):
         if self._diagram_visible:
             self.section_diagram.show_tab(2)
         self._set_dirty(bool(self._collect_edits()))
+
+    def _on_abut_spec_changed(self, spec: dict):
+        if self._loading_form or self._syncing_fields:
+            return
+        self._set_text_of_key('abutment_data', format_abutment_spec(spec))
+        self._refresh_plan_and_pier_views(sync_editors=False)
+        if self._diagram_visible:
+            self.section_diagram.show_tab(TAB_ABUT)
+        self._set_dirty(bool(self._collect_edits()))
+
+    def _open_abut_diagram_tab(self):
+        if not self._diagram_visible:
+            self.set_diagram_visible(True)
+            self.diagram_visibility_changed.emit(True)
+        self.section_diagram.show_tab(TAB_ABUT)
 
     def _open_plan_diagram_tab(self):
         if not self._diagram_visible:
@@ -2292,6 +2372,8 @@ class OverviewPanel(QWidget):
         self._pier_store_edit = None
         self._pier_group_box = None
         self._pier_editor = None
+        self._abut_store_edit = None
+        self._abut_editor = None
         self._single_origin_lbl = None
         self._single_origin_box = None
         self._widened_hints = []

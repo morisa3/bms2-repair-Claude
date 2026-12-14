@@ -585,7 +585,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
 
     assert not panel._dirty
     assert panel._diaphragm_editor is not None and panel._pier_editor is not None
-    assert panel.section_diagram.diagram_tabs.count() == 5
+    assert panel.section_diagram.diagram_tabs.count() == 6
 
     # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
     de = panel._diaphragm_editor
@@ -992,7 +992,7 @@ def test_sheet_layout_composer_v112(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
 
     sd = panel.section_diagram
-    assert sd.diagram_tabs.count() == 5
+    assert sd.diagram_tabs.count() == 6
 
     # 測試 Tab 1 平面圖上構/下構切換與繪製
     sd.show_tab(1)
@@ -1014,8 +1014,8 @@ def test_sheet_layout_composer_v112(tmp_path):
     sd.side_canvas.render_to(p_side, img_side.rect())
     p_side.end()
 
-    # 測試 Tab 4 出圖排版預覽（比例切換、新增附頁、旋轉 90°、圖面勾選、匯出訊號）
-    sd.show_tab(4)
+    # 測試 Tab 5 出圖排版預覽（比例切換、新增附頁、旋轉 90°、圖面勾選、匯出訊號）
+    sd.show_tab(5)
     comp = sd.layout_composer
     assert comp.plan().block_of(sheet_layout.BLOCK_PIER) is None
 
@@ -1067,3 +1067,46 @@ def test_sheet_layout_composer_v112(tmp_path):
 
 
 
+
+
+def test_abutment_editor_tab_and_section_toggle():
+    from PySide6.QtGui import QPainter
+    from bridgerepair.core.abutment import compute_abutment_model
+    from bridgerepair.core.section import KIND_T_GIRDER, SectionModel
+    from bridgerepair.ui.abutment_editor import AbutmentEditor
+    from bridgerepair.ui.section_diagram import TAB_ABUT, SectionDiagramWidget
+
+    sec = SectionModel()
+    sec.kind = KIND_T_GIRDER
+    sec.girder_height = 1.0
+    ed = AbutmentEditor()
+    got = []
+    ed.spec_changed.connect(got.append)
+    ed.set_context_and_spec(sec, '', site_abut_type='半重力式', clearance_m=3.0)
+    assert ed.type_box.currentText() == '重力式'
+    assert [ed.seat_box.itemData(i) for i in range(ed.seat_box.count())] == [40, 50, 60, 70, 80, 90, 100]
+    ed.type_box.setCurrentText('懸臂式')
+    assert got and got[-1]['abut_type'] == '懸臂式' and got[-1]['backwall_cm'] == 35 and got[-1]['ledge_proj_cm'] == 5
+    assert ed.seat_box.count() == 9 and ed.seat_lbl.text() == 'B2+B3'
+    ed.ledge_cb.setChecked(False)
+    assert got[-1]['ledge_on'] is False
+    assert 'HF5' in ed.calc_lbl.text()
+
+    sd = SectionDiagramWidget()
+    sd.resize(900, 600)
+    sd.set_model(sec, '測試橋')
+    abut = compute_abutment_model(sec, got[-1])
+    sd.set_abutment_model(sec, abut)
+    assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('橋台立面圖')
+    sd.show_tab(TAB_ABUT)
+    assert sd.diagram_tabs.currentIndex() == TAB_ABUT and not sd.annotate_btn.isVisible()
+    assert '懸臂式' in sd.abut_status_lbl.text()
+    sd.show_tab(0)
+    assert not sd.bridge_canvas.abutment_shown()
+    sd.show_abut_cb.setChecked(True)
+    assert sd.bridge_canvas.abutment_shown()
+    for cv in (sd.bridge_canvas, sd.abut_canvas, sd.side_canvas, sd.plan_canvas):
+        img = QImage(800, 500, QImage.Format.Format_ARGB32)
+        p = QPainter(img)
+        cv.render_to(p, img.rect())
+        p.end()

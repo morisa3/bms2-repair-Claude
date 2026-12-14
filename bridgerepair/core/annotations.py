@@ -22,7 +22,46 @@ from .folders import BASIC, atomic_write_json
 
 ANNOTATIONS_FILE = 'annotations.json'
 REPAIR_TYPE_REBAR = '鋼筋外露修補'
+REPAIR_TYPE_CRACK = '混凝土裂縫修補'
+REPAIR_TYPE_VEG = '木本植生清除'
 UNIT_M2 = 'm2'
+UNIT_M = 'm'
+UNIT_EACH = '處'
+
+# 缺失標註種類：(計價單位, 簡稱)。裂縫以標註框長邊為裂縫長度 (m)；木本植生每框計 1 處。
+REPAIR_TYPES = {
+    REPAIR_TYPE_REBAR: (UNIT_M2, '鋼筋外露'),
+    REPAIR_TYPE_CRACK: (UNIT_M, '混凝土裂縫'),
+    REPAIR_TYPE_VEG: (UNIT_EACH, '木本植生'),
+}
+_TYPE_ALIASES = {'鋼筋外露': REPAIR_TYPE_REBAR, '混凝土裂縫': REPAIR_TYPE_CRACK, '裂縫': REPAIR_TYPE_CRACK,
+                 '木本植生': REPAIR_TYPE_VEG, '植生': REPAIR_TYPE_VEG}
+
+
+def normalize_repair_type(raw) -> str:
+    s = str(raw or '').strip()
+    if s in REPAIR_TYPES:
+        return s
+    for key, val in _TYPE_ALIASES.items():
+        if key in s:
+            return val
+    return REPAIR_TYPE_REBAR
+
+
+def unit_of(repair_type: str) -> str:
+    return REPAIR_TYPES[normalize_repair_type(repair_type)][0]
+
+
+def short_name(repair_type: str) -> str:
+    return REPAIR_TYPES[normalize_repair_type(repair_type)][1]
+
+
+def format_quantity(qty: float, unit: str) -> str:
+    if unit == UNIT_M2:
+        return f'{qty:.2f}m²'
+    if unit == UNIT_M:
+        return f'L={qty:.2f}m'
+    return f'{int(round(qty))}處'
 
 VIEW_PLAN = 'plan'
 VIEW_PLAN_UPPER = 'plan_upper'
@@ -35,6 +74,8 @@ ELEVATION_VIEWS = (VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
 VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
 
 _REBAR_KEYWORDS = ('鋼筋外露', '保護層剝落', '鋼筋銹蝕', '鋼筋鏽蝕', '鋼筋裸露', '混凝土剝落')
+_CRACK_KEYWORDS = ('裂縫', '龜裂', '裂紋')
+_VEG_KEYWORDS = ('木本植生', '植生', '樹木', '雜木', '植物')
 _SIZE_2D_RE = re.compile(
     r'(\d+(?:\.\d+)?)\s*(cm|m)?\s*[xX×*＊]\s*(\d+(?:\.\d+)?)\s*(cm|m)?',
     re.IGNORECASE,
@@ -101,6 +142,19 @@ class DefectAnnotation:
     def area_m2(self) -> float:
         return _round2(max(0.0, self.width) * max(0.0, self.height))
 
+    @property
+    def quantity(self) -> float:
+        """計價數量：鋼筋外露＝面積 m²；混凝土裂縫＝框長邊長度 m；木本植生＝1 處。"""
+        unit = unit_of(self.repair_type)
+        if unit == UNIT_M:
+            return _round2(max(self.width, self.height))
+        if unit == UNIT_EACH:
+            return 1.0
+        return self.area_m2
+
+    def quantity_text(self) -> str:
+        return format_quantity(self.quantity, unit_of(self.repair_type))
+
     def x_left_m(self) -> float:
         return _round2(max(0.0, self.x))
 
@@ -134,7 +188,9 @@ class DefectAnnotation:
 
     def short_label(self) -> str:
         prefix = self.target_no or self.component_code or self.id
-        return f'{prefix} ({self.area_m2:.2f}m²)'
+        if normalize_repair_type(self.repair_type) == REPAIR_TYPE_REBAR:
+            return f'{prefix} ({self.quantity_text()})'
+        return f'{prefix} {short_name(self.repair_type)} ({self.quantity_text()})'
 
     def to_cad_dict(self, ref_width_m: float = 0.0) -> dict:
         is_elev = self.view in ELEVATION_VIEWS
@@ -160,6 +216,8 @@ class DefectAnnotation:
             'width': _round2(self.width),
             'height': _round2(self.height),
             'area_m2': self.area_m2,
+            'quantity': self.quantity,
+            'quantity_unit': unit_of(self.repair_type),
             'note': self.note,
         }
 
@@ -180,8 +238,8 @@ class DefectAnnotation:
             target_no=str(raw.get('target_no') or ''),
             der_id=str(raw.get('der_id') or ''),
             component_code=str(raw.get('component_code') or ''),
-            repair_type=str(raw.get('repair_type') or REPAIR_TYPE_REBAR),
-            unit=str(raw.get('unit') or UNIT_M2),
+            repair_type=normalize_repair_type(raw.get('repair_type')),
+            unit=unit_of(normalize_repair_type(raw.get('repair_type'))),
             note=str(raw.get('note') or ''),
         )
 
@@ -203,22 +261,49 @@ def next_target_no(items: list[DefectAnnotation]) -> str:
 
 
 def summarize_annotations(items: list[DefectAnnotation]) -> dict:
-    total_area = _round2(sum(a.area_m2 for a in items))
+    """總計：count／total_area_m2／by_view 只算鋼筋外露（m²，維持舊欄位意義）；by_type 列出各種類數量。"""
+    rebar = [a for a in items if normalize_repair_type(a.repair_type) == REPAIR_TYPE_REBAR]
     by_view: dict[str, dict] = {}
     for v in VALID_VIEWS:
-        sub = [a for a in items if a.view == v]
+        sub = [a for a in rebar if a.view == v]
         if sub:
             by_view[v] = {
                 'count': len(sub),
                 'area_m2': _round2(sum(a.area_m2 for a in sub)),
             }
+    by_type: dict[str, dict] = {}
+    for rtype, (unit, short) in REPAIR_TYPES.items():
+        sub = [a for a in items if normalize_repair_type(a.repair_type) == rtype]
+        if sub:
+            qty = _round2(sum(a.quantity for a in sub))
+            by_type[rtype] = {'count': len(sub), 'quantity': qty, 'unit': unit, 'short': short,
+                              'text': f'{short} {len(sub)} 處（{format_quantity(qty, unit) if unit != UNIT_EACH else f"共 {len(sub)} 處"}）'}
     return {
         'repair_type': REPAIR_TYPE_REBAR,
         'unit': UNIT_M2,
-        'count': len(items),
-        'total_area_m2': total_area,
+        'count': len(rebar),
+        'total_area_m2': _round2(sum(a.area_m2 for a in rebar)),
         'by_view': by_view,
+        'by_type': by_type,
+        'all_count': len(items),
     }
+
+
+def summary_text(items: list[DefectAnnotation]) -> str:
+    """畫面與出圖用一行摘要，例：鋼筋外露 2 處（合計 1.28 m²）｜混凝土裂縫 1 處（合計長 2.40 m）｜木本植生 3 處。"""
+    bt = summarize_annotations(items)['by_type']
+    if not bt:
+        return '缺失標註：0 處'
+    parts = []
+    for v in bt.values():
+        if v['unit'] == UNIT_M2:
+            extra = f"（合計 {v['quantity']:.2f} m²）"
+        elif v['unit'] == UNIT_M:
+            extra = f"（合計長 {v['quantity']:.2f} m）"
+        else:
+            extra = ''
+        parts.append(f"{v['short']} {v['count']} 處{extra}")
+    return '｜'.join(parts)
 
 
 def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, w: float, h: float) -> str:
@@ -241,7 +326,7 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
 
 
 def extract_rebar_targets(latest_scan: dict | None) -> list[dict]:
-    """從最新期掃描結果篩出鋼筋外露／保護層剝落項目，供一鍵帶入圖面標註。"""
+    """從最新期掃描結果篩出鋼筋外露／混凝土裂縫／木本植生項目，供一鍵帶入圖面標註（target['repair_type']）。"""
     if not isinstance(latest_scan, dict):
         return []
     out: list[dict] = []
@@ -259,11 +344,24 @@ def extract_rebar_targets(latest_scan: dict | None) -> list[dict]:
             remark = str(f.get('remark') or '').strip()
             method = str(f.get('method') or '').strip()
             blob = f'{det} {remark} {method}'
-            if not any(k in blob for k in _REBAR_KEYWORDS):
+            if any(k in blob for k in _REBAR_KEYWORDS):
+                rtype = REPAIR_TYPE_REBAR
+            elif any(k in blob for k in _CRACK_KEYWORDS):
+                rtype = REPAIR_TYPE_CRACK
+            elif any(k in blob for k in _VEG_KEYWORDS):
+                rtype = REPAIR_TYPE_VEG
+            else:
                 continue
             idx += 1
             parsed = parse_size_from_text(remark) or parse_size_from_text(f.get('amount'))
-            w, h = parsed if parsed else (1.0, 0.6)
+            if parsed:
+                w, h = parsed
+            elif rtype == REPAIR_TYPE_CRACK:
+                w, h = 1.0, 0.15
+            elif rtype == REPAIR_TYPE_VEG:
+                w, h = 0.6, 0.6
+            else:
+                w, h = 1.0, 0.6
             # 依構件名稱推測預設圖面
             if '橋墩' in comp or '墩' in comp or '帽梁' in comp:
                 suggested_view = VIEW_PIER
@@ -281,7 +379,8 @@ def extract_rebar_targets(latest_scan: dict | None) -> list[dict]:
                 'width': w,
                 'height': h,
                 'suggested_view': suggested_view,
-                'label': f'{code}{comp} {det}'.strip() + (f'（{w:.2f}×{h:.2f}m）' if parsed else ''),
+                'repair_type': rtype,
+                'label': ('' if rtype == REPAIR_TYPE_REBAR else f'[{short_name(rtype)}] ') + f'{code}{comp} {det}'.strip() + (f'（{w:.2f}×{h:.2f}m）' if parsed else ''),
             })
     return out
 

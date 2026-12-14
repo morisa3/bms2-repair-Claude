@@ -36,7 +36,11 @@ from .annotations import (
     VIEW_SECTION,
     VIEW_SIDE_LEFT,
     VIEW_SIDE_RIGHT,
+    REPAIR_TYPE_CRACK,
+    REPAIR_TYPE_VEG,
     DefectAnnotation,
+    normalize_repair_type,
+    summary_text,
     summarize_annotations,
 )
 from . import cad_photos
@@ -288,17 +292,42 @@ def _draw_annotations_in_view(
         rw = ann.width
         rh = ann.height
 
-        # 修補外框 + ANSI31 紅色斜線填充（圖層 '1'）
-        _rect(msp, rx, ry, rw, rh, layer='1')
-        hatch = msp.add_hatch(dxfattribs={'layer': '1'})
-        hatch.set_pattern_fill('ANSI31', scale=max(0.15, 0.25 * k))
-        hatch.paths.add_polyline_path(
-            [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
-            is_closed=True,
-        )
+        rtype = normalize_repair_type(ann.repair_type)
+        if rtype == REPAIR_TYPE_CRACK:
+            # 裂縫：沿長邊的鋸齒折線（圖層 '1'）
+            horiz = rw >= rh
+            length = rw if horiz else rh
+            n = max(4, int(length / max(0.15, 0.25 * k)))
+            amp = (rh if horiz else rw) * 0.35
+            pts = []
+            for i in range(n + 1):
+                t = i / n
+                off = (amp if i % 2 else -amp) if 0 < i < n else 0.0
+                pts.append((rx + t * rw, ry + rh / 2 + off) if horiz else (rx + rw / 2 + off, ry + t * rh))
+            msp.add_lwpolyline(pts, dxfattribs={'layer': '1'})
+        elif rtype == REPAIR_TYPE_VEG:
+            # 木本植生：外框＋圓形樹冠符號（圖層 '1'）
+            _rect(msp, rx, ry, rw, rh, layer='1')
+            rr = max(0.05, min(rw, rh) * 0.3)
+            msp.add_circle((rx + rw / 2, ry + rh / 2 + rr * 0.3), rr, dxfattribs={'layer': '1'})
+            msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '1'})
+        else:
+            # 鋼筋外露：修補外框 + ANSI31 紅色斜線填充（圖層 '1'）
+            _rect(msp, rx, ry, rw, rh, layer='1')
+            hatch = msp.add_hatch(dxfattribs={'layer': '1'})
+            hatch.set_pattern_fill('ANSI31', scale=max(0.15, 0.25 * k))
+            hatch.paths.add_polyline_path(
+                [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
+                is_closed=True,
+            )
 
-        # 編號與面積標籤
-        tag = f'{ann.target_no or ann.id} ({ann.width:.2f}×{ann.height:.2f}={ann.area_m2:.2f}m²)'
+        # 編號與數量標籤
+        if rtype == REPAIR_TYPE_CRACK:
+            tag = f'{ann.target_no or ann.id} 裂縫 ({ann.quantity_text()})'
+        elif rtype == REPAIR_TYPE_VEG:
+            tag = f'{ann.target_no or ann.id} 木本植生 ({ann.quantity_text()})'
+        else:
+            tag = f'{ann.target_no or ann.id} ({ann.width:.2f}×{ann.height:.2f}={ann.area_m2:.2f}m²)'
         _add_text(msp, tag, rx, ry + rh + 0.12 * k, 0.30 * k, layer='1', align=TextEntityAlignment.BOTTOM_LEFT)
 
         # 定位尺寸引導線
@@ -698,13 +727,15 @@ def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str
     }
     loc = ann.component_code or view_fallback.get(ann.view, '主梁／上構')
     pos_txt = ann.position_tag(ref_width_m)
-    lines = [
-        no,
-        f'維修位置:{loc}（{pos_txt}）',
-        '劣化類型:混凝土剝落鋼筋外露',
-        '維修工法:混凝土剝落(鋼筋裸露)修補，詳ST-8',
-        f'A={ann.width:.2f}m*{ann.height:.2f}m={ann.area_m2:.2f}m²',
-    ]
+    rtype = normalize_repair_type(ann.repair_type)
+    if rtype == REPAIR_TYPE_CRACK:
+        detail = ['劣化類型:混凝土裂縫', '維修工法:混凝土裂縫修補(注射)', f'L={ann.quantity:.2f}m']
+    elif rtype == REPAIR_TYPE_VEG:
+        detail = ['劣化類型:木本植生', '維修工法:木本植生清除(含根部)', '數量:1處']
+    else:
+        detail = ['劣化類型:混凝土剝落鋼筋外露', '維修工法:混凝土剝落(鋼筋裸露)修補，詳ST-8',
+                  f'A={ann.width:.2f}m*{ann.height:.2f}m={ann.area_m2:.2f}m²']
+    lines = [no, f'維修位置:{loc}（{pos_txt}）', *detail]
     if ann.note:
         lines.append(f'備註:{ann.note}')
     return '\n'.join(lines)
@@ -979,10 +1010,13 @@ def export_zwcad_package(
             notes_w = 22.0 * k
         note_top_y = by + (blk_notes.height if blk_notes else 12.0 * k) - 0.5 * k
         if anns:
+            only_rebar = all(normalize_repair_type(a.repair_type) not in (REPAIR_TYPE_CRACK, REPAIR_TYPE_VEG) for a in anns)
             summary = summarize_annotations(anns)
+            head = (f'%%U鋼筋外露修補明細（共 {summary["count"]} 處，合計 {summary["total_area_m2"]:.2f} m²）'
+                    if only_rebar else f'%%U缺失修補明細（{summary_text(anns)}）')
             _add_mtext(
                 msp,
-                f'%%U鋼筋外露修補明細（共 {summary["count"]} 處，合計 {summary["total_area_m2"]:.2f} m²）',
+                head,
                 bx, note_top_y, 0.50 * k, layer='TEXT', width=notes_w,
             )
             cur_y = note_top_y - 1.0 * k

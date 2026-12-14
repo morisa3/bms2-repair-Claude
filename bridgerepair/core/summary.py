@@ -21,6 +21,7 @@ from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_sca
 from bridgefill.site.pages import RepairRecord
 
 from .diaphragm import compute_deck_plan_model
+from .abutment import compute_abutment_model
 from .pier import compute_pier_model, parse_clearance_m
 from .section import RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_solid_slab, railing_spec_dict
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
@@ -256,7 +257,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
                                   'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'girder_type', 'girder_material', 'girder_count',
                                   'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
                                   'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
-                                  'diaphragm_data', 'pier_data',
+                                  'diaphragm_data', 'pier_data', 'abutment_data',
                                   'section', 'height_prior', 'height_now')}
     lm = _pick('landmark')
     if lm:
@@ -401,6 +402,14 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     }
     if span_count_int >= 2:
         cad_geometry['pier'] = pier_model.to_cad_dict()
+    abut_model = compute_abutment_model(
+        sec_model,
+        dims.get('abutment_data'),
+        site_abut_type=cad.get('橋台型式') or site_fields.get('橋台型式', ''),
+        clearance_m=clearance_val,
+        has_anti_fall_hint=has_af_hint,
+    )
+    cad_geometry['abutment'] = abut_model.to_dict()
     annotations = {
         'prior2': _pick('prior2'),
         'prior3': _pick('prior3'),

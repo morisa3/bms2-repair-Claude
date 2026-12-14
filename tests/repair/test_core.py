@@ -946,3 +946,76 @@ def test_settings_photo_roots_migrate(tmp_path):
     s.save(path)
     again = Settings.load(path)
     assert again.photo_roots() == ['E:/本期', 'D:/照片'] and again.shortcut_periods == {'E:/本期': '本期'}
+
+
+def test_crack_and_vegetation_annotation_quantities():
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, DefectAnnotation,
+        extract_rebar_targets, summarize_annotations, summary_text,
+    )
+    items = [
+        DefectAnnotation(id='a1', view=VIEW_PLAN, width=1.5, height=0.8),
+        DefectAnnotation(id='a2', view=VIEW_PLAN, width=0.15, height=2.4, repair_type=REPAIR_TYPE_CRACK),
+        DefectAnnotation(id='a3', view=VIEW_PLAN, width=0.6, height=0.6, repair_type=REPAIR_TYPE_VEG),
+        DefectAnnotation(id='a4', view=VIEW_PLAN, width=0.5, height=0.5, repair_type='植生'),
+    ]
+    assert items[0].quantity == 1.2 and items[1].quantity == 2.4 and items[2].quantity == 1
+    assert items[3].repair_type == REPAIR_TYPE_VEG or DefectAnnotation.from_dict(items[3].to_cad_dict()).repair_type == REPAIR_TYPE_VEG
+    s = summarize_annotations(items)
+    assert s['count'] == 1 and s['all_count'] == 4 and abs(s['total_area_m2'] - 1.2) < 1e-6
+    txt = summary_text(items)
+    assert '鋼筋外露' in txt and '混凝土裂縫' in txt and '木本植生' in txt
+    back = DefectAnnotation.from_dict(items[1].to_cad_dict())
+    assert back.repair_type == REPAIR_TYPE_CRACK and back.unit == 'm'
+    assert items[0].repair_type == REPAIR_TYPE_REBAR
+    scan = {'rows': [
+        {'component': '橋面板', 'location': 'S1', 'defects': [
+            {'deterioration': '混凝土裂縫', 'fields': {'remark': 'S1/混凝土裂縫(0.3mm*2m)'}}]},
+        {'component': '橋台', 'location': 'A1', 'defects': [
+            {'deterioration': '植生', 'fields': {'remark': 'A1/木本植生'}}]},
+    ]}
+    kinds = {t.get('repair_type') for t in extract_rebar_targets(scan)}
+    assert REPAIR_TYPE_CRACK in kinds and REPAIR_TYPE_VEG in kinds
+
+
+def test_abutment_types_ranges_and_height_allocation():
+    from bridgerepair.core import abutment as ab
+    from bridgerepair.core.section import KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel
+    assert ab.normalize_abutment_type('半重力式') == ab.ABUT_GRAVITY
+    assert ab.normalize_abutment_type('半短塊式') == ab.ABUT_STUB
+    assert ab.normalize_abutment_type('懸臂式橋台') == ab.ABUT_CANTILEVER
+    assert ab.seat_choices('重力式') == (40, 50, 60, 70, 80, 90, 100)
+    assert ab.seat_choices('懸臂式') == tuple(range(40, 81, 5))
+
+    sec = SectionModel()
+    sec.kind = KIND_T_GIRDER
+    sec.girder_height = 1.0
+    sec.deck_thickness = 0.2
+    g = ab.compute_abutment_model(sec, {'abut_type': '半重力式', 'seat_cm': 73}, clearance_m=3.2)
+    assert g.abut_type == ab.ABUT_GRAVITY and abs(g.seat_w - 0.70) < 1e-9      # 吸附至 10cm 級距
+    assert abs(g.backwall_w - 0.30) < 1e-9 and abs(g.ledge_proj - 0.10) < 1e-9 and abs(g.ledge_h - 0.40) < 1e-9
+    assert abs(g.top_h - 1.15) < 1e-9                                          # H1＝梁高＋支承
+    assert abs(g.ledge_h + g.remaining_h - g.clearance) < 1e-9                  # H2＋剩餘＝梁下淨高
+    assert abs(g.backwall_face_x - g.seat_w) < 1e-9                             # 端橫隔梁切齊背牆（30cm 旁）
+    prof = g.profile()
+    assert min(y for _x, y in prof) == -ab.BREAK_DEPTH_M                        # 地面下以折斷線收尾
+    assert (g.seat_w, g.seat_y) in prof and (g.seat_w + g.backwall_w, g.backwall_top_y) in prof
+
+    no_bear = ab.compute_abutment_model(sec, {'abut_type': '重力式', 'include_bearing': False, 'ledge_on': False},
+                                        clearance_m=3.2)
+    assert abs(no_bear.top_h - 1.0) < 1e-9 and not no_bear.ledge_on and abs(no_bear.remaining_h - 3.2) < 1e-9
+
+    c = ab.compute_abutment_model(sec, {'abut_type': '懸臂式', 'seat_cm': 90}, clearance_m=4.0)
+    assert abs(c.seat_w - 0.80) < 1e-9 and abs(c.backwall_w - 0.35) < 1e-9 and abs(c.ledge_proj - 0.05) < 1e-9
+    assert c.seat_label == 'B2+B3' and c.top_label == 'HF5' and c.ledge_label == 'HF4' and c.backwall_label == 'B4'
+    assert abs(c.ledge_h + c.remaining_h - 4.0) < 1e-9
+
+    slab = SectionModel()
+    slab.kind = KIND_SOLID_SLAB
+    slab.deck_thickness = 0.45
+    s = ab.compute_abutment_model(slab, {'abut_type': '短塊式', 'include_bearing': True}, clearance_m=1.2)
+    assert s.is_slab and s.bearing_h == 0 and abs(s.top_h - 0.45) < 1e-9 and not s.ledge_on   # 板厚、不含支承
+
+    raw = ab.format_abutment_spec({'abut_type': '懸臂式', 'seat_cm': 55})
+    assert ab.resolve_abutment_spec(sec, raw)['seat_cm'] == 55
+    assert ab.compute_abutment_model(sec, raw, clearance_m=3).to_dict()['labels']['seat'] == 'B2+B3'

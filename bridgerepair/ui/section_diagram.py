@@ -13,15 +13,17 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
     QMessageBox, QPushButton, QSizePolicy, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..core.annotations import (
     PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
-    DefectAnnotation, detect_plan_component, extract_rebar_targets, next_annotation_id, next_target_no,
+    REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, detect_plan_component, extract_rebar_targets, next_annotation_id,
+    next_target_no, normalize_repair_type, summary_text, unit_of,
     summarize_annotations,
 )
+from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import PierModel
 from ..core.section import (
@@ -32,6 +34,7 @@ from ..core.section import (
 )
 from ..core.sheet_layout import SheetLayoutPlan
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from .abutment_canvas import AbutmentElevationCanvas, draw_abutment_in_section, section_abutment_extra_height
 from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas, SideElevationCanvas
 from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
@@ -56,6 +59,8 @@ _WARN_FILL = QColor(239, 68, 68, 55)
 _WARN_LINE = QColor('#dc2626')
 _TITLE_COLOR = QColor('#0f2c4c')
 _MUTED = QColor('#64748b')
+
+TAB_SECTION, TAB_PLAN, TAB_PIER, TAB_SIDE, TAB_ABUT, TAB_LAYOUT = range(6)
 
 
 def _draw_hdim(p: QPainter, x1: float, x2: float, y: float, label: str, *, ext_from_y: float | None = None,
@@ -464,6 +469,9 @@ class _BridgeCrossSectionCanvas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = SectionModel()
+        self._abut: AbutmentModel | None = None
+        self._af_blocks: list = []
+        self._show_abut = False
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SECTION, self)
         self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -471,6 +479,19 @@ class _BridgeCrossSectionCanvas(QWidget):
     def set_model(self, model: SectionModel):
         self._model = model
         self.update()
+
+    def set_abutment(self, abut: AbutmentModel | None, af_blocks=None, diaphragm_h_m: float = 0.0):
+        self._abut = abut
+        self._af_blocks = list(af_blocks or [])
+        self._diaph_h = float(diaphragm_h_m or 0.0)
+        self.update()
+
+    def set_show_abutment(self, on: bool):
+        self._show_abut = bool(on)
+        self.update()
+
+    def abutment_shown(self) -> bool:
+        return self._show_abut and self._abut is not None and not self._model.is_widened
 
     def paintEvent(self, _event):
         p = QPainter(self)
@@ -523,6 +544,9 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         total_w = max(full_w, m.allocated_width if m.exceeds_full_width else full_w)
         total_h = rail_h + deck_t + g_h
+        abut = self._abut if self.abutment_shown() else None
+        if abut is not None:
+            total_h += section_abutment_extra_height(abut)
 
         # 留白給標註（上下左右）
         pad_l, pad_r, pad_t, pad_b = 86.0, 98.0, 66.0, 74.0
@@ -534,6 +558,11 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         deck_bot_y = deck_top_y + deck_t * scale
         self.overlay.set_transform(WorldTransform(origin_x, deck_bot_y + g_h * scale, scale, scale, full_w, max(0.5, total_h)))
+
+        if abut is not None:
+            draw_abutment_in_section(p, abut, origin_x=origin_x, full_w=full_w,
+                                     girder_bot_y=deck_bot_y + g_h * scale, deck_bot_y=deck_bot_y,
+                                     scale=scale, stage='back')
 
         # 1. 左右護欄（依 9 種工程標準欄杆型式繪製）
         _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
@@ -572,7 +601,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                     left_haunch=(i > 0), right_haunch=(i < g_cnt - 1),
                 )
                 # 主梁編號標註（G1, G2...）
-                if i < len(m.girder_labels):
+                if i < len(m.girder_labels) and abut is None:
                     self._draw_girder_tag(p, cx_px, deck_bot_y + g_h * scale, m.girder_labels[i])
 
             # 超出全寬時在右側超出段畫紅色警示帶
@@ -586,6 +615,16 @@ class _BridgeCrossSectionCanvas(QWidget):
                 p.restore()
                 _draw_hdim(p, over_x1, over_x2, deck_bot_y + g_h * scale + 48,
                            f'超出 +{m.width_diff:.2f}m', color=_WARN_LINE, above=False)
+
+        if abut is not None:
+            gw_half = g_w * scale / 2.0
+            draw_abutment_in_section(
+                p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=deck_bot_y + g_h * scale,
+                deck_bot_y=deck_bot_y, scale=scale,
+                girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
+                af_blocks=self._af_blocks, stage='front', diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
+                girder_labels=list(m.girder_labels[:len(girder_centers_x)]),
+            )
 
         # 4. 上方尺寸標註（全寬、淨寬）與右上角主梁起點標註（不與左上標題重疊）
         top_y_rail = deck_top_y - rail_h * scale
@@ -610,8 +649,13 @@ class _BridgeCrossSectionCanvas(QWidget):
             _draw_vdim(p, origin_x + full_w * scale + 14, deck_bot_y, deck_bot_y + g_h * scale,
                        f'梁高 {fmt_num(g_h, 2)}m', ext_from_x=origin_x + full_w * scale, right_side=True)
 
-        # 6. 下方寬度分配標註（錯開配置避免窄段文字重疊）
+        # 6. 下方寬度分配標註（錯開配置避免窄段文字重疊；顯示橋台時移到折斷線下方）
         bot_y = deck_bot_y + g_h * scale
+        if abut is not None:
+            seat_px = bot_y + abut.bearing_h * scale
+            _draw_vdim(p, origin_x - 16, seat_px, seat_px + abut.clearance * scale,
+                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)
+            bot_y = seat_px + section_abutment_extra_height(abut) * scale - abut.bearing_h * scale
         if m.kind == KIND_SOLID_SLAB:
             p.setPen(_DIM_SEC)
             p.setFont(QFont('Microsoft JhengHei', 8.5))
@@ -1201,6 +1245,9 @@ class SectionDiagramWidget(QWidget):
         self.span_box.setToolTip('多跨橋可切換檢視各跨之橋面板與橫隔梁構件編碼（S1～Sn）')
         self.span_box.currentIndexChanged.connect(self._on_span_box_changed)
         self.span_box.hide()
+        self.show_abut_cb = QCheckBox('顯示橋台')
+        self.show_abut_cb.setToolTip('橫斷面圖顯示／關閉橋台（面向橋台：橋座、背牆、牆身折斷線、頭尾橫隔梁、支承與防落設施）')
+        self.show_abut_cb.toggled.connect(self._on_show_abut_toggled)
         self.annotate_btn = QPushButton('✏️ 缺失標註')
         self.annotate_btn.setCheckable(True)
         self.annotate_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
@@ -1221,6 +1268,7 @@ class SectionDiagramWidget(QWidget):
         bar.addWidget(self.title_lbl, 1)
         bar.addWidget(self.detail_seg_box)
         bar.addWidget(self.view_box)
+        bar.addWidget(self.show_abut_cb)
         bar.addWidget(self.span_box)
         bar.addWidget(self.annotate_btn)
         bar.addWidget(self.export_btn)
@@ -1319,7 +1367,31 @@ class SectionDiagramWidget(QWidget):
         side_lay.addWidget(self.side_canvas, 1)
         self.diagram_tabs.addTab(side_page, '📏 側視圖(左/右)')
 
-        # Tab 4: 出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）
+        # Tab 4: 橋台立面圖（重力式／短塊式／懸臂式，含頭尾橫隔梁與防落）
+        abut_page = QWidget()
+        ab_lay = QVBoxLayout(abut_page)
+        ab_lay.setContentsMargins(0, 4, 0, 0)
+        ab_lay.setSpacing(5)
+        ab_bar = QFrame()
+        ab_bar.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #5b9bd5; border-radius:4px;}')
+        abb_lay = QHBoxLayout(ab_bar)
+        abb_lay.setContentsMargins(8, 4, 8, 4)
+        self.abut_status_lbl = QLabel('橋台立面圖（縱向剖面）：橋座寬、背牆、外緣突出與梁下淨高分配；地面下基礎以折斷線省略')
+        self.abut_status_lbl.setWordWrap(True)
+        self.abut_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
+        self.abut_end_box = WheelSafeCombo()
+        self.abut_end_box.addItem('起點橋台 A1', 'A1')
+        self.abut_end_box.addItem('終點橋台 A2', 'A2')
+        self.abut_end_box.setToolTip('兩端橋台採相同型式與尺寸，可切換標示 A1／A2')
+        self.abut_end_box.currentIndexChanged.connect(self._refresh_abut_canvas)
+        abb_lay.addWidget(self.abut_status_lbl, 1)
+        abb_lay.addWidget(self.abut_end_box)
+        ab_lay.addWidget(ab_bar)
+        self.abut_canvas = AbutmentElevationCanvas()
+        ab_lay.addWidget(self.abut_canvas, 1)
+        self.diagram_tabs.addTab(abut_page, '🏗 橋台立面圖')
+
+        # Tab 5: 出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）
         self.layout_composer = SheetLayoutComposer()
         self.layout_composer.layout_changed.connect(self.layout_changed)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
@@ -1339,25 +1411,31 @@ class SectionDiagramWidget(QWidget):
 
         ap_row1 = QHBoxLayout()
         ap_row1.setSpacing(5)
-        self.ann_add_btn = QPushButton('＋ 新增鋼筋外露 (m²)')
-        self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-weight:bold;}')
-        self.ann_add_btn.setToolTip('在目前圖面新增一處鋼筋外露修補框，可直接滑鼠拖動位置與 8 向拉縮尺寸')
-        self.ann_add_btn.clicked.connect(lambda: self.add_rebar_annotation())
+        self.ann_type_box = WheelSafeCombo()
+        for rtype, (unit, short) in REPAIR_TYPES.items():
+            unit_lbl = {'m2': 'm²', 'm': 'm 長', '處': '處'}.get(unit, unit)
+            self.ann_type_box.addItem(f'{short}（{unit_lbl}）', rtype)
+        self.ann_type_box.setToolTip('新增標註的種類：鋼筋外露修補（面積 m²）、混凝土裂縫修補（長度 m，取框的長邊）、木本植生清除（每框 1 處）')
+        self.ann_add_btn = QPushButton('＋ 新增')
+        self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:56px; font-weight:bold;}')
+        self.ann_add_btn.setToolTip('在目前圖面新增一處所選種類的缺失標註框，可直接滑鼠拖動位置與 8 向拉縮尺寸')
+        self.ann_add_btn.clicked.connect(lambda: self.add_rebar_annotation(repair_type=self.ann_type_box.currentData()))
 
         self.ann_import_btn = QToolButton()
         self.ann_import_btn.setText('📋 從劣化帶入')
         self.ann_import_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.ann_import_btn.setToolTip('從本橋最新期檢測紀錄帶入鋼筋外露項目（自動解析備註尺寸）')
+        self.ann_import_btn.setToolTip('從本橋最新期檢測紀錄帶入鋼筋外露、混凝土裂縫、木本植生項目（自動解析備註尺寸）')
         self._ann_import_menu = QMenu(self.ann_import_btn)
         self._ann_import_menu.aboutToShow.connect(self._populate_rebar_target_menu)
         self.ann_import_btn.setMenu(self._ann_import_menu)
 
-        self.ann_summary_lbl = QLabel('鋼筋外露修補：0 處（合計 0.00 m²）')
+        self.ann_summary_lbl = QLabel('缺失標註：0 處')
         self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:9pt; border:none;')
 
         self.ann_hint_lbl = QLabel('拖動框可移動・拉角點改尺寸・Alt 精調 0.01m')
         self.ann_hint_lbl.setStyleSheet('color:#64748b; font-size:9pt; border:none;')
 
+        ap_row1.addWidget(self.ann_type_box)
         ap_row1.addWidget(self.ann_add_btn)
         ap_row1.addWidget(self.ann_import_btn)
         ap_row1.addWidget(self.ann_summary_lbl)
@@ -1376,6 +1454,12 @@ class SectionDiagramWidget(QWidget):
         self.ann_no_edit.setPlaceholderText('No.1')
         self.ann_no_edit.setToolTip('標註編號（如 No.1）')
         self.ann_no_edit.textChanged.connect(self._on_inspector_edited)
+
+        self.ann_kind_box = WheelSafeCombo()
+        for rtype, (_unit, short) in REPAIR_TYPES.items():
+            self.ann_kind_box.addItem(short, rtype)
+        self.ann_kind_box.setToolTip('此筆標註的種類（可改）')
+        self.ann_kind_box.currentIndexChanged.connect(self._on_inspector_kind_changed)
 
         self.ann_side_box = WheelSafeCombo()
         self.ann_side_box.addItem('左側 xL', 'L')
@@ -1417,7 +1501,7 @@ class SectionDiagramWidget(QWidget):
         self.ann_del_btn.clicked.connect(self.delete_selected_annotation)
 
         for w in (
-            self.ann_no_edit, self.ann_side_box,
+            self.ann_no_edit, self.ann_kind_box, self.ann_side_box,
             self.ann_x_lbl, self.ann_x_spin,
             self.ann_y_lbl, self.ann_y_spin,
             w_lbl, self.ann_w_spin,
@@ -1489,9 +1573,10 @@ class SectionDiagramWidget(QWidget):
     def _on_tab_changed(self, idx: int):
         is_sec = idx == 0
         is_plan = idx == 1
-        is_side = idx == 3
-        is_layout = idx == 4
+        is_side = idx == TAB_SIDE
+        is_layout = idx in (TAB_LAYOUT, TAB_ABUT)
         self.view_box.setVisible(is_sec)
+        self.show_abut_cb.setVisible(is_sec and not self._model.is_widened)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
         self.span_box.setVisible((is_plan or is_side) and self.span_box.count() > 1)
         self.annotate_btn.setVisible(not is_layout)
@@ -1527,6 +1612,7 @@ class SectionDiagramWidget(QWidget):
             self.span_box.blockSignals(False)
         self.span_box.setVisible(self.diagram_tabs.currentIndex() == 1 and self.span_box.count() > 1)
         self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
+        self._refresh_abut_canvas()
 
     def set_pier_model(self, sec: SectionModel, pier: PierModel):
         self._pier_model = pier
@@ -1540,10 +1626,49 @@ class SectionDiagramWidget(QWidget):
             self.pier_status_lbl.setStyleSheet('color:#166534; font-weight:bold; border:none;')
             self.pier_status_lbl.setText('✓ ' + (pier.note or '橋墩立面圖'))
 
+    def set_abutment_model(self, sec: SectionModel, abut: AbutmentModel, *, af_blocks=None,
+                           af_height_m: float = 0.40):
+        """更新橋台立面圖、橫斷面圖橋台、平面圖橋座帶與側視圖橋台外形。"""
+        self._abut_model = abut
+        self._abut_sec = sec
+        self._abut_af_h = af_height_m
+        ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
+        d_h = float(ends[0].height_m) if ends else 0.0
+        self.bridge_canvas.set_abutment(abut, af_blocks, d_h)
+        self.plan_canvas.set_abutment(abut)
+        self.side_canvas.set_abutment(abut)
+        self._refresh_abut_canvas()
+        txt = (f'{abut.abut_type}｜{abut.seat_label} {fmt_num(abut.seat_w * 100, 1)}cm｜'
+               f'{abut.top_label} {fmt_num(abut.top_h * 100, 1)}cm｜梁下淨高 {fmt_num(abut.clearance, 2)}m')
+        if abut.ledge_on:
+            txt += f'＝{abut.ledge_label} {fmt_num(abut.ledge_h * 100, 1)}＋{fmt_num(abut.remaining_h * 100, 1)}cm'
+        if abut.warnings:
+            txt = '⚠ ' + '；'.join(abut.warnings) + '｜' + txt
+        self.abut_status_lbl.setText(txt + '｜地面下基礎以折斷線省略')
+
+    def _refresh_abut_canvas(self, *_):
+        abut = getattr(self, '_abut_model', None)
+        if abut is None:
+            return
+        end = str(self.abut_end_box.currentData() or 'A1')
+        thk, dh = 0.30, 0.0
+        ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
+        if ends:
+            thk = max(0.15, float(ends[0].thickness_m or 0.30))
+            dh = float(ends[0].height_m or 0.0)
+        self.abut_canvas.set_models(
+            self._abut_sec, abut, diaphragm_thickness_m=thk, diaphragm_height_m=dh,
+            af_height_m=self._abut_af_h, support_label=f'橋台 {end}',
+        )
+
+    def _on_show_abut_toggled(self, on: bool):
+        self.bridge_canvas.set_show_abutment(bool(on))
+
     def set_model(self, model: SectionModel, bridge_name: str = ''):
         self._model = model
         self._bridge_name = bridge_name
         self.bridge_canvas.set_model(model)
+        self.show_abut_cb.setVisible(self.diagram_tabs.currentIndex() == TAB_SECTION and not model.is_widened)
         if model.is_widened:
             new_items = [f'詳圖：{seg.label}（{seg.kind_label}）' for seg in model.segments]
             cur_items = [self.detail_seg_box.itemText(i) for i in range(self.detail_seg_box.count())]
@@ -1638,7 +1763,7 @@ class SectionDiagramWidget(QWidget):
 
     def export_png(self):
         tab_idx = self.diagram_tabs.currentIndex()
-        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖', '側視圖', '出圖排版預覽')[tab_idx] if 0 <= tab_idx < 5 else '工程圖'
+        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖', '側視圖', '橋台立面圖', '出圖排版預覽')[tab_idx] if 0 <= tab_idx < 6 else '工程圖'
         default_name = f'{self._bridge_name or "橋梁"}_{suffix}.png'
         target, _ = QFileDialog.getSaveFileName(self, f'匯出{suffix}', default_name, 'PNG 圖片 (*.png)')
         if not target:
@@ -1664,7 +1789,14 @@ class SectionDiagramWidget(QWidget):
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             self.side_canvas.render_to(p, QRectF(0, 0, 1200, 720).toRect())
             p.end()
-        elif tab_idx == 4:
+        elif tab_idx == TAB_ABUT:
+            pix = QPixmap(1100, 760)
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self.abut_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
+            p.end()
+        elif tab_idx == TAB_LAYOUT:
             pix = QPixmap(1280, 900)
             pix.fill(_BG)
             p = QPainter(pix)
@@ -1745,7 +1877,7 @@ class SectionDiagramWidget(QWidget):
             self.annotate_btn.blockSignals(False)
         for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay, self.side_canvas.overlay):
             ov.set_enabled(self._annotate_mode)
-        is_layout = self.diagram_tabs.currentIndex() == 4
+        is_layout = self.diagram_tabs.currentIndex() in (TAB_LAYOUT, TAB_ABUT)
         self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
         self._refresh_ann_inspector()
 
@@ -1759,7 +1891,7 @@ class SectionDiagramWidget(QWidget):
         self._sync_overlays()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
-        is_layout = self.diagram_tabs.currentIndex() == 4
+        is_layout = self.diagram_tabs.currentIndex() in (TAB_LAYOUT, TAB_ABUT)
         self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
 
     def annotations(self) -> list[DefectAnnotation]:
@@ -1789,13 +1921,12 @@ class SectionDiagramWidget(QWidget):
         return next((a for a in self._annotations if a.id == self._selected_ann_id), None)
 
     def _refresh_ann_summary(self):
-        s = summarize_annotations(self._annotations)
-        self.ann_summary_lbl.setText(f'鋼筋外露修補：{s["count"]} 處（合計 {s["total_area_m2"]:.2f} m²）')
+        self.ann_summary_lbl.setText(summary_text(self._annotations))
 
     def _populate_rebar_target_menu(self):
         self._ann_import_menu.clear()
         if not self._rebar_targets:
-            act = self._ann_import_menu.addAction('（最新期劣化無鋼筋外露項目）')
+            act = self._ann_import_menu.addAction('（最新期劣化無鋼筋外露、裂縫或木本植生項目）')
             act.setEnabled(False)
             return
         for t in self._rebar_targets:
@@ -1804,7 +1935,10 @@ class SectionDiagramWidget(QWidget):
                 lambda _c=False, tgt=t: self.add_rebar_annotation(target=tgt),
             )
 
-    def add_rebar_annotation(self, *, target: dict | None = None, view: str | None = None) -> DefectAnnotation:
+    def add_rebar_annotation(self, *, target: dict | None = None, view: str | None = None,
+                             repair_type: str | None = None) -> DefectAnnotation:
+        """新增缺失標註（預設鋼筋外露；repair_type 或劣化帶入的種類可為混凝土裂縫／木本植生）。"""
+        rtype = normalize_repair_type(repair_type or (target or {}).get('repair_type') or REPAIR_TYPE_REBAR)
         if not self._annotate_mode:
             self.set_annotate_mode(True)
         v = view or self._current_view_kind()
@@ -1812,8 +1946,9 @@ class SectionDiagramWidget(QWidget):
         if v == VIEW_PIER and not self.diagram_tabs.isTabVisible(2):
             v = VIEW_SECTION
         ref_w = self._ref_width_for_view(v)
-        w = float(target['width']) if target else 1.0
-        h = float(target['height']) if target else 0.6
+        default_wh = {'混凝土裂縫修補': (1.2, 0.15), '木本植生清除': (0.6, 0.6)}.get(rtype, (1.0, 0.6))
+        w = float(target['width']) if target else default_wh[0]
+        h = float(target['height']) if target else default_wh[1]
         w = min(max(0.10, round(w, 2)), max(0.20, round(ref_w * 0.8, 2)))
         h = max(0.10, round(h, 2))
 
@@ -1842,6 +1977,8 @@ class SectionDiagramWidget(QWidget):
             der_id=(target['der_id'] if target else ''),
             component_code=comp or (target['code'] if target else ''),
             note=(target['label'] if target else ''),
+            repair_type=rtype,
+            unit=unit_of(rtype),
         )
         self._annotations.append(ann)
         self._selected_ann_id = ann.id
@@ -1885,6 +2022,7 @@ class SectionDiagramWidget(QWidget):
             is_elev = ann.view not in PLAN_VIEWS
             self.ann_side_box.setVisible(is_elev)
             self.ann_no_edit.setText(ann.target_no)
+            self.ann_kind_box.setCurrentIndex(max(0, self.ann_kind_box.findData(normalize_repair_type(ann.repair_type))))
             self.ann_note_edit.setText(ann.note)
             if is_elev:
                 sd = ann.resolved_side(ref_w)
@@ -1899,9 +2037,22 @@ class SectionDiagramWidget(QWidget):
             self.ann_y_spin.setValue(ann.y)
             self.ann_w_spin.setValue(ann.width)
             self.ann_h_spin.setValue(ann.height)
-            self.ann_area_lbl.setText(f'= {ann.area_m2:.2f} m²')
+            self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
         finally:
             self._syncing_ann_ui = False
+
+    def _on_inspector_kind_changed(self, _idx: int):
+        if self._syncing_ann_ui:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        ann.repair_type = normalize_repair_type(self.ann_kind_box.currentData())
+        ann.unit = unit_of(ann.repair_type)
+        self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
+        self._refresh_ann_summary()
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))
 
     def _on_inspector_side_changed(self, _idx: int):
         if self._syncing_ann_ui:
@@ -1947,7 +2098,7 @@ class SectionDiagramWidget(QWidget):
                 ann.x = max(0.0, round(ref_w - ann.width - val, 2))
             else:
                 ann.x = max(0.0, min(max(0.0, ref_w - ann.width), val))
-        self.ann_area_lbl.setText(f'= {ann.area_m2:.2f} m²')
+        self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
         self._refresh_ann_summary()
         self._sync_overlays()
         self.annotations_changed.emit(list(self._annotations))
