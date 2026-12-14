@@ -61,6 +61,10 @@ BLOCK_SIDE_LEFT = 'side_left'     # 左側視圖（上／下構）
 BLOCK_SIDE_RIGHT = 'side_right'   # 右側視圖（上／下構）
 BLOCK_NOTES = 'notes'
 BLOCK_SECTION_ABUT = 'section_abut'   # 橋台端橫斷面（含橋台；ref 1＝A1、2＝A2）
+BLOCK_SECTION_DETAIL = 'section_detail'   # 主梁、橋面板修復示意圖（橫斷面局部：護欄＋懸臂＋第一根主梁，右側截斷）
+DETAIL_MAG = 2.0                 # 修復示意圖放大倍率（1:100 圖面上以 1:50 繪製）
+DEFAULT_DETAIL_H_CM = 25         # 主梁側面修補高度 H（平均）
+DEFAULT_DETAIL_SLAB_H_CM = 15    # 橋面板側面修補高度 h（平均）
 
 ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER)
 
@@ -169,6 +173,8 @@ class SheetLayoutPlan:
     blocks: list[LayoutBlock] = field(default_factory=list)
     notes_text: str = ''          # 使用者自訂通則說明（空白＝使用標準說明）
     confirmed_pages: list[int] = field(default_factory=list)   # 已確認配置的圖頁（0＝S-1）
+    detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
+    detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
 
     @property
     def general_note(self) -> str:
@@ -262,6 +268,8 @@ class SheetLayoutPlan:
             'blocks': [b.to_dict() for b in self.blocks],
             'notes_text': self.notes_text,
             'confirmed_pages': sorted({int(p) for p in self.confirmed_pages if 0 <= int(p) < self.page_count}),
+            'detail_h_girder_cm': int(self.detail_h_girder_cm),
+            'detail_h_slab_cm': int(self.detail_h_slab_cm),
         }
 
     @classmethod
@@ -280,7 +288,16 @@ class SheetLayoutPlan:
             except (TypeError, ValueError):
                 continue
         return cls(scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''),
-                   confirmed_pages=sorted(set(conf)))
+                   confirmed_pages=sorted(set(conf)),
+                   detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
+                   detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM))
+
+
+def _int_cm(v, default: int) -> int:
+    try:
+        return max(1, min(500, int(round(float(v)))))
+    except (TypeError, ValueError):
+        return default
 
 
 def _char_w(ch: str) -> float:
@@ -613,7 +630,7 @@ def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
 # ─────────────────────────────────────────────────────────────────────────────
 SPAN_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
 REF_KINDS = SPAN_KINDS + (BLOCK_PIER, BLOCK_SECTION_ABUT)
-SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_SECTION, BLOCK_NOTES)
+SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_SECTION, BLOCK_SECTION_DETAIL, BLOCK_NOTES)
 
 _KIND_TITLES = {
     BLOCK_LOCATION: '位置圖',
@@ -621,6 +638,7 @@ _KIND_TITLES = {
     BLOCK_PLAN_LOWER: '下構平面',
     BLOCK_SECTION: '橫斷面',
     BLOCK_SECTION_ABUT: '橫斷面（含橋台）',
+    BLOCK_SECTION_DETAIL: '主梁、橋面板修復示意圖（橫斷面局部）',
     BLOCK_PIER: '橋墩立面',
     BLOCK_SIDE_LEFT: '左側視',
     BLOCK_SIDE_RIGHT: '右側視',
@@ -680,6 +698,8 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> li
         for kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
             items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, grp, drawing_title(kind, s_no, sc)))
     items.append(DrawingItem(BLOCK_SECTION, BLOCK_SECTION, 0, '斷面與立面', drawing_title(BLOCK_SECTION)))
+    items.append(DrawingItem(BLOCK_SECTION_DETAIL, BLOCK_SECTION_DETAIL, 0, '斷面與立面',
+                             drawing_title(BLOCK_SECTION_DETAIL)))
     for a_no in (1, 2):
         items.append(DrawingItem(block_id_for(BLOCK_SECTION_ABUT, a_no), BLOCK_SECTION_ABUT, a_no, '斷面與立面',
                                  drawing_title(BLOCK_SECTION_ABUT, a_no, sc)))
@@ -728,12 +748,15 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
         return round(BASE_PHOTO_W_M * k, 2), round((BASE_PHOTO_H_M + BASE_PHOTO_CAP_H_M) * k, 2)
     if kind == BLOCK_NOTES:
         return round(22.0 * k, 2), round(8.0 * k, 2)
+    if kind == BLOCK_SECTION_DETAIL:   # 局部斷面（放大 DETAIL_MAG 倍）＋尺寸＋註解
+        return (round(min(fw, 2.6) * DETAIL_MAG + 4.0 * k, 2),
+                round((max(0.5, gh) + 1.3) * DETAIL_MAG + 6.0 * k, 2))
     return round(10.0 * k, 2), round(8.0 * k, 2)
 
 
 def _block_label(item: DrawingItem, w: float, h: float) -> str:
     icons = {BLOCK_LOCATION: '📍', BLOCK_PLAN_UPPER: '🛣', BLOCK_PLAN_LOWER: '🗺', BLOCK_SECTION: '📐',
-             BLOCK_SECTION_ABUT: '🏗',
+             BLOCK_SECTION_ABUT: '🏗', BLOCK_SECTION_DETAIL: '🔍',
              BLOCK_PIER: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
     if item.kind == BLOCK_PHOTO:
         return item.title

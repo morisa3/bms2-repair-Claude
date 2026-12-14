@@ -73,6 +73,8 @@ from .sheet_layout import (
     BLOCK_PLAN_UPPER,
     BLOCK_SECTION,
     BLOCK_SECTION_ABUT,
+    BLOCK_SECTION_DETAIL,
+    DETAIL_MAG,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
     CALLOUT_TEXT_H,
@@ -495,17 +497,151 @@ def _draw_annotations_in_view(
         group = groups[key]
         txt = format_group_callout(group, ref_width_m)
         want_rail = tops[key] + 0.6 * k   # 水平引線在該編號最上方缺失之上，各處垂直落線
-        t_top = min(want_rail + th + gap, cur_top)
-        rail_y = t_top - th - gap
+        t_top = min(want_rail + th / 2.0, cur_top)
+        rail_y = t_top - th / 2.0          # 引線接到「No.x」那一行的中間，止於文字左側
         _add_mtext(msp, txt, tx, t_top, th, layer='2', width=tw)
-        head_w = max(len(txt.split('\n', 1)[0]), 4) * th * 0.9
         x_min = min(c[0] for c in centers[key])
-        msp.add_line((min(x_min, tx), rail_y), (tx + head_w, rail_y), dxfattribs={'layer': '2'})
+        msp.add_line((min(x_min, tx - gap), rail_y), (tx - gap, rail_y), dxfattribs={'layer': '2'})
         for cx, cy in centers[key]:
             if abs(cy - rail_y) > 1e-6:
                 msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '2'})
             _leader_dot(msp, cx, cy, 0.06 * k)
         cur_top = t_top - mtext_height(txt, th, tw) - 0.6 * k
+
+
+def section_detail_cut_x(sec: SectionModel) -> tuple[float, float, float]:
+    """修復示意圖的截斷位置：(第一根主梁中心, 主梁底寬, 截斷 x)；截在第一、二根主梁間板中央（最多梁外 1.0m）。"""
+    full_w = max(2.0, float(sec.full_width or 8.5))
+    girders = sorted(float(g.get('center_x_m', 0.0)) for g in sec.flat_girders_cad())
+    if not girders or (sec.kind == KIND_SOLID_SLAB and not sec.is_widened):
+        return 0.0, 0.0, min(full_w, 1.8)
+    gw = sec.girder_width if sec.girder_width > 0 else 0.35
+    bw = gw
+    if sec.kind == KIND_PCI:
+        spec = dict(sec.pci_spec or PCI_TYPES['Type II'])
+        bw = float(spec.get('GBF', gw * 100)) / 100.0
+    cx0 = girders[0]
+    right = cx0 + max(gw, bw) / 2.0
+    nxt = girders[1] - max(gw, bw) / 2.0 if len(girders) > 1 else full_w
+    cut = min(right + max(0.15, (nxt - right) / 2.0), right + 1.0, full_w)
+    return cx0, bw, cut
+
+
+def detail_section_height(sec: SectionModel) -> float:
+    """橫斷面主梁底到護欄頂的高度（m，未放大）。"""
+    deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+    rail_h = sec.railing_height if sec.railing_height > 0 else 0.85
+    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (sec.girder_height if sec.girder_height > 0 else 0.90)
+    if sec.is_widened and sec.segments:
+        ghs = [sg.girder_height for sg in sec.segments if sg.girder_height > 0]
+        g_h = max(ghs) if ghs else 0.90
+    return g_h + deck_t + rail_h
+
+
+def _clip_seg_x(a, b, x_max: float):
+    """線段裁到 x ≤ x_max；全在右側回傳 None。"""
+    (x1, y1), (x2, y2) = a, b
+    if x1 > x_max and x2 > x_max:
+        return None
+    if x1 <= x_max and x2 <= x_max:
+        return a, b
+    t = (x_max - x1) / (x2 - x1)
+    yc = y1 + t * (y2 - y1)
+    return ((x1, y1), (x_max, yc)) if x1 <= x_max else ((x_max, yc), (x2, y2))
+
+
+def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_girder_cm: int, h_slab_cm: int,
+                         k: float, mag: float = DETAIL_MAG, note_w: float | None = None) -> tuple[float, float]:
+    """主梁、橋面板修復示意圖（橫斷面局部）：護欄＋懸臂＋第一根主梁，右側以垂直截斷線收邊（放大 mag 倍）。
+
+    ox＝左緣、oy＝主梁底。主梁底部側面＋底面（高 H）與懸臂板端面（高 h）、板底以斜線標示修補範圍，
+    並加註 H、h 應視現況調整。
+    """
+    import ezdxf as _ez
+    tmp = _ez.new('R2010', setup=True)
+    tmp_msp = tmp.modelspace()
+    _draw_cross_section(tmp_msp, sec, 0.0, 0.0, [], scale=100, k=1.0)
+    cx0, bw, cut = section_detail_cut_x(sec)
+
+    def T(pt):
+        return ox + pt[0] * mag, oy + pt[1] * mag
+
+    for e in tmp_msp:
+        if e.dxf.layer in ('DIM', 'TEXT', '3', '4', '1'):
+            continue
+        if e.dxftype() == 'LINE':
+            segs = [((e.dxf.start[0], e.dxf.start[1]), (e.dxf.end[0], e.dxf.end[1]))]
+        elif e.dxftype() == 'LWPOLYLINE':
+            pts = [tuple(p) for p in e.get_points('xy')]
+            if e.closed and pts and pts[0] != pts[-1]:
+                pts.append(pts[0])
+            segs = list(zip(pts, pts[1:]))
+        else:
+            continue
+        for a, b in segs:
+            c = _clip_seg_x(a, b, cut)
+            if c is None or (abs(c[0][0] - cut) < 1e-6 and abs(c[1][0] - cut) < 1e-6):
+                continue   # 截斷處的邊由折斷線取代
+            msp.add_line(T(c[0]), T(c[1]), dxfattribs={'layer': e.dxf.layer})
+
+    full_w = max(2.0, float(sec.full_width or 8.5))
+    deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+    rail_h = sec.railing_height if sec.railing_height > 0 else 0.85
+    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (sec.girder_height if sec.girder_height > 0 else 0.90)
+    if sec.is_widened and sec.segments:
+        ghs = [sg.girder_height for sg in sec.segments if sg.girder_height > 0]
+        g_h = max(ghs) if ghs else 0.90
+    deck_bot, deck_top = g_h, g_h + deck_t
+
+    # 截斷線（只截橋面板）
+    _vbreak(msp, ox + cut * mag, oy + (deck_bot - 0.08) * mag, oy + (deck_top + 0.08) * mag, 0.10 * k * mag / 2.0)
+
+    # 修補範圍（圖層 '1'，ANSI31）：主梁底部 U 形帶、懸臂端面帶、板底帶
+    t = 0.04
+    hg = min(g_h, h_girder_cm / 100.0)
+    hs = min(deck_t, h_slab_cm / 100.0)
+    hatch_scale = max(0.08, 0.12 * k)
+
+    def band(poly):
+        tp = [T(p) for p in poly]
+        msp.add_lwpolyline(tp, close=True, dxfattribs={'layer': '1'})
+        h = msp.add_hatch(dxfattribs={'layer': '1'})
+        h.set_pattern_fill('ANSI31', scale=hatch_scale)
+        h.paths.add_polyline_path(tp, is_closed=True)
+
+    if g_h > 0 and bw > 0:
+        xl, xr = cx0 - bw / 2.0, cx0 + bw / 2.0
+        band([(xl, 0.0), (xr, 0.0), (xr, hg), (xr - t, hg), (xr - t, t), (xl + t, t), (xl + t, hg), (xl, hg)])
+        x_g_left = cx0 - max(bw, sec.girder_width or bw) / 2.0
+        x_g_right = cx0 + max(bw, sec.girder_width or bw) / 2.0
+    else:
+        x_g_left = x_g_right = cut
+    band([(0.0, deck_bot), (t, deck_bot), (t, deck_bot + hs), (0.0, deck_bot + hs)])          # 懸臂端面 h
+    if x_g_left > t + 0.05:
+        band([(t, deck_bot), (x_g_left, deck_bot), (x_g_left, deck_bot + t), (t, deck_bot + t)])  # 懸臂板底
+    if cut - x_g_right > 0.1:
+        band([(x_g_right, deck_bot), (cut - 0.05, deck_bot), (cut - 0.05, deck_bot + t), (x_g_right, deck_bot + t)])
+
+    # 尺寸（cm）：H、h、主梁底寬、懸臂寬
+    dk = k * 0.8
+    if g_h > 0 and bw > 0:
+        xr_px = ox + (cx0 + bw / 2.0) * mag
+        _draw_vdim(msp, xr_px + 0.35 * k, oy, oy + hg * mag, 'H', ext_x=xr_px, k=dk, right=True)
+        _draw_hdim(msp, ox + (cx0 - bw / 2.0) * mag, xr_px, oy - 0.35 * k, _cm(bw), ext_y=oy, k=dk, above=False)
+        _draw_hdim(msp, ox, ox + (cx0 - bw / 2.0) * mag, oy - 0.35 * k, _cm(cx0 - bw / 2.0), k=dk, above=False)
+    _draw_vdim(msp, ox - 0.35 * k, oy + deck_bot * mag, oy + (deck_bot + hs) * mag, 'h', ext_x=ox, k=dk, right=False)
+
+    w = cut * mag
+    note = (f'註:主梁、橋面板側面修補高度H、h應視現況調整，以修補表面混凝土破裂處為原則'
+            f'(H平均{int(h_girder_cm)}cm、h平均{int(h_slab_cm)}cm)，依實作數量結算。')
+    note_w = note_w if note_w else max(w + 1.5 * k, 6.0 * k)
+    _add_mtext(msp, note, ox, oy - 0.9 * k, CALLOUT_TEXT_H * k * 0.85, layer='2', width=note_w)
+    note_h = mtext_height(note, CALLOUT_TEXT_H * k * 0.85, note_w)
+    _add_text(msp, '%%U主梁、橋面板修復示意圖(橫斷面)', ox + w / 2.0, oy - 1.2 * k - note_h,
+              0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    _add_text(msp, 'N.T.S.', ox + w / 2.0, oy - 1.9 * k - note_h, 0.30 * k, layer='TEXT',
+              align=TextEntityAlignment.TOP_CENTER)
+    return w, (deck_top + rail_h) * mag
 
 
 _pci_points_m = pci_outline_points
@@ -1291,6 +1427,15 @@ def export_zwcad_package(
     if blk_sec is None or blk_sec.visible:
         bx, by = active_plan.block_model_origin(blk_sec) if blk_sec else (2.2 * k, active_plan.title_bar_h_m + 2.2 * k)
         _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, anns, scale=scale, k=k)
+
+    # ── Zone 4c: 主梁、橋面板修復示意圖（橫斷面局部＋垂直截斷線）──
+    blk_det = active_plan.block_of(BLOCK_SECTION_DETAIL)
+    if blk_det is not None and blk_det.visible:
+        bx, by = active_plan.block_model_origin(blk_det)
+        g_top = detail_section_height(sec) * DETAIL_MAG   # 主梁底到護欄頂（放大後）
+        _draw_section_detail(msp, sec, bx + 1.2 * k, by + blk_det.height - 0.6 * k - g_top,
+                             h_girder_cm=active_plan.detail_h_girder_cm, h_slab_cm=active_plan.detail_h_slab_cm, k=k,
+                             note_w=max(4.0 * k, blk_det.width - 2.0 * k))
 
     # ── Zone 4b: A1／A2 橋台端橫斷面（含橋台、頭尾橫隔梁、支承、防落與截斷線）──
     abut_sec_blocks = [b for b in active_plan.blocks_of(BLOCK_SECTION_ABUT) if b.visible]

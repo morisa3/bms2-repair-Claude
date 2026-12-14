@@ -764,9 +764,12 @@ def test_leader_callouts_group_same_number(tmp_path):
     # 引線：每處一條垂直落線到同一條水平線
     x_txt = mt[0].dxf.insert[0]
     rails = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '2'
-             and abs(e.dxf.start[1] - e.dxf.end[1]) < 1e-9 and e.dxf.end[0] > x_txt]
+             and abs(e.dxf.start[1] - e.dxf.end[1]) < 1e-9 and abs(e.dxf.end[0] - x_txt) < 0.3]
     assert len(rails) == 1
     rail_y = rails[0].dxf.start[1]
+    # 引線止於文字左側，高度在「No.4」那一行的中間
+    th = cad_export.CALLOUT_TEXT_H
+    assert rails[0].dxf.end[0] < x_txt and abs(mt[0].dxf.insert[1] - th / 2 - rail_y) < 1e-6
     drops = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '2'
              and abs(e.dxf.start[0] - e.dxf.end[0]) < 1e-9 and abs(e.dxf.end[1] - rail_y) < 1e-9]
     assert len(drops) == 5
@@ -780,6 +783,46 @@ def test_leader_callouts_group_same_number(tmp_path):
     assert wide.block_of(lo).width - plain.block_of(lo).width == sheet_layout.CALLOUT_RESERVE_W_M
     sec = sheet_layout.BLOCK_SECTION
     assert wide.block_of(sec).width == plain.block_of(sec).width
+
+
+def test_section_detail_partial_cross_section(tmp_path):
+    """v2.6.009：主梁、橋面板修復示意圖（橫斷面局部＋垂直截斷線，H、h 可設定並保存）。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout as sl
+    from bridgerepair.core.section import compute_section_model
+
+    ev = {'spans': '1', 'length': '12', 'full_width': '8', 'girder_type': 'T型梁', 'girder_count': '3',
+          'girder_height': '0.9', 'girder_width': '0.35', 'cantilever_width': '0.8', 'inner_slab_width': '2.5',
+          'deck': '0.2', 'railing': '0.9'}
+    sec = compute_section_model(ev)
+    cx0, bw, cut = cad_export.section_detail_cut_x(sec)
+    assert abs(cx0 - 0.975) < 1e-6 and abs(bw - 0.35) < 1e-6 and cx0 + bw / 2 < cut < cx0 + 2.5
+    plan = sl.build_default_layout(full_width_m=8, span_length_m=12)
+    assert plan.block_of(sl.BLOCK_SECTION_DETAIL) is None   # 預設不放，需要時由圖面清單插入
+    cat = {i.key: i for i in sl.drawing_catalog(1, [])}
+    blk = sl.place_drawing(plan, cat[sl.BLOCK_SECTION_DETAIL], 0, context={'full_width_m': 8, 'girder_height_m': 0.9})
+    plan.detail_h_girder_cm, plan.detail_h_slab_cm = 20, 12
+    rt = sl.SheetLayoutPlan.from_dict(plan.to_dict())
+    assert (rt.detail_h_girder_cm, rt.detail_h_slab_cm) == (20, 12)
+    assert sl.SheetLayoutPlan.from_dict({'blocks': []}).detail_h_girder_cm == sl.DEFAULT_DETAIL_H_CM
+
+    folder = folders.ensure(tmp_path / '04.詳圖橋')
+    res = cad_export.export_zwcad_package(workspace.load(folder), '詳圖橋', ev, export_dir=tmp_path / 'o',
+                                          layout_plan=plan, include_photos=False, include_location=False)
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    bx, by = plan.block_model_origin(blk)
+    inside = [e for e in msp if e.dxftype() == 'LINE'
+              and bx <= e.dxf.start[0] <= bx + blk.width and by <= e.dxf.start[1] <= by + blk.height]
+    ox = bx + 1.2 * plan.k
+    x_cut = ox + cut * sl.DETAIL_MAG
+    assert inside and max(max(e.dxf.start[0], e.dxf.end[0]) for e in inside) <= x_cut + 1e-6
+    mt = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
+    assert any('H平均20cm、h平均12cm' in t for t in mt)
+    texts = {e.dxf.text for e in msp if e.dxftype() == 'TEXT'}
+    assert {'H', 'h', '35', '80'} <= texts and any('修復示意圖' in t for t in texts)
+    assert sum(1 for e in msp if e.dxftype() == 'HATCH' and e.dxf.pattern_name == 'ANSI31') >= 3
 
 
 def test_sheet_layout_and_multipage_dxf_export(tmp_path):

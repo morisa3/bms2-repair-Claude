@@ -12,6 +12,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
+    QSpinBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -36,6 +37,7 @@ from ..core.sheet_layout import (
     BLOCK_PLAN_UPPER,
     BLOCK_SECTION,
     BLOCK_SECTION_ABUT,
+    BLOCK_SECTION_DETAIL,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
     ROTATABLE_KINDS,
@@ -70,6 +72,7 @@ _KIND_STYLES: dict[str, tuple[str, str]] = {
     BLOCK_PHOTOS: ('#b45309', '#fef3c7'),
     BLOCK_SECTION: ('#1d4ed8', '#dbeafe'),
     BLOCK_SECTION_ABUT: ('#78716c', '#f5f5f4'),
+    BLOCK_SECTION_DETAIL: ('#0e7490', '#cffafe'),
     BLOCK_PLAN_UPPER: ('#0284c7', '#e0f2fe'),
     BLOCK_PLAN_LOWER: ('#4338ca', '#e0e7ff'),
     BLOCK_PIER: ('#6d28d9', '#ede9fe'),
@@ -391,7 +394,8 @@ class SheetLayoutComposer(QWidget):
 
         self.notes_btn = QPushButton('✏ 編輯說明')
         self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
-        self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整）')
+        self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整），'
+                                  '以及主梁、橋面板修復示意圖的修補高度 H、h')
         self.notes_btn.clicked.connect(self.edit_notes)
         top.addWidget(self.notes_btn)
 
@@ -881,6 +885,8 @@ class SheetLayoutComposer(QWidget):
         notes_text = self._plan.notes_text
         plan = build_default_layout(**self._context, scale=sc)
         plan.notes_text = notes_text
+        plan.detail_h_girder_cm = self._plan.detail_h_girder_cm
+        plan.detail_h_slab_cm = self._plan.detail_h_slab_cm
         self._page = 0
         self.set_plan(plan, emit=True)
 
@@ -914,12 +920,30 @@ class SheetLayoutComposer(QWidget):
         reset_btn.clicked.connect(lambda: edit.setPlainText(DEFAULT_GENERAL_NOTE))
         row.addWidget(reset_btn)
         lay.addLayout(row)
+        drow = QHBoxLayout()
+        drow.addWidget(QLabel('主梁、橋面板修復示意圖：主梁側面修補高度 H'))
+        hg_spin = QSpinBox()
+        hg_spin.setRange(1, 500)
+        hg_spin.setSuffix(' cm')
+        hg_spin.setValue(int(self._plan.detail_h_girder_cm))
+        drow.addWidget(hg_spin)
+        drow.addWidget(QLabel('橋面板側面修補高度 h'))
+        hs_spin = QSpinBox()
+        hs_spin.setRange(1, 500)
+        hs_spin.setSuffix(' cm')
+        hs_spin.setValue(int(self._plan.detail_h_slab_cm))
+        drow.addWidget(hs_spin)
+        drow.addStretch()
+        lay.addLayout(drow)
+        self._detail_spins = (hg_spin, hs_spin)
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         btns.accepted.connect(dlg.accept)
         btns.rejected.connect(dlg.reject)
         lay.addWidget(btns)
         if not dlg.exec():
             return
+        self._plan.detail_h_girder_cm = hg_spin.value()
+        self._plan.detail_h_slab_cm = hs_spin.value()
         self.apply_notes(edit.toPlainText(), width_spin.value() if blk is not None else None)
 
     def apply_notes(self, text: str, width: float | None = None):
