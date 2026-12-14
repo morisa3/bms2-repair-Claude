@@ -95,7 +95,11 @@ class DiaphragmEditor(QWidget):
         self.end_w_edit = self._num_edit('0.25', '端橫隔梁寬度（沿橋長方向厚度，m）')
         self.mid_w_edit = self._num_edit('0.20', '中間橫隔梁寬度（沿橋長方向厚度，m）')
         self.height_edit = self._num_edit('0.60', '橫隔梁高度（m）')
-        for lbl_txt, ed in (('端隔梁寬(m)', self.end_w_edit), ('中隔梁寬(m)', self.mid_w_edit), ('隔梁高(m)', self.height_edit)):
+        self.cant_tip_edit = self._num_edit(
+            '0.10', '懸臂隔梁端部寬（m）：懸臂端隔梁於橫斷面呈梯形，靠主梁側＝隔梁高，'
+            '往懸臂端部漸縮至此值（例：隔梁 0.5、端部 0.1）')
+        for lbl_txt, ed in (('端隔梁寬(m)', self.end_w_edit), ('中隔梁寬(m)', self.mid_w_edit), ('隔梁高(m)', self.height_edit),
+                            ('懸臂端部寬(m)', self.cant_tip_edit)):
             lbl = QLabel(lbl_txt, self.body_widget)
             lbl.setStyleSheet('color:#334155; font-size:9pt;')
             dim_row.addWidget(lbl)
@@ -253,6 +257,8 @@ class DiaphragmEditor(QWidget):
         self.end_w_edit.setText(fmt_num(self._spec.get('end_width_m'), 2))
         self.mid_w_edit.setText(fmt_num(self._spec.get('mid_width_m'), 2))
         self.height_edit.setText(fmt_num(self._spec.get('height_m'), 2))
+        tip = self._spec.get('cant_tip_m')
+        self.cant_tip_edit.setText(fmt_num(0.10 if tip is None else tip, 2))
 
         active_rows = set(self._spec.get('rows') or [])
         cells = self._spec.get('cells') or {}
@@ -302,6 +308,10 @@ class DiaphragmEditor(QWidget):
                 return kept
         return self._default_bays_current_kind()
 
+    def _cant_tip_value(self) -> float:
+        v = to_float(self.cant_tip_edit.text())
+        return 0.10 if v is None else max(0.0, v)
+
     def _apply_new_row_count(self, new_rc: int):
         new_rc = max(MIN_DIAPHRAGM_ROWS, min(MAX_DIAPHRAGM_ROWS, int(new_rc)))
         bays_for_row = self._current_bay_prefs()
@@ -315,6 +325,7 @@ class DiaphragmEditor(QWidget):
             'end_width_m': to_float(self.end_w_edit.text()) or 0.25,
             'mid_width_m': to_float(self.mid_w_edit.text()) or 0.20,
             'height_m': to_float(self.height_edit.text()) or 0.60,
+            'cant_tip_m': self._cant_tip_value(),
             'customized': True,
         }
         self._row_descs = build_row_descriptors(new_rc, self._span_len)
@@ -353,6 +364,7 @@ class DiaphragmEditor(QWidget):
             'end_width_m': to_float(self.end_w_edit.text()) or 0.25,
             'mid_width_m': to_float(self.mid_w_edit.text()) or 0.20,
             'height_m': to_float(self.height_edit.text()) or 0.60,
+            'cant_tip_m': self._cant_tip_value(),
             'customized': True,
         }
         self._loading = True

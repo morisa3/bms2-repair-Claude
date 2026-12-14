@@ -24,7 +24,7 @@ from ..core.annotations import (
     summarize_annotations,
 )
 from ..core.abutment import AbutmentModel
-from ..core.diaphragm import DeckPlanModel
+from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms
 from ..core.pier import PierModel
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
@@ -480,18 +480,28 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._model = model
         self.update()
 
-    def set_abutment(self, abut: AbutmentModel | None, af_blocks=None, diaphragm_h_m: float = 0.0):
+    def set_abutment(self, abut: AbutmentModel | None, af_blocks=None, diaphragm_h_m: float = 0.0,
+                     cant_diaphs=None):
+        """cant_diaphs：頭端懸臂隔梁 [(x0_m, x1_m, tip_at_left, tip_m)]，橫斷面以梯形繪製。"""
         self._abut = abut
         self._af_blocks = list(af_blocks or [])
         self._diaph_h = float(diaphragm_h_m or 0.0)
+        self._cant_diaphs = list(cant_diaphs or [])
         self.update()
+
+    def _cant_px(self, origin_x: float, scale: float) -> list[tuple[float, float, float]]:
+        out = []
+        for x0, x1, tip_left, tip_m in getattr(self, '_cant_diaphs', []):
+            xg, xt = (x1, x0) if tip_left else (x0, x1)
+            out.append((origin_x + xg * scale, origin_x + xt * scale, float(tip_m)))
+        return out
 
     def set_show_abutment(self, on: bool):
         self._show_abut = bool(on)
         self.update()
 
     def abutment_shown(self) -> bool:
-        return self._show_abut and self._abut is not None and not self._model.is_widened
+        return self._show_abut and self._abut is not None
 
     def paintEvent(self, _event):
         p = QPainter(self)
@@ -600,6 +610,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                     deck_bot_y=deck_bot_y, scale=scale, stage='diaphragm',
                     girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
                     diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
+                    cant_diaphs_px=self._cant_px(origin_x, scale),
                 )
             for i, cx_px in enumerate(girder_centers_x):
                 # T 梁：最左梁左側（懸臂側）垂直、最右梁右側（懸臂側）垂直，其餘面向梁間板側採 45° 斜板
@@ -785,6 +796,10 @@ class _BridgeCrossSectionCanvas(QWidget):
         max_gh = max(seg_heights) if seg_heights else 0.0
         total_w = max(full_w, m.allocated_width if m.allocated_width > full_w else full_w)
         total_h = rail_h + max_deck + max_gh
+        # 擴建分段橋梁共用橋台（橋台橫跨全寬，各段主梁坐落同一橋座）
+        abut = self._abut if self.abutment_shown() else None
+        if abut is not None:
+            total_h += section_abutment_extra_height(abut)
 
         pad_l, pad_r, pad_t, pad_b = 86.0, 98.0, 74.0, 78.0
         avail_w = max(40.0, rect.width() - pad_l - pad_r)
@@ -802,6 +817,19 @@ class _BridgeCrossSectionCanvas(QWidget):
         # 2. 逐段繪製獨立橋面板、大梁與主梁編號
         max_bot_y = deck_top_y + max_deck * scale + max_gh * scale
         self.overlay.set_transform(WorldTransform(origin_x, max_bot_y, scale, scale, full_w, max(0.5, total_h)))
+        if abut is not None:
+            draw_abutment_in_section(p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=max_bot_y,
+                                     deck_bot_y=deck_top_y + max_deck * scale, scale=scale, stage='back',
+                                     deck_top_y=deck_top_y)
+        all_spans: list[tuple[float, float]] = []
+        all_bots: list[float] = []
+        all_bot_spans: list[tuple[float, float]] = []
+        all_labels: list[str] = []
+        all_pci = True
+        cant_px = self._cant_px(origin_x, scale) if abut is not None else []
+        dim_base = max_bot_y
+        if abut is not None:
+            dim_base = max_bot_y + section_abutment_extra_height(abut) * scale
         for idx, seg in enumerate(m.segments):
             sx = origin_x + seg.x_offset * scale
             sw_px = max(0.0, seg.width * scale)
@@ -824,13 +852,30 @@ class _BridgeCrossSectionCanvas(QWidget):
                     else:
                         gw = min(0.45, max(0.25, seg.width / (seg.girder_count * 3.0)))
                 n_sg = len(seg.girder_centers_x)
+                if abut is not None:
+                    half = gw * scale / 2.0
+                    seg_spans = [(origin_x + c * scale - half, origin_x + c * scale + half) for c in seg.girder_centers_x]
+                    draw_abutment_in_section(
+                        p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=deck_bot_y + gh * scale,
+                        deck_bot_y=deck_bot_y, scale=scale, stage='diaphragm', girder_spans_px=seg_spans,
+                        diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
+                        cant_diaphs_px=[c for c in cant_px if sx - 1 <= min(c[0], c[1]) and max(c[0], c[1]) <= sx + sw_px + 1],
+                    )
+                    all_spans += seg_spans
+                    all_bots += [deck_bot_y + gh * scale] * len(seg_spans)
+                    bh = half
+                    all_pci = all_pci and seg.kind == KIND_PCI
+                    if seg.kind == KIND_PCI and seg.pci_spec and float(seg.pci_spec.get('GBF') or 0) > 0:
+                        bh = float(seg.pci_spec.get('GBF')) / 100.0 * scale / 2.0
+                    all_bot_spans += [((a + b) / 2.0 - bh, (a + b) / 2.0 + bh) for a, b in seg_spans]
+                    all_labels += [seg.girder_labels[gi] if gi < len(seg.girder_labels) else '' for gi in range(n_sg)]
                 for gi, cx_m in enumerate(seg.girder_centers_x):
                     cx_px = origin_x + cx_m * scale
                     self._draw_one_girder(
                         p, seg.kind, cx_px, deck_bot_y, gw, gh, seg.t_haunch_height, seg.pci_spec, scale,
                         left_haunch=(gi > 0), right_haunch=(gi < n_sg - 1),
                     )
-                    if gi < len(seg.girder_labels):
+                    if gi < len(seg.girder_labels) and abut is None:
                         self._draw_girder_tag(p, cx_px, deck_bot_y + gh * scale, seg.girder_labels[gi])
 
                 # 區段內寬度超標紅框
@@ -858,22 +903,34 @@ class _BridgeCrossSectionCanvas(QWidget):
                     _draw_hdim(
                         p, origin_x + seg.girder_centers_x[0] * scale,
                         origin_x + seg.girder_centers_x[1] * scale,
-                        max_bot_y + 24,
+                        dim_base + 24,
                         f'距 {fmt_num(seg.girder_spacing, 2)}',
                         ext_from_y=deck_bot_y + gh * scale, above=False,
                     )
                 if seg.left_cantilever > 0 and sw_px > 30:
                     _draw_hdim(
-                        p, sx, sx + seg.left_cantilever * scale, max_bot_y + 42,
+                        p, sx, sx + seg.left_cantilever * scale, dim_base + 42,
                         f'左{fmt_num(seg.left_cantilever, 2)}', color=_DIM_SEC, above=False,
                         align='left' if idx > 0 else 'center',
                     )
                 if seg.right_cantilever > 0 and sw_px > 30:
                     _draw_hdim(
-                        p, sx + sw_px - seg.right_cantilever * scale, sx + sw_px, max_bot_y + 42,
+                        p, sx + sw_px - seg.right_cantilever * scale, sx + sw_px, dim_base + 42,
                         f'右{fmt_num(seg.right_cantilever, 2)}', color=_DIM_SEC, above=False,
                         align='right' if idx < len(m.segments) - 1 else 'center',
                     )
+
+        if abut is not None:
+            draw_abutment_in_section(
+                p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=max_bot_y,
+                deck_bot_y=deck_top_y + max_deck * scale, scale=scale, girder_spans_px=all_spans,
+                girder_bottoms_px=all_bots, af_blocks=self._af_blocks, stage='front',
+                diaphragm_h_m=getattr(self, '_diaph_h', 0.0), girder_labels=all_labels,
+                bottom_spans_px=all_bot_spans if all_pci else None,
+            )
+            seat_px = max_bot_y + abut.bearing_h * scale
+            _draw_vdim(p, origin_x - 16, seat_px, seat_px + abut.clearance * scale,
+                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)
 
         # 3. 擴建分離接縫標註（虛線＋橘黃強調帶）
         for ji, jw in enumerate(m.joints[: max(0, len(m.segments) - 1)]):
@@ -901,7 +958,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             p.setBrush(QBrush(_WARN_FILL))
             p.drawRect(QRectF(over_x1, deck_top_y, over_x2 - over_x1, (max_deck + max_gh) * scale))
             p.restore()
-            _draw_hdim(p, over_x1, over_x2, max_bot_y + 52,
+            _draw_hdim(p, over_x1, over_x2, dim_base + 52,
                        f'超出 +{m.width_diff:.2f}m', color=_WARN_LINE, above=False)
 
         # 5. 全寬、右上角起點標註與高度標註
@@ -1588,7 +1645,7 @@ class SectionDiagramWidget(QWidget):
         is_side = idx == TAB_SIDE
         is_layout = idx in (TAB_LAYOUT, TAB_ABUT)
         self.view_box.setVisible(is_sec)
-        self.show_abut_cb.setVisible(is_sec and not self._model.is_widened)
+        self.show_abut_cb.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
         self.span_box.setVisible((is_plan or is_side) and self.span_box.count() > 1)
         self.annotate_btn.setVisible(not is_layout)
@@ -1629,7 +1686,9 @@ class SectionDiagramWidget(QWidget):
     def set_pier_model(self, sec: SectionModel, pier: PierModel):
         self._pier_model = pier
         ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
-        self.pier_canvas.set_models(sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0)
+        cants = end_cantilever_diaphragms(self._plan_model, at_start=True)
+        self.pier_canvas.set_models(sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0,
+                                    cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
         self.side_canvas.set_pier(pier)
         if pier.warnings:
             self.pier_status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
@@ -1648,7 +1707,9 @@ class SectionDiagramWidget(QWidget):
         self._abut_af_h = af_height_m
         ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
         d_h = float(ends[0].height_m) if ends else -1.0     # -1＝無頭尾橫隔梁
-        self.bridge_canvas.set_abutment(abut, af_blocks, d_h)
+        cants = end_cantilever_diaphragms(self._plan_model, at_start=True)
+        self.bridge_canvas.set_abutment(abut, af_blocks, d_h,
+                                        [(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
         self.plan_canvas.set_abutment(abut)
         self.side_canvas.set_abutment(abut)
         self._refresh_abut_canvas()
@@ -1682,7 +1743,7 @@ class SectionDiagramWidget(QWidget):
         self._model = model
         self._bridge_name = bridge_name
         self.bridge_canvas.set_model(model)
-        self.show_abut_cb.setVisible(self.diagram_tabs.currentIndex() == TAB_SECTION and not model.is_widened)
+        self.show_abut_cb.setVisible(self.diagram_tabs.currentIndex() == TAB_SECTION)
         if model.is_widened:
             new_items = [f'詳圖：{seg.label}（{seg.kind_label}）' for seg in model.segments]
             cur_items = [self.detail_seg_box.itemText(i) for i in range(self.detail_seg_box.count())]

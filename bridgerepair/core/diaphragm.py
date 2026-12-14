@@ -107,6 +107,8 @@ class PlanDiaphragm:
     height_m: float
     is_end: bool = False
     is_cantilever: bool = False
+    tip_m: float = 0.0          # 懸臂隔梁端部高（橫斷面梯形：靠主梁側＝隔梁高，懸臂端部＝tip_m）
+    tip_at_left: bool = False   # 懸臂端部在左側（x0）；False＝在右側（x1）
 
 
 @dataclass
@@ -137,6 +139,7 @@ class DeckPlanModel:
     end_width_m: float = 0.25
     mid_width_m: float = 0.20
     height_m: float = 0.60
+    cant_tip_m: float = 0.10                  # 懸臂隔梁端部寬（橫斷面梯形端部）
     height_auto: bool = False                 # 預力 I 梁：隔梁高＝GHT－BFT（隔梁底切齊下翼板頂）
     girder_y0_m: float = 0.0                  # 主梁沿跨長起點（橋台端扣背牆寬；橋墩端＝墩中心）
     girder_y1_m: float = 15.0                 # 主梁沿跨長終點
@@ -163,6 +166,7 @@ class DeckPlanModel:
             'end_width_m': round(self.end_width_m, 3),
             'mid_width_m': round(self.mid_width_m, 3),
             'height_m': round(self.height_m, 3),
+            'cant_tip_m': round(self.cant_tip_m, 3),
             'height_auto_pci': self.height_auto,
             'girder_y0_m': round(self.girder_y0_m, 3),
             'girder_y1_m': round(self.girder_y1_m, 3),
@@ -196,6 +200,8 @@ class DeckPlanModel:
                     'height_m': round(d.height_m, 3),
                     'is_end': d.is_end,
                     'is_cantilever': d.is_cantilever,
+                    'tip_m': round(d.tip_m, 3),
+                    'tip_at_left': d.tip_at_left,
                 }
                 for d in self.diaphragms
             ],
@@ -452,6 +458,42 @@ def pci_diaphragm_height_m(sec: SectionModel) -> float | None:
     return round(max(vals), 3) if vals else None
 
 
+DEFAULT_CANT_TIP_M = 0.10
+
+
+def _cant_tip(v, default) -> float:
+    """懸臂隔梁端部寬（m）：空白採預設；允許 0（三角形）。"""
+    t = to_float(v)
+    if t is None:
+        t = to_float(default)
+    if t is None:
+        t = DEFAULT_CANT_TIP_M
+    return max(0.0, float(t))
+
+
+def _tip_is_left(b: BayDescriptor, girders: list[PlanGirder]) -> bool:
+    """懸臂格位的端部（遠離主梁的一側）是否在左側。"""
+    if not girders:
+        return b.bay_id.endswith('L')
+    d_left = min(abs(g.x_right - b.x0) for g in girders)
+    d_right = min(abs(g.x_left - b.x1) for g in girders)
+    return d_right < d_left
+
+
+def cantilever_diaphragm_profile(x_girder: float, x_tip: float, d_h: float, tip_h: float) -> list[tuple[float, float]]:
+    """懸臂隔梁橫斷面梯形（x 沿橫向、y 自橋面板底向下為正）：靠主梁側高 d_h，端部高 tip_h。"""
+    tip = max(0.0, min(d_h, tip_h))
+    return [(x_girder, 0.0), (x_tip, 0.0), (x_tip, tip), (x_girder, d_h)]
+
+
+def end_cantilever_diaphragms(plan: 'DeckPlanModel | None', at_start: bool = True) -> list[PlanDiaphragm]:
+    """頭（at_start）或尾端排的懸臂隔梁（供橋台／橋墩端橫斷面繪製梯形）。"""
+    if plan is None:
+        return []
+    return [d for d in plan.diaphragms
+            if d.is_end and d.is_cantilever and ((d.y_ratio <= 1e-6) == at_start)]
+
+
 def default_diaphragm_spec(
     sec: SectionModel,
     span_length_m: float | None = None,
@@ -482,6 +524,7 @@ def default_diaphragm_spec(
             'end_width_m': 0.25,
             'mid_width_m': 0.20,
             'height_m': dh,
+            'cant_tip_m': DEFAULT_CANT_TIP_M,
             'customized': False,
         }
 
@@ -498,6 +541,7 @@ def default_diaphragm_spec(
         'end_width_m': 0.25,
         'mid_width_m': 0.20,
         'height_m': dh,
+        'cant_tip_m': DEFAULT_CANT_TIP_M,
         'customized': False,
     }
 
@@ -586,6 +630,7 @@ def resolve_diaphragm_spec(sec: SectionModel, raw: str | dict | None, span_lengt
         'end_width_m': to_float(parsed.get('end_width_m')) or base['end_width_m'],
         'mid_width_m': to_float(parsed.get('mid_width_m')) or base['mid_width_m'],
         'height_m': to_float(parsed.get('height_m')) or base['height_m'],
+        'cant_tip_m': _cant_tip(parsed.get('cant_tip_m'), base.get('cant_tip_m')),
         'customized': bool(parsed.get('customized', True)),
     }
 
@@ -633,6 +678,7 @@ def compute_deck_plan_model(
     pci_dh = pci_diaphragm_height_m(sec)
     if pci_dh:
         dh = pci_dh
+    cant_tip = min(dh, _cant_tip(spec.get('cant_tip_m'), DEFAULT_CANT_TIP_M))
     bw = max(0.0, float(abut_backwall_m or 0.0))
     half_cap = max(0.0, float(pier_cap_short_m or 0.0)) / 2.0
     start_is_abut = si == 1
@@ -691,6 +737,8 @@ def compute_deck_plan_model(
                     height_m=dh,
                     is_end=rd.is_end,
                     is_cantilever=b.is_cantilever,
+                    tip_m=cant_tip if b.is_cantilever else 0.0,
+                    tip_at_left=b.is_cantilever and _tip_is_left(b, girders),
                 ))
 
     # ── 橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...）──
@@ -761,6 +809,7 @@ def compute_deck_plan_model(
         end_width_m=end_w,
         mid_width_m=mid_w,
         height_m=dh,
+        cant_tip_m=cant_tip,
         height_auto=bool(pci_dh),
         girder_y0_m=gy0,
         girder_y1_m=gy1,

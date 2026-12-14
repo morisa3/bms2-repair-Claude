@@ -1133,3 +1133,24 @@ def test_abutment_editor_tab_and_section_toggle():
         p = QPainter(img)
         cv.render_to(p, img.rect())
         p.end()
+
+
+def test_widened_section_canvas_shows_shared_abutment():
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core import abutment as ab, section
+    from bridgerepair.ui.section_diagram import _BridgeCrossSectionCanvas
+    spec_w = section.build_default_widened_spec(
+        [3, 2], 11.9, {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '11.9',
+                       'girder_height': '1.0', 'girder_width': '0.3'})
+    sec = section.compute_section_model({
+        'full_width': '11.9', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '5',
+        'section_group': '3+2', 'widened_section': section.format_widened_spec(spec_w), 'spans': '2'})
+    cv = _BridgeCrossSectionCanvas()
+    cv.set_model(sec)
+    cv.set_abutment(ab.compute_abutment_model(sec, {}, clearance_m=3.0), [], 0.6, [(0.0, 0.8, True, 0.1)])
+    cv.set_show_abutment(True)
+    assert sec.is_widened and cv.abutment_shown()
+    img = QImage(900, 520, QImage.Format.Format_ARGB32)
+    p = QPainter(img)
+    cv.render_to(p, img.rect())
+    p.end()

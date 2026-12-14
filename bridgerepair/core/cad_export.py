@@ -45,7 +45,7 @@ from .annotations import (
 )
 from . import cad_photos
 from .abutment import AbutmentModel, compute_abutment_model, plan_support_kwargs
-from .diaphragm import DeckPlanModel, compute_deck_plan_model
+from .diaphragm import DeckPlanModel, compute_deck_plan_model, end_cantilever_diaphragms
 from .folders import BASIC, safe
 from .pier import PierModel, compute_pier_model, girder_bottom_width_m, max_anti_fall_height, parse_clearance_m
 from .section import (
@@ -428,6 +428,7 @@ def _draw_cross_section(
     abut_label: str = '',
     diaphragm_h: float = -1.0,
     af_blocks=None,
+    cant_diaphs=None,
 ) -> tuple[float, float]:
     """繪製橫斷面圖（ox＝左緣、oy＝主梁底；回傳佔用寬高）。
 
@@ -478,7 +479,8 @@ def _draw_cross_section(
     below = 0.0
     if abut is not None:
         below = _draw_abutment_section_dxf(msp, sec, abut, ox, oy, deck_bot_y, deck_top_y, full_w, g_h,
-                                           label=abut_label, diaphragm_h=diaphragm_h, af_blocks=af_blocks, k=k)
+                                           label=abut_label, diaphragm_h=diaphragm_h, af_blocks=af_blocks, k=k,
+                                           cant_diaphs=cant_diaphs)
 
     # 主梁編號
     lbl_y = (oy - abut.bearing_h - 0.10 * k) if abut is not None else oy - 0.45 * k
@@ -512,16 +514,16 @@ def _draw_cross_section(
 
 def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: float, girder_bot_y: float,
                                deck_bot_y: float, deck_top_y: float, full_w: float, g_h: float, *,
-                               label: str, diaphragm_h: float, af_blocks, k: float) -> float:
-    """橋台端橫斷面的橋台部分（Y 軸向上）；回傳主梁底以下佔用深度。"""
-    ext = 0.25
-    x1, x2 = ox - ext, ox + full_w + ext
+                               label: str, diaphragm_h: float, af_blocks, k: float, cant_diaphs=None) -> float:
+    """橋台端橫斷面的橋台部分（Y 軸向上）；回傳主梁底以下佔用深度。
+
+    橋台寬度＝橋面全寬（不外凸）；懸臂隔梁以梯形繪製（靠主梁側＝隔梁高，懸臂端部＝端部寬）。
+    """
+    x1, x2 = ox, ox + full_w
     seat_y = girder_bot_y - abut.bearing_h
     ground_y = seat_y - abut.clearance
     break_y = ground_y - abut.break_h
     # 背牆（在主梁後方，頂與橋面板頂齊平）＋橋座以下牆身
-    msp.add_line((x1, deck_top_y), (ox, deck_top_y), dxfattribs={'layer': '2'})
-    msp.add_line((ox + full_w, deck_top_y), (x2, deck_top_y), dxfattribs={'layer': '2'})
     for xx in (x1, x2):
         msp.add_line((xx, break_y), (xx, deck_top_y), dxfattribs={'layer': '2'})
     msp.add_line((x1, seat_y), (x2, seat_y), dxfattribs={'layer': '2'})
@@ -548,6 +550,14 @@ def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: 
                 _rect(msp, xl, deck_bot_y - d_h, xr - xl, d_h, layer='3')
     else:
         d_h = 0.0
+    if diaphragm_h >= 0 and g_h > 0 and cant_diaphs:
+        d_c = min(g_h, diaphragm_h if diaphragm_h > 0 else g_h)
+        for d in cant_diaphs:
+            xg, xt = (d.x1, d.x0) if d.tip_at_left else (d.x0, d.x1)
+            tp = max(0.0, min(d_c, float(d.tip_m)))
+            pts = [(ox + xg, deck_bot_y), (ox + xt, deck_bot_y), (ox + xt, deck_bot_y - tp), (ox + xg, deck_bot_y - d_c)]
+            msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '3'})
+        d_h = max(d_h, d_c)
     # 支承（預力 I 梁＝下翼板寬）
     if abut.bearing_h > 0:
         for g in girders:
@@ -1132,10 +1142,11 @@ def export_zwcad_package(
             pm_a = _plan_of(1 if a_no == 1 else span_count)
             ends = [d for d in pm_a.diaphragms if d.is_end]
             d_h = max((d.height_m for d in ends), default=0.0) if ends else -1.0
+            cants = end_cantilever_diaphragms(pm_a, at_start=(a_no == 1))
             bx, by = active_plan.block_model_origin(blk_a)
             depth = abut.bearing_h + abut.clearance + max(0.0, abut.break_h)
             _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, anns, scale=scale, k=k,
-                                abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h,
+                                abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
                                 af_blocks=af_src.anti_fall_blocks if af_src is not None else None)
 
     # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製；可分別插入 P1、P2…）──

@@ -1222,3 +1222,51 @@ def test_break_lines_and_abutment_cross_sections(tmp_path):
     texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
     assert any('A1 橫斷面圖（含橋台' in t for t in texts) and any('A2 橫斷面圖（含橋台' in t for t in texts)
     assert any(t.startswith('%%US1 橫斷面圖') for t in texts)
+
+
+def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
+    """v2.6.001：擴建分段共用橋台、T 梁懸臂隔梁梯形（端部寬）、橋台寬不超過全寬。"""
+    import ezdxf
+    from bridgerepair.core import abutment as ab, cad_export, diaphragm, section
+
+    spec_w = section.build_default_widened_spec(
+        [3, 2], 11.9,
+        {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '11.9', 'deck': '0.25',
+         'girder_height': '1.0', 'girder_width': '0.3'},
+    )
+    spec_w['segments'][0].update(width=7.8, left_cantilever=1.0, right_cantilever=0.5)
+    spec_w['segments'][1].update(width=4.05, left_cantilever=0.45, right_cantilever=0.60)
+    sec = section.compute_section_model({
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'section_group': '3+2', 'widened_section': section.format_widened_spec(spec_w),
+        'distribution': '2@15M', 'spans': '2',
+    })
+    dsp = diaphragm.default_diaphragm_spec(sec, 15.0)
+    assert dsp['cant_tip_m'] == 0.10
+    dsp['height_m'] = 0.5
+    dsp['cant_tip_m'] = 0.1
+    # 端部寬經正規化保留（含 0＝三角形）
+    assert diaphragm.resolve_diaphragm_spec(sec, dict(dsp, cant_tip_m=0), 15.0)['cant_tip_m'] == 0.0
+    pm = diaphragm.compute_deck_plan_model(sec, dsp, span_index=1, span_count=2, span_lengths=[15.0, 15.0])
+    cants = diaphragm.end_cantilever_diaphragms(pm, at_start=True)
+    by_bay = {d.bay_id: d for d in cants}
+    assert set(by_bay) == {'L', 's1R', 's2L', 'R'}
+    assert by_bay['L'].tip_at_left and by_bay['s2L'].tip_at_left
+    assert not by_bay['R'].tip_at_left and not by_bay['s1R'].tip_at_left
+    assert all(abs(d.tip_m - 0.1) < 1e-9 for d in cants)
+    assert pm.to_cad_dict()['cant_tip_m'] == 0.1
+    trap = diaphragm.cantilever_diaphragm_profile(1.0, 0.0, 0.5, 0.1)
+    assert trap == [(1.0, 0.0), (0.0, 0.0), (0.0, 0.1), (1.0, 0.5)]
+
+    # DXF：A1 橫斷面（擴建分段共用橋台）橋台寬＝全寬，懸臂隔梁為梯形 4 點封閉線
+    abut = ab.compute_abutment_model(sec, {'abut_type': '重力式'}, clearance_m=3.0)
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    cad_export._draw_cross_section(msp, sec, 0.0, 0.0, [], scale=100, k=1.0, abut=abut, abut_label='A1',
+                                   diaphragm_h=0.5, cant_diaphs=cants)
+    xs = [x for e in msp.query('LINE') for x in (e.dxf.start.x, e.dxf.end.x) if e.dxf.layer == '2']
+    assert min(xs) >= -1e-6 and max(xs) <= 11.9 + 1e-6
+    traps = [e for e in msp.query('LWPOLYLINE') if e.dxf.layer == '3' and len(e) == 4 and e.closed
+             and abs(sorted(p[1] for p in e.get_points('xy'))[1] - (1.0 + 0.25 - 0.5)) > 1e-6]
+    assert len(traps) >= 4
+

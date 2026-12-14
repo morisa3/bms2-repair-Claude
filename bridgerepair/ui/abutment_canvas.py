@@ -455,6 +455,7 @@ def draw_abutment_in_section(
     girder_bottoms_px: list[float] | None = None, af_blocks=None, stage: str = 'back',
     diaphragm_h_m: float = 0.0, girder_labels: list[str] | None = None, deck_top_y: float | None = None,
     label: str = '橋台', bottom_spans_px: list[tuple[float, float]] | None = None,
+    cant_diaphs_px: list[tuple[float, float, float]] | None = None,
 ):
     """橫斷面（面向橋台）上的橋台，分三階段繪製：
 
@@ -462,10 +463,12 @@ def draw_abutment_in_section(
     - 'diaphragm'：端橫隔梁，自相鄰主梁中心到中心、畫在主梁之前，主梁輪廓蓋上後即佔滿梁間
       （預力 I 梁隔梁底切平下翼板頂）；
     - 'front'：支承、防落設施（防落＋橫隔梁總高不超過梁高＋支承高）與主梁編號。
+
+    橋台寬度與橋面全寬相同（不外凸）；cant_diaphs_px＝懸臂隔梁 (主梁面 x, 端部 x, 端部高 m)，
+    以梯形繪製（靠主梁側＝隔梁高，往懸臂端部漸縮）。
     """
-    ext = 0.25
-    x1 = origin_x - ext * scale
-    x2 = origin_x + (full_w + ext) * scale
+    x1 = origin_x
+    x2 = origin_x + full_w * scale
     seat_y = girder_bot_y + abut.bearing_h * scale
     ground_y = seat_y + abut.clearance * scale
     break_y = ground_y + abut.break_h * scale
@@ -488,8 +491,8 @@ def draw_abutment_in_section(
             p.setPen(QPen(ABUT_EDGE, 1.0))
             p.drawLine(QPointF(x1, ly), QPointF(x2, ly))
         draw_break_line(p, x1 + 6, x2 - 6, break_y, 6.0)
-        draw_ground(p, x1 - 30, x1, ground_y)
-        draw_ground(p, x2, x2 + 30, ground_y)
+        draw_ground(p, x1 - 30, x1 - 2, ground_y)
+        draw_ground(p, x2 + 2, x2 + 30, ground_y)
         p.setPen(QPen(GROUND, 1.0, Qt.PenStyle.DashLine))
         p.drawLine(QPointF(x1, ground_y), QPointF(x2, ground_y))
         lt = seat_y + abut.ledge_h * scale
@@ -498,7 +501,7 @@ def draw_abutment_in_section(
         return
 
     if stage == 'diaphragm':
-        if len(spans) < 2 or diaphragm_h_m < 0:
+        if diaphragm_h_m < 0:
             return
         d_h = diaphragm_h_m if diaphragm_h_m > 0 else (girder_bot_y - deck_bot_y) / scale
         d_bot = min(girder_bot_y, deck_bot_y + d_h * scale)
@@ -508,6 +511,11 @@ def draw_abutment_in_section(
         p.setPen(QPen(DIAPH_EDGE, 1.2))
         for c0, c1 in zip(centers[:-1], centers[1:]):
             p.drawRect(QRectF(c0, deck_bot_y, c1 - c0, max(4.0, d_bot - deck_bot_y)))
+        for xg, xt, tip_m in (cant_diaphs_px or []):
+            dpx = max(4.0, d_bot - deck_bot_y)
+            tpx = max(0.0, min(dpx, tip_m * scale))
+            p.drawPolygon(QPolygonF([QPointF(xg, deck_bot_y), QPointF(xt, deck_bot_y),
+                                     QPointF(xt, deck_bot_y + tpx), QPointF(xg, deck_bot_y + dpx)]))
         p.restore()
         return
 

@@ -456,10 +456,11 @@ class PierElevationCanvas(QWidget):
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-    def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0):
+    def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0, cant_diaphs=None):
         self._sec = sec
         self._pier = pier
         self._diaph_h = float(diaphragm_h_m)        # <0＝無頭尾橫隔梁
+        self._cant_diaphs = list(cant_diaphs or [])  # 懸臂隔梁 [(x0, x1, tip_at_left, tip_m)]（梯形）
         self.update()
 
     def paintEvent(self, _event):
@@ -560,6 +561,18 @@ class PierElevationCanvas(QWidget):
                     continue
                 x0, x1 = px(float(gl['center_x_m'])), px(float(gr['center_x_m']))
                 p.drawRect(QRectF(x0, y_deck_bot, x1 - x0, d_used * scale))
+            p.restore()
+        if d_h >= 0 and girder_h > 0 and getattr(self, '_cant_diaphs', None):
+            d_c = min(girder_h, d_h if d_h > 0 else girder_h)
+            p.save()
+            p.setBrush(QColor('#fde68a'))
+            p.setPen(QPen(QColor('#b45309'), 1.1))
+            for x0m, x1m, tip_left, tip_m in self._cant_diaphs:
+                xg, xt = (x1m, x0m) if tip_left else (x0m, x1m)
+                tp = max(0.0, min(d_c, float(tip_m)))
+                p.drawPolygon(QPolygonF([QPointF(px(xg), y_deck_bot), QPointF(px(xt), y_deck_bot),
+                                         QPointF(px(xt), y_deck_bot + tp * scale),
+                                         QPointF(px(xg), y_deck_bot + d_c * scale)]))
             p.restore()
         af_cap_h = max_anti_fall_height(girder_h, bear_h, d_used)
         for g in girders:
