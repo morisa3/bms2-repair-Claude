@@ -119,6 +119,30 @@ class PierEditor(QWidget):
         opt_row.addStretch(1)
         root.addLayout(opt_row)
 
+        # ── 截斷線（水平：墩身截斷、省略基礎；垂直：保留左側）──
+        brk_grid = QGridLayout()
+        brk_grid.setHorizontalSpacing(6)
+        brk_grid.setVerticalSpacing(3)
+        brk_lbl = QLabel('截斷線：')
+        brk_lbl.setStyleSheet('font-weight:bold;')
+        brk_grid.addWidget(brk_lbl, 0, 0)
+        self.brk_h_cb = QCheckBox('水平（帽梁底下）')
+        self.brk_h_cb.setToolTip('墩身在帽梁底下指定距離處以折斷線截斷，省略基礎與地面')
+        self.brk_h_cb.toggled.connect(self._on_any_changed)
+        self.brk_h_edit = self._num_edit('', '水平截斷線位置：帽梁底以下距離（m），留空＝墩高一半')
+        self.brk_h_edit.setPlaceholderText('墩高/2')
+        self.brk_v_cb = QCheckBox('垂直（距左緣）')
+        self.brk_v_cb.setToolTip('立面圖在指定位置以折斷線截斷，只畫左側（對稱時可畫半邊）')
+        self.brk_v_cb.toggled.connect(self._on_any_changed)
+        self.brk_v_edit = self._num_edit('', '垂直截斷線位置：距左緣（m），留空＝全寬一半')
+        self.brk_v_edit.setPlaceholderText('全寬/2')
+        for r, (cb, ed) in enumerate(((self.brk_h_cb, self.brk_h_edit), (self.brk_v_cb, self.brk_v_edit))):
+            brk_grid.addWidget(cb, r, 1)
+            brk_grid.addWidget(ed, r, 2)
+            brk_grid.addWidget(QLabel('m'), r, 3)
+        brk_grid.setColumnStretch(4, 1)
+        root.addLayout(brk_grid)
+
         # ── 防落設施區（剪力榫／止震塊）──
         self.af_frame = QFrame()
         self.af_frame.setStyleSheet(
@@ -311,6 +335,15 @@ class PierEditor(QWidget):
         self.tie_cb.setVisible(ptype == PIER_PILE_BENT)
         self.tie_cb.setChecked(bool(self._spec.get('has_tie_beam', False)))
 
+        self.brk_h_cb.setChecked(bool(self._spec.get('break_h_on', False)))
+        bh = to_float(self._spec.get('break_h_m'))
+        self.brk_h_edit.setText(fmt_num(bh, 2) if (bh and bh > 0) else '')
+        self.brk_h_edit.setEnabled(self.brk_h_cb.isChecked())
+        self.brk_v_cb.setChecked(bool(self._spec.get('break_v_on', False)))
+        bv = to_float(self._spec.get('break_v_m'))
+        self.brk_v_edit.setText(fmt_num(bv, 2) if (bv and bv > 0) else '')
+        self.brk_v_edit.setEnabled(self.brk_v_cb.isChecked())
+
         has_af = bool(self._spec.get('has_anti_fall', False))
         self.af_cb.setChecked(has_af)
         self.af_body.setVisible(has_af)
@@ -381,6 +414,10 @@ class PierEditor(QWidget):
             'right_cant_af_enabled': bool(self.rc_af_cb.isChecked()),
             'right_cant_af_width_m': to_float(self.rc_af_w_edit.text()) or 0.30,
             'right_cant_af_height_m': to_float(self.rc_af_h_edit.text()) or 0.40,
+            'break_h_on': bool(self.brk_h_cb.isChecked()),
+            'break_h_m': fmt_num(to_float(self.brk_h_edit.text()), 3) if (to_float(self.brk_h_edit.text()) or 0) > 0 else '',
+            'break_v_on': bool(self.brk_v_cb.isChecked()),
+            'break_v_m': fmt_num(to_float(self.brk_v_edit.text()), 3) if (to_float(self.brk_v_edit.text()) or 0) > 0 else '',
         }
         self.spec_changed.emit(dict(self._spec))
 
@@ -399,7 +436,7 @@ class PierEditor(QWidget):
             'has_anti_fall', 'inner_af_enabled', 'inner_af_width_m', 'inner_af_height_m',
             'left_cant_af_enabled', 'left_cant_af_width_m', 'left_cant_af_height_m',
             'right_cant_af_enabled', 'right_cant_af_width_m', 'right_cant_af_height_m',
-            'bearing_height_m', 'cap_short_m',
+            'bearing_height_m', 'cap_short_m', 'break_h_on', 'break_h_m', 'break_v_on', 'break_v_m',
         ):
             fresh[keep_k] = self._spec.get(keep_k, fresh[keep_k])
         self._spec = fresh
@@ -425,6 +462,8 @@ class PierEditor(QWidget):
         self.lc_af_h_edit.setEnabled(self.lc_af_cb.isChecked())
         self.rc_af_w_edit.setEnabled(self.rc_af_cb.isChecked())
         self.rc_af_h_edit.setEnabled(self.rc_af_cb.isChecked())
+        self.brk_h_edit.setEnabled(self.brk_h_cb.isChecked())
+        self.brk_v_edit.setEnabled(self.brk_v_cb.isChecked())
         self._collect_and_emit()
 
     def _reset_defaults(self):

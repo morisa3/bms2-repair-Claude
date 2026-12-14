@@ -111,9 +111,29 @@ class AbutmentEditor(QWidget):
         g.addWidget(QLabel('支承高'), 2, 2)
         g.addWidget(self.bearing_spin, 2, 3)
         g.addWidget(self.af_cb, 2, 4, 1, 2)
+
+        # 截斷線：水平（地面下深度，可為負值＝地面上）／垂直（距橋座前緣，省略背填土側）
+        self.brk_h_lbl = QLabel('水平截斷')
+        self.brk_h_lbl.setToolTip('橋台下方以折斷線截斷的位置：地面下深度（cm）；負值＝在地面以上截斷')
+        self.brk_h_spin = _spin(-500, 500, 10, ' cm', '水平截斷線：地面下深度（cm），負值＝地面以上')
+        self.brk_h_spin.valueChanged.connect(self._on_any_changed)
+        self.brk_v_cb = QCheckBox('垂直截斷')
+        self.brk_v_cb.setToolTip('橋台立面圖在距橋座前緣指定距離處以折斷線截斷，省略背填土側的牆身')
+        self.brk_v_cb.toggled.connect(self._on_any_changed)
+        self.brk_v_spin = _spin(20, 1500, 10, ' cm', '垂直截斷線：距橋座前緣（往背填土方向，cm），不可切到背牆')
+        self.brk_v_spin.valueChanged.connect(self._on_any_changed)
         for c in (1, 3, 5):
             g.setColumnStretch(c, 1)
         root.addLayout(g)
+        brk = QHBoxLayout()
+        brk.setSpacing(6)
+        brk.addWidget(self.brk_h_lbl)
+        brk.addWidget(self.brk_h_spin)
+        brk.addSpacing(10)
+        brk.addWidget(self.brk_v_cb)
+        brk.addWidget(self.brk_v_spin)
+        brk.addStretch(1)
+        root.addLayout(brk)
 
         self.calc_lbl = QLabel('')
         self.calc_lbl.setWordWrap(True)
@@ -180,6 +200,11 @@ class AbutmentEditor(QWidget):
             self.bearing_spin.setValue(int(round(float(sp.get('bearing_cm') or 0))))
             self.bearing_spin.setEnabled(not slab)
             self.af_cb.setChecked(bool(sp.get('has_anti_fall', False)))
+            m0 = compute_abutment_model(self._sec, sp)
+            self.brk_h_spin.setValue(int(round(m0.break_h * 100)))
+            self.brk_v_cb.setChecked(bool(sp.get('break_v_on', False)))
+            self.brk_v_spin.setValue(int(round(m0.break_v_x * 100)))
+            self.brk_v_spin.setEnabled(self.brk_v_cb.isChecked())
             hint = '重力式（半重力式視為重力式）' if t not in (ABUT_STUB, ABUT_CANTILEVER) else t
             if self._site_type:
                 hint += f'｜系統基本資料橋台型式：{self._site_type}'
@@ -220,6 +245,9 @@ class AbutmentEditor(QWidget):
             'bearing_cm': self.bearing_spin.value(),
             'clearance_m': round(self.clear_spin.value() / 100.0, 2),
             'has_anti_fall': bool(self.af_cb.isChecked()),
+            'break_h_cm': self.brk_h_spin.value(),
+            'break_v_on': bool(self.brk_v_cb.isChecked()),
+            'break_v_cm': self.brk_v_spin.value(),
         }
 
     def _on_any_changed(self, *_):
@@ -228,6 +256,7 @@ class AbutmentEditor(QWidget):
         self._spec = self._collect()
         self.ledge_h_spin.setEnabled(self.ledge_cb.isChecked())
         self.ledge_p_spin.setEnabled(self.ledge_cb.isChecked())
+        self.brk_v_spin.setEnabled(self.brk_v_cb.isChecked())
         self._refresh_calc()
         self.spec_changed.emit(dict(self._spec))
 
@@ -238,7 +267,7 @@ class AbutmentEditor(QWidget):
         cur = self._collect()
         fresh = default_abutment_spec(self._sec, site_abut_type=t, clearance_m=cur['clearance_m'],
                                       has_anti_fall_hint=cur['has_anti_fall'])
-        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'ledge_h_cm'):
+        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'ledge_h_cm', 'break_h_cm', 'break_v_on'):
             fresh[k] = cur[k]
         fresh['seat_cm'] = cur['seat_cm']
         self._spec = resolve_abutment_spec(self._sec, fresh, site_abut_type=t, clearance_m=cur['clearance_m'])

@@ -52,6 +52,24 @@ def draw_break_line(p: QPainter, x1: float, x2: float, y: float, amp: float = 6.
     p.restore()
 
 
+def vbreak_line_points(x: float, y1: float, y2: float, amp: float) -> list[QPointF]:
+    """垂直折斷線（中段 Z 字）螢幕座標點。"""
+    if y2 < y1:
+        y1, y2 = y2, y1
+    mid = (y1 + y2) / 2.0
+    h = min(amp * 1.6, (y2 - y1) * 0.25)
+    return [QPointF(x, y1), QPointF(x, mid - h), QPointF(x + amp, mid - h / 3.0),
+            QPointF(x - amp, mid + h / 3.0), QPointF(x, mid + h), QPointF(x, y2)]
+
+
+def draw_vbreak_line(p: QPainter, x: float, y1: float, y2: float, amp: float = 6.0, color: QColor = ABUT_EDGE):
+    p.save()
+    p.setPen(QPen(color, 1.1))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPolyline(QPolygonF(vbreak_line_points(x, y1 - 6, y2 + 6, amp)))
+    p.restore()
+
+
 def draw_ground(p: QPainter, x1: float, x2: float, y: float):
     """地面線＋斜短線（土壤記號）。"""
     if x2 < x1:
@@ -172,7 +190,7 @@ def draw_profile_mapped(p: QPainter, abut: AbutmentModel, map_xy, *, fill: QColo
     p.setBrush(QBrush(fill))
     p.drawPolygon(poly)
     # 外框：除底邊（地面下切斷處）外均畫實線
-    yb = -BREAK_DEPTH_M if bottom_y is None else bottom_y
+    yb = abut.break_y if bottom_y is None else bottom_y
     p.setPen(QPen(edge, 1.4))
     n = len(pts)
     for i in range(n):
@@ -180,6 +198,10 @@ def draw_profile_mapped(p: QPainter, abut: AbutmentModel, map_xy, *, fill: QColo
         if abs(a[1] - yb) < 1e-6 and abs(b[1] - yb) < 1e-6:
             pa, pb = map_xy(*a), map_xy(*b)
             draw_break_line(p, min(pa.x(), pb.x()) + 6, max(pa.x(), pb.x()) - 6, pa.y(), break_amp, edge)
+            continue
+        if abut.break_v_on and abs(a[0] - abut.break_v_x) < 1e-6 and abs(b[0] - abut.break_v_x) < 1e-6:
+            pa, pb = map_xy(*a), map_xy(*b)
+            draw_vbreak_line(p, pa.x(), min(pa.y(), pb.y()) + 6, max(pa.y(), pb.y()) - 6, break_amp, edge)
             continue
         p.drawLine(map_xy(*a), map_xy(*b))
     p.restore()
@@ -237,7 +259,7 @@ class AbutmentElevationCanvas(QWidget):
         min_x = min(min(x for x, _ in prof), 0.0) - span_ext
         max_x = max(x for x, _ in prof) + fill_ext
         top_y = a.superstructure_top_y + 0.10
-        bot_y = -BREAK_DEPTH_M - 0.15
+        bot_y = min(a.break_y, 0.0) - 0.15
         w_m, h_m = max_x - min_x, top_y - bot_y
 
         pad_l, pad_r, pad_t, pad_b = 92.0, 118.0, 74.0, 40.0
@@ -257,8 +279,8 @@ class AbutmentElevationCanvas(QWidget):
             return QPointF(X(x), Y(y))
 
         # 地面線（跨徑側＋背填土側）
-        front_x = min(x for x, y in prof if abs(y + BREAK_DEPTH_M) < 1e-6)
-        back_x = max(x for x, y in prof if abs(y + BREAK_DEPTH_M) < 1e-6)
+        front_x = min(x for x, y in prof if abs(y - a.break_y) < 1e-6)
+        back_x = max(x for x, y in prof if abs(y - a.break_y) < 1e-6)
         draw_ground(p, X(min_x), X(front_x) + 2, Y(0.0))
         # 背填土：自背牆頂往後
         p.save()
@@ -424,7 +446,7 @@ def section_abutment_extra_height(abut: AbutmentModel | None) -> float:
     """橫斷面圖顯示橋台時，梁底以下需額外保留的高度（m）。"""
     if abut is None:
         return 0.0
-    return abut.bearing_h + abut.clearance + BREAK_DEPTH_M
+    return abut.bearing_h + abut.clearance + max(0.0, abut.break_h)
 
 
 def draw_abutment_in_section(
@@ -446,7 +468,7 @@ def draw_abutment_in_section(
     x2 = origin_x + (full_w + ext) * scale
     seat_y = girder_bot_y + abut.bearing_h * scale
     ground_y = seat_y + abut.clearance * scale
-    break_y = ground_y + BREAK_DEPTH_M * scale
+    break_y = ground_y + abut.break_h * scale
     top_y = deck_top_y if deck_top_y is not None else deck_bot_y
     spans = list(girder_spans_px or [])
     if stage == 'back':
@@ -557,6 +579,6 @@ def side_profile_mapper(abut: AbutmentModel, *, end_x_px: float, girder_bot_y: f
 
 __all__ = [
     'AbutmentElevationCanvas', 'draw_abutment_in_section', 'draw_profile_mapped', 'draw_break_line',
-    'draw_ground', 'section_abutment_extra_height', 'side_profile_mapper', 'break_line_points',
+    'draw_ground', 'draw_vbreak_line', 'vbreak_line_points', 'section_abutment_extra_height', 'side_profile_mapper', 'break_line_points',
     'profile_span_at', 'draw_label_in_block',
 ]

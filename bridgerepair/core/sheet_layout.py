@@ -60,6 +60,7 @@ BLOCK_PIER = 'pier'
 BLOCK_SIDE_LEFT = 'side_left'     # 左側視圖（上／下構）
 BLOCK_SIDE_RIGHT = 'side_right'   # 右側視圖（上／下構）
 BLOCK_NOTES = 'notes'
+BLOCK_SECTION_ABUT = 'section_abut'   # 橋台端橫斷面（含橋台；ref 1＝A1、2＝A2）
 
 ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER)
 
@@ -508,7 +509,7 @@ def build_default_layout(
         sec_x = round(min(sw - pad - sec_w, max(3.6 * k, lo_x + plan_w + 3.0 * k)), 2)
         sec_y = round(max(tbh + 1.2 * k, sh - pad - sec_h), 2)
     blocks.append(LayoutBlock(
-        id='section', kind=BLOCK_SECTION, label=f'📐 橫斷面圖 ({fw:.1f}m)',
+        id='section', kind=BLOCK_SECTION, label=f'📐 S1 橫斷面圖 ({fw:.1f}m)',
         page=sec_page, x=sec_x, y=sec_y, width=sec_w, height=sec_h, visible=True,
     ))
 
@@ -584,6 +585,7 @@ def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
 # 圖面清單與逐頁配置（① 出圖數量 → ② 選擇插入圖面 → ③ 圖面排版 → ④ 確認配置）
 # ─────────────────────────────────────────────────────────────────────────────
 SPAN_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
+REF_KINDS = SPAN_KINDS + (BLOCK_PIER, BLOCK_SECTION_ABUT)
 SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_SECTION, BLOCK_NOTES)
 
 _KIND_TITLES = {
@@ -591,6 +593,7 @@ _KIND_TITLES = {
     BLOCK_PLAN_UPPER: '上構平面',
     BLOCK_PLAN_LOWER: '下構平面',
     BLOCK_SECTION: '橫斷面',
+    BLOCK_SECTION_ABUT: '橫斷面（含橋台）',
     BLOCK_PIER: '橋墩立面',
     BLOCK_SIDE_LEFT: '左側視',
     BLOCK_SIDE_RIGHT: '右側視',
@@ -617,6 +620,8 @@ def block_id_for(kind: str, ref: int = 0) -> str:
         return kind if r == 1 else f'{kind}_s{r}'
     if kind == BLOCK_PIER:
         return kind if r == 1 else f'{kind}_p{r}'
+    if kind == BLOCK_SECTION_ABUT:
+        return f'{kind}_a{r}'
     return kind
 
 
@@ -627,6 +632,10 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
         return f'S{r} {base}' if span_count >= 2 else base
     if kind == BLOCK_PIER:
         return f'P{r} {base}'
+    if kind == BLOCK_SECTION_ABUT:
+        return f'A{r} {base}'
+    if kind == BLOCK_SECTION:
+        return 'S1 橫斷面（不含橋台）'
     return base
 
 
@@ -643,7 +652,10 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> li
         grp = f'第 {s_no} 跨（S{s_no}）' if sc >= 2 else '上構／下構'
         for kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
             items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, grp, drawing_title(kind, s_no, sc)))
-    items.append(DrawingItem(BLOCK_SECTION, BLOCK_SECTION, 0, '斷面與立面', '橫斷面'))
+    items.append(DrawingItem(BLOCK_SECTION, BLOCK_SECTION, 0, '斷面與立面', drawing_title(BLOCK_SECTION)))
+    for a_no in (1, 2):
+        items.append(DrawingItem(block_id_for(BLOCK_SECTION_ABUT, a_no), BLOCK_SECTION_ABUT, a_no, '斷面與立面',
+                                 drawing_title(BLOCK_SECTION_ABUT, a_no, sc)))
     for p_no in range(1, sc):
         items.append(DrawingItem(block_id_for(BLOCK_PIER, p_no), BLOCK_PIER, p_no, '斷面與立面',
                                  drawing_title(BLOCK_PIER, p_no, sc)))
@@ -655,7 +667,8 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> li
 
 
 def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: float,
-                   girder_height_m: float = 1.0, pier_height_m: float = 3.5) -> tuple[float, float]:
+                   girder_height_m: float = 1.0, pier_height_m: float = 3.5,
+                   clearance_m: float | None = None) -> tuple[float, float]:
     """各種圖面區塊的預設尺寸（與 build_default_layout 相同規則）。"""
     fw = max(2.0, float(full_width_m or 8.5))
     sl = max(3.0, float(span_length_m or 15.0))
@@ -665,6 +678,9 @@ def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: f
         return round(fw + 3.0 * k, 2), round(sl + 3.0 * k, 2)
     if kind == BLOCK_SECTION:
         return round(fw + 3.0 * k, 2), round(total_elev_h + 2.4 * k, 2)
+    if kind == BLOCK_SECTION_ABUT:   # 橫斷面＋支承＋梁下淨高＋地面下截斷
+        clr = float(clearance_m or pier_height_m or 3.0)
+        return round(fw + 3.0 * k, 2), round(total_elev_h + clr + 0.9 + 2.4 * k, 2)
     if kind == BLOCK_PIER:
         return round(fw + 3.0 * k, 2), round(max(3.5, pier_height_m + 2.2) + 2.2 * k, 2)
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
@@ -680,6 +696,7 @@ def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: f
 
 def _block_label(item: DrawingItem, w: float, h: float) -> str:
     icons = {BLOCK_LOCATION: '📍', BLOCK_PLAN_UPPER: '🛣', BLOCK_PLAN_LOWER: '🗺', BLOCK_SECTION: '📐',
+             BLOCK_SECTION_ABUT: '🏗',
              BLOCK_PIER: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
     if item.kind == BLOCK_PHOTO:
         return item.title
@@ -690,7 +707,7 @@ def find_block(plan: SheetLayoutPlan, kind: str, ref: int = 0) -> LayoutBlock | 
     """依種類＋跨號／墩號找區塊（ref 0 與 1 視為同一個）。"""
     want = max(1, int(ref or 1))
     for b in plan.blocks:
-        if b.kind == kind and (kind not in SPAN_KINDS + (BLOCK_PIER,) or b.ref_no == want):
+        if b.kind == kind and (kind not in REF_KINDS or b.ref_no == want):
             return b
     return None
 
@@ -740,11 +757,12 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
     w, h = block_size_for(
         item.kind, k=plan.k, full_width_m=ctx.get('full_width_m', 8.5), span_length_m=ctx.get('span_length_m', 15.0),
         girder_height_m=ctx.get('girder_height_m', 1.0), pier_height_m=ctx.get('pier_height_m', 3.5),
+        clearance_m=ctx.get('clearance_m'),
     )
     x, y = _free_spot(plan, page, w, h)
     blk = LayoutBlock(id=item.key, kind=item.kind, label=_block_label(item, w, h), page=page, x=x, y=y,
                       width=w, height=h, visible=True, photo_filename=item.photo_filename,
-                      ref=item.ref if item.kind in SPAN_KINDS + (BLOCK_PIER,) else 0)
+                      ref=item.ref if item.kind in REF_KINDS else 0)
     plan.blocks.append(blk)
     unconfirm_page(plan, page)
     return blk

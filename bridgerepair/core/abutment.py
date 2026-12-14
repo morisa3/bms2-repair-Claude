@@ -7,7 +7,8 @@
   梁橋背牆頂再加橋面板厚，與橋面板頂齊平。
 - 外緣突出（重力式 H2、懸臂式 HF4）：高度預設 40cm，突出距離重力式 10cm、懸臂式 5cm，可取消；
   橋座寬（重力式 B2、懸臂式 B2+B3）含突出距離。
-- 地面以下基礎不全畫：剖面畫到地面下 break_depth 處以折斷線收尾。
+- 地面以下基礎不全畫：剖面畫到水平截斷線（預設地面下 60cm，可改位置）以折斷線收尾；
+  可另加垂直截斷線（距橋座前緣 x 處），省略背填土側的牆身。
 
 重力式背面坡 0.3:1、前面坡 0.1:1（標準圖）；懸臂式牆身前坡約 1:0.05（SLP1）、背坡約 1:0.11（SLP2），
 背牆下方有背側托座斜角（BM1／HB4 約 45cm）。
@@ -94,6 +95,9 @@ def default_abutment_spec(sec: SectionModel | None = None, *, site_abut_type: st
         'bearing_cm': 0 if is_slab else BEARING_CM,
         'clearance_m': round(float(clr), 2),
         'has_anti_fall': bool(has_anti_fall_hint),
+        'break_h_cm': int(round(BREAK_DEPTH_M * 100)),   # 水平截斷線：地面下深度（負值＝地面上）
+        'break_v_on': False,                            # 垂直截斷線（省略背填土側）
+        'break_v_cm': '',                               # 距橋座前緣（cm）；留空＝背牆後 50cm
     }
 
 
@@ -144,6 +148,9 @@ class AbutmentModel:
     clearance: float = 3.0            # 梁下淨高＝橋座頂高
     has_anti_fall: bool = False
     remaining_h: float = 2.6          # 淨高扣掉外緣突出高的剩餘高度
+    break_h: float = BREAK_DEPTH_M    # 水平截斷線在地面下的深度（m；負值＝地面上）
+    break_v_on: bool = False          # 垂直截斷線
+    break_v_x: float = 1.40           # 垂直截斷線距橋座前緣（m，往背填土方向）
     warnings: list[str] = field(default_factory=list)
 
     # ── 主要高程（y） ──
@@ -191,9 +198,20 @@ class AbutmentModel:
     def backwall_label(self) -> str:
         return 'B4' if self.abut_type == ABUT_CANTILEVER else '30'
 
+    @property
+    def break_y(self) -> float:
+        """水平截斷線高程（y）。"""
+        return -self.break_h
+
     def profile(self, bottom_y: float | None = None) -> list[tuple[float, float]]:
-        """橋台剖面外框（逆時針，自橋座前緣頂點起），底邊在 bottom_y（預設地面下 0.6m，畫折斷線）。"""
-        yb = -BREAK_DEPTH_M if bottom_y is None else float(bottom_y)
+        """橋台剖面外框（逆時針），底邊在水平截斷線；有垂直截斷線時切掉 x＞break_v_x 的部分。"""
+        pts = self._raw_profile(bottom_y)
+        if self.break_v_on:
+            pts = clip_polygon_x_max(pts, self.break_v_x)
+        return pts
+
+    def _raw_profile(self, bottom_y: float | None = None) -> list[tuple[float, float]]:
+        yb = self.break_y if bottom_y is None else float(bottom_y)
         C, S, bw = self.seat_y, self.seat_w, self.backwall_w
         top = self.backwall_top_y
         lh = self.ledge_h if self.ledge_on else 0.0
@@ -248,6 +266,8 @@ class AbutmentModel:
             'clearance_m': round(self.clearance, 3),
             'remaining_h_m': round(self.remaining_h, 3),
             'has_anti_fall': self.has_anti_fall,
+            'break_lines': {'horizontal_below_ground_m': round(self.break_h, 3),
+                            'vertical_on': self.break_v_on, 'vertical_x_m': round(self.break_v_x, 3)},
             'labels': {'seat': self.seat_label, 'top': self.top_label, 'ledge': self.ledge_label,
                        'backwall': self.backwall_label},
         }
@@ -288,13 +308,39 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
         lh = max(0.0, clr - 0.1)
         ledge_h = lh
         warnings.append('外緣突出高度超過梁下淨高，已縮小')
+    # 截斷線：水平線不可高過外緣突出底（至少留 20cm 牆身）；垂直線不可切到背牆
+    brk_h = _f(spec.get('break_h_cm'), BREAK_DEPTH_M * 100) / 100.0
+    brk_h = max(-(clr - lh - 0.2), min(5.0, brk_h))
+    brk_v_on = bool(spec.get('break_v_on', False))
+    min_vx = seat + backwall + 0.10
+    raw_vx = spec.get('break_v_cm')
+    brk_vx = (_f(raw_vx, 0) / 100.0) if raw_vx not in ('', None) else (seat + backwall + 0.50)
+    if brk_v_on and brk_vx < min_vx:
+        brk_vx = min_vx
+        warnings.append('垂直截斷線不可切到背牆，已移到背牆後 10cm')
     return AbutmentModel(
         abut_type=t, seat_w=seat, backwall_w=backwall, ledge_on=ledge_on, ledge_h=ledge_h,
         ledge_proj=ledge_proj, top_h=top_h, girder_depth=depth, deck_t=deck_extra, bearing_h=bearing,
         include_bearing=include_bearing, is_slab=is_slab, clearance=clr,
         has_anti_fall=bool(spec.get('has_anti_fall', False)),
         remaining_h=round(clr - lh, 3), warnings=warnings,
+        break_h=round(brk_h, 3), break_v_on=brk_v_on, break_v_x=round(brk_vx, 3),
     )
+
+
+def clip_polygon_x_max(pts: list[tuple[float, float]], x_max: float) -> list[tuple[float, float]]:
+    """多邊形保留 x≦x_max 的部分（Sutherland–Hodgman 單一半平面）。"""
+    out: list[tuple[float, float]] = []
+    n = len(pts)
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        a_in, b_in = a[0] <= x_max + 1e-9, b[0] <= x_max + 1e-9
+        if a_in:
+            out.append(a)
+        if a_in != b_in and abs(b[0] - a[0]) > 1e-12:
+            t = (x_max - a[0]) / (b[0] - a[0])
+            out.append((x_max, a[1] + t * (b[1] - a[1])))
+    return out
 
 
 def default_pier_cap_short_m(abut: AbutmentModel | None) -> float:

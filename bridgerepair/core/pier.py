@@ -143,6 +143,10 @@ class PierModel:
     right_cant_af_width_m: float = 0.30
     right_cant_af_height_m: float = 0.40
     anti_fall_blocks: list[AntiFallBlock] = field(default_factory=list)
+    break_h_on: bool = False          # 水平截斷線（墩身截斷、省略基礎）
+    break_h_m: float = 1.5            # 截斷位置：帽梁底以下（m）
+    break_v_on: bool = False          # 垂直截斷線（保留左側）
+    break_v_m: float = 4.25           # 截斷位置：距左緣（m）
     warnings: list[str] = field(default_factory=list)
     note: str = ''
 
@@ -180,6 +184,10 @@ class PierModel:
                 }
                 for s in self.shafts
             ],
+            'break_lines': {
+                'horizontal_on': self.break_h_on, 'horizontal_below_cap_m': round(self.break_h_m, 3),
+                'vertical_on': self.break_v_on, 'vertical_x_m': round(self.break_v_m, 3),
+            },
             'anti_fall': {
                 'enabled': self.has_anti_fall,
                 'inner_enabled': self.inner_af_enabled,
@@ -321,6 +329,10 @@ def default_pier_spec(
         'right_cant_af_enabled': False,
         'right_cant_af_width_m': 0.30,
         'right_cant_af_height_m': 0.40,
+        'break_h_on': False,      # 水平截斷線：墩身於帽梁底下 break_h_m 處截斷（省略基礎）
+        'break_h_m': '',          # 留空＝墩高一半
+        'break_v_on': False,      # 垂直截斷線：保留左側，截掉 break_v_m 右側
+        'break_v_m': '',          # 距左緣（m），留空＝全寬一半
     }
 
 
@@ -577,6 +589,22 @@ def compute_pier_model(
                 width=rc_w, height=rc_h,
             ))
 
+    # ── 截斷線 ──
+    brk_h_on = bool(spec.get('break_h_on', False))
+    brk_h = to_float(spec.get('break_h_m'))
+    brk_h = round(pier_h / 2.0, 3) if (brk_h is None or brk_h <= 0) else brk_h
+    if brk_h >= pier_h:
+        if brk_h_on:
+            warnings.append('水平截斷線超過墩高，已改為墩高一半')
+        brk_h = round(pier_h / 2.0, 3)
+    brk_v_on = bool(spec.get('break_v_on', False))
+    brk_v = to_float(spec.get('break_v_m'))
+    brk_v = round(full_w / 2.0, 3) if (brk_v is None or brk_v <= 0) else brk_v
+    if brk_v >= full_w - 0.1:
+        if brk_v_on:
+            warnings.append('垂直截斷線超出橋寬，已改為全寬一半')
+        brk_v = round(full_w / 2.0, 3)
+
     span_tag = f'單跨橋（無中間橋墩，以下為下構／防落示意）' if pier_cnt == 0 else f'{sc} 跨橋（共 {pier_cnt} 座橋墩：P1～P{pier_cnt}）'
     af_tag = f'｜防落設施 {len(af_blocks)} 處' if has_af else '｜無防落設施'
     note = f'{ptype}｜{span_tag}{af_tag}'
@@ -614,6 +642,10 @@ def compute_pier_model(
         right_cant_af_width_m=rc_w,
         right_cant_af_height_m=rc_h,
         anti_fall_blocks=af_blocks,
+        break_h_on=brk_h_on,
+        break_h_m=brk_h,
+        break_v_on=brk_v_on,
+        break_v_m=brk_v,
         warnings=warnings,
         note=note,
     )

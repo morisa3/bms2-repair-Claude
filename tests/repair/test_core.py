@@ -1160,3 +1160,65 @@ def test_pci_anti_fall_hugs_bottom_flange_and_bearing_width():
     expect = (gs[1]['center_x_m'] - gs[0]['center_x_m']) - gbf
     assert abs(inner[0].width - expect) < 1e-6                           # 緊貼下翼板
     assert abs(inner[0].x_left - (gs[0]['center_x_m'] + gbf / 2.0)) < 1e-6
+
+
+def test_break_lines_and_abutment_cross_sections(tmp_path):
+    """橋台／橋墩可編輯截斷線位置（水平＋垂直）；出圖可插入 A1、A2 橋台端橫斷面（含橋台）。"""
+    import ezdxf
+    from bridgerepair.core import abutment as ab
+    from bridgerepair.core import cad_export, sheet_layout as sl
+    from bridgerepair.core import pier as pr
+    from bridgerepair.core.section import KIND_T_GIRDER, SectionModel
+
+    sec = SectionModel()
+    sec.kind = KIND_T_GIRDER
+    sec.girder_height = 1.0
+    sec.deck_thickness = 0.2
+    # 橋台：水平截斷線改到地面下 1.2m；垂直截斷線切掉背填土側
+    a = ab.compute_abutment_model(sec, {'abut_type': '重力式', 'break_h_cm': 120, 'break_v_on': True,
+                                        'break_v_cm': 140}, clearance_m=3.0)
+    prof = a.profile()
+    assert abs(min(y for _x, y in prof) + 1.2) < 1e-9 and abs(max(x for x, _y in prof) - 1.4) < 1e-9
+    assert a.to_dict()['break_lines']['vertical_on'] is True
+    cut = ab.compute_abutment_model(sec, {'break_v_on': True, 'break_v_cm': 50}, clearance_m=3.0)
+    assert cut.break_v_x >= cut.seat_w + cut.backwall_w and cut.warnings       # 不可切到背牆
+    above = ab.compute_abutment_model(sec, {'break_h_cm': -200}, clearance_m=3.0)
+    assert above.break_y > 0 and above.break_y <= above.seat_y - above.ledge_h  # 地面以上截斷
+    # 橋墩：預設不截斷；水平截斷位置留空＝墩高一半
+    full = SectionModel()
+    full.kind = KIND_T_GIRDER
+    full.full_width = 9.0
+    pm = pr.compute_pier_model(full, {'pier_height_m': 4.0, 'break_h_on': True, 'break_v_on': True,
+                                      'break_v_m': 5.0}, span_count=2)
+    assert pm.break_h_on and abs(pm.break_h_m - 2.0) < 1e-9 and abs(pm.break_v_m - 5.0) < 1e-9
+    assert pm.to_cad_dict()['break_lines']['horizontal_on'] is True
+    assert not pr.compute_pier_model(full, None, span_count=2).break_h_on
+
+    # 出圖清單：S1 橫斷面（不含橋台）＋ A1／A2 橫斷面（含橋台）
+    cat = {i.key: i for i in sl.drawing_catalog(1, [])}
+    assert cat['section'].title == 'S1 橫斷面（不含橋台）'
+    assert cat['section_abut_a1'].title.startswith('A1') and cat['section_abut_a2'].ref == 2
+    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=2, scale=100)
+    pg = sl.add_sheet_page(plan)
+    ctx = {'full_width_m': 9.0, 'span_length_m': 20.0, 'pier_height_m': 3.0}
+    b1 = sl.place_drawing(plan, cat['section_abut_a1'], pg, context=ctx)
+    b2 = sl.place_drawing(plan, cat['section_abut_a2'], pg, context=ctx)
+    assert b1.ref == 1 and b2.ref == 2 and b1.height > plan.block_of(sl.BLOCK_SECTION).height
+
+    folder = folders.ensure(tmp_path / '08.橋台斷面橋')
+    abut_spec = ab.format_abutment_spec({'abut_type': '重力式', 'has_anti_fall': True, 'break_h_cm': 80})
+    pier_spec = pr.format_pier_spec({'pier_type': '(單)柱式', 'has_anti_fall': True, 'break_h_on': True,
+                                     'break_v_on': True, 'break_v_m': 4.5})
+    excel_vals = {
+        'spans': '2', 'length': '40', 'distribution': '2@20M', 'full_width': '9.0', 'width_min': '8.0',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '4', 'girder_height': '1.2',
+        'girder_width': '0.4', 'cantilever_width': '0.7', 'inner_slab_width': '2.0', 'deck': '0.2',
+        'railing': '0.85', 'height_now': '3.0', 'abutment_data': abut_spec, 'pier_data': pier_spec,
+    }
+    res = cad_export.export_zwcad_package(workspace.load(folder), '橋台斷面橋', excel_vals,
+                                          export_dir=folder / folders.BASIC / 'cad_a', layout_plan=plan)
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
+    assert any('A1 橫斷面圖（含橋台' in t for t in texts) and any('A2 橫斷面圖（含橋台' in t for t in texts)
+    assert any(t.startswith('%%US1 橫斷面圖') for t in texts)

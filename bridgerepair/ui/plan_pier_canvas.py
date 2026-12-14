@@ -14,7 +14,7 @@ from ..core.pier import (
 )
 from ..core.section import KIND_PCI, KIND_SOLID_SLAB, SectionModel, fmt_num, pci_outline_points
 from ..core.abutment import BREAK_DEPTH_M
-from .abutment_canvas import draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
+from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_vbreak_line, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 
 _BG = QColor('#ffffff')
@@ -490,6 +490,8 @@ class PierElevationCanvas(QWidget):
         for b in pm.anti_fall_blocks:
             min_x = min(min_x, b.x_left)
             max_x = max(max_x, b.x_right)
+        if pm.break_v_on:                      # 垂直截斷線：只畫左側
+            max_x = min(max_x, pm.break_v_m + 0.15)
         total_w_m = max(2.0, max_x - min_x)
 
         deck_h = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
@@ -503,6 +505,9 @@ class PierElevationCanvas(QWidget):
         cap_h = pm.cap_height_m if pm.has_cap_beam else 0.0
         pier_h = pm.pier_height_m
         foot_h = 0.55 if pm.has_footing else 0.0
+        if pm.break_h_on:                      # 水平截斷線：墩身截斷、省略基礎與地面
+            pier_h = min(pier_h, pm.break_h_m)
+            foot_h = 0.0
         total_h_m = deck_h + girder_h + bear_h + cap_h + pier_h + foot_h + 0.3
 
         pad_l = 96.0
@@ -530,6 +535,11 @@ class PierElevationCanvas(QWidget):
         y_pier_bot = y_cap_bot + pier_h * scale
         y_foot_bot = y_pier_bot + foot_h * scale
         self.overlay.set_transform(WorldTransform(ox, y_foot_bot, scale, scale, full_w, max(1.0, total_h_m)))
+
+        cut_px = px(pm.break_v_m) if pm.break_v_on else None
+        p.save()
+        if cut_px is not None:
+            p.setClipRect(QRectF(rect.left(), rect.top(), cut_px - rect.left(), rect.height()))
 
         # 1. 上構參考（橋面板與各主梁底端，虛線／淡色呈現，便於對齊支承與防落）
         p.setBrush(_UPPER_GHOST_FILL)
@@ -633,7 +643,7 @@ class PierElevationCanvas(QWidget):
                 p.drawRect(QRectF(cx0, y_cap_top, cx1 - cx0, y_cap_bot - y_cap_top))
 
         # 5. 底部基礎／承台 ＋ 地面線
-        if pm.has_footing and pm.shafts and foot_h > 0:
+        if pm.has_footing and pm.shafts and foot_h > 0 and not pm.break_h_on:
             p.setBrush(_FOOTING_FILL)
             p.setPen(QPen(_OUTLINE, 1.3))
             if pm.pier_type == PIER_MULTI_COL and len(pm.shafts) >= 2 and (pm.shafts[-1].x_left - pm.shafts[0].x_right) > pm.col_width_m * 1.4:
@@ -653,17 +663,26 @@ class PierElevationCanvas(QWidget):
                 fx1 = px(pm.shafts[-1].x_right) + pad_f
                 p.drawRect(QRectF(fx0, y_pier_bot, fx1 - fx0, foot_h * scale))
 
-        # 地面／河床參考線
-        y_ground = y_foot_bot if pm.has_footing else y_pier_bot
-        g_l = px(min_x) - 18.0
-        g_r = px(max_x) + 18.0
-        p.setPen(QPen(_GROUND, 1.4))
-        p.drawLine(QPointF(g_l, y_ground), QPointF(g_r, y_ground))
-        p.setPen(QPen(_GROUND, 0.8))
-        hx = g_l + 6.0
-        while hx < g_r - 4.0:
-            p.drawLine(QPointF(hx, y_ground), QPointF(hx - 6.0, y_ground + 7.0))
-            hx += 12.0
+        # 地面／河床參考線（水平截斷時改畫墩身折斷線）
+        y_ground = y_foot_bot if (pm.has_footing and not pm.break_h_on) else y_pier_bot
+        if pm.break_h_on:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_BG)
+            for sh in pm.shafts:          # 截斷處留白，再畫折斷線
+                p.drawRect(QRectF(px(sh.x_left) - 2, y_pier_bot - 0.5, max(8.0, sh.width * scale) + 4, 8.0))
+            for sh in pm.shafts:
+                draw_break_line(p, px(sh.x_left) + 6, px(sh.x_left) + max(8.0, sh.width * scale) - 6,
+                                y_pier_bot, 5.0, _OUTLINE)
+        else:
+            g_l = px(min_x) - 18.0
+            g_r = px(max_x) + 18.0
+            p.setPen(QPen(_GROUND, 1.4))
+            p.drawLine(QPointF(g_l, y_ground), QPointF(g_r, y_ground))
+            p.setPen(QPen(_GROUND, 0.8))
+            hx = g_l + 6.0
+            while hx < g_r - 4.0:
+                p.drawLine(QPointF(hx, y_ground), QPointF(hx - 6.0, y_ground + 7.0))
+                hx += 12.0
 
         # 6. 防落設施（坐落於帽梁頂面，明確繪製與標註寬高）
         if pm.has_anti_fall and pm.anti_fall_blocks:
@@ -703,10 +722,30 @@ class PierElevationCanvas(QWidget):
                     else:
                         p.drawText(QPointF(cx - tw / 2.0, y_cap_top + 12.0), tag)
 
+        p.restore()   # 結束垂直截斷的裁切
+        if cut_px is not None:
+            # 垂直截斷線只畫過被截到的構件：上構＋帽梁（截到墩柱時延伸到墩底）
+            y_cut_bot = y_cap_bot if (pm.has_cap_beam and cap_h > 0) else y_cap_top
+            if pm.has_cap_beam and pm.pier_type == PIER_SINGLE_COL and pm.shafts \
+                    and pm.cap_end_height_m < pm.cap_height_m - 0.01:
+                sh0 = pm.shafts[0]
+                y_end = y_cap_top + pm.cap_end_height_m * scale
+                sr_x = px(sh0.x_right) + 0.15 * scale
+                cx1_x = px(pm.cap_x_left + pm.cap_width_m)
+                if cut_px > sr_x and cx1_x > sr_x:
+                    t = min(1.0, (cut_px - sr_x) / (cx1_x - sr_x))
+                    y_cut_bot = y_cap_bot + (y_end - y_cap_bot) * t
+            if any(px(sh.x_left) < cut_px < px(sh.x_right) for sh in pm.shafts):
+                y_cut_bot = y_pier_bot
+            draw_vbreak_line(p, cut_px, y_deck_top - 4, y_cut_bot + 4, 6.0, _OUTLINE)
+
         # 7. 工程尺寸標註
         cap_l_px = px(pm.cap_x_left)
         cap_r_px = px(pm.cap_x_left + pm.cap_width_m)
-        _arrow_h(p, cap_l_px, cap_r_px, y_deck_top - 12.0, f'帽梁寬 {fmt_num(pm.cap_width_m, 2)} m', _DIM, above=True, font_size=8.2)
+        if cut_px is not None:
+            cap_r_px = min(cap_r_px, cut_px)
+        cut_tag = '（截斷）' if cut_px is not None else ''
+        _arrow_h(p, cap_l_px, cap_r_px, y_deck_top - 12.0, f'帽梁寬 {fmt_num(pm.cap_width_m, 2)} m{cut_tag}', _DIM, above=True, font_size=8.2)
 
         # 左側垂直標註：帽梁高 ＋ 墩高
         left_dim_x = min(cap_l_px, px(0.0)) - 12.0
@@ -720,7 +759,8 @@ class PierElevationCanvas(QWidget):
                 _arrow_v(p, left_dim_x, y_cap_top, y_cap_bot,
                          f'帽梁 {fmt_num(pm.cap_height_m, 2)}m', _DIM, right=False, font_size=7.8)
         _arrow_v(p, left_dim_x, y_cap_bot, y_pier_bot,
-                 f'墩高 {fmt_num(pm.pier_height_m, 2)}m', _DIM, right=False, font_size=8.0)
+                 f'墩高 {fmt_num(pm.pier_height_m, 2)}m' + ('（截斷）' if pm.break_h_on else ''),
+                 _DIM, right=False, font_size=8.0)
 
         # 右側垂直標註：防落高度（若有）
         if pm.has_anti_fall and pm.anti_fall_blocks:
@@ -848,7 +888,7 @@ class SideElevationCanvas(QWidget):
         cap_h_pier = (pier.cap_height_m if (pier is not None and pier.has_cap_beam) else 0.80)
         if abut is not None and (l_abut or r_abut):
             clear = abut.clearance
-            below = abut.bearing_h + clear + BREAK_DEPTH_M
+            below = abut.bearing_h + clear + max(0.0, abut.break_h)
         else:
             clear = pier.pier_height_m + cap_h_pier if pier is not None else 3.0
             below = bear_pier + clear + 0.3
