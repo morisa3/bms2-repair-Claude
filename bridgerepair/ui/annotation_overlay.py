@@ -5,6 +5,8 @@
 - 平面圖（plan）：以左下角 (X, Y) 顯示定位尺寸線與 W × H = m²。
 - 立面圖（section / pier）：區分左側／右側（xL / xR）與高度 Z，即時拖動自動切換左右側並更新 xL / xR 尺寸線。
 - 支援滑鼠直接拖動移動、8 向控制點即時縮放（預設 0.05m 吸附，按住 Alt 可 0.01m 精調）。
+- 方向鍵微調位置（0.05m；Shift 0.01m），Ctrl＋方向鍵調整寬高；連點兩下開啟備註視窗。
+- 可顯示與 DXF 相同的位置／尺寸連續標註（cm）與引線說明（同編號共用引線，文字在圖面右側）。
 """
 from __future__ import annotations
 
@@ -15,7 +17,9 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainte
 
 from ..core.annotations import (
     REPAIR_TYPE_CRACK,
+    REPAIR_TYPE_RAIL,
     REPAIR_TYPE_VEG,
+    dimension_chains,
     normalize_repair_type,
     VIEW_PLAN,
     DefectAnnotation,
@@ -116,6 +120,10 @@ class InteractiveAnnotationOverlay(QObject):
 
     selection_changed = Signal(str)     # selected ann.id or ''
     annotation_changed = Signal(str)    # modified ann.id
+    edit_requested = Signal(str)        # 連點兩下：開啟備註視窗（ann.id）
+
+    callout_gap_px = 46.0               # 引線說明文字距圖形右緣（需避開右側尺寸線）
+    show_callouts = True                # 顯示位置／尺寸連續標註與引線說明（全部畫布共用）
 
     def __init__(self, canvas, view_kind: str, parent=None):
         super().__init__(parent or canvas)
@@ -135,6 +143,7 @@ class InteractiveAnnotationOverlay(QObject):
         self._drag_orig_box: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.6)
 
         canvas.setMouseTracking(True)
+        canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         canvas.installEventFilter(self)
 
     def set_enabled(self, enabled: bool):
@@ -172,8 +181,16 @@ class InteractiveAnnotationOverlay(QObject):
     def transform(self) -> WorldTransform | None:
         return self._transform
 
+    @property
+    def view_kind(self) -> str:
+        return self._view_kind
+
+    @view_kind.setter
+    def view_kind(self, v: str):
+        self._view_kind = v
+
     def visible_items(self) -> list[DefectAnnotation]:
-        if self._view_kind == VIEW_PLAN:
+        if self._view_kind in (VIEW_PLAN, 'plan_upper', 'side_left', 'side_right'):
             return [a for a in self._items if a.view == self._view_kind and a.span_index == self._span_index]
         return [a for a in self._items if a.view == self._view_kind]
 
@@ -188,6 +205,8 @@ class InteractiveAnnotationOverlay(QObject):
             return
 
         p.save()
+        if self.show_callouts:
+            self._paint_callouts(p, tf, vis)
         for ann in vis:
             is_sel = ann.id == self._selected_id
             r = tf.rect_to_px(ann.x, ann.y, ann.width, ann.height)
@@ -202,6 +221,12 @@ class InteractiveAnnotationOverlay(QObject):
                 p.setPen(QPen(_CRACK_LINE, 2.4 if is_sel else 1.8))
                 p.drawPath(_zigzag(r))
                 badge_bg = _CRACK_BADGE
+            elif rtype == REPAIR_TYPE_RAIL:
+                # 金屬護欄損傷：橘色雙線框
+                p.setBrush(QBrush(QColor(234, 88, 12, 50)))
+                p.setPen(QPen(QColor('#c2410c'), 2.4 if is_sel else 1.8, Qt.PenStyle.DashDotLine))
+                p.drawRect(r)
+                badge_bg = QColor(194, 65, 12, 225)
             elif rtype == REPAIR_TYPE_VEG:
                 # 木本植生：綠色框＋樹木符號
                 p.setBrush(_VEG_FILL)
@@ -230,10 +255,82 @@ class InteractiveAnnotationOverlay(QObject):
             p.setPen(_BADGE_FG)
             p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, tag)
 
-            if is_sel:
+            if is_sel and not self.show_callouts:
                 self._paint_dim_guides(p, tf, ann, r)
                 if self._enabled:
                     self._paint_handles(p, r)
+        p.restore()
+
+    def _paint_callouts(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation]):
+        """與 DXF 相同的配置：連續尺寸（cm）＋同編號共用引線＋圖面右側說明文字。"""
+        from ..core.cad_export import format_group_callout
+        p.save()
+        dim_pen = QPen(QColor('#b91c1c'), 1.0)
+        font = QFont('Microsoft JhengHei', 7.2)
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        off = 13.0
+        chains = dimension_chains(vis, tf.max_x_m)
+        p.setPen(dim_pen)
+        for edge_y, above, xs in chains['h']:
+            ye = tf.to_px(0, edge_y).y()
+            yl = ye - off if above else ye + off
+            for xa, xb in zip(xs, xs[1:]):
+                if abs(xb - xa) < 0.005:
+                    continue
+                pa, pb = tf.to_px(xa, edge_y).x(), tf.to_px(xb, edge_y).x()
+                p.drawLine(QPointF(pa, yl), QPointF(pb, yl))
+                for xx in (pa, pb):
+                    p.drawLine(QPointF(xx, ye), QPointF(xx, yl + (-3 if above else 3)))
+                    p.drawLine(QPointF(xx - 2.5, yl + 2.5), QPointF(xx + 2.5, yl - 2.5))
+                t = f'{int(round(abs(xb - xa) * 100))}'
+                p.drawText(QPointF((pa + pb) / 2 - fm.horizontalAdvance(t) / 2, yl - 2 if not above else yl - 2), t)
+        for edge_x, right, ys in chains['v']:
+            xe = tf.to_px(edge_x, 0).x()
+            xl = xe + off if right else xe - off
+            for ya, yb in zip(ys, ys[1:]):
+                if abs(yb - ya) < 0.005:
+                    continue
+                pa, pb = tf.to_px(edge_x, ya).y(), tf.to_px(edge_x, yb).y()
+                p.drawLine(QPointF(xl, pa), QPointF(xl, pb))
+                for yy in (pa, pb):
+                    p.drawLine(QPointF(xe, yy), QPointF(xl + (3 if right else -3), yy))
+                    p.drawLine(QPointF(xl - 2.5, yy + 2.5), QPointF(xl + 2.5, yy - 2.5))
+                t = f'{int(round(abs(yb - ya) * 100))}'
+                p.save()
+                p.translate(xl - 2, (pa + pb) / 2 + fm.horizontalAdvance(t) / 2)
+                p.rotate(-90)
+                p.drawText(QPointF(0, 0), t)
+                p.restore()
+
+        # 引線說明
+        groups: dict[str, list[DefectAnnotation]] = {}
+        for a in vis:
+            groups.setdefault(a.target_no or a.id, []).append(a)
+        tx = tf.to_px(tf.max_x_m, 0).x() + self.callout_gap_px
+        lh = fm.height() + 1
+        tops = {k: max(a.y + a.height for a in g) for k, g in groups.items()}
+        order = sorted(groups, key=lambda k: -tops[k])
+        cur_top = -1e9
+        leader = QPen(QColor('#1d4ed8'), 1.0)
+        for key in order:
+            g = groups[key]
+            lines = format_group_callout(g, tf.max_x_m).split('\n')
+            want = tf.to_px(0, tops[key]).y() - 14.0      # 水平引線在最上方缺失之上
+            rail_y = max(want, cur_top + lh / 2.0)
+            top = rail_y - lh / 2.0
+            p.setPen(leader)
+            xs = [tf.to_px(a.x + a.width / 2.0, 0).x() for a in g]
+            p.drawLine(QPointF(min(xs), rail_y), QPointF(tx - 3, rail_y))
+            for a in g:
+                c = tf.to_px(a.x + a.width / 2.0, a.y + a.height / 2.0)
+                p.drawLine(c, QPointF(c.x(), rail_y))
+                p.setBrush(QColor('#1d4ed8'))
+                p.drawEllipse(c, 2.2, 2.2)
+            p.setPen(QColor('#1e3a8a'))
+            for i, ln in enumerate(lines):
+                p.drawText(QPointF(tx, top + fm.ascent() + i * lh), ln)
+            cur_top = top + len(lines) * lh + 6.0
         p.restore()
 
     def _paint_handles(self, p: QPainter, r: QRectF):
@@ -327,10 +424,21 @@ class InteractiveAnnotationOverlay(QObject):
         if obj is not self._canvas or not self._enabled or self._transform is None:
             return False
         et = event.type()
+        if et == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+            ann, _mode = self._hit_test(event.position())
+            if ann is not None:
+                self._drag_ann = None
+                self._drag_mode = ''
+                self.edit_requested.emit(ann.id)
+                return True
+            return False
+        if et == QEvent.Type.KeyPress and self._selected_id:
+            return self._handle_key(event)
         if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
             ann, mode = self._hit_test(pos)
             if ann is not None:
+                self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
                 if self._selected_id != ann.id:
                     self._selected_id = ann.id
                     self.selection_changed.emit(ann.id)
@@ -370,6 +478,35 @@ class InteractiveAnnotationOverlay(QObject):
                 self._canvas.update()
                 return True
         return False
+
+    def _handle_key(self, event) -> bool:
+        """方向鍵微調：移動 0.05m（Shift 0.01m）；Ctrl＋←→ 調寬、Ctrl＋↑↓ 調高。"""
+        key = event.key()
+        moves = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}
+        if key not in moves:
+            return False
+        ann = next((a for a in self.visible_items() if a.id == self._selected_id), None)
+        tf = self._transform
+        if ann is None or tf is None:
+            return False
+        mods = event.modifiers()
+        step = 0.01 if (mods & Qt.KeyboardModifier.ShiftModifier) else 0.05
+        dx, dy = moves[key]
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            ann.width = round(max(0.10, min(max(0.10, tf.max_x_m - ann.x), ann.width + dx * step)), 2)
+            ann.height = round(max(0.10, min(max(0.10, tf.max_y_m - ann.y), ann.height + dy * step)), 2)
+        else:
+            ann.x = round(max(0.0, min(max(0.0, tf.max_x_m - ann.width), ann.x + dx * step)), 2)
+            ann.y = round(max(0.0, min(max(0.0, tf.max_y_m - ann.height), ann.y + dy * step)), 2)
+        if ann.view == VIEW_PLAN:
+            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+            if code:
+                ann.component_code = code
+        else:
+            ann.update_auto_side(tf.max_x_m)
+        self.annotation_changed.emit(ann.id)
+        self._canvas.update()
+        return True
 
     def _apply_drag(self, pos: QPointF, step: float):
         tf = self._transform

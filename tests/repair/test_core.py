@@ -1519,3 +1519,83 @@ def test_repair_folder_photos_and_export(tmp_path):
     workspace.set_repair_folder(work, '')
     d = workspace.load(work)
     assert d.repair_folder is None and d.other_photos == work / folders.OTHER
+
+
+def test_v27_rail_u_filter_photo_caption_wrap_dims_and_output_groups(tmp_path):
+    """v2.7.000：金屬護欄損傷（m）、U≥2 過濾、照片標題帶入、90° 轉折面積、尺寸線位置、輸出分組重複出圖。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_RAIL, REPAIR_TYPES, VIEW_PLAN, DefectAnnotation, classify_repair_type, dimension_chains,
+        extract_rebar_targets, parse_photo_caption, side_wrap_strips,
+    )
+
+    # 1. 金屬護欄損傷：單位 m
+    assert REPAIR_TYPE_RAIL in REPAIR_TYPES
+    rail = DefectAnnotation(id='r', view=VIEW_PLAN, span_index=1, x=0, y=1, width=0.1, height=3.0,
+                            repair_type=REPAIR_TYPE_RAIL)
+    assert rail.unit == 'm' and rail.quantity == 3.0
+    assert classify_repair_type('護欄', '金屬護欄變形') == REPAIR_TYPE_RAIL
+
+    # 2. 劣化帶入：BMS 掃描格式（rows 帶 keys）全部讀取；min_u=2 剔除 U=1
+    def item(det, u, repaired=False):
+        return {'status': '缺失', 'deru': f'D2E3R0U{u}', 'deterioration': det, 'repaired': repaired,
+                'fields': {'deterioration': det, 'u': str(u), 'remark': ''}}
+    scan = {'rows': [
+        {'keys': {'component_form': 'A', 'component_id': '1'}, 'component': '主梁', 'label': '1G1',
+         'defects': [item('混凝土剝落鋼筋外露', 3), item('裂縫', 1)]},
+        {'keys': {'component_form': 'B', 'component_id': '2'}, 'component': '橋面板', 'label': 'S1',
+         'defects': [item('白華', 2), item('混凝土剝落', 4, repaired=True)]},
+    ]}
+    all_t = extract_rebar_targets(scan)
+    assert len(all_t) == 3
+    u2 = extract_rebar_targets(scan, min_u=2)
+    assert len(u2) == 2 and all(t['u'] >= 2 for t in u2)
+
+    # 6. 照片標題 → 劣化位置
+    cap = parse_photo_caption('No.3 1G1-主梁混凝土剝落鋼筋外露')
+    assert cap == {'target_no': 'No.3', 'location': '1G1-主梁', 'deterioration': '混凝土剝落鋼筋外露'}
+
+    # 5. 90° 轉折：平面寬＋轉折寬；左側視圖畫在橋面板側面（懸臂板 z＝梁高）
+    a = DefectAnnotation(id='w', view=VIEW_PLAN, span_index=1, x=0.0, y=2.0, width=0.5, height=10.0,
+                         target_no='No.1', wrap_left_m=0.25, output_group='橋面板')
+    assert abs(a.area_m2 - 7.5) < 1e-9
+    assert cad_export.group_quantity_formula([a], single_fixed=True) == 'A=(0.50m+0.25m)*10.00m=7.50m²'
+    strips = side_wrap_strips([a], 'left', 1, full_width_m=8, girder_height_m=0.9, cantilever_m=0.8)
+    assert len(strips) == 1 and strips[0][1:] == (2.0, 0.9, 10.0, 0.25)
+    assert side_wrap_strips([a], 'right', 1, full_width_m=8, girder_height_m=0.9, cantilever_m=0.8) == []
+
+    # 8. 尺寸線位置可替換（上方／右側）
+    b = DefectAnnotation(id='b', view=VIEW_PLAN, span_index=1, x=3.0, y=4.0, width=0.5, height=0.5,
+                         dim_h_pos='above', dim_v_pos='right')
+    ch = dimension_chains([a, b], 8.0)
+    assert any(above for _y, above, _xs in ch['h']) and any(not above for _y, above, _xs in ch['h'])
+    assert any(right for _x, right, _ys in ch['v'])
+
+    # 3. 輸出分組 → 圖面清單出現「橋面板修復平面示意圖」，DXF 中分組圖面只畫該組缺失
+    groups = sheet_layout.output_groups_of([a, b])
+    assert groups == [(sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')]
+    cat = sheet_layout.drawing_catalog(1, groups=groups)
+    gitem = next(it for it in cat if it.out_group == '橋面板')
+    assert '橋面板修復平面示意圖' in gitem.title
+    plan = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12)
+    sheet_layout.place_drawing(plan, gitem, 0)
+    blk = sheet_layout.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')
+    assert blk is not None and blk.group == '橋面板'
+    assert sheet_layout.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1).group == ''
+
+    folder = folders.ensure(tmp_path / '07.分組橋')
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '1', 'length': '12', 'full_width': '8', 'girder_type': 'T型梁', 'girder_count': '3',
+        'girder_height': '0.9', 'girder_width': '0.35', 'cantilever_width': '0.8', 'inner_slab_width': '2.5',
+        'deck': '0.2', 'railing': '0.9',
+    }
+    res = cad_export.export_zwcad_package(data, '分組橋', excel_vals, export_dir=tmp_path / 'out', scale=100,
+                                          annotations=[a, b], include_photos=False, include_location=False,
+                                          layout_plan=plan)
+    msp = ezdxf.readfile(str(res.dxf_path)).modelspace()
+    texts = [e.plain_text() if e.dxftype() == 'MTEXT' else e.dxf.text
+             for e in msp if e.dxftype() in ('MTEXT', 'TEXT')]
+    assert any('橋面板修復平面示意圖' in t for t in texts)
+    assert sum(1 for t in texts if t.startswith('No.1')) == 1

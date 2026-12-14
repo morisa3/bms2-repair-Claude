@@ -360,6 +360,7 @@ class SheetLayoutComposer(QWidget):
         self._page = 0
         self._selected_id = ''
         self._syncing = False
+        self._out_groups: list[tuple[str, int, str]] = []
         self._context: dict = {
             'full_width_m': 8.5,
             'span_length_m': 15.0,
@@ -654,7 +655,16 @@ class SheetLayoutComposer(QWidget):
         self._rebuild_drawing_list()
 
     def _catalog(self) -> list[DrawingItem]:
-        return drawing_catalog(int(self._context.get('span_count', 1) or 1), self._context.get('photos') or [])
+        return drawing_catalog(int(self._context.get('span_count', 1) or 1), self._context.get('photos') or [],
+                               getattr(self, '_out_groups', []))
+
+    def set_output_groups(self, groups: list[tuple[str, int, str]]):
+        """缺失標註的輸出分組變更 → 圖面清單同步列出可重複出圖的分組圖面。"""
+        groups = list(groups or [])
+        if groups == getattr(self, '_out_groups', []):
+            return
+        self._out_groups = groups
+        self._rebuild_drawing_list()
 
     def _rebuild_drawing_list(self):
         lst = self.drawing_list

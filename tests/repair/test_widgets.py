@@ -1154,3 +1154,84 @@ def test_widened_section_canvas_shows_shared_abutment():
     p = QPainter(img)
     cv.render_to(p, img.rect())
     p.end()
+
+
+def test_annotation_note_dialog_zoom_keys_groups_and_side_sync(tmp_path, monkeypatch):
+    """v2.7.000：方向鍵微調、圖面放大、連點兩下備註視窗、輸出分組重複出圖、主梁／懸臂端同步側視圖。"""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtTest import QTest
+    from bridgerepair.core.annotations import REPAIR_TYPE_RAIL, VIEW_PLAN
+    from bridgerepair.ui import annotation_note_dialog as nd
+
+    lst = tmp_path / 'note_test.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'spans': '1', 'length': '15', 'distribution': '1@15M', 'full_width': '11.9', 'width_min': '10.8',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '5', 'girder_height': '1.0',
+        'girder_width': '0.3', 'cantilever_width': '0.5', 'inner_slab_width': '2.35',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1360, 840)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    sd = panel.section_diagram
+    sd.show_tab(1)
+    ann = sd.add_rebar_annotation(view=VIEW_PLAN)
+    sd.ann_x_spin.setValue(0.10)           # 落在懸臂板（左緣）
+    sd.ann_y_spin.setValue(3.00)
+    img = QImage(900, 700, QImage.Format.Format_ARGB32)
+    p = QPainter(img)
+    sd.plan_canvas.render_to(p, img.rect())
+    p.end()
+
+    # 方向鍵微調（0.05m；Shift 0.01m；Ctrl 調寬）
+    x0, y0, w0 = ann.x, ann.y, ann.width
+    QTest.keyClick(sd.plan_canvas, Qt.Key.Key_Right)
+    QTest.keyClick(sd.plan_canvas, Qt.Key.Key_Up, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClick(sd.plan_canvas, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    assert abs(ann.x - (x0 + 0.05)) < 1e-6 and abs(ann.y - (y0 + 0.01)) < 1e-6 and abs(ann.width - (w0 + 0.05)) < 1e-6
+
+    # 放大圖面：畫布變大、可捲動
+    sd.plan_zoom.resize(800, 600)
+    sd.plan_zoom.set_zoom(2.0)
+    assert sd.plan_zoom.zoom() == 2.0 and sd.plan_canvas.width() >= 2 * sd.plan_zoom.viewport().width() - 2
+    sd.plan_zoom.reset_zoom()
+
+    # 連點兩下 → 備註視窗：照片標題帶入、輸出分組、90° 轉折、尺寸線位置
+    seen = {}
+
+    def fake_exec(dlg):
+        dlg.src_box.addItem('📷 No.4 S1橋面板-懸臂端混凝土剝落鋼筋外露', ('photo', 'No.4 S1橋面板-懸臂端混凝土剝落鋼筋外露'))
+        dlg.src_box.setCurrentIndex(dlg.src_box.count() - 1)
+        dlg._apply_source()
+        dlg.group_box.setCurrentText('橋面板')
+        dlg.wrap_l.setValue(15)
+        dlg.dim_h_box.setCurrentIndex(1)
+        seen['preview'] = dlg.preview.toPlainText()
+        return True
+
+    monkeypatch.setattr(nd.AnnotationNoteDialog, 'exec', fake_exec)
+    sd.plan_canvas.overlay.edit_requested.emit(ann.id)
+    new = next(a for a in sd.annotations() if a.id == ann.id)
+    assert new.target_no == 'No.4' or new.target_no == ann.target_no
+    assert new.location_text == 'S1橋面板-懸臂端' and new.deterioration == '混凝土剝落鋼筋外露'
+    assert new.output_group == '橋面板' and new.wrap_left_m == 0.15 and new.dim_h_pos == 'above'
+    assert '維修位置:S1橋面板-懸臂端' in seen['preview'] and '0.15m*2' not in seen['preview']
+    assert abs(new.area_m2 - round((new.width + 0.15) * new.height, 2)) < 1e-9
+
+    # 輸出分組 → 出圖排版圖面清單多出「橋面板修復平面示意圖」
+    titles = [it.title for it in sd.layout_composer._catalog()]
+    assert any('橋面板修復平面示意圖' in t for t in titles)
+
+    # 選取懸臂端缺失 → 平面圖下方同步顯示左側視圖，並畫出轉折側面
+    sd._on_overlay_selection_changed(new.id)
+    assert not sd.plan_side_canvas.isHidden() and sd.plan_side_canvas.side() == 'left'
+    assert sd.plan_side_canvas._wrap_strips and abs(sd.plan_side_canvas._wrap_strips[0][4] - 0.15) < 1e-9
+
+    # 金屬護欄損傷（m）可新增
+    rail = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_RAIL)
+    assert rail.unit == 'm' and rail.quantity == max(rail.width, rail.height)
+    _ = QPointF

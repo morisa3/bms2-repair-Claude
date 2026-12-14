@@ -24,6 +24,8 @@ ANNOTATIONS_FILE = 'annotations.json'
 REPAIR_TYPE_REBAR = '鋼筋外露修補'
 REPAIR_TYPE_CRACK = '混凝土裂縫修補'
 REPAIR_TYPE_VEG = '木本植生清除'
+REPAIR_TYPE_RAIL = '金屬護欄損傷'
+REPAIR_TYPE_OTHER = '其他修補'
 UNIT_M2 = 'm2'
 UNIT_M = 'm'
 UNIT_EACH = '處'
@@ -33,9 +35,22 @@ REPAIR_TYPES = {
     REPAIR_TYPE_REBAR: (UNIT_M2, '鋼筋外露'),
     REPAIR_TYPE_CRACK: (UNIT_M, '混凝土裂縫'),
     REPAIR_TYPE_VEG: (UNIT_EACH, '木本植生'),
+    REPAIR_TYPE_RAIL: (UNIT_M, '金屬護欄損傷'),
+    REPAIR_TYPE_OTHER: (UNIT_M2, '其他修補'),
+}
+# 長度計價（取框的長邊）：裂縫、金屬護欄
+LENGTH_TYPES = (REPAIR_TYPE_CRACK, REPAIR_TYPE_RAIL)
+# 各種類的預設劣化類型與維修工法（引線說明用；標註可在備註視窗改寫）
+DEFAULT_TEXTS = {
+    REPAIR_TYPE_REBAR: ('混凝土剝落鋼筋外露', '混凝土剝落(鋼筋裸露)修補，詳ST-8'),
+    REPAIR_TYPE_CRACK: ('混凝土裂縫', '混凝土裂縫修補(注射)'),
+    REPAIR_TYPE_VEG: ('木本植生', '木本植生清除(含根部)'),
+    REPAIR_TYPE_RAIL: ('金屬護欄損傷', '金屬護欄損傷修復(更換)'),
+    REPAIR_TYPE_OTHER: ('', ''),
 }
 _TYPE_ALIASES = {'鋼筋外露': REPAIR_TYPE_REBAR, '混凝土裂縫': REPAIR_TYPE_CRACK, '裂縫': REPAIR_TYPE_CRACK,
-                 '木本植生': REPAIR_TYPE_VEG, '植生': REPAIR_TYPE_VEG}
+                 '木本植生': REPAIR_TYPE_VEG, '植生': REPAIR_TYPE_VEG, '金屬護欄': REPAIR_TYPE_RAIL,
+                 '護欄損傷': REPAIR_TYPE_RAIL, '其他': REPAIR_TYPE_OTHER}
 
 
 def normalize_repair_type(raw) -> str:
@@ -76,6 +91,9 @@ VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LE
 _REBAR_KEYWORDS = ('鋼筋外露', '保護層剝落', '鋼筋銹蝕', '鋼筋鏽蝕', '鋼筋裸露', '混凝土剝落')
 _CRACK_KEYWORDS = ('裂縫', '龜裂', '裂紋')
 _VEG_KEYWORDS = ('木本植生', '植生', '樹木', '雜木', '植物')
+_RAIL_COMPONENTS = ('護欄', '欄杆')
+_RAIL_KEYWORDS = ('金屬', '鋼管', '鋼製', '鋁', '鐵', '損傷', '變形', '撞損', '撞擊', '斷裂', '缺損', '脫落', '鏽', '銹',
+                  '腐蝕', '彎曲', '鬆動')
 _SIZE_2D_RE = re.compile(
     r'(\d+(?:\.\d+)?)\s*(cm|m)?\s*[xX×*＊]\s*(\d+(?:\.\d+)?)\s*(cm|m)?',
     re.IGNORECASE,
@@ -137,10 +155,34 @@ class DefectAnnotation:
     repair_type: str = REPAIR_TYPE_REBAR
     unit: str = UNIT_M2
     note: str = ''
+    # 引線說明（空白＝依種類預設）：維修位置／劣化類型／維修工法
+    location_text: str = ''
+    deterioration: str = ''
+    method: str = ''
+    output_group: str = ''                # 輸出圖面分組（同一張圖可依分組重複出圖；空白＝預設圖面）
+    wrap_left_m: float = 0.0              # 平面圖 90° 轉折：左側面高度（m，例 主梁側面 H、懸臂端面 h）
+    wrap_right_m: float = 0.0             # 平面圖 90° 轉折：右側面高度（m）
+    dim_h_pos: str = 'below'              # 水平位置尺寸線：'below' | 'above'
+    dim_v_pos: str = 'left'               # 垂直位置尺寸線：'left' | 'right'
+
+    def __post_init__(self) -> None:
+        self.unit = unit_of(normalize_repair_type(self.repair_type))
+
+    @property
+    def unfolded_width(self) -> float:
+        """展開寬度：平面圖寬度＋左右 90° 轉折側面高（例 主梁底寬＋兩側 H）。"""
+        if self.view not in PLAN_VIEWS:
+            return max(0.0, self.width)
+        return max(0.0, self.width) + max(0.0, self.wrap_left_m) + max(0.0, self.wrap_right_m)
 
     @property
     def area_m2(self) -> float:
-        return _round2(max(0.0, self.width) * max(0.0, self.height))
+        return _round2(self.unfolded_width * max(0.0, self.height))
+
+    def texts(self) -> tuple[str, str]:
+        """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
+        det, meth = DEFAULT_TEXTS.get(normalize_repair_type(self.repair_type), ('', ''))
+        return (self.deterioration.strip() or det, self.method.strip() or meth)
 
     @property
     def quantity(self) -> float:
@@ -219,6 +261,14 @@ class DefectAnnotation:
             'quantity': self.quantity,
             'quantity_unit': unit_of(self.repair_type),
             'note': self.note,
+            'location_text': self.location_text,
+            'deterioration': self.deterioration,
+            'method': self.method,
+            'output_group': self.output_group,
+            'wrap_left_m': _round2(self.wrap_left_m),
+            'wrap_right_m': _round2(self.wrap_right_m),
+            'dim_h_pos': self.dim_h_pos,
+            'dim_v_pos': self.dim_v_pos,
         }
 
     @classmethod
@@ -241,7 +291,22 @@ class DefectAnnotation:
             repair_type=normalize_repair_type(raw.get('repair_type')),
             unit=unit_of(normalize_repair_type(raw.get('repair_type'))),
             note=str(raw.get('note') or ''),
+            location_text=str(raw.get('location_text') or ''),
+            deterioration=str(raw.get('deterioration') or ''),
+            method=str(raw.get('method') or ''),
+            output_group=str(raw.get('output_group') or '').strip(),
+            wrap_left_m=max(0.0, _round2(_float(raw.get('wrap_left_m')))),
+            wrap_right_m=max(0.0, _round2(_float(raw.get('wrap_right_m')))),
+            dim_h_pos='above' if raw.get('dim_h_pos') == 'above' else 'below',
+            dim_v_pos='right' if raw.get('dim_v_pos') == 'right' else 'left',
         )
+
+
+def _float(v) -> float:
+    try:
+        return float(v or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def next_annotation_id(items: list[DefectAnnotation]) -> str:
@@ -325,64 +390,205 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
     return ''
 
 
-def extract_rebar_targets(latest_scan: dict | None) -> list[dict]:
-    """從最新期掃描結果篩出鋼筋外露／混凝土裂縫／木本植生項目，供一鍵帶入圖面標註（target['repair_type']）。"""
+def dimension_chains(anns: list['DefectAnnotation'], ref_width_m: float) -> dict:
+    """缺失位置＋尺寸連續標註的配置（畫布與 DXF 共用；單位 m、左下原點）。
+
+    同一列（底緣同高且尺寸線同側）的缺失串成一條水平連續尺寸，自參考邊（左緣；立面全在右側時自右緣）起算；
+    垂直方向於該列最左（尺寸線在右時為最右）一處標「距底＋高度」，同列高度不同者另標高度。
+    回傳 {'h': [(edge_y, above, [x...])], 'v': [(edge_x, right, [y...])]}。
+    """
+    rows: list[list[DefectAnnotation]] = []
+    for ann in sorted(anns, key=lambda a: (a.y, a.x)):
+        for row in rows:
+            if abs(row[0].y - ann.y) < 0.05 and row[0].dim_h_pos == ann.dim_h_pos:
+                row.append(ann)
+                break
+        else:
+            rows.append([ann])
+    h_chains: list[tuple[float, bool, list[float]]] = []
+    v_chains: list[tuple[float, bool, list[float]]] = []
+    for row in rows:
+        row.sort(key=lambda a: a.x)
+        above = row[0].dim_h_pos == 'above'
+        edge_y = max(a.y + a.height for a in row) if above else min(a.y for a in row)
+        xs = sorted({round(a.x, 4) for a in row} | {round(a.x + a.width, 4) for a in row})
+        right_ref = row[0].view not in PLAN_VIEWS and all(a.resolved_side(ref_width_m) == 'R' for a in row)
+        xs = xs + [float(ref_width_m)] if right_ref else [0.0] + xs
+        h_chains.append((edge_y, above, xs))
+        v_right = row[0].dim_v_pos == 'right'
+        ref = row[-1] if v_right else row[0]
+        edge_x = ref.x + ref.width if v_right else ref.x
+        v_chains.append((edge_x, v_right, [0.0, ref.y, ref.y + ref.height]))
+        for a in row:
+            if a is not ref and abs(a.height - ref.height) > 0.005:
+                v_chains.append((a.x + a.width, True, [a.y, a.y + a.height]))
+    return {'h': h_chains, 'v': v_chains}
+
+
+def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int, *, full_width_m: float,
+                     girder_height_m: float, cantilever_m: float = 0.0) -> list[tuple['DefectAnnotation', float, float, float, float]]:
+    """平面圖缺失的 90° 轉折側面，在左／右側視圖上的範圍 [(ann, x, z, w, h)]（x 沿里程＝平面 Y；z 自主梁底起算）。
+
+    左側視圖看左緣（平面 X 由 0 起）、右側視圖看右緣；落在懸臂板（外側主梁外）者畫在橋面板側面
+    （z 自板底起），其餘（主梁）畫在主梁側面（z 自梁底起）。
+    """
+    out = []
+    fw = float(full_width_m or 0.0)
+    for a in anns:
+        if a.view != VIEW_PLAN or a.span_index != span_index:
+            continue
+        wrap = a.wrap_left_m if side == 'left' else a.wrap_right_m
+        if wrap <= 0:
+            continue
+        cx = a.x + a.width / 2.0
+        if (side == 'left' and cx > fw / 2.0) or (side == 'right' and cx < fw / 2.0):
+            continue
+        on_cant = cantilever_m > 0 and (cx < cantilever_m or cx > fw - cantilever_m)
+        z0 = float(girder_height_m) if on_cant else 0.0
+        out.append((a, a.y, z0, a.height, wrap))
+    return out
+
+
+def classify_repair_type(component: str, text: str) -> str:
+    """依構件與劣化文字判斷修補種類（鋼筋外露 → 金屬護欄 → 裂縫 → 植生 → 其他）。"""
+    comp = str(component or '')
+    blob = f'{comp} {text or ""}'
+    if any(k in blob for k in _REBAR_KEYWORDS):
+        return REPAIR_TYPE_REBAR
+    if any(k in comp for k in _RAIL_COMPONENTS) and any(k in blob for k in _RAIL_KEYWORDS) \
+            and '混凝土' not in str(text or ''):
+        return REPAIR_TYPE_RAIL
+    if any(k in blob for k in _CRACK_KEYWORDS):
+        return REPAIR_TYPE_CRACK
+    if any(k in blob for k in _VEG_KEYWORDS):
+        return REPAIR_TYPE_VEG
+    return REPAIR_TYPE_OTHER
+
+
+def _u_value(raw) -> int:
+    found = re.search(r'\d', str(raw or ''))
+    return int(found[0]) if found else 0
+
+
+def _scan_defects(scan: dict) -> list[dict]:
+    """掃描結果 → 缺失列（構件、位置代碼、劣化、備註、工法、數量、U、der_id）；相容 BMS 掃描檔與簡化格式。"""
+    out: list[dict] = []
+    rows = scan.get('rows') or []
+    if any(isinstance(r, dict) and 'keys' in r for r in rows):
+        from bridgefill.core.matching import defects_from_scan
+        for d in defects_from_scan(scan, '本期'):
+            f = d.fields or {}
+            out.append({
+                'component': d.display, 'code': d.code, 'deterioration': d.deterioration,
+                'remark': str(f.get('remark') or ''), 'method': str(f.get('method') or ''),
+                'amount': str(f.get('amount') or ''), 'unit': str(f.get('unit') or ''),
+                'u': _u_value(f.get('u') or (d.deru[3:4] if len(d.deru or '') >= 4 else '')),
+                'der_id': d.der_id, 'repaired': bool(d.repaired),
+            })
+        return out
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        comp = str(row.get('component') or '').strip()
+        code = str(row.get('location') or row.get('position') or row.get('label') or '').strip()
+        for d in row.get('defects') or []:
+            if not isinstance(d, dict) or (d.get('status') and d.get('status') != '缺失'):
+                continue
+            f = d.get('fields') or {}
+            deru = str(d.get('deru') or '')
+            u_raw = f.get('u') or (deru[3:4] if len(deru) >= 4 else '')
+            out.append({
+                'component': comp, 'code': code,
+                'deterioration': str(d.get('deterioration') or f.get('deterioration') or '').strip(),
+                'remark': str(f.get('remark') or '').strip(), 'method': str(f.get('method') or '').strip(),
+                'amount': str(f.get('amount') or ''), 'unit': str(f.get('unit') or ''),
+                'u': _u_value(u_raw) if str(u_raw).strip() else -1,
+                'der_id': str(d.get('der_id') or ''), 'repaired': bool(d.get('repaired')),
+            })
+    return out
+
+
+def extract_rebar_targets(latest_scan: dict | None, *, min_u: int = 0) -> list[dict]:
+    """從最新期掃描結果列出全部缺失，供一鍵帶入圖面標註（target['repair_type'] 依劣化自動判斷）。
+
+    min_u＝2 時剔除 U＝1（及已維修）的缺失；未記錄 U 的項目不剔除。
+    """
     if not isinstance(latest_scan, dict):
         return []
     out: list[dict] = []
     idx = 0
-    for row in latest_scan.get('rows') or []:
-        if not isinstance(row, dict):
+    for d in _scan_defects(latest_scan):
+        if d['repaired'] or (min_u and 0 <= d['u'] < min_u):
             continue
-        comp = str(row.get('component') or '').strip()
-        code = str(row.get('location') or row.get('position') or '').strip()
-        for d in row.get('defects') or []:
-            if not isinstance(d, dict):
-                continue
-            f = d.get('fields') or {}
-            det = str(d.get('deterioration') or f.get('deterioration') or '').strip()
-            remark = str(f.get('remark') or '').strip()
-            method = str(f.get('method') or '').strip()
-            blob = f'{det} {remark} {method}'
-            if any(k in blob for k in _REBAR_KEYWORDS):
-                rtype = REPAIR_TYPE_REBAR
-            elif any(k in blob for k in _CRACK_KEYWORDS):
-                rtype = REPAIR_TYPE_CRACK
-            elif any(k in blob for k in _VEG_KEYWORDS):
-                rtype = REPAIR_TYPE_VEG
-            else:
-                continue
-            idx += 1
-            parsed = parse_size_from_text(remark) or parse_size_from_text(f.get('amount'))
-            if parsed:
-                w, h = parsed
-            elif rtype == REPAIR_TYPE_CRACK:
-                w, h = 1.0, 0.15
-            elif rtype == REPAIR_TYPE_VEG:
-                w, h = 0.6, 0.6
-            else:
-                w, h = 1.0, 0.6
-            # 依構件名稱推測預設圖面
-            if '橋墩' in comp or '墩' in comp or '帽梁' in comp:
-                suggested_view = VIEW_PIER
-            elif '護欄' in comp or '主梁' in comp or '大梁' in comp:
-                suggested_view = VIEW_SECTION
-            else:
-                suggested_view = VIEW_PLAN
-            out.append({
-                'target_no': f'No.{idx}',
-                'der_id': str(d.get('der_id') or ''),
-                'component': comp,
-                'code': code,
-                'deterioration': det,
-                'remark': remark,
-                'width': w,
-                'height': h,
-                'suggested_view': suggested_view,
-                'repair_type': rtype,
-                'label': ('' if rtype == REPAIR_TYPE_REBAR else f'[{short_name(rtype)}] ') + f'{code}{comp} {det}'.strip() + (f'（{w:.2f}×{h:.2f}m）' if parsed else ''),
-            })
+        comp, code, det, remark = d['component'], d['code'], d['deterioration'], d['remark']
+        rtype = classify_repair_type(comp, f'{det} {remark} {d["method"]}')
+        idx += 1
+        parsed = parse_size_from_text(remark) or parse_size_from_text(d['amount'])
+        if parsed:
+            w, h = parsed
+        elif rtype in LENGTH_TYPES:
+            w, h = (1.0, 0.15)
+        elif rtype == REPAIR_TYPE_VEG:
+            w, h = 0.6, 0.6
+        else:
+            w, h = 1.0, 0.6
+        if rtype in LENGTH_TYPES and not parsed and d['unit'] in ('m', '公尺', 'M'):
+            try:
+                w = max(0.1, float(d['amount']))
+            except ValueError:
+                pass
+        # 依構件名稱推測預設圖面
+        if '橋墩' in comp or '墩' in comp or '帽梁' in comp:
+            suggested_view = VIEW_PIER
+        elif '護欄' in comp or '欄杆' in comp:
+            suggested_view = VIEW_PLAN_UPPER
+        elif '主梁' in comp or '大梁' in comp:
+            suggested_view = VIEW_SECTION
+        else:
+            suggested_view = VIEW_PLAN
+        u_txt = f'U{d["u"]} ' if d['u'] >= 0 else ''
+        out.append({
+            'target_no': f'No.{idx}',
+            'der_id': d['der_id'],
+            'component': comp,
+            'code': code,
+            'deterioration': det,
+            'method': d['method'],
+            'remark': remark,
+            'u': d['u'],
+            'width': w,
+            'height': h,
+            'suggested_view': suggested_view,
+            'repair_type': rtype,
+            'label': f'{u_txt}' + ('' if rtype == REPAIR_TYPE_REBAR else f'[{short_name(rtype)}] ')
+                     + f'{code}{comp} {det}'.strip() + (f'（{w:.2f}×{h:.2f}m）' if parsed else ''),
+        })
     return out
+
+
+_PHOTO_NO_RE = re.compile(r'^\s*(No\.?\s*\d+)[\s_\-]*', re.IGNORECASE)
+_DET_WORDS = ('混凝土剝落', '鋼筋外露', '保護層', '混凝土裂縫', '裂縫', '木本植生', '植生', '護欄高度', '金屬護欄', '支承',
+              '鋼筋', '剝落', '蜂窩', '白華', '沖刷', '淘空', '損傷', '破損', '變形', '鏽', '銹', '堵塞', '滲水', '漏水')
+
+
+def parse_photo_caption(caption: str) -> dict:
+    """劣化照片標題（例「No.3 1G1-主梁混凝土剝落鋼筋外露」「S1橋面板_混凝土剝落鋼筋外露」）
+    → {'target_no', 'location', 'deterioration'}，供備註視窗帶入劣化位置。"""
+    s = str(caption or '').replace('%%U', '').strip()
+    s = re.sub(r'\.(jpe?g|png|bmp|tif+)$', '', s, flags=re.IGNORECASE)
+    no = ''
+    m = _PHOTO_NO_RE.match(s)
+    if m:
+        no = 'No.' + re.sub(r'\D', '', m.group(1))
+        s = s[m.end():]
+    s = s.strip()
+    cut = min((s.find(w) for w in _DET_WORDS if s.find(w) > 0), default=-1)
+    if cut > 0:
+        loc, det = s[:cut], s[cut:]
+    else:
+        parts = re.split(r'[_\s]+', s, maxsplit=1)
+        loc, det = (parts[0], parts[1]) if len(parts) == 2 else ('', s)
+    return {'target_no': no, 'location': loc.strip(' -_、'), 'deterioration': det.strip(' -_')}
 
 
 def load_annotations(folder: Path | str | None) -> list[DefectAnnotation]:

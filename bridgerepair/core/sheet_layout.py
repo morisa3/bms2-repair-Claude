@@ -106,6 +106,7 @@ class LayoutBlock:
     rotation: int = 0             # 0 / 90 / 180 / 270 度（逆時針）
     photo_filename: str = ''      # kind == 'photo' 時對應 05.otherPic 檔名
     ref: int = 0                  # 跨號（平面圖／側視圖：S1..Sn）或墩號（橋墩立面：P1..Pn-1）；0＝第 1 個
+    group: str = ''               # 輸出分組（同一張圖依缺失標註的「輸出分組」重複出圖；空白＝預設圖面）
 
     def effective_size(self) -> tuple[float, float]:
         """旋轉 90° 或 270° 時，外接框寬高互換。"""
@@ -134,6 +135,8 @@ class LayoutBlock:
             d['photo_filename'] = self.photo_filename
         if self.ref:
             d['ref'] = int(self.ref)
+        if self.group:
+            d['group'] = self.group
         return d
 
     @property
@@ -161,6 +164,7 @@ class LayoutBlock:
             rotation=rot,
             photo_filename=str(raw.get('photo_filename') or ''),
             ref=max(0, int(raw.get('ref') or 0)),
+            group=str(raw.get('group') or '').strip(),
         )
 
 
@@ -221,7 +225,9 @@ class SheetLayoutPlan:
         return round(BASE_PAGE_STEP_Y_M * self.k, 2)
 
     def block_of(self, kind: str) -> LayoutBlock | None:
-        return next((b for b in self.blocks if b.kind == kind), None)
+        """該種類的預設圖面（不含輸出分組的重複圖面）。"""
+        return next((b for b in self.blocks if b.kind == kind and not b.group),
+                    next((b for b in self.blocks if b.kind == kind), None))
 
     def blocks_of(self, kind: str) -> list[LayoutBlock]:
         return [b for b in self.blocks if b.kind == kind]
@@ -656,10 +662,19 @@ class DrawingItem:
     group: str        # 分組標題
     title: str        # 例「S2 下構平面」「P2 橋墩立面」「📷 照片名稱」
     photo_filename: str = ''
+    out_group: str = ''   # 輸出分組（重複出圖）
 
 
-def block_id_for(kind: str, ref: int = 0) -> str:
-    """區塊 id：第 1 跨／P1 沿用舊 id（相容舊 sheet_layout.json），其餘加 _s{n}／_p{n}。"""
+GROUP_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SECTION, BLOCK_PIER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
+
+
+def block_id_for(kind: str, ref: int = 0, group: str = '') -> str:
+    """區塊 id：第 1 跨／P1 沿用舊 id（相容舊 sheet_layout.json），其餘加 _s{n}／_p{n}；輸出分組再加 __{分組}。"""
+    base = _base_block_id(kind, ref)
+    return f'{base}__{group}' if group else base
+
+
+def _base_block_id(kind: str, ref: int = 0) -> str:
     r = max(1, int(ref or 1))
     if kind in SPAN_KINDS:
         return kind if r == 1 else f'{kind}_s{r}'
@@ -684,8 +699,42 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
     return base
 
 
-def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> list[DrawingItem]:
-    """依跨數與照片列出可插入的圖面：位置圖、照片、各跨上／下構平面、橫斷面、各墩立面、各跨側視圖、說明。"""
+def output_groups_of(annotations) -> list[tuple[str, int, str]]:
+    """缺失標註中有設定「輸出分組」者 → [(圖面種類, 跨／墩號, 分組)]（供圖面清單列出重複出圖的項目）。"""
+    out: list[tuple[str, int, str]] = []
+    for a in annotations or []:
+        g = str(getattr(a, 'output_group', '') or '').strip()
+        kind = _VIEW_TO_BLOCK.get(getattr(a, 'view', ''))
+        if not g or not kind:
+            continue
+        ref = 0 if kind == BLOCK_SECTION else max(1, int(getattr(a, 'span_index', 1) or 1))
+        key = (kind, ref, g)
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) -> str:
+    """輸出分組圖面的圖名（依個人出圖習慣，例「橋面板修復平面示意圖」「P1橋墩修復立面示意圖」）。"""
+    s = f'S{max(1, ref)}' if span_count >= 2 else ''
+    if kind == BLOCK_PLAN_LOWER:
+        return f'{s}{group}修復平面示意圖'
+    if kind == BLOCK_PLAN_UPPER:
+        return f'{s}{group}修復平面示意圖(上構)'
+    if kind == BLOCK_SECTION:
+        return f'{group}修復示意圖(橫斷面)'
+    if kind == BLOCK_PIER:
+        return f'P{max(1, ref)}{group}修復立面示意圖'
+    if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+        side = '左' if kind == BLOCK_SIDE_LEFT else '右'
+        return f'{s}{group}修復{side}側視示意圖'
+    return group
+
+
+def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
+                    groups: list[tuple[str, int, str]] | None = None) -> list[DrawingItem]:
+    """依跨數與照片列出可插入的圖面：位置圖、照片、各跨上／下構平面、橫斷面、各墩立面、各跨側視圖、說明；
+    groups（output_groups_of）另列出依輸出分組重複出圖的圖面。"""
     sc = max(1, int(span_count or 1))
     items: list[DrawingItem] = [DrawingItem(BLOCK_LOCATION, BLOCK_LOCATION, 0, '位置圖與照片', '位置圖')]
     for i, ph in enumerate(photos or []):
@@ -709,6 +758,11 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None) -> li
     for s_no in range(1, sc + 1):
         for kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
             items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, '側視圖', drawing_title(kind, s_no, sc)))
+    for kind, ref, g in groups or []:
+        if kind not in GROUP_KINDS or (kind in SPAN_KINDS and ref > sc) or (kind == BLOCK_PIER and ref >= sc):
+            continue
+        items.append(DrawingItem(block_id_for(kind, ref, g), kind, ref, '依輸出分組重複出圖',
+                                 f'🔁 {group_drawing_title(kind, ref, g, sc)}', out_group=g))
     items.append(DrawingItem(BLOCK_NOTES, BLOCK_NOTES, 0, '說明', '維修說明與通則'))
     return items
 
@@ -763,11 +817,11 @@ def _block_label(item: DrawingItem, w: float, h: float) -> str:
     return f'{icons.get(item.kind, "")} {item.title}'.strip()
 
 
-def find_block(plan: SheetLayoutPlan, kind: str, ref: int = 0) -> LayoutBlock | None:
-    """依種類＋跨號／墩號找區塊（ref 0 與 1 視為同一個）。"""
+def find_block(plan: SheetLayoutPlan, kind: str, ref: int = 0, group: str = '') -> LayoutBlock | None:
+    """依種類＋跨號／墩號（＋輸出分組）找區塊（ref 0 與 1 視為同一個）。"""
     want = max(1, int(ref or 1))
     for b in plan.blocks:
-        if b.kind == kind and (kind not in REF_KINDS or b.ref_no == want):
+        if b.kind == kind and (kind not in REF_KINDS or b.ref_no == want) and b.group == (group or ''):
             return b
     return None
 
@@ -805,7 +859,7 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
     if item.kind == BLOCK_PHOTO:
         blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
     else:
-        blk = find_block(plan, item.kind, item.ref)
+        blk = find_block(plan, item.kind, item.ref, item.out_group)
     if blk is not None:
         moved = blk.page != page or not blk.visible
         blk.page = page
@@ -822,7 +876,7 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
     x, y = _free_spot(plan, page, w, h)
     blk = LayoutBlock(id=item.key, kind=item.kind, label=_block_label(item, w, h), page=page, x=x, y=y,
                       width=w, height=h, visible=True, photo_filename=item.photo_filename,
-                      ref=item.ref if item.kind in REF_KINDS else 0)
+                      ref=item.ref if item.kind in REF_KINDS else 0, group=item.out_group)
     plan.blocks.append(blk)
     unconfirm_page(plan, page)
     return blk
@@ -833,7 +887,7 @@ def remove_drawing(plan: SheetLayoutPlan, item: DrawingItem) -> bool:
     if item.kind == BLOCK_PHOTO:
         blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
     else:
-        blk = find_block(plan, item.kind, item.ref)
+        blk = find_block(plan, item.kind, item.ref, item.out_group)
     if blk is None or not blk.visible:
         return False
     blk.visible = False
@@ -846,7 +900,7 @@ def item_placement(plan: SheetLayoutPlan, item: DrawingItem) -> int | None:
     if item.kind == BLOCK_PHOTO:
         blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
     else:
-        blk = find_block(plan, item.kind, item.ref)
+        blk = find_block(plan, item.kind, item.ref, item.out_group)
     return blk.page if (blk is not None and blk.visible) else None
 
 

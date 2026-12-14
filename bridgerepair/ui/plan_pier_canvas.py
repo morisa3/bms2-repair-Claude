@@ -117,6 +117,7 @@ class DeckPlanCanvas(QWidget):
         self._model = DeckPlanModel()
         self._layer_mode = 'lower'  # 'lower' (下構：主梁＋橫隔梁) | 'upper' (上構：路面＋護欄)
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_PLAN, self)
+        self.overlay.callout_gap_px = 160.0   # 避開右側背牆／支承／跨長尺寸線
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -853,6 +854,7 @@ class SideElevationCanvas(QWidget):
         self._plan = DeckPlanModel()
         self._side = 'left'  # 'left' (左側視圖) | 'right' (右側視圖)
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SIDE_LEFT, self)
+        self.overlay.callout_gap_px = 170.0   # 避開右側上構／主梁高度尺寸線
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -867,6 +869,12 @@ class SideElevationCanvas(QWidget):
 
     def set_pier(self, pier: PierModel | None):
         self._pier = pier
+        self.update()
+
+    def set_wrap_strips(self, strips, highlight: str = ''):
+        """平面圖缺失 90° 轉折到側面的範圍 [(編號, x沿里程, z自梁底, 長, 高)]（m），以斜線畫出。"""
+        self._wrap_strips = list(strips or [])
+        self._wrap_hl = highlight or ''
         self.update()
 
     def set_side(self, side: str):
@@ -1049,5 +1057,21 @@ class SideElevationCanvas(QWidget):
         if g_h > 0.02:
             _arrow_v(p, dim_x, y_deck_bot, y_girder_bot, f'主梁 {fmt_num(g_h, 2)}m', _DIM, right=True, font_size=7.6,
                      ext_from=ox + draw_w + 2)
+
+        # 平面圖缺失 90° 轉折到側面的範圍（主梁側面 H／懸臂端面 h）
+        tf = self.overlay.transform()
+        strips = getattr(self, '_wrap_strips', [])
+        if tf is not None and strips:
+            p.save()
+            p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
+            for tag, sx_m, sz_m, sw_m, sh_m in strips:
+                r = tf.rect_to_px(sx_m, sz_m, sw_m, sh_m)
+                hl = tag == getattr(self, '_wrap_hl', '')
+                p.setBrush(QBrush(QColor(220, 38, 38, 120 if hl else 70), Qt.BrushStyle.BDiagPattern))
+                p.setPen(QPen(QColor('#dc2626'), 2.0 if hl else 1.3))
+                p.drawRect(r)
+                p.setPen(QColor('#991b1b'))
+                p.drawText(QPointF(r.left(), r.top() - 3), f'{tag} 側面 {fmt_num(sh_m * 100, 0)}cm')
+            p.restore()
 
         self.overlay.paint(p)
