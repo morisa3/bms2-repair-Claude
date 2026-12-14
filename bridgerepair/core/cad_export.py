@@ -858,7 +858,7 @@ def _draw_deck_plan(
             side_dims.append((oy + y_bw0, oy + y_bw1, f'{int(round((y_bw1 - y_bw0) * 100))}'))
         else:
             bh = cap if cap > 0 else sup_h          # 帽梁另一半投影：與跨內虛線投影同寬
-            _rect(msp, ox - 0.3, oy + (-bh if at_start else span_l), full_w + 0.6, bh, layer='4')
+            _rect(msp, ox, oy + (-bh if at_start else span_l), full_w, bh, layer='4')   # 不超出全寬
             ty = oy + (-bh / 2.0 if at_start else span_l + bh / 2.0)
             if cap > 0:
                 yb0 = oy + (-bh if at_start else span_l)
@@ -867,8 +867,7 @@ def _draw_deck_plan(
             txt = f'{parts[-1] if parts else lbl}帽梁投影'
         if cap > 0:
             cy0 = gy0 if at_start else gy1 - cap
-            ext = 0.0 if str(lbl).startswith('橋台') else 0.3
-            _rect(msp, ox - ext, oy + cy0, full_w + 2 * ext, cap, layer='4', linetype='DASHED')
+            _rect(msp, ox, oy + cy0, full_w, cap, layer='4', linetype='DASHED')
             side_dims.append((oy + cy0, oy + cy0 + cap, f'{int(round(cap * 100))}'))
         _add_text(msp, txt, ox + full_w / 2.0, ty, 0.34 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
 
@@ -1022,8 +1021,8 @@ def _draw_deck_plan_upper(
 
     # 起終端支承線與文字
     sup_h = 0.65
-    _rect(msp, ox - 0.3, oy - sup_h, full_w + 0.6, sup_h, layer='4')
-    _rect(msp, ox - 0.3, oy + span_l, full_w + 0.6, sup_h, layer='4')
+    _rect(msp, ox, oy - sup_h, full_w, sup_h, layer='4')            # 支承帶寬＝全寬（不外凸）
+    _rect(msp, ox, oy + span_l, full_w, sup_h, layer='4')
     _add_text(msp, plan.start_support, ox + full_w / 2.0, oy - sup_h / 2.0, 0.34 * k,
               layer='4', align=TextEntityAlignment.MIDDLE_CENTER)
     _add_text(msp, plan.end_support, ox + full_w / 2.0, oy + span_l + sup_h / 2.0, 0.34 * k,

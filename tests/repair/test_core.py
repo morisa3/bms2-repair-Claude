@@ -825,6 +825,26 @@ def test_section_detail_partial_cross_section(tmp_path):
     assert sum(1 for e in msp if e.dxftype() == 'HATCH' and e.dxf.pattern_name == 'ANSI31') >= 3
 
 
+def test_plan_support_bands_flush_with_full_width():
+    """v2.6.010：上／下構平面圖的橋墩帽梁投影帶與支承帶寬＝全寬，不左右外凸（DXF）。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, diaphragm, section
+
+    ev = {'spans': '2', 'length': '30', 'full_width': '8', 'girder_type': 'T型梁', 'girder_count': '3',
+          'girder_height': '0.9', 'girder_width': '0.35', 'cantilever_width': '0.8', 'inner_slab_width': '2.5',
+          'deck': '0.2', 'railing': '0.9'}
+    sec = section.compute_section_model(ev)
+    pm = diaphragm.compute_deck_plan_model(sec, None, span_index=2, span_count=2, span_lengths=[15, 15],
+                                           pier_cap_short_m=1.2)
+    assert '墩' in pm.start_support or 'P' in pm.start_support
+    for fn in (cad_export._draw_deck_plan, cad_export._draw_deck_plan_upper):
+        doc = ezdxf.new('R2010', setup=True)
+        msp = doc.modelspace()
+        fn(msp, pm, 0.0, 0.0, [], scale=100, k=1.0)
+        xs = [x for e in msp.query('LWPOLYLINE') if e.dxf.layer in ('2', '4') for x, _y in e.get_points('xy')]
+        assert xs and min(xs) >= -1e-6 and max(xs) <= 8.0 + 1e-6, fn.__name__
+
+
 def test_sheet_layout_and_multipage_dxf_export(tmp_path):
     """v1.12：出圖排版模型（79.4×55.4m @ 1:100 圖框鎖定、重疊/超出檢核、多頁 S-1/S-1a 匯出與持久化）。"""
     import ezdxf

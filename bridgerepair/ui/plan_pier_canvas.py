@@ -223,7 +223,7 @@ class DeckPlanCanvas(QWidget):
                 # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
                 cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
                 bh = max(cap * sy, 26.0) if cap > 0 else 18.0
-                band = QRectF(deck_l - sup_ext, span_b if at_start else span_t - bh, draw_w + 2 * sup_ext, bh)
+                band = QRectF(deck_l, span_b if at_start else span_t - bh, draw_w, bh)   # 帽梁投影寬＝全寬（不外凸）
                 code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
                 txt = f'{code}帽梁投影'
                 if cap > 0:
@@ -379,8 +379,7 @@ class DeckPlanCanvas(QWidget):
             y0 = deck_b - cap_px if at_start else deck_t
             p.setBrush(QColor(120, 113, 108, 38))
             p.setPen(QPen(QColor('#57534e'), 1.1, Qt.PenStyle.DashLine))
-            ext = 0.0 if str(lbl).startswith('橋台') else sup_ext     # 橋台橋座不超出全寬
-            p.drawRect(QRectF(deck_l - ext, y0, draw_w + 2 * ext, cap_px))
+            p.drawRect(QRectF(deck_l, y0, draw_w, cap_px))          # 橋座／帽梁投影不超出全寬
             if str(lbl).startswith('橋台') and abut is not None:
                 tag = f'{abut.seat_label} {fmt_num(cap * 100, 1)}'
             else:
