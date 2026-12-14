@@ -381,6 +381,10 @@ class RepairWindow(QMainWindow):
         list_menu.addSeparator()
         list_menu.addAction('📂 開啟目前橋梁資料夾', self.open_bridge_folder)
         list_menu.addAction('📂 開啟總表所在資料夾', self.open_list_folder)
+        list_menu.addSeparator()
+        list_menu.addAction('📌 設定本橋維修資料夾…', self.set_repair_folder)
+        list_menu.addAction('📂 開啟本橋維修資料夾', self.open_repair_folder)
+        list_menu.addAction('✕ 取消本橋維修資料夾', self.clear_repair_folder)
         list_btn.setMenu(list_menu)
 
         self.list_label = QLabel()
@@ -1012,7 +1016,7 @@ class RepairWindow(QMainWindow):
         folder = self.folder_of(b) if b else None
         link = self.link_of(b) if b else None
         self.own_explorer.set_bridge_context(
-            copy_target=(folder / folders.OTHER) if folder else None,
+            copy_target=self._other_photo_dir(folder),
             bridge_label=b.name if b else '',
             has_shortcut=bool(link and link.target),
         )
@@ -1155,6 +1159,50 @@ class RepairWindow(QMainWindow):
         added = next((b for b in self.bridges if b.sheet == sheet_name and b.row == new_row), None)
         if added:
             self.select_bridge(added)
+
+    def _other_photo_dir(self, folder):
+        """入圖照片資料夾（設定維修資料夾且其中有 05.otherPic 時用它）。"""
+        if not folder:
+            return None
+        d = self.data
+        if d is not None and Path(d.folder) == Path(folder):
+            return d.other_photos
+        return Path(folder) / folders.OTHER
+
+    def set_repair_folder(self):
+        """設定本橋維修資料夾：位置圖與入圖照片優先從該處讀取，ZWCAD 匯出也改放到該處 cad_export。"""
+        if self.current is None:
+            QMessageBox.information(self, '維修資料夾', '請先選擇一座橋梁。')
+            return
+        folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
+        if folder is None:
+            return
+        cur = self.data.repair_folder_setting if self.data is not None else ''
+        start = cur or str(folder)
+        picked = QFileDialog.getExistingDirectory(
+            self, f'選擇「{self.current.name}」的維修資料夾（含 04.location／05.otherPic）', start)
+        if not picked:
+            return
+        workspace.set_repair_folder(folder, picked)
+        rp = Path(picked)
+        found = [n for n in (folders.LOCATION, folders.OTHER) if (rp / n).is_dir()]
+        self.log(f'{self.current.label}：維修資料夾 → {picked}'
+                 + (f'（找到 {"、".join(found)}）' if found else '（尚無 04.location／05.otherPic，暫時沿用工作資料夾）'))
+        self.show_bridge()
+
+    def clear_repair_folder(self):
+        if self.current is None or self.data is None or not self.data.repair_folder_setting:
+            return
+        workspace.set_repair_folder(self.data.folder, '')
+        self.log(f'{self.current.label}：已取消維修資料夾，改回工作資料夾讀取照片與匯出')
+        self.show_bridge()
+
+    def open_repair_folder(self):
+        rf = self.data.repair_folder if self.data is not None else None
+        if rf is None:
+            QMessageBox.information(self, '維修資料夾', '本橋尚未設定維修資料夾（或資料夾已不存在）。')
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(rf)))
 
     def open_bridge_folder(self):
         folder = self.folder_of(self.current) if self.current else None
@@ -1863,7 +1911,9 @@ class RepairWindow(QMainWindow):
             if v:
                 merged_vals[k] = v
         anns = self.overview_panel.section_diagram.annotations()
-        export_dir = folder / folders.BASIC / cad_export.EXPORT_SUBDIR
+        # 有設定維修資料夾時匯出到 {維修資料夾}\cad_export（DXF 圖片連結隨成果一起保存）
+        export_dir = (self.data.cad_export_dir() if self.data is not None
+                      else folder / folders.BASIC / cad_export.EXPORT_SUBDIR)
         try:
             res = cad_export.export_zwcad_package(
                 self.data,

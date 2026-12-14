@@ -1268,7 +1268,7 @@ class OverviewPanel(QWidget):
             spans = max(1, int(float(self._text_of_key('spans') or self._current_bridge.values.get('spans') or 1)))
         except (TypeError, ValueError):
             spans = 1
-        photos = collect_other_photos(self._current_data.folder) if self._current_data is not None else []
+        photos = collect_other_photos(self._current_data) if self._current_data is not None else []
         self.section_diagram.set_sheet_layout_context(
             bridge_name=self._current_bridge.name,
             full_width_m=float(sec.full_width or 8.5),
@@ -1286,7 +1286,7 @@ class OverviewPanel(QWidget):
         if self._current_data is None:
             return
         from ..core.workspace import collect_other_photos
-        photos = collect_other_photos(self._current_data.folder)
+        photos = collect_other_photos(self._current_data)
         self.section_diagram.sync_sheet_layout_photos(photos, emit=True)
         theme.show_toast(self.window(), f'🔄 已同步 05.otherPic 照片（共 {len(photos)} 張）', kind='info')
 

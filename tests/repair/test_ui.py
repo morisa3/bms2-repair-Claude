@@ -130,6 +130,24 @@ def test_main_window_offline(tmp_path, profile):
         ws = load_workbook(lst)['北港待維修橋梁總表']
         assert ws.cell(3, 2).value == 31132 and ws.cell(3, 20).value == 1.35 and ws.cell(3, 30).value == '2025-06-09'
 
+        # 維修資料夾：設定後入圖照片目標改到維修資料夾 05.otherPic，匯出資料夾改到 {維修資料夾}\cad_export
+        from PySide6.QtWidgets import QFileDialog
+        repair = tmp_path / '維修資料夾' / '四湖N40'
+        (repair / folders.OTHER).mkdir(parents=True)
+        orig = QFileDialog.getExistingDirectory
+        QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: str(repair))
+        try:
+            window.set_repair_folder()
+        finally:
+            QFileDialog.getExistingDirectory = orig
+        pump(200)
+        assert window.data.repair_folder == repair
+        assert window.own_explorer._copy_target == repair / folders.OTHER
+        assert window.data.cad_export_dir() == repair / 'cad_export'
+        window.clear_repair_folder()
+        pump(200)
+        assert window.data.repair_folder is None and window.own_explorer._copy_target == folder / folders.OTHER
+
         window.select_bridge(window.bridges[0])
         assert window.data is None and '尚未建檔' in window.overview_panel.detail_meta.text()
     finally:

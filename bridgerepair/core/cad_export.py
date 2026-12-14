@@ -10,7 +10,7 @@
   - '4'    (青 4) : 輔助線、擴建分離縫 (DASHED)、橋墩參考
   - 'TEXT' (紅 1) : 劣化照片標題 (%%U..., 字高 0.60 @ 1:100) 與通則說明 (字高 0.55 @ 1:100)
   - 'DIM'  (紅 1) : 工程尺寸標註線與定位座標標註
-- 匯出內容（01.brigdeFEdata\\cad_export\\）：
+- 匯出內容（01.brigdeFEdata\\cad_export\\；有設定維修資料夾時為 {維修資料夾}\\cad_export\\）：
   1. {橋名}_工程圖.dxf       ：完整 1:1 向量工程圖（位置圖框＋指北針＋照片格陣＋橫斷面＋平面圖＋橋墩圖＋鋼筋外露標註＋標準說明）
      位置圖與照片直接以 IMAGE 物件放在 DXF 內（照片框內等比置中，與照片 dpi 無關），開檔即完整。
   2. images 資料夾           ：出圖用照片副本（EXIF 轉正、移除 dpi、長邊 1600px；DXF 以絕對路徑參照）
@@ -1004,7 +1004,7 @@ def export_zwcad_package(
     )
 
     anns = list(annotations if annotations is not None else (data.annotations if data else []))
-    photos = collect_other_photos(data.folder) if (include_photos and data is not None) else []
+    photos = collect_other_photos(data) if (include_photos and data is not None) else []
     loc_img = data.location_image if (include_location and data is not None and data.location_image.is_file()) else None
 
     active_plan = layout_plan if (layout_plan is not None and layout_plan.blocks) else build_default_layout(

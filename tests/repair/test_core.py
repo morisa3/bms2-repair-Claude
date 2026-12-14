@@ -1333,3 +1333,67 @@ def test_abutment_anti_fall_height_editable():
         heights.add(round(float(ys[-1] - ys[0]), 3))
     # 端橫隔梁 1.2m：防落上限＝1.5＋0.15－1.2＝0.45m（指定 55cm 超過上限，以 45cm 繪製）
     assert 0.45 in heights
+
+
+def test_repair_folder_photos_and_export(tmp_path):
+    """v2.6.006：維修資料夾 — 位置圖／入圖照片優先讀取維修資料夾，ZWCAD 匯出改放 {維修資料夾}\\cad_export。"""
+    import os
+    import ezdxf
+    from PySide6.QtGui import QColor, QImage
+    from bridgerepair.core import cad_export, folders, workspace
+
+    work = folders.ensure(tmp_path / 'work' / '01.測試橋')
+    repair = tmp_path / '06.維修設計案' / '橋梁資料' / '測試橋'
+
+    def img(p, c='#778899'):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        im = QImage(400, 300, QImage.Format.Format_RGB32)
+        im.fill(QColor(c))
+        im.save(str(p))
+        return p
+
+    w_loc = img(work / folders.LOCATION / workspace.LOCATION_FILE)
+    img(work / folders.OTHER / '工作_照片.jpg')
+    d = workspace.load(work)
+    assert d.repair_folder is None and d.location_image == w_loc
+    assert d.cad_export_dir() == work / folders.BASIC / 'cad_export'
+
+    # 設定維修資料夾（尚未複製 04／05）→ 仍沿用工作資料夾，但匯出改到維修資料夾
+    repair.mkdir(parents=True)
+    workspace.set_repair_folder(work, str(repair))
+    d = workspace.load(work)
+    assert d.repair_folder == repair and d.location_image == w_loc
+    assert d.other_photos == work / folders.OTHER
+    assert d.cad_export_dir() == repair / 'cad_export'
+
+    # 複製 04.location／05.otherPic 到維修資料夾 → 優先讀取維修資料夾
+    r_loc = img(repair / folders.LOCATION / workspace.LOCATION_FILE)
+    os.utime(w_loc, (1, 1))
+    img(repair / folders.OTHER / '維修_照片A.jpg')
+    img(repair / folders.OTHER / '維修_照片B.jpg')
+    d = workspace.load(work)
+    assert d.location_image == r_loc
+    assert d.other_photos == repair / folders.OTHER
+    names = [p['filename'] for p in workspace.collect_other_photos(d)]
+    assert names == ['維修_照片A.jpg', '維修_照片B.jpg']
+    assert all(p['relative_path'].startswith(folders.OTHER) for p in workspace.collect_other_photos(d))
+    # 工作資料夾重新截取 GIS（較新）→ 改用工作資料夾的位置圖
+    os.utime(r_loc, (1, 1))
+    os.utime(w_loc, None)
+    assert workspace.load(work).location_image == w_loc
+
+    # 匯出：DXF 與圖片副本都在維修資料夾 cad_export，IMAGE 連結指向該處
+    d = workspace.load(work)
+    ev = {'spans': '1', 'length': '15', 'full_width': '8.0', 'girder_type': 'T型梁', 'girder_count': '3',
+          'girder_height': '1.0', 'deck': '0.2'}
+    res = cad_export.export_zwcad_package(d, '測試橋', ev, export_dir=d.cad_export_dir())
+    assert res.dxf_path.parent == repair / 'cad_export'
+    doc = ezdxf.readfile(str(res.dxf_path))
+    files = [Path(idef.dxf.filename) for idef in doc.objects.query('IMAGEDEF')]
+    assert files and all(repair / 'cad_export' / 'images' == f.parent for f in files)
+    assert all(f.is_file() for f in files)
+
+    # 取消維修資料夾 → 回到工作資料夾
+    workspace.set_repair_folder(work, '')
+    d = workspace.load(work)
+    assert d.repair_folder is None and d.other_photos == work / folders.OTHER

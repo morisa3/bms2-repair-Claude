@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from bridgefill.core.local_files import LOG_DIR
 from bridgefill.ui import theme
 
-from ..core import compare, folders
+from ..core import compare
 from .offline_photo_popup import OfflinePhotoPopupDialog
 from .wheel_guard import WheelSafeCombo
 
@@ -184,7 +184,7 @@ class CompareView(QWidget):
                     prior_date=self.model.prior_date,
                     current_date=self.model.current_date,
                     key=(sec_idx, row_idx),
-                    copy_target=(self.data.folder / folders.OTHER) if self.data is not None else None,
+                    copy_target=self.data.other_photos if self.data is not None else None,
                 )
 
     def _sync_header_and_combo(self):
@@ -391,7 +391,7 @@ class CompareView(QWidget):
             current_date=self.model.current_date,
             title=title or f'{sec.display_name} {ar.position}',
             key=(sec_idx, row_idx),
-            copy_target=(self.data.folder / folders.OTHER) if self.data is not None else None,
+            copy_target=self.data.other_photos if self.data is not None else None,
         )
 
     def export_html(self):

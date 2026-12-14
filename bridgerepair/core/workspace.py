@@ -3,7 +3,12 @@
 01.brigdeFEdata\\基本資料.json   網站基本資料（全部欄位、跨距、主梁、橋面板厚）＋檢測表頭
 01.brigdeFEdata\\cad.json        CAD 腳本用整理資料（summary.cad_data）
 02.brigdedata\\最新期_{日期}.json、前一期_{日期}.json、維修紀錄.json、維修前\\{日期}.json（更早維修前那次檢測）
-bridge.json（橋梁資料夾根目錄）  系統ID、縣市、總表／工作表／項次、建檔時間
+bridge.json（橋梁資料夾根目錄）  系統ID、縣市、總表／工作表／項次、建檔時間、維修資料夾（repair_folder）
+
+維修資料夾（選用，每座橋各自設定）：例 D:\\…\\橋梁資料\\{橋名}\\。設定後
+  - 位置圖與入圖照片優先讀取維修資料夾的 04.location／05.otherPic（找不到才用工作資料夾），
+    兩邊都有位置圖時取較新的一份；新增的入圖照片放進目前使用的 05.otherPic；
+  - ZWCAD／AutoCAD 匯出（.dxf、.scr、images）改放到 {維修資料夾}\\cad_export，與成果一起保存。
 """
 from __future__ import annotations
 
@@ -25,6 +30,9 @@ CAD_FILE = 'cad.json'
 REPAIR_FILE = '維修紀錄.json'
 TRIGGER_DIR = '維修前'
 LOCATION_FILE = '位置圖.png'
+REPAIR_FOLDER_KEY = 'repair_folder'
+REPAIR_EXPORT_SUBDIR = 'cad_export'
+_IMG_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff')
 
 
 @dataclass
@@ -49,8 +57,33 @@ class BridgeData:
         return self.basic.get('basic') or {}
 
     @property
-    def location_image(self) -> Path:
+    def repair_folder(self) -> Path | None:
+        """本橋維修資料夾（bridge.json 的 repair_folder；未設定或不存在時為 None）。"""
+        raw = str(self.meta.get(REPAIR_FOLDER_KEY) or '').strip()
+        if not raw:
+            return None
+        p = Path(raw)
+        return p if p.is_dir() else None
+
+    @property
+    def repair_folder_setting(self) -> str:
+        return str(self.meta.get(REPAIR_FOLDER_KEY) or '').strip()
+
+    @property
+    def work_location_image(self) -> Path:
+        """工作資料夾內的位置圖（GIS 截圖寫入處）。"""
         return self.folder / LOCATION / LOCATION_FILE
+
+    @property
+    def location_image(self) -> Path:
+        """讀取用位置圖：維修資料夾 04.location 與工作資料夾兩邊都有時取較新的一份。"""
+        work = self.work_location_image
+        rep = _repair_location_image(self.repair_folder)
+        if rep is None:
+            return work
+        if work.is_file() and _mtime(work) > _mtime(rep):
+            return work
+        return rep
 
     @property
     def photo_root(self) -> Path:
@@ -58,7 +91,18 @@ class BridgeData:
 
     @property
     def other_photos(self) -> Path:
+        """入圖照片資料夾：維修資料夾有 05.otherPic 時用它，否則用工作資料夾。"""
+        rf = self.repair_folder
+        if rf is not None and (rf / OTHER).is_dir():
+            return rf / OTHER
         return self.folder / OTHER
+
+    def cad_export_dir(self) -> Path:
+        """ZWCAD 匯出資料夾：有維修資料夾時放到 {維修資料夾}\\cad_export，否則 01.brigdeFEdata\\cad_export。"""
+        rf = self.repair_folder
+        if rf is not None:
+            return rf / REPAIR_EXPORT_SUBDIR
+        return self.folder / BASIC / REPAIR_EXPORT_SUBDIR
 
     def photo_index(self) -> dict:
         return read_index(self.photo_root)
@@ -71,6 +115,40 @@ class BridgeData:
 
     def prior_date(self) -> str:
         return ((self.prior or {}).get('header') or {}).get('檢測日期', '')
+
+
+def _mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _repair_location_image(repair: Path | None) -> Path | None:
+    """維修資料夾 04.location 的位置圖：優先 位置圖.png，否則該資料夾第一張圖片。"""
+    if repair is None:
+        return None
+    loc = repair / LOCATION
+    if not loc.is_dir():
+        return None
+    main = loc / LOCATION_FILE
+    if main.is_file():
+        return main
+    imgs = sorted(p for p in loc.iterdir() if p.is_file() and p.suffix.lower() in _IMG_EXT)
+    return imgs[0] if imgs else None
+
+
+def set_repair_folder(folder: Path, repair_folder) -> dict:
+    """設定（或清除＝空字串）本橋維修資料夾。"""
+    meta = _read(Path(folder) / META) or {}
+    val = str(repair_folder or '').strip()
+    if val:
+        meta[REPAIR_FOLDER_KEY] = val
+    else:
+        meta.pop(REPAIR_FOLDER_KEY, None)
+    meta['updated_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    atomic_write_json(Path(folder) / META, meta)
+    return meta
 
 
 def _read(path: Path):
@@ -147,12 +225,18 @@ def save_repairs(folder: Path, repairs) -> Path:
     return path
 
 
-def collect_other_photos(folder: Path) -> list[dict]:
-    """掃描 05.otherPic 內的入圖照片（含相對路徑、像素寬高、長寬比與 %%U CAD 標題）。"""
+def collect_other_photos(folder, other_dir: Path | None = None) -> list[dict]:
+    """掃描 05.otherPic 內的入圖照片（含相對路徑、像素寬高、長寬比與 %%U CAD 標題）。
+
+    folder 可傳 BridgeData（自動使用維修資料夾優先的 05.otherPic）或橋梁資料夾路徑。
+    """
     from PIL import Image
     from .photos import list_images
 
-    other_dir = Path(folder) / OTHER
+    if isinstance(folder, BridgeData):
+        other_dir = other_dir or folder.other_photos
+        folder = folder.folder
+    other_dir = Path(other_dir) if other_dir is not None else Path(folder) / OTHER
     if not other_dir.is_dir():
         return []
     out: list[dict] = []
@@ -168,7 +252,10 @@ def collect_other_photos(folder: Path) -> list[dict]:
         try:
             rel = str(p.relative_to(folder))
         except ValueError:
-            rel = p.name
+            try:
+                rel = str(Path(OTHER) / p.relative_to(other_dir))
+            except ValueError:
+                rel = p.name
         out.append({
             'path': str(p),
             'relative_path': rel,
@@ -188,7 +275,7 @@ def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None
     location = data.location_image if data.location_image.is_file() else ''
     location_meta = _read(data.location_image.with_suffix('.json')) or {} if location else {}
     anns = data.annotations if defect_annotations is None else list(defect_annotations)
-    selected_photos = collect_other_photos(data.folder)
+    selected_photos = collect_other_photos(data)
     payload = cad_data(
         data.inventory_id, data.scan_basic, data.latest, data.prior, data.repairs, data.triggers,
         location_image=location, photo_index=index, folder_label=label,
