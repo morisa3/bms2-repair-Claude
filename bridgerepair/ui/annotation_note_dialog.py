@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -24,10 +25,19 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
+    DEFAULT_LOCATIONS,
+    DEFAULT_METHOD_OPTIONS,
     DEFAULT_TEXTS,
+    REPAIR_TYPE_CLEAN,
     REPAIR_TYPES,
+    UNIT_BRIDGE,
+    UNIT_EACH,
+    UNIT_M,
+    UNIT_M2,
     VIEW_PLAN,
     DefectAnnotation,
+    allowed_wrap_sides,
+    callout_group_key,
     normalize_repair_type,
     parse_photo_caption,
     unit_of,
@@ -41,10 +51,10 @@ class AnnotationNoteDialog(QDialog):
 
     def __init__(self, ann: DefectAnnotation, *, siblings: list[DefectAnnotation] | None = None,
                  ref_width_m: float = 8.5, photos: list[dict] | None = None, targets: list[dict] | None = None,
-                 groups: list[str] | None = None, parent=None):
+                 groups: list[str] | None = None, plan_model=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f'缺失備註 — {ann.target_no or ann.id}')
-        self.resize(620, 560)
+        self.resize(560, 520)
         self._orig = ann
         self._siblings = [a for a in (siblings or []) if a.id != ann.id]
         self._ref_w = float(ref_width_m or 8.5)
@@ -52,7 +62,7 @@ class AnnotationNoteDialog(QDialog):
         self._targets = list(targets or [])
 
         lay = QVBoxLayout(self)
-        tip = QLabel('連點兩下標註即可開啟；同一編號（No.）的缺失會合併成一則引線說明。')
+        tip = QLabel('連點兩下標註即可開啟；同編號或已合併引線群組的缺失會共用一則引線說明。')
         tip.setStyleSheet('color:#475569;')
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -82,7 +92,20 @@ class AnnotationNoteDialog(QDialog):
         for rtype, (_u, short) in REPAIR_TYPES.items():
             self.kind_box.addItem(short, rtype)
         self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(normalize_repair_type(ann.repair_type))))
-        form.addRow('種類', self.kind_box)
+        self.unit_box = QComboBox()
+        for u_val, u_lbl in ((UNIT_M2, '面積 (m²)'), (UNIT_M, '長度 (m)'), (UNIT_EACH, '數量 (處)'), (UNIT_BRIDGE, '全橋 (座)')):
+            self.unit_box.addItem(u_lbl, u_val)
+        uidx = self.unit_box.findData(ann.unit)
+        self.unit_box.setCurrentIndex(uidx if uidx >= 0 else max(0, self.unit_box.findData(unit_of(ann.repair_type))))
+        self.unit_box.setToolTip('可手動切換計價單位（例：其他損傷可依工項選 m、m²、處或座）')
+        kind_row = QWidget()
+        kr = QHBoxLayout(kind_row)
+        kr.setContentsMargins(0, 0, 0, 0)
+        kr.setSpacing(6)
+        kr.addWidget(self.kind_box, 1)
+        kr.addWidget(QLabel('單位:'))
+        kr.addWidget(self.unit_box)
+        form.addRow('種類', kind_row)
 
         self.group_box = QComboBox()
         self.group_box.setEditable(True)
@@ -99,8 +122,17 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('維修位置', self.loc_edit)
         self.det_edit = QLineEdit(ann.deterioration)
         self.meth_edit = QLineEdit(ann.method)
+        self.meth_preset_box = QComboBox()
+        self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於左側輸入框自由修改')
+        self.meth_preset_box.activated.connect(self._apply_method_preset)
+        meth_row = QWidget()
+        mr = QHBoxLayout(meth_row)
+        mr.setContentsMargins(0, 0, 0, 0)
+        mr.setSpacing(4)
+        mr.addWidget(self.meth_edit, 1)
+        mr.addWidget(self.meth_preset_box)
         form.addRow('劣化類型', self.det_edit)
-        form.addRow('維修工法', self.meth_edit)
+        form.addRow('維修工法', meth_row)
 
         # 90° 轉折（平面圖：主梁側面 H、懸臂端面 h）
         self.wrap_row = QWidget()
@@ -116,7 +148,56 @@ class AnnotationNoteDialog(QDialog):
         self.wrap_row.setToolTip('修補範圍轉折到側面（例 主梁底＋兩側 H、懸臂板底＋端面 h）；面積＝(寬＋左＋右)×長，'
                                  '左／右側視圖同步畫出側面範圍')
         form.addRow('90° 轉折', self.wrap_row)
-        self.wrap_row.setEnabled(ann.view == VIEW_PLAN)
+        if ann.view == VIEW_PLAN:
+            if plan_model is not None:
+                allow_l, allow_r = allowed_wrap_sides(ann, plan_model, self._ref_w)
+                self.wrap_l.setEnabled(allow_l or ann.wrap_left_m > 0)
+                self.wrap_r.setEnabled(allow_r or ann.wrap_right_m > 0)
+                self.wrap_row.setEnabled(self.wrap_l.isEnabled() or self.wrap_r.isEnabled())
+                if not (allow_l or allow_r):
+                    self.wrap_row.setToolTip('主梁標註寬度＝梁寬時啟動雙側彎折；懸臂端緊貼橋緣時啟動該側彎折')
+            else:
+                self.wrap_row.setEnabled(True)
+        else:
+            self.wrap_row.setEnabled(False)
+
+        # 引線位置調整（右側／左側／上方／下方／雙引線置中 ＋ X/Y 偏移微調）
+        ldr_row = QWidget()
+        lr = QHBoxLayout(ldr_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.setSpacing(4)
+        self.leader_side_box = QComboBox()
+        for val, lbl in (
+            ('', '預設（右側／清理置中）'),
+            ('right', '右側'),
+            ('left', '左側'),
+            ('top', '上方'),
+            ('bottom', '下方'),
+            ('center', '雙引線置中'),
+        ):
+            self.leader_side_box.addItem(lbl, val)
+        lidx = self.leader_side_box.findData(ann.leader_side)
+        self.leader_side_box.setCurrentIndex(lidx if lidx >= 0 else 0)
+        self.leader_dx_spin = QDoubleSpinBox()
+        self.leader_dx_spin.setRange(-30.0, 30.0)
+        self.leader_dx_spin.setDecimals(2)
+        self.leader_dx_spin.setSingleStep(0.5)
+        self.leader_dx_spin.setSuffix('m')
+        self.leader_dx_spin.setValue(float(ann.leader_dx or 0.0))
+        self.leader_dx_spin.setFixedWidth(74)
+        self.leader_dy_spin = QDoubleSpinBox()
+        self.leader_dy_spin.setRange(-30.0, 30.0)
+        self.leader_dy_spin.setDecimals(2)
+        self.leader_dy_spin.setSingleStep(0.5)
+        self.leader_dy_spin.setSuffix('m')
+        self.leader_dy_spin.setValue(float(ann.leader_dy or 0.0))
+        self.leader_dy_spin.setFixedWidth(74)
+        lr.addWidget(self.leader_side_box, 1)
+        lr.addWidget(QLabel('X偏:'))
+        lr.addWidget(self.leader_dx_spin)
+        lr.addWidget(QLabel('Y偏:'))
+        lr.addWidget(self.leader_dy_spin)
+        form.addRow('引線位置', ldr_row)
 
         dim_row = QWidget()
         dr = QHBoxLayout(dim_row)
@@ -139,7 +220,12 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('備註', self.note_edit)
         lay.addLayout(form)
 
-        lay.addWidget(QLabel('引線說明預覽（同編號合併）：'))
+        # 同引線群組同步選項（避免修改第 2 筆時被第 1 筆的舊劣化／工法蓋掉）
+        self.sync_group_cb = QCheckBox('同步「劣化類型、維修工法、輸出分組」至同引線群組的其他標註')
+        self.sync_group_cb.setChecked(True)
+        lay.addWidget(self.sync_group_cb)
+
+        lay.addWidget(QLabel('引線說明預覽（同編號／同群組合併）：'))
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setStyleSheet('font-family:"Microsoft JhengHei"; background:#f8fafc;')
@@ -156,8 +242,9 @@ class AnnotationNoteDialog(QDialog):
         for sp in (self.wrap_l, self.wrap_r):
             sp.valueChanged.connect(self._refresh_preview)
         self.kind_box.currentIndexChanged.connect(self._on_kind_changed)
+        self.unit_box.currentIndexChanged.connect(self._refresh_preview)
         self.group_box.currentTextChanged.connect(self._refresh_preview)
-        self._on_kind_changed()
+        self._on_kind_changed(init=True)
 
     @staticmethod
     def _cm_spin(val_m: float) -> QDoubleSpinBox:
@@ -169,11 +256,37 @@ class AnnotationNoteDialog(QDialog):
         sp.setValue(round(float(val_m or 0.0) * 100))
         return sp
 
-    def _on_kind_changed(self, *_):
-        det, meth = DEFAULT_TEXTS.get(normalize_repair_type(self.kind_box.currentData()), ('', ''))
+    def _on_kind_changed(self, *_, init: bool = False):
+        rtype = normalize_repair_type(self.kind_box.currentData())
+        det, meth = DEFAULT_TEXTS.get(rtype, ('', ''))
+        if not init:
+            uidx = self.unit_box.findData(unit_of(rtype))
+            if uidx >= 0:
+                self.unit_box.blockSignals(True)
+                self.unit_box.setCurrentIndex(uidx)
+                self.unit_box.blockSignals(False)
+        def_loc = DEFAULT_LOCATIONS.get(rtype, '')
+        if def_loc and not self.loc_edit.text().strip():
+            self.loc_edit.setPlaceholderText(def_loc)
+        else:
+            self.loc_edit.setPlaceholderText(self._orig.component_code or '例 S1、S2橋面板-中間')
         self.det_edit.setPlaceholderText(det or '劣化類型')
         self.meth_edit.setPlaceholderText(meth or '維修工法')
+        opts = DEFAULT_METHOD_OPTIONS.get(rtype, ())
+        self.meth_preset_box.blockSignals(True)
+        self.meth_preset_box.clear()
+        self.meth_preset_box.addItem('預設工法…', '')
+        for opt in opts:
+            self.meth_preset_box.addItem(opt, opt)
+        self.meth_preset_box.setVisible(len(opts) > 1)
+        self.meth_preset_box.blockSignals(False)
         self._refresh_preview()
+
+    def _apply_method_preset(self, idx: int):
+        val = str(self.meth_preset_box.itemData(idx) or '').strip()
+        if val:
+            self.meth_edit.setText(val)
+        self.meth_preset_box.setCurrentIndex(0)
 
     def _apply_source(self):
         data = self.src_box.currentData()
@@ -201,6 +314,9 @@ class AnnotationNoteDialog(QDialog):
             if rt:
                 self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(rt)))
 
+    def sync_to_group(self) -> bool:
+        return self.sync_group_cb.isChecked() and not self.sync_group_cb.isHidden()
+
     def result_annotation(self) -> DefectAnnotation:
         rtype = normalize_repair_type(self.kind_box.currentData())
         is_plan = self._orig.view == VIEW_PLAN
@@ -208,23 +324,33 @@ class AnnotationNoteDialog(QDialog):
             self._orig,
             target_no=self.no_edit.text().strip(),
             repair_type=rtype,
-            unit=unit_of(rtype),
+            unit=str(self.unit_box.currentData() or unit_of(rtype)),
             output_group=self.group_box.currentText().strip(),
             location_text=self.loc_edit.text().strip(),
             deterioration=self.det_edit.text().strip(),
             method=self.meth_edit.text().strip(),
-            wrap_left_m=round(self.wrap_l.value() / 100.0, 2) if is_plan else 0.0,
-            wrap_right_m=round(self.wrap_r.value() / 100.0, 2) if is_plan else 0.0,
+            wrap_left_m=round(self.wrap_l.value() / 100.0, 2) if (is_plan and self.wrap_l.isEnabled()) else 0.0,
+            wrap_right_m=round(self.wrap_r.value() / 100.0, 2) if (is_plan and self.wrap_r.isEnabled()) else 0.0,
             dim_h_pos=str(self.dim_h_box.currentData() or 'below'),
             dim_v_pos=str(self.dim_v_box.currentData() or 'left'),
+            leader_side=str(self.leader_side_box.currentData() or ''),
+            leader_dx=round(float(self.leader_dx_spin.value() or 0.0), 2),
+            leader_dy=round(float(self.leader_dy_spin.value() or 0.0), 2),
             note=self.note_edit.toPlainText().strip(),
         )
 
     def _refresh_preview(self, *_):
         from ..core.cad_export import format_group_callout
         ann = self.result_annotation()
-        key = ann.target_no or ann.id
-        group = [ann] + [a for a in self._siblings if (a.target_no or a.id) == key and a.view == ann.view]
+        key = callout_group_key(ann)
+        peers = [
+            a for a in self._siblings
+            if callout_group_key(a) == key and a.view == ann.view and a.span_index == ann.span_index
+        ]
+        self.sync_group_cb.setVisible(bool(peers))
+        if peers:
+            self.sync_group_cb.setText(f'同步「劣化類型、維修工法、輸出分組」至同引線群組（共 {len(peers) + 1} 筆）')
+        group = [ann] + peers
         self.preview.setPlainText(format_group_callout(group, self._ref_w))
 
 

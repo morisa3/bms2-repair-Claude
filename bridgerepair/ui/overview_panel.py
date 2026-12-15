@@ -390,6 +390,7 @@ class OverviewPanel(QWidget):
     annotations_changed = Signal(list)
     export_zwcad_requested = Signal()
     sheet_layout_changed = Signal(object)
+    save_diagram_state_requested = Signal()
     export_layout_requested = Signal(object)
 
     def __init__(self, parent=None):
@@ -726,6 +727,7 @@ class OverviewPanel(QWidget):
         self.section_diagram.detach_toggled.connect(self.toggle_diagram_detached)
         self.section_diagram.annotations_changed.connect(self.annotations_changed)
         self.section_diagram.layout_changed.connect(self.sheet_layout_changed)
+        self.section_diagram.save_state_requested.connect(self.save_diagram_state_requested)
         self.section_diagram.layout_export_requested.connect(self.export_layout_requested)
         self.section_diagram.layout_refresh_photos_requested.connect(self.refresh_sheet_layout_photos)
         QShortcut(QKeySequence('Ctrl+Shift+D'), self, self.toggle_diagram_maximized)
@@ -1253,6 +1255,10 @@ class OverviewPanel(QWidget):
         self.section_diagram.set_annotations(
             data.annotations if data else [],
             latest_scan=data.latest if data else None,
+            flow_direction=data.flow_direction if data else '',
+            flow_offset_rel=data.flow_offset_rel if data else (0.0, 0.0),
+            extension_lines=data.extension_lines if data else [],
+            diagram_state=data.diagram_state if data else {},
         )
         self._sync_sheet_layout_context()
         self._update_detached_diagram_title()
@@ -1270,6 +1276,11 @@ class OverviewPanel(QWidget):
         except (TypeError, ValueError):
             spans = 1
         photos = collect_other_photos(self._current_data) if self._current_data is not None else []
+        merged_vals = dict(self._current_bridge.values)
+        for fk, fv in self.current_form_values().items():
+            if fv:
+                merged_vals[fk] = fv
+        anns = self.section_diagram.annotations()
         self.section_diagram.set_sheet_layout_context(
             bridge_name=self._current_bridge.name,
             full_width_m=float(sec.full_width or 8.5),
@@ -1278,9 +1289,15 @@ class OverviewPanel(QWidget):
             girder_height_m=float(sec.girder_height or 1.0),
             pier_height_m=float(pier_m.pier_height_m or 3.5),
             photos=photos,
-            annotation_count=len(self.section_diagram.annotations()),
-            callout_kinds=callout_block_kinds(self.section_diagram.annotations()),
+            annotation_count=len(anns),
+            callout_kinds=callout_block_kinds(anns),
             saved_plan=self._current_data.sheet_layout if self._current_data is not None else None,
+            data=self._current_data,
+            excel_values=merged_vals,
+            annotations=anns,
+            flow_direction=self.section_diagram.flow_direction(),
+            flow_offset_rel=self.section_diagram.flow_offset_rel(),
+            extension_lines=self.section_diagram.extension_lines(),
         )
 
     def refresh_sheet_layout_photos(self):
@@ -1994,6 +2011,7 @@ class OverviewPanel(QWidget):
         self._section_model = model
         bname = self._current_bridge.name if self._current_bridge else ''
         self.section_diagram.set_model(model, bname)
+        self.section_diagram.set_crossover(str(vals.get('crossover') or ''))
 
         # 依橋型與擴建模式動態隱藏不相關欄位並重新緊密排列網格（不留空白格）
         self._apply_section_field_visibility(model)

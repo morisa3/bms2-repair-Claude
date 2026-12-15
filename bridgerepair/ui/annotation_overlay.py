@@ -11,15 +11,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 
 from ..core.annotations import (
+    REPAIR_TYPE_CLEAN,
     REPAIR_TYPE_CRACK,
     REPAIR_TYPE_RAIL,
     REPAIR_TYPE_VEG,
+    ExtensionLine,
+    boundary_extension_lines,
+    callout_group_key,
     dimension_chains,
+    mirror_annotation,
     normalize_repair_type,
     VIEW_PLAN,
     DefectAnnotation,
@@ -36,7 +42,11 @@ _ANN_EDGE = QColor('#dc2626')
 _ANN_EDGE_SEL = QColor('#991b1b')
 _ANN_DIM = QColor('#b91c1c')
 _HANDLE_FILL = QColor('#ffffff')
-_HANDLE_EDGE = QColor('#b91c1c')
+_HANDLE_EDGE = QColor('#1d4ed8')
+_SEL_HALO = QColor(37, 99, 235, 190)
+_MIRROR_AXIS = QColor('#0284c7')
+_MIRROR_GHOST_FILL = QColor(14, 165, 233, 55)
+_MIRROR_GHOST_EDGE = QColor('#0369a1')
 _BADGE_BG = QColor(153, 27, 27, 220)
 _BADGE_FG = QColor('#ffffff')
 _CRACK_LINE = QColor('#7c2d12')
@@ -78,6 +88,7 @@ def _tree(p: QPainter, r: QRectF):
     for dx, dy, rr in ((0.0, -0.22, 0.26), (-0.18, -0.05, 0.2), (0.18, -0.05, 0.2)):
         p.drawEllipse(QPointF(cx + dx * size, cy + dy * size), rr * size, rr * size)
 
+
 _HANDLE_CURSORS: dict[str, Qt.CursorShape] = {
     'tl': Qt.CursorShape.SizeFDiagCursor,
     'br': Qt.CursorShape.SizeFDiagCursor,
@@ -92,35 +103,58 @@ _HANDLE_CURSORS: dict[str, Qt.CursorShape] = {
 
 @dataclass
 class WorldTransform:
-    """畫布螢幕座標 (px) 與工程世界座標 (m，左下角為原點) 之雙向轉換。"""
+    """畫布螢幕座標 (px) 與工程世界座標 (m，左下角為原點) 之雙向轉換。
 
-    origin_x_px: float     # world x=0 對應之螢幕 X (px)
-    origin_y_px: float     # world y=0 (或 z=0) 對應之螢幕 Y (px，位於下方)
-    sx: float              # px per meter (X 方向，向右為正)
-    sy: float              # px per meter (Y/Z 方向，向上為正)
+    rotation_deg == 0 ：X 向右、Y 向上（預設直向平面圖／立面圖）。
+    rotation_deg == 90：逆時針轉 90°（與 CAD rotation=90 一致）：Y 向左（A1 在右、A2 在左）、X 向上（由下往上）。
+    """
+
+    origin_x_px: float     # world (0,0) 對應之螢幕 X (px)
+    origin_y_px: float     # world (0,0) 對應之螢幕 Y (px)
+    sx: float              # px per meter (world X 軸縮放)
+    sy: float              # px per meter (world Y/Z 軸縮放)
     max_x_m: float         # 世界 X 上限 (m，通常為全寬 full_width_m)
     max_y_m: float         # 世界 Y/Z 上限 (m，平面為跨長、立面為總高)
+    rotation_deg: int = 0  # 0 或 90
 
     def to_px(self, xm: float, ym: float) -> QPointF:
+        if self.rotation_deg == 90:
+            return QPointF(self.origin_x_px - ym * self.sy, self.origin_y_px - xm * self.sx)
         return QPointF(self.origin_x_px + xm * self.sx, self.origin_y_px - ym * self.sy)
 
     def to_world(self, px: float, py: float) -> tuple[float, float]:
+        if self.rotation_deg == 90:
+            xm = (self.origin_y_px - py) / max(self.sx, 1e-6)
+            ym = (self.origin_x_px - px) / max(self.sy, 1e-6)
+            return xm, ym
         xm = (px - self.origin_x_px) / max(self.sx, 1e-6)
         ym = (self.origin_y_px - py) / max(self.sy, 1e-6)
         return xm, ym
 
     def rect_to_px(self, x: float, y: float, w: float, h: float) -> QRectF:
-        p_tl = self.to_px(x, y + h)
-        p_br = self.to_px(x + w, y)
-        return QRectF(p_tl, p_br).normalized()
+        p1 = self.to_px(x, y)
+        p2 = self.to_px(x + w, y + h)
+        return QRectF(p1, p2).normalized()
 
 
 class InteractiveAnnotationOverlay(QObject):
     """附加於單一 QWidget 畫布上的即時拖動與縮放標註控制器。"""
 
-    selection_changed = Signal(str)     # selected ann.id or ''
-    annotation_changed = Signal(str)    # modified ann.id
-    edit_requested = Signal(str)        # 連點兩下：開啟備註視窗（ann.id）
+    selection_changed = Signal(str)           # primary selected ann.id or ''
+    multi_selection_changed = Signal(list)    # list[str] selected ids
+    annotation_changed = Signal(str)          # modified ann.id
+    drag_started = Signal()                   # 開始拖曳（供 Undo 快照）
+    edit_requested = Signal(str)              # 連點兩下：開啟備註視窗（ann.id）
+    context_menu_requested = Signal(object, str)  # (global QPoint, hit ann.id or '')
+    delete_requested = Signal()
+    duplicate_requested = Signal()
+    undo_requested = Signal()
+    redo_requested = Signal()
+    mirror_committed = Signal(str, float, bool)   # (axis 'vertical'|'horizontal', axis_pos_m, keep_source)
+    mirror_cancelled = Signal()
+    extension_line_added = Signal(float, float, float, float)  # (x1, y1, x2, y2) in world m
+    extension_line_deleted = Signal(str)          # line.id
+    line_mode_cancelled = Signal()
 
     callout_gap_px = 46.0               # 引線說明文字距圖形右緣（需避開右側尺寸線）
     show_callouts = True                # 顯示位置／尺寸連續標註與引線說明（全部畫布共用）
@@ -132,15 +166,37 @@ class InteractiveAnnotationOverlay(QObject):
         self._enabled = False
         self._span_index = 1
         self._items: list[DefectAnnotation] = []
+        self._ext_lines: list[ExtensionLine] = []
         self._selected_id: str = ''
+        self._selected_ids: list[str] = []
+        self._selected_line_id: str = ''
         self._transform: WorldTransform | None = None
         self._plan_model = None
+        self._group_filter: str | None = None   # None=全部, ''=未分組, '1G2'=僅顯示該主梁/分組
+        self._full_bridge_spans: list[float] = []  # 全橋簡單版各跨長（len>=2 時顯示全橋所有跨劣化）
 
         # 拖曳狀態
         self._drag_mode: str = ''       # '' | 'move' | handle ('tl','t','tr','r','br','b','bl','l')
         self._drag_ann: DefectAnnotation | None = None
         self._drag_start_world: tuple[float, float] = (0.0, 0.0)
         self._drag_orig_box: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.6)
+        self._drag_multi_orig: dict[str, tuple[float, float]] = {}
+        self._drag_moved: bool = False
+        self._callout_rects: list[tuple[QRectF, list[DefectAnnotation]]] = []
+        self._drag_callout: list[DefectAnnotation] | None = None
+        self._drag_callout_start_px: QPointF = QPointF()
+        self._drag_callout_orig_dxy: tuple[float, float] = (0.0, 0.0)
+
+        # CAD 兩點鏡像模式狀態
+        self._mirror_active: bool = False
+        self._mirror_keep_source: bool = True
+        self._mirror_p1_world: tuple[float, float] | None = None
+        self._mirror_hover_world: tuple[float, float] | None = None
+
+        # CAD 兩點延伸線模式狀態
+        self._line_active: bool = False
+        self._line_p1_world: tuple[float, float] | None = None
+        self._line_hover_world: tuple[float, float] | None = None
 
         canvas.setMouseTracking(True)
         canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -151,6 +207,10 @@ class InteractiveAnnotationOverlay(QObject):
         if not self._enabled:
             self._drag_mode = ''
             self._drag_ann = None
+            self._drag_multi_orig.clear()
+            self._selected_line_id = ''
+            self.cancel_mirror_mode(emit=False)
+            self.cancel_line_mode(emit=False)
             self._canvas.unsetCursor()
         self._canvas.update()
 
@@ -163,20 +223,50 @@ class InteractiveAnnotationOverlay(QObject):
         *,
         span_index: int = 1,
         selected_id: str = '',
+        selected_ids: list[str] | None = None,
+        extension_lines: list[ExtensionLine] | None = None,
         plan_model=None,
+        group_filter: str | None = None,
     ):
         self._items = items
+        if extension_lines is not None:
+            self._ext_lines = list(extension_lines)
         self._span_index = max(1, int(span_index))
-        self._selected_id = selected_id
+        self._group_filter = group_filter
+        self._selected_id = selected_id or ''
+        if selected_ids is not None:
+            self._selected_ids = list(dict.fromkeys(i for i in selected_ids if i))
+            if self._selected_id and self._selected_id not in self._selected_ids:
+                self._selected_ids.insert(0, self._selected_id)
+        else:
+            self._selected_ids = [self._selected_id] if self._selected_id else []
+        if self._selected_line_id and not any(ln.id == self._selected_line_id for ln in self._ext_lines):
+            self._selected_line_id = ''
         self._plan_model = plan_model
         self._canvas.update()
 
     def set_selected_id(self, ann_id: str):
         self._selected_id = ann_id or ''
+        self._selected_ids = [self._selected_id] if self._selected_id else []
+        self._selected_line_id = ''
         self._canvas.update()
+
+    def selected_ids(self) -> list[str]:
+        return list(self._selected_ids)
 
     def set_transform(self, tf: WorldTransform | None):
         self._transform = tf
+
+    def set_full_bridge_spans(self, span_lengths: list[float] | None):
+        self._full_bridge_spans = [float(x) for x in (span_lengths or []) if float(x) > 0]
+
+    def _ann_display_y(self, ann: DefectAnnotation) -> float:
+        """全橋簡單版時將各跨劣化映射至全橋累計里程 Y；橋面清理（全橋1座）自動置中。"""
+        if len(self._full_bridge_spans) >= 2 and self._view_kind in (VIEW_PLAN, 'plan_upper'):
+            if normalize_repair_type(ann.repair_type) == REPAIR_TYPE_CLEAN:
+                return max(0.0, sum(self._full_bridge_spans) / 2.0 - ann.height / 2.0)
+            return ann.y + sum(self._full_bridge_spans[:max(0, int(ann.span_index or 1) - 1)])
+        return ann.y
 
     def transform(self) -> WorldTransform | None:
         return self._transform
@@ -189,10 +279,128 @@ class InteractiveAnnotationOverlay(QObject):
     def view_kind(self, v: str):
         self._view_kind = v
 
+    @staticmethod
+    def _outer_margin(tf: WorldTransform) -> tuple[float, float]:
+        """允許標註移出橋梁本體邊界外（如翼牆／橋頭木本植生）的世界座標容許外距 (m)。"""
+        return max(3.5, tf.max_x_m * 0.40), max(3.5, tf.max_y_m * 0.40)
+
+    def start_mirror_mode(self, *, keep_source: bool = True):
+        """進入 CAD 兩點指定鏡像軸模式（點選 1、2 點並即時預覽鏡像結果，Esc 或右鍵取消）。"""
+        self.cancel_line_mode(emit=False)
+        self._mirror_active = True
+        self._mirror_keep_source = bool(keep_source)
+        self._mirror_p1_world = None
+        self._mirror_hover_world = None
+        self._drag_ann = None
+        self._drag_mode = ''
+        self._canvas.setCursor(Qt.CursorShape.CrossCursor)
+        self._canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._canvas.update()
+
+    def cancel_mirror_mode(self, *, emit: bool = True):
+        if not self._mirror_active:
+            return
+        self._mirror_active = False
+        self._mirror_p1_world = None
+        self._mirror_hover_world = None
+        self._canvas.unsetCursor()
+        self._canvas.update()
+        if emit:
+            self.mirror_cancelled.emit()
+
+    def is_mirror_mode(self) -> bool:
+        return self._mirror_active
+
+    def start_line_mode(self):
+        """進入 CAD 兩點繪製延伸線段模式（可吸附橋角與邊界、Shift 鎖 0°/45°/90°，Esc 或右鍵取消）。"""
+        self.cancel_mirror_mode(emit=False)
+        self._line_active = True
+        self._line_p1_world = None
+        self._line_hover_world = None
+        self._drag_ann = None
+        self._drag_mode = ''
+        self._canvas.setCursor(Qt.CursorShape.CrossCursor)
+        self._canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._canvas.update()
+
+    def cancel_line_mode(self, *, emit: bool = True):
+        if not self._line_active:
+            return
+        self._line_active = False
+        self._line_p1_world = None
+        self._line_hover_world = None
+        self._canvas.unsetCursor()
+        self._canvas.update()
+        if emit:
+            self.line_mode_cancelled.emit()
+
+    def is_line_mode(self) -> bool:
+        return self._line_active
+
+    def _snap_line_point(self, pos: QPointF, *, ortho_from: tuple[float, float] | None = None,
+                         shift: bool = False, alt: bool = False) -> tuple[float, float]:
+        tf = self._transform
+        assert tf is not None
+        wx, wy = tf.to_world(pos.x(), pos.y())
+        # 先檢查是否靠近橋梁四角點（0,0 / W,0 / 0,H / W,H）自動精準吸附
+        for cx, cy in ((0.0, 0.0), (tf.max_x_m, 0.0), (0.0, tf.max_y_m), (tf.max_x_m, tf.max_y_m)):
+            cpt = tf.to_px(cx, cy)
+            if (pos - cpt).manhattanLength() <= 11.0:
+                return round(cx, 2), round(cy, 2)
+        step = 0.01 if alt else 0.05
+        wx, wy = snap_val(wx, step), snap_val(wy, step)
+        if shift and ortho_from is not None:
+            x1, y1 = ortho_from
+            dx, dy = wx - x1, wy - y1
+            dist = math.hypot(dx, dy)
+            if dist > 1e-4:
+                ang = round(math.atan2(dy, dx) / (math.pi / 4.0)) * (math.pi / 4.0)
+                wx = snap_val(x1 + dist * math.cos(ang), step)
+                wy = snap_val(y1 + dist * math.sin(ang), step)
+        # 靠近邊界線 x=0 / x=W / y=0 / y=H 時微吸附
+        if abs(wx) * tf.sx <= 6.0:
+            wx = 0.0
+        elif abs(wx - tf.max_x_m) * tf.sx <= 6.0:
+            wx = round(tf.max_x_m, 2)
+        if abs(wy) * tf.sy <= 6.0:
+            wy = 0.0
+        elif abs(wy - tf.max_y_m) * tf.sy <= 6.0:
+            wy = round(tf.max_y_m, 2)
+        return round(wx, 2), round(wy, 2)
+
+    def _mirror_axis_preview(self) -> tuple[str, float] | None:
+        """由第 1 點與游標位置算出正交鏡像軸 ('vertical'|'horizontal', axis_pos_m)。"""
+        if not self._mirror_active or self._mirror_p1_world is None or self._transform is None:
+            return None
+        tf = self._transform
+        x1, y1 = self._mirror_p1_world
+        hx, hy = self._mirror_hover_world or (x1, y1 + 1.0)
+        dx_px = abs(hx - x1) * tf.sx
+        dy_px = abs(hy - y1) * tf.sy
+        if dx_px <= dy_px:
+            cx = tf.max_x_m / 2.0
+            pos = cx if abs(x1 - cx) * tf.sx <= 12.0 else snap_val(x1, 0.05)
+            return 'vertical', max(0.0, min(tf.max_x_m, pos))
+        cy = tf.max_y_m / 2.0
+        pos = cy if abs(y1 - cy) * tf.sy <= 12.0 else snap_val(y1, 0.05)
+        return 'horizontal', max(0.0, min(tf.max_y_m, pos))
+
     def visible_items(self) -> list[DefectAnnotation]:
+        if len(self._full_bridge_spans) >= 2 and self._view_kind in (VIEW_PLAN, 'plan_upper'):
+            out = [a for a in self._items if a.view == self._view_kind]
+        elif self._view_kind in (VIEW_PLAN, 'plan_upper', 'side_left', 'side_right'):
+            out = [a for a in self._items if a.view == self._view_kind and a.span_index == self._span_index]
+        else:
+            out = [a for a in self._items if a.view == self._view_kind]
+        if self._group_filter is not None:
+            gf = self._group_filter
+            out = [a for a in out if (a.output_group or '') == gf]
+        return out
+
+    def visible_extension_lines(self) -> list[ExtensionLine]:
         if self._view_kind in (VIEW_PLAN, 'plan_upper', 'side_left', 'side_right'):
-            return [a for a in self._items if a.view == self._view_kind and a.span_index == self._span_index]
-        return [a for a in self._items if a.view == self._view_kind]
+            return [ln for ln in self._ext_lines if ln.view == self._view_kind and ln.span_index == self._span_index]
+        return [ln for ln in self._ext_lines if ln.view == self._view_kind]
 
     # ------------------------------------------------------------ 繪製
 
@@ -201,44 +409,103 @@ class InteractiveAnnotationOverlay(QObject):
         if tf is None:
             return
         vis = self.visible_items()
-        if not vis:
+        ext_lines = self.visible_extension_lines()
+        if not vis and not ext_lines and not self._mirror_active and not self._line_active:
             return
 
         p.save()
-        if self.show_callouts:
+        # 1. 自動邊界延伸參考線（標註超出橋梁邊界時）＋ 手動延伸線段
+        self._paint_extension_lines(p, tf, vis, ext_lines)
+        if vis and self.show_callouts:
             self._paint_callouts(p, tf, vis)
+        sel_set = set(self._selected_ids)
+        if self._selected_id:
+            sel_set.add(self._selected_id)
         for ann in vis:
-            is_sel = ann.id == self._selected_id
-            r = tf.rect_to_px(ann.x, ann.y, ann.width, ann.height)
+            is_primary = ann.id == self._selected_id
+            is_sel = ann.id in sel_set
+            ay = self._ann_display_y(ann)
+            r = tf.rect_to_px(ann.x, ay, ann.width, ann.height)
 
             rtype = normalize_repair_type(ann.repair_type)
             badge_bg = _BADGE_BG
             if rtype == REPAIR_TYPE_CRACK:
-                # 裂縫：淡框＋沿長邊的鋸齒線
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(_CRACK_LINE, 1.0 if not is_sel else 1.6, Qt.PenStyle.DotLine))
+                p.setPen(QPen(_CRACK_LINE, 1.0 if not is_sel else 1.8, Qt.PenStyle.DotLine))
                 p.drawRect(r)
                 p.setPen(QPen(_CRACK_LINE, 2.4 if is_sel else 1.8))
                 p.drawPath(_zigzag(r))
                 badge_bg = _CRACK_BADGE
             elif rtype == REPAIR_TYPE_RAIL:
-                # 金屬護欄損傷：橘色雙線框
                 p.setBrush(QBrush(QColor(234, 88, 12, 50)))
                 p.setPen(QPen(QColor('#c2410c'), 2.4 if is_sel else 1.8, Qt.PenStyle.DashDotLine))
                 p.drawRect(r)
                 badge_bg = QColor(194, 65, 12, 225)
             elif rtype == REPAIR_TYPE_VEG:
-                # 木本植生：綠色框＋樹木符號
                 p.setBrush(_VEG_FILL)
-                p.setPen(QPen(_VEG_EDGE, 2.0 if is_sel else 1.4, Qt.PenStyle.DashLine))
+                p.setPen(QPen(_VEG_EDGE, 2.2 if is_sel else 1.4, Qt.PenStyle.DashLine))
                 p.drawRect(r)
                 _tree(p, r)
                 badge_bg = _VEG_BADGE
+            elif rtype == REPAIR_TYPE_CLEAN or ann.leader_side == 'center':
+                # 橋面清理（算座）或指定「雙引線置中」：0° 左右拉雙引線、90° 橫向則上下拉雙引線，文字置中完整顯示
+                _det, meth = ann.texts()
+                lbl_txt = meth or '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理'
+                p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
+                fm_c = QFontMetrics(p.font())
+                if tf.rotation_deg == 90:
+                    p_bot = tf.to_px(0.0, ay + ann.height / 2.0)
+                    p_top = tf.to_px(tf.max_x_m, ay + ann.height / 2.0)
+                    cx_l = p_bot.x()
+                    ty_l = min(p_bot.y(), p_top.y())
+                    by_l = max(p_bot.y(), p_top.y())
+                    my_l = (ty_l + by_l) / 2.0
+                    tw_c = min(220.0, max(120.0, fm_c.horizontalAdvance(lbl_txt) * 0.62 + 18.0))
+                    th_c = fm_c.height() * 2.0 + 8.0
+                    t_rect = QRectF(cx_l - tw_c / 2.0, my_l - th_c / 2.0, tw_c, th_c)
+                    p.setPen(QPen(QColor('#0369a1'), 2.0 if is_sel else 1.4))
+                    if t_rect.top() > ty_l + 4.0:
+                        p.drawLine(QPointF(cx_l, ty_l), QPointF(cx_l, t_rect.top() - 2.0))
+                        p.setBrush(QColor('#0369a1'))
+                        p.drawEllipse(QPointF(cx_l, ty_l), 3.0, 3.0)
+                    if by_l > t_rect.bottom() + 4.0:
+                        p.drawLine(QPointF(cx_l, t_rect.bottom() + 2.0), QPointF(cx_l, by_l))
+                        p.setBrush(QColor('#0369a1'))
+                        p.drawEllipse(QPointF(cx_l, by_l), 3.0, 3.0)
+                else:
+                    cy = r.center().y()
+                    p_left = tf.to_px(0.0, ay + ann.height / 2.0)
+                    p_right = tf.to_px(tf.max_x_m, ay + ann.height / 2.0)
+                    lx = min(p_left.x(), p_right.x())
+                    rx = max(p_left.x(), p_right.x())
+                    mx = (lx + rx) / 2.0
+                    tw_c = min(max(80.0, (rx - lx) * 0.68), fm_c.horizontalAdvance(lbl_txt) + 12.0)
+                    t_rect = QRectF(mx - tw_c / 2.0, cy - fm_c.height() - 2.0, tw_c, fm_c.height() * 2.0 + 4.0)
+                    p.setPen(QPen(QColor('#0369a1'), 2.0 if is_sel else 1.4))
+                    if t_rect.left() > lx + 4.0:
+                        p.drawLine(QPointF(lx, cy), QPointF(t_rect.left() - 2.0, cy))
+                        p.setBrush(QColor('#0369a1'))
+                        p.drawEllipse(QPointF(lx, cy), 3.0, 3.0)
+                    if rx > t_rect.right() + 4.0:
+                        p.drawLine(QPointF(t_rect.right() + 2.0, cy), QPointF(rx, cy))
+                        p.setBrush(QColor('#0369a1'))
+                        p.drawEllipse(QPointF(rx, cy), 3.0, 3.0)
+                p.setBrush(QColor(255, 255, 255, 225))
+                p.setPen(QPen(QColor('#0369a1'), 1.0 if is_sel else 0.6, Qt.PenStyle.DashLine if is_sel else Qt.PenStyle.SolidLine))
+                p.drawRoundedRect(t_rect, 3, 3)
+                p.setPen(QColor('#0c4a6e'))
+                p.drawText(t_rect.adjusted(4, 1, -4, -1), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, lbl_txt)
+                badge_bg = QColor(3, 105, 161, 225)
             else:
-                # 鋼筋外露：斜線填充＋外框
                 p.setBrush(QBrush(_ANN_FILL_SEL if is_sel else _ANN_FILL, Qt.BrushStyle.BDiagPattern))
-                p.setPen(QPen(_ANN_EDGE_SEL if is_sel else _ANN_EDGE, 2.0 if is_sel else 1.4))
+                p.setPen(QPen(_ANN_EDGE_SEL if is_sel else _ANN_EDGE, 2.2 if is_sel else 1.4))
                 p.drawRect(r)
+
+            # 選取高亮外框（即使開啟引線說明也能清楚看出目前選取哪一處／多選哪些處）
+            if is_sel and self._enabled:
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(_SEL_HALO, 1.8, Qt.PenStyle.SolidLine if is_primary else Qt.PenStyle.DashLine))
+                p.drawRect(r.adjusted(-2.0, -2.0, 2.0, 2.0))
 
             # 角落標籤徽章
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
@@ -255,14 +522,188 @@ class InteractiveAnnotationOverlay(QObject):
             p.setPen(_BADGE_FG)
             p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, tag)
 
-            if is_sel and not self.show_callouts:
+            if is_primary and not self.show_callouts:
                 self._paint_dim_guides(p, tf, ann, r)
-                if self._enabled:
-                    self._paint_handles(p, r)
+            if is_primary and self._enabled:
+                self._paint_handles(p, r)
+
+        if self._mirror_active:
+            self._paint_mirror_preview(p, tf, vis)
+        if self._line_active:
+            self._paint_line_preview(p, tf)
+        p.restore()
+
+    def _paint_extension_lines(
+        self,
+        p: QPainter,
+        tf: WorldTransform,
+        vis: list[DefectAnnotation],
+        ext_lines: list[ExtensionLine],
+    ):
+        """繪製 (1) 超出橋梁邊界標註之自動虛線延伸參考線，與 (2) 使用者手動繪製之延伸線段。"""
+        auto_segs = boundary_extension_lines(vis, tf.max_x_m, tf.max_y_m)
+        if not auto_segs and not ext_lines:
+            return
+        p.save()
+        if auto_segs:
+            auto_pen = QPen(QColor('#64748b'), 1.35, Qt.PenStyle.DashLine)
+            auto_pen.setDashPattern([5, 3])
+            p.setPen(auto_pen)
+            for x1, y1, x2, y2 in auto_segs:
+                p.drawLine(tf.to_px(x1, y1), tf.to_px(x2, y2))
+
+        if ext_lines:
+            font = QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold)
+            p.setFont(font)
+            fm = QFontMetrics(font)
+            for ln in ext_lines:
+                is_sel = ln.id == self._selected_line_id
+                color = QColor('#dc2626') if is_sel else QColor('#0284c7')
+                style = Qt.PenStyle.DashLine if ln.dashed else Qt.PenStyle.SolidLine
+                pen = QPen(color, 2.3 if is_sel else 1.7, style)
+                if ln.dashed:
+                    pen.setDashPattern([6, 3])
+                p.setPen(pen)
+                p1 = tf.to_px(ln.x1, ln.y1)
+                p2 = tf.to_px(ln.x2, ln.y2)
+                p.drawLine(p1, p2)
+                # 端點圓點
+                p.setBrush(color)
+                p.setPen(QPen(QColor('#ffffff'), 1.0))
+                r_dot = 3.6 if is_sel else 2.6
+                p.drawEllipse(p1, r_dot, r_dot)
+                p.drawEllipse(p2, r_dot, r_dot)
+                # 長度／標籤文字
+                tag = ln.label or f'{int(round(ln.length_m * 100))} cm'
+                if tag:
+                    mid = QPointF((p1.x() + p2.x()) / 2.0, (p1.y() + p2.y()) / 2.0)
+                    tw = fm.horizontalAdvance(tag) + 8
+                    th = fm.height() + 2
+                    badge = QRectF(mid.x() - tw / 2.0, mid.y() - th - 3, tw, th)
+                    p.setBrush(QColor(255, 255, 255, 215))
+                    p.setPen(QPen(color, 0.9))
+                    p.drawRoundedRect(badge, 3, 3)
+                    p.setPen(color)
+                    p.drawText(badge, Qt.AlignmentFlag.AlignCenter, tag)
+        p.restore()
+
+    def _paint_line_preview(self, p: QPainter, tf: WorldTransform):
+        """繪製 CAD 兩點延伸線段的即時預覽、吸附端點與頂部提示條。"""
+        p.save()
+        rect = self._canvas.rect()
+        step_txt = (
+            '📐 延伸線段：請點選起點（靠近橋角／邊界自動吸附；Esc／右鍵取消）'
+            if self._line_p1_world is None else
+            '📐 延伸線段：點選終點確認（按住 Shift 鎖 0°/45°/90°；Esc／右鍵取消）'
+        )
+        p.setFont(QFont('Microsoft JhengHei', 8.2, QFont.Weight.Bold))
+        fm = QFontMetrics(p.font())
+        bw = min(rect.width() - 24, fm.horizontalAdvance(step_txt) + 22)
+        bh = fm.height() + 8
+        banner = QRectF((rect.width() - bw) / 2.0, rect.top() + 6, bw, bh)
+        p.setBrush(QColor(15, 118, 110, 228))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(banner, 5, 5)
+        p.setPen(QColor('#ffffff'))
+        p.drawText(banner, Qt.AlignmentFlag.AlignCenter, step_txt)
+
+        if self._line_hover_world is not None:
+            hp = tf.to_px(*self._line_hover_world)
+            p.setBrush(QColor('#0f766e'))
+            p.setPen(QPen(QColor('#ffffff'), 1.2))
+            p.drawEllipse(hp, 3.8, 3.8)
+
+        if self._line_p1_world is not None:
+            p1 = tf.to_px(*self._line_p1_world)
+            p.setBrush(QColor('#0284c7'))
+            p.setPen(QPen(QColor('#ffffff'), 1.2))
+            p.drawEllipse(p1, 4.2, 4.2)
+            if self._line_hover_world is not None:
+                p2 = tf.to_px(*self._line_hover_world)
+                pen = QPen(QColor('#0284c7'), 2.0, Qt.PenStyle.DashLine)
+                pen.setDashPattern([6, 3])
+                p.setPen(pen)
+                p.drawLine(p1, p2)
+                dist_m = math.hypot(
+                    self._line_hover_world[0] - self._line_p1_world[0],
+                    self._line_hover_world[1] - self._line_p1_world[1],
+                )
+                lbl = f'L={int(round(dist_m * 100))} cm ({self._line_hover_world[0]:.2f}, {self._line_hover_world[1]:.2f})'
+                tw = fm.horizontalAdvance(lbl) + 10
+                th = fm.height() + 4
+                badge = QRectF(p2.x() + 8, p2.y() - th - 4, tw, th)
+                p.setBrush(QColor(2, 132, 199, 225))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawRoundedRect(badge, 4, 4)
+                p.setPen(QColor('#ffffff'))
+                p.drawText(badge, Qt.AlignmentFlag.AlignCenter, lbl)
+        p.restore()
+
+    def _paint_mirror_preview(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation]):
+        """繪製 CAD 兩點鏡像的即時軸線、半透明鏡像預覽框與頂部提示條。"""
+        p.save()
+        rect = self._canvas.rect()
+        # 頂部操作提示橫幅
+        step_txt = (
+            '🪞 CAD 鏡像：請點選鏡像軸第 1 點（靠近橋中心自動吸附；Esc／右鍵取消）'
+            if self._mirror_p1_world is None else
+            '🪞 CAD 鏡像：移動游標選垂直／水平軸，點選第 2 點確認（Esc／右鍵取消）'
+        )
+        p.setFont(QFont('Microsoft JhengHei', 8.2, QFont.Weight.Bold))
+        fm = QFontMetrics(p.font())
+        bw = min(rect.width() - 24, fm.horizontalAdvance(step_txt) + 22)
+        bh = fm.height() + 8
+        banner = QRectF((rect.width() - bw) / 2.0, rect.top() + 6, bw, bh)
+        p.setBrush(QColor(2, 132, 199, 225))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(banner, 5, 5)
+        p.setPen(QColor('#ffffff'))
+        p.drawText(banner, Qt.AlignmentFlag.AlignCenter, step_txt)
+
+        if self._mirror_p1_world is not None:
+            p1_px = tf.to_px(*self._mirror_p1_world)
+            p.setBrush(_MIRROR_AXIS)
+            p.setPen(QPen(QColor('#ffffff'), 1.2))
+            p.drawEllipse(p1_px, 4.0, 4.0)
+
+        preview = self._mirror_axis_preview()
+        if preview is not None:
+            axis, pos = preview
+            axis_pen = QPen(_MIRROR_AXIS, 1.8, Qt.PenStyle.DashDotLine)
+            p.setPen(axis_pen)
+            if axis == 'vertical':
+                ax_x = tf.to_px(pos, 0.0).x()
+                y_top = tf.to_px(0.0, tf.max_y_m).y() - 18
+                y_bot = tf.to_px(0.0, 0.0).y() + 18
+                p.drawLine(QPointF(ax_x, y_top), QPointF(ax_x, y_bot))
+                lbl = f'垂直鏡像軸 X={pos:.2f}m'
+                p.drawText(QPointF(ax_x + 6, y_top + 12), lbl)
+            else:
+                ax_y = tf.to_px(0.0, pos).y()
+                x_l = tf.to_px(0.0, 0.0).x() - 18
+                x_r = tf.to_px(tf.max_x_m, 0.0).x() + 18
+                p.drawLine(QPointF(x_l, ax_y), QPointF(x_r, ax_y))
+                lbl = f'水平鏡像軸 Y={pos:.2f}m'
+                p.drawText(QPointF(x_l + 6, ax_y - 5), lbl)
+
+            sel_set = set(self._selected_ids)
+            if self._selected_id:
+                sel_set.add(self._selected_id)
+            targets = [a for a in vis if a.id in sel_set]
+            for a in targets:
+                ghost = mirror_annotation(
+                    a, axis=axis, axis_pos=pos,
+                    ref_width_m=tf.max_x_m, ref_height_m=tf.max_y_m,
+                    new_id='_ghost', plan_model=self._plan_model,
+                )
+                gr = tf.rect_to_px(ghost.x, ghost.y, ghost.width, ghost.height)
+                p.setBrush(_MIRROR_GHOST_FILL)
+                p.setPen(QPen(_MIRROR_GHOST_EDGE, 1.8, Qt.PenStyle.DashLine))
+                p.drawRect(gr)
         p.restore()
 
     def _paint_callouts(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation]):
-        """與 DXF 相同的配置：連續尺寸（cm）＋同編號共用引線＋圖面右側說明文字。"""
+        """與 DXF 相同的配置：連續尺寸（cm）＋同引線群組共用引線＋圖面右側說明文字（防底部裁切）。"""
         from ..core.cad_export import format_group_callout
         p.save()
         dim_pen = QPen(QColor('#b91c1c'), 1.0)
@@ -270,72 +711,127 @@ class InteractiveAnnotationOverlay(QObject):
         p.setFont(font)
         fm = QFontMetrics(font)
         off = 13.0
-        chains = dimension_chains(vis, tf.max_x_m)
+        # 缺失本體尺寸標註（cm；緊貼橫隔梁／主梁寬＝梁寬／橋緣者不重複標註，僅中間無參照物時標註）
         p.setPen(dim_pen)
-        for edge_y, above, xs in chains['h']:
-            ye = tf.to_px(0, edge_y).y()
-            yl = ye - off if above else ye + off
-            for xa, xb in zip(xs, xs[1:]):
-                if abs(xb - xa) < 0.005:
+        rot90 = tf.rotation_deg == 90
+        pm = self._plan_model
+        for a in vis:
+            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN:
+                continue
+            if pm is not None and a.view in (VIEW_PLAN, 'plan_upper'):
+                cx_a = a.x + a.width / 2.0
+                cy_a = a.y + a.height / 2.0
+                fw_p = float(getattr(pm, 'full_width_m', 0.0) or tf.max_x_m or 0.0)
+                on_diaph = any(
+                    (d.x0 - 0.10 <= cx_a <= d.x1 + 0.10 and abs(cy_a - d.y_center_m) <= max(0.25, d.thickness_m / 2.0 + 0.15))
+                    for d in (getattr(pm, 'diaphragms', None) or [])
+                )
+                on_girder = any(
+                    (g.x_left - 0.08 <= cx_a <= g.x_right + 0.08 and abs(a.width - max(0.10, g.width)) <= 0.08)
+                    for g in (getattr(pm, 'girders', None) or [])
+                )
+                on_edge = fw_p > 0 and (a.x <= 0.08 or (a.x + a.width) >= fw_p - 0.08)
+                if on_diaph or on_girder or on_edge:
                     continue
-                pa, pb = tf.to_px(xa, edge_y).x(), tf.to_px(xb, edge_y).x()
-                p.drawLine(QPointF(pa, yl), QPointF(pb, yl))
-                for xx in (pa, pb):
-                    p.drawLine(QPointF(xx, ye), QPointF(xx, yl + (-3 if above else 3)))
-                    p.drawLine(QPointF(xx - 2.5, yl + 2.5), QPointF(xx + 2.5, yl - 2.5))
-                t = f'{int(round(abs(xb - xa) * 100))}'
-                p.drawText(QPointF((pa + pb) / 2 - fm.horizontalAdvance(t) / 2, yl - 2 if not above else yl - 2), t)
-        for edge_x, right, ys in chains['v']:
-            xe = tf.to_px(edge_x, 0).x()
-            xl = xe + off if right else xe - off
-            for ya, yb in zip(ys, ys[1:]):
-                if abs(yb - ya) < 0.005:
-                    continue
-                pa, pb = tf.to_px(edge_x, ya).y(), tf.to_px(edge_x, yb).y()
-                p.drawLine(QPointF(xl, pa), QPointF(xl, pb))
-                for yy in (pa, pb):
-                    p.drawLine(QPointF(xe, yy), QPointF(xl + (3 if right else -3), yy))
-                    p.drawLine(QPointF(xl - 2.5, yy + 2.5), QPointF(xl + 2.5, yy - 2.5))
-                t = f'{int(round(abs(yb - ya) * 100))}'
-                p.save()
-                p.translate(xl - 2, (pa + pb) / 2 + fm.horizontalAdvance(t) / 2)
-                p.rotate(-90)
-                p.drawText(QPointF(0, 0), t)
-                p.restore()
+            r = tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height)
+            w_cm = f'{int(round(a.width * 100))}'
+            h_cm = f'{int(round(a.height * 100))}'
+            top_lbl, side_lbl = (h_cm, w_cm) if rot90 else (w_cm, h_cm)
+            yl = r.top() - 8.0 if a.dim_h_pos == 'above' else r.bottom() + 10.0
+            p.drawLine(QPointF(r.left(), yl), QPointF(r.right(), yl))
+            p.drawText(QPointF(r.center().x() - fm.horizontalAdvance(top_lbl) / 2.0, yl - 2.0), top_lbl)
+            xl = r.right() + 8.0 if a.dim_v_pos == 'right' else r.left() - 8.0
+            p.drawLine(QPointF(xl, r.top()), QPointF(xl, r.bottom()))
+            tx_v = xl + 3.0 if a.dim_v_pos == 'right' else xl - fm.horizontalAdvance(side_lbl) - 3.0
+            p.drawText(QPointF(tx_v, r.center().y() + fm.ascent() / 2.0), side_lbl)
 
-        # 引線說明
+        # 引線說明（支援 leader_group、leader_side 方向與 leader_dx/dy 微調，並避免底部／右側超出畫布）
         groups: dict[str, list[DefectAnnotation]] = {}
         for a in vis:
-            groups.setdefault(a.target_no or a.id, []).append(a)
-        tx = tf.to_px(tf.max_x_m, 0).x() + self.callout_gap_px
+            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or a.leader_side == 'center':
+                continue
+            groups.setdefault(callout_group_key(a), []).append(a)
+        if not groups:
+            p.restore()
+            return
+        left_edge_px = min(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
+        right_edge_px = max(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
+        tx_default = min(right_edge_px + self.callout_gap_px, max(right_edge_px + 20.0, float(self._canvas.width()) - 210.0))
         lh = fm.height() + 1
-        tops = {k: max(a.y + a.height for a in g) for k, g in groups.items()}
-        order = sorted(groups, key=lambda k: -tops[k])
-        cur_top = -1e9
-        leader = QPen(QColor('#1d4ed8'), 1.0)
-        for key in order:
+        tops_px = {k: min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in g) for k, g in groups.items()}
+        order = sorted(groups, key=lambda k: tops_px[k])
+
+        blocks: list[dict] = []
+        cur_top = 8.0
+        for b_idx, key in enumerate(order):
             g = groups[key]
             lines = format_group_callout(g, tf.max_x_m).split('\n')
-            want = tf.to_px(0, tops[key]).y() - 14.0      # 水平引線在最上方缺失之上
-            rail_y = max(want, cur_top + lh / 2.0)
-            top = rail_y - lh / 2.0
+            block_h = len(lines) * lh
+            lead = g[0]
+            lside = lead.leader_side or 'right'
+            px_per_x = tf.sy if tf.rotation_deg == 90 else tf.sx
+            px_per_y = tf.sx if tf.rotation_deg == 90 else tf.sy
+            dx_px = float(lead.leader_dx or 0.0) * px_per_x
+            dy_px = -float(lead.leader_dy or 0.0) * px_per_y
+            if lside == 'left':
+                max_lw = max(fm.horizontalAdvance(ln) for ln in lines)
+                btx = max(6.0, left_edge_px - 36.0 - max_lw + dx_px)
+                want_rail = tops_px[key] - 14.0 + dy_px
+            elif lside == 'top':
+                btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
+                want_rail = max(8.0, tops_px[key] - block_h - 18.0 + dy_px)
+            elif lside == 'bottom':
+                btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
+                bot_px = max(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).bottom() for a in g)
+                want_rail = bot_px + 22.0 + dy_px
+            else:
+                btx = tx_default + dx_px
+                want_rail = tops_px[key] - 14.0 + dy_px
+            top = max(want_rail - lh / 2.0, cur_top if b_idx > 0 else 8.0) if lside == 'right' else max(8.0, want_rail)
+            blocks.append({'key': key, 'group': g, 'lines': lines, 'top': top, 'h': block_h, 'tx': btx, 'side': lside})
+            if lside == 'right':
+                cur_top = top + block_h + 6.0
+
+        # 若最底端說明超出畫布底緣，由下往上微幅推回畫布內（不重疊）
+        max_bottom = float(self._canvas.height() - 6)
+        if blocks and blocks[-1]['top'] + blocks[-1]['h'] > max_bottom:
+            blocks[-1]['top'] = max(24.0, max_bottom - blocks[-1]['h'])
+            for i in range(len(blocks) - 2, -1, -1):
+                limit = blocks[i + 1]['top'] - blocks[i]['h'] - 6.0
+                if blocks[i]['top'] > limit:
+                    blocks[i]['top'] = max(24.0, limit)
+
+        self._callout_rects = []
+        leader = QPen(QColor('#1d4ed8'), 1.0)
+        for blk in blocks:
+            g = blk['group']
+            lines = blk['lines']
+            top = blk['top']
+            btx = blk['tx']
+            bside = blk['side']
+            max_lw = max(fm.horizontalAdvance(ln) for ln in lines) if lines else 60.0
+            crect = QRectF(btx - 4.0, top - 2.0, max_lw + 8.0, blk['h'] + 4.0)
+            self._callout_rects.append((crect, g))
+            rail_y = top + lh / 2.0
             p.setPen(leader)
-            xs = [tf.to_px(a.x + a.width / 2.0, 0).x() for a in g]
-            p.drawLine(QPointF(min(xs), rail_y), QPointF(tx - 3, rail_y))
+            xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
+            if bside == 'left':
+                p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + max_lw + 4, rail_y))
+            else:
+                p.drawLine(QPointF(min(xs), rail_y), QPointF(btx - 3, rail_y))
             for a in g:
-                c = tf.to_px(a.x + a.width / 2.0, a.y + a.height / 2.0)
+                c = tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0)
                 p.drawLine(c, QPointF(c.x(), rail_y))
                 p.setBrush(QColor('#1d4ed8'))
                 p.drawEllipse(c, 2.2, 2.2)
             p.setPen(QColor('#1e3a8a'))
             for i, ln in enumerate(lines):
-                p.drawText(QPointF(tx, top + fm.ascent() + i * lh), ln)
-            cur_top = top + len(lines) * lh + 6.0
+                p.drawText(QPointF(btx, top + fm.ascent() + i * lh), ln)
         p.restore()
 
     def _paint_handles(self, p: QPainter, r: QRectF):
         p.setBrush(_HANDLE_FILL)
-        p.setPen(QPen(_HANDLE_EDGE, 1.3))
+        p.setPen(QPen(_HANDLE_EDGE, 1.5))
         for pt in self._handle_points(r).values():
             p.drawRect(QRectF(pt.x() - _HANDLE_R, pt.y() - _HANDLE_R, _HANDLE_R * 2, _HANDLE_R * 2))
 
@@ -354,7 +850,6 @@ class InteractiveAnnotationOverlay(QObject):
         p.drawText(QPointF(r.center().x() - wh_w / 2.0, r.bottom() + fm.ascent() + 3), wh_txt)
 
         if ann.view == VIEW_PLAN:
-            # X（左下角距左緣）
             bl = QPointF(r.left(), r.bottom())
             p.setPen(dash)
             p.drawLine(QPointF(tf.origin_x_px, bl.y()), bl)
@@ -364,7 +859,6 @@ class InteractiveAnnotationOverlay(QObject):
             p.drawText(QPointF((tf.origin_x_px + bl.x()) / 2.0 - fm.horizontalAdvance(x_txt) / 2.0, bl.y() - 3), x_txt)
             p.drawText(QPointF(bl.x() + 4, (tf.origin_y_px + bl.y()) / 2.0 + fm.ascent() * 0.3), y_txt)
         else:
-            # 立面：依左側／右側標註 xL 或 xR，加上左下原點起算高度 Z
             sd = ann.resolved_side(tf.max_x_m)
             p.setPen(dash)
             if sd == 'R':
@@ -378,7 +872,6 @@ class InteractiveAnnotationOverlay(QObject):
                 p.drawLine(QPointF(tf.origin_x_px, bl.y()), bl)
                 xl_txt = f'xL={ann.x_left_m():.2f}m'
                 p.drawText(QPointF((tf.origin_x_px + bl.x()) / 2.0 - fm.horizontalAdvance(xl_txt) / 2.0, bl.y() - 3), xl_txt)
-            # 垂直 Z 定位線（由左下基準面起算）
             bl = QPointF(r.left(), r.bottom())
             p.drawLine(QPointF(bl.x(), tf.origin_y_px), bl)
             z_txt = f'Z={ann.y:.2f}m'
@@ -399,7 +892,7 @@ class InteractiveAnnotationOverlay(QObject):
             'l': QPointF(r.left(), cy),
         }
 
-    # ------------------------------------------------------------ 滑鼠互動
+    # ------------------------------------------------------------ 滑鼠與鍵盤互動
 
     def _hit_test(self, pos: QPointF) -> tuple[DefectAnnotation | None, str]:
         tf = self._transform
@@ -409,21 +902,110 @@ class InteractiveAnnotationOverlay(QObject):
         # 優先檢查目前已選取框的 8 向控制點
         for ann in vis:
             if ann.id == self._selected_id:
-                r = tf.rect_to_px(ann.x, ann.y, ann.width, ann.height)
+                r = tf.rect_to_px(ann.x, self._ann_display_y(ann), ann.width, ann.height)
                 for hname, hpt in self._handle_points(r).items():
                     if (pos - hpt).manhattanLength() <= _HANDLE_R + _HIT_PAD:
                         return ann, hname
         # 反向檢查框本體（後繪製者優先）
         for ann in reversed(vis):
-            r = tf.rect_to_px(ann.x, ann.y, ann.width, ann.height).adjusted(-3, -3, 3, 3)
+            r = tf.rect_to_px(ann.x, self._ann_display_y(ann), ann.width, ann.height).adjusted(-3, -3, 3, 3)
             if r.contains(pos):
                 return ann, 'move'
         return None, ''
+
+    def _hit_extension_line(self, pos: QPointF) -> ExtensionLine | None:
+        tf = self._transform
+        if tf is None:
+            return None
+        px, py = pos.x(), pos.y()
+        for ln in reversed(self.visible_extension_lines()):
+            a = tf.to_px(ln.x1, ln.y1)
+            b = tf.to_px(ln.x2, ln.y2)
+            vx, vy = b.x() - a.x(), b.y() - a.y()
+            seg_len2 = vx * vx + vy * vy
+            if seg_len2 < 1e-6:
+                d = math.hypot(px - a.x(), py - a.y())
+            else:
+                t = max(0.0, min(1.0, ((px - a.x()) * vx + (py - a.y()) * vy) / seg_len2))
+                d = math.hypot(px - (a.x() + t * vx), py - (a.y() + t * vy))
+            if d <= 6.5:
+                return ln
+        return None
 
     def eventFilter(self, obj, event):
         if obj is not self._canvas or not self._enabled or self._transform is None:
             return False
         et = event.type()
+
+        # CAD 兩點繪製延伸線段模式優先攔截滑鼠與 Esc
+        if self._line_active:
+            if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.cancel_line_mode()
+                return True
+            if et == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.RightButton:
+                    self.cancel_line_mode()
+                    return True
+                if event.button() == Qt.MouseButton.LeftButton:
+                    pos = event.position()
+                    mods = event.modifiers()
+                    shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                    alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+                    if self._line_p1_world is None:
+                        wpt = self._snap_line_point(pos, alt=alt)
+                        self._line_p1_world = wpt
+                        self._line_hover_world = wpt
+                        self._canvas.update()
+                    else:
+                        p1 = self._line_p1_world
+                        p2 = self._snap_line_point(pos, ortho_from=p1, shift=shift, alt=alt)
+                        self.cancel_line_mode(emit=False)
+                        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 0.05:
+                            self.extension_line_added.emit(p1[0], p1[1], p2[0], p2[1])
+                    return True
+            if et == QEvent.Type.MouseMove:
+                pos = event.position()
+                mods = event.modifiers()
+                shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+                self._line_hover_world = self._snap_line_point(
+                    pos, ortho_from=self._line_p1_world, shift=shift, alt=alt,
+                )
+                self._canvas.update()
+                return True
+            return False
+
+        # CAD 兩點鏡像模式優先攔截滑鼠與 Esc
+        if self._mirror_active:
+            if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.cancel_mirror_mode()
+                return True
+            if et == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.RightButton:
+                    self.cancel_mirror_mode()
+                    return True
+                if event.button() == Qt.MouseButton.LeftButton:
+                    pos = event.position()
+                    wpt = self._transform.to_world(pos.x(), pos.y())
+                    if self._mirror_p1_world is None:
+                        self._mirror_p1_world = wpt
+                        self._mirror_hover_world = wpt
+                        self._canvas.update()
+                    else:
+                        self._mirror_hover_world = wpt
+                        axis_info = self._mirror_axis_preview()
+                        keep = self._mirror_keep_source
+                        self.cancel_mirror_mode(emit=False)
+                        if axis_info is not None:
+                            self.mirror_committed.emit(axis_info[0], axis_info[1], keep)
+                    return True
+            if et == QEvent.Type.MouseMove:
+                pos = event.position()
+                self._mirror_hover_world = self._transform.to_world(pos.x(), pos.y())
+                self._canvas.update()
+                return True
+            return False
+
         if et == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
             ann, _mode = self._hit_test(event.position())
             if ann is not None:
@@ -432,31 +1014,120 @@ class InteractiveAnnotationOverlay(QObject):
                 self.edit_requested.emit(ann.id)
                 return True
             return False
-        if et == QEvent.Type.KeyPress and self._selected_id:
+
+        if et == QEvent.Type.KeyPress:
             return self._handle_key(event)
+
+        if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
+            pos = event.position()
+            ann, _mode = self._hit_test(pos)
+            if ann is not None and ann.id not in self._selected_ids:
+                self._selected_id = ann.id
+                self._selected_ids = [ann.id]
+                self._selected_line_id = ''
+                self.selection_changed.emit(ann.id)
+                self.multi_selection_changed.emit(list(self._selected_ids))
+                self._canvas.update()
+            gpos = event.globalPosition().toPoint() if hasattr(event, 'globalPosition') else QPoint()
+            self.context_menu_requested.emit(gpos, ann.id if ann is not None else '')
+            return True
+
         if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
             ann, mode = self._hit_test(pos)
+            multi_mod = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
             if ann is not None:
+                self._selected_line_id = ''
                 self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
-                if self._selected_id != ann.id:
+                if multi_mod and mode == 'move':
+                    if ann.id in self._selected_ids:
+                        if len(self._selected_ids) > 1:
+                            self._selected_ids.remove(ann.id)
+                            self._selected_id = self._selected_ids[0]
+                    else:
+                        self._selected_ids.append(ann.id)
+                        self._selected_id = ann.id
+                    self.selection_changed.emit(self._selected_id)
+                    self.multi_selection_changed.emit(list(self._selected_ids))
+                    self._canvas.update()
+                    return True
+                if ann.id not in self._selected_ids or mode != 'move':
+                    self._selected_id = ann.id
+                    self._selected_ids = [ann.id]
+                    self.selection_changed.emit(ann.id)
+                    self.multi_selection_changed.emit(list(self._selected_ids))
+                elif self._selected_id != ann.id:
                     self._selected_id = ann.id
                     self.selection_changed.emit(ann.id)
                 self._drag_ann = ann
                 self._drag_mode = mode
+                self._drag_moved = False
                 self._drag_start_world = self._transform.to_world(pos.x(), pos.y())
                 self._drag_orig_box = (ann.x, ann.y, ann.width, ann.height)
+                self._drag_multi_orig = {
+                    a.id: (a.x, a.y) for a in self.visible_items() if a.id in self._selected_ids
+                }
                 self._canvas.update()
                 return True
-            if self._selected_id:
+            hit_line = self._hit_extension_line(pos)
+            if hit_line is not None:
+                self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
+                if self._selected_id or self._selected_ids:
+                    self._selected_id = ''
+                    self._selected_ids = []
+                    self.selection_changed.emit('')
+                    self.multi_selection_changed.emit([])
+                self._selected_line_id = hit_line.id
+                self._canvas.update()
+                return True
+            # 直接左鍵拖曳引線說明文字框以調整引線位置（leader_dx / leader_dy；若舊值超界則由目前實際位置起算）
+            for crect, cgroup in self._callout_rects:
+                if crect.contains(pos):
+                    self._drag_callout = cgroup
+                    self._drag_callout_start_px = pos
+                    orig_dx = max(-15.0, min(15.0, float(cgroup[0].leader_dx or 0.0)))
+                    orig_dy = max(-12.0, min(12.0, float(cgroup[0].leader_dy or 0.0)))
+                    if abs(float(cgroup[0].leader_dy or 0.0)) > 12.0 and self._transform is not None:
+                        tf_c = self._transform
+                        px_y = tf_c.sx if tf_c.rotation_deg == 90 else tf_c.sy
+                        top_ref = min(tf_c.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in cgroup)
+                        orig_dy = snap_val((top_ref - crect.top()) / max(px_y, 1e-6), 0.1)
+                    self._drag_callout_orig_dxy = (orig_dx, orig_dy)
+                    self._drag_moved = False
+                    self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    return True
+            changed_sel = bool(self._selected_id or self._selected_ids or self._selected_line_id)
+            if changed_sel:
                 self._selected_id = ''
+                self._selected_ids = []
+                self._selected_line_id = ''
                 self.selection_changed.emit('')
+                self.multi_selection_changed.emit([])
                 self._canvas.update()
             return False
 
         if et == QEvent.Type.MouseMove:
             pos = event.position()
+            if self._drag_callout is not None and self._transform is not None:
+                if not self._drag_moved:
+                    self._drag_moved = True
+                    self.drag_started.emit()
+                step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.1
+                dpx = pos.x() - self._drag_callout_start_px.x()
+                dpy = pos.y() - self._drag_callout_start_px.y()
+                px_per_x = self._transform.sy if self._transform.rotation_deg == 90 else self._transform.sx
+                px_per_y = self._transform.sx if self._transform.rotation_deg == 90 else self._transform.sy
+                ndx = max(-15.0, min(15.0, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
+                ndy = max(-12.0, min(12.0, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
+                for a in self._drag_callout:
+                    a.leader_dx = ndx
+                    a.leader_dy = ndy
+                self._canvas.update()
+                return True
             if self._drag_ann is not None and self._drag_mode:
+                if not self._drag_moved:
+                    self._drag_moved = True
+                    self.drag_started.emit()
                 step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.05
                 self._apply_drag(pos, step)
                 return True
@@ -465,46 +1136,105 @@ class InteractiveAnnotationOverlay(QObject):
                 self._canvas.setCursor(Qt.CursorShape.SizeAllCursor)
             elif mode in _HANDLE_CURSORS:
                 self._canvas.setCursor(_HANDLE_CURSORS[mode])
+            elif any(crect.contains(pos) for crect, _g in self._callout_rects):
+                self._canvas.setCursor(Qt.CursorShape.OpenHandCursor)
+            elif self._hit_extension_line(pos) is not None:
+                self._canvas.setCursor(Qt.CursorShape.PointingHandCursor)
             else:
                 self._canvas.unsetCursor()
             return False
 
         if et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            if self._drag_callout is not None:
+                cid = self._drag_callout[0].id
+                was_moved = self._drag_moved
+                self._drag_callout = None
+                self._drag_moved = False
+                self._canvas.unsetCursor()
+                if was_moved:
+                    self.annotation_changed.emit(cid)
+                self._canvas.update()
+                return True
             if self._drag_ann is not None:
                 changed_id = self._drag_ann.id
+                was_moved = self._drag_moved
                 self._drag_ann = None
                 self._drag_mode = ''
-                self.annotation_changed.emit(changed_id)
+                self._drag_multi_orig.clear()
+                self._drag_moved = False
+                if was_moved:
+                    self.annotation_changed.emit(changed_id)
                 self._canvas.update()
                 return True
         return False
 
     def _handle_key(self, event) -> bool:
-        """方向鍵微調：移動 0.05m（Shift 0.01m）；Ctrl＋←→ 調寬、Ctrl＋↑↓ 調高。"""
+        """鍵盤快捷鍵：方向鍵微調（支援多選與跨出邊界）、Ctrl+方向鍵調寬高、Del 刪除框或延伸線、Ctrl+D 複製、Ctrl+Z/Y 復原、Esc 取消。"""
         key = event.key()
-        moves = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}
-        if key not in moves:
-            return False
-        ann = next((a for a in self.visible_items() if a.id == self._selected_id), None)
-        tf = self._transform
-        if ann is None or tf is None:
-            return False
         mods = event.modifiers()
-        step = 0.01 if (mods & Qt.KeyboardModifier.ShiftModifier) else 0.05
-        dx, dy = moves[key]
         if mods & Qt.KeyboardModifier.ControlModifier:
-            ann.width = round(max(0.10, min(max(0.10, tf.max_x_m - ann.x), ann.width + dx * step)), 2)
-            ann.height = round(max(0.10, min(max(0.10, tf.max_y_m - ann.y), ann.height + dy * step)), 2)
-        else:
-            ann.x = round(max(0.0, min(max(0.0, tf.max_x_m - ann.width), ann.x + dx * step)), 2)
-            ann.y = round(max(0.0, min(max(0.0, tf.max_y_m - ann.height), ann.y + dy * step)), 2)
-        if ann.view == VIEW_PLAN:
-            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
-            if code:
-                ann.component_code = code
-        else:
-            ann.update_auto_side(tf.max_x_m)
-        self.annotation_changed.emit(ann.id)
+            if key == Qt.Key.Key_Z:
+                if mods & Qt.KeyboardModifier.ShiftModifier:
+                    self.redo_requested.emit()
+                else:
+                    self.undo_requested.emit()
+                return True
+            if key == Qt.Key.Key_Y:
+                self.redo_requested.emit()
+                return True
+            if key == Qt.Key.Key_D and self._selected_id:
+                self.duplicate_requested.emit()
+                return True
+        if key == Qt.Key.Key_Escape:
+            if self._selected_id or self._selected_ids or self._selected_line_id:
+                self._selected_id = ''
+                self._selected_ids = []
+                self._selected_line_id = ''
+                self.selection_changed.emit('')
+                self.multi_selection_changed.emit([])
+                self._canvas.update()
+                return True
+            return False
+        if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            if self._selected_id or self._selected_ids:
+                self.delete_requested.emit()
+                return True
+            if self._selected_line_id:
+                lid = self._selected_line_id
+                self._selected_line_id = ''
+                self.extension_line_deleted.emit(lid)
+                self._canvas.update()
+                return True
+
+        moves = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}
+        if key not in moves or not self._selected_id:
+            return False
+        tf = self._transform
+        if tf is None:
+            return False
+        sel_set = set(self._selected_ids) | {self._selected_id}
+        targets = [a for a in self.visible_items() if a.id in sel_set]
+        if not targets:
+            return False
+        self.drag_started.emit()
+        step = 0.01 if (mods & Qt.KeyboardModifier.ShiftModifier) else 0.05
+        sdx, sdy = moves[key]
+        dx, dy = (sdy, -sdx) if tf.rotation_deg == 90 else (sdx, sdy)
+        mx, my = self._outer_margin(tf)
+        for ann in targets:
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                ann.width = round(max(0.10, min(max(0.10, tf.max_x_m + mx - ann.x), ann.width + dx * step)), 2)
+                ann.height = round(max(0.10, min(max(0.10, tf.max_y_m + my - ann.y), ann.height + dy * step)), 2)
+            else:
+                ann.x = round(max(-mx, min(tf.max_x_m + mx - ann.width, ann.x + dx * step)), 2)
+                ann.y = round(max(-my, min(tf.max_y_m + my - ann.height, ann.y + dy * step)), 2)
+            if ann.view == VIEW_PLAN:
+                code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+                if code:
+                    ann.component_code = code
+            else:
+                ann.update_auto_side(tf.max_x_m)
+        self.annotation_changed.emit(self._selected_id)
         self._canvas.update()
         return True
 
@@ -518,25 +1248,41 @@ class InteractiveAnnotationOverlay(QObject):
         dy = wy - self._drag_start_world[1]
         ox, oy, ow, oh = self._drag_orig_box
         min_sz = 0.10
+        mx, my = self._outer_margin(tf)
 
         nx, ny, nw, nh = ox, oy, ow, oh
         mode = self._drag_mode
         if mode == 'move':
-            nx = max(0.0, min(max(0.0, tf.max_x_m - ow), snap_val(ox + dx, step)))
-            ny = max(0.0, min(max(0.0, tf.max_y_m - oh), snap_val(oy + dy, step)))
+            nx = max(-mx, min(tf.max_x_m + mx - ow, snap_val(ox + dx, step)))
+            ny = max(-my, min(tf.max_y_m + my - oh, snap_val(oy + dy, step)))
+            applied_dx = nx - ox
+            applied_dy = ny - oy
+            if len(self._drag_multi_orig) > 1:
+                for other in self.visible_items():
+                    if other.id != ann.id and other.id in self._drag_multi_orig:
+                        o_x, o_y = self._drag_multi_orig[other.id]
+                        other.x = round(max(-mx, min(tf.max_x_m + mx - other.width, o_x + applied_dx)), 2)
+                        other.y = round(max(-my, min(tf.max_y_m + my - other.height, o_y + applied_dy)), 2)
+                        if other.view == VIEW_PLAN:
+                            code = detect_plan_component(self._plan_model, other.x, other.y, other.width, other.height)
+                            if code:
+                                other.component_code = code
+                        else:
+                            other.update_auto_side(tf.max_x_m)
         else:
-            if 'l' in mode:
+            wmode = ''.join({'l': 't', 'r': 'b', 't': 'r', 'b': 'l'}.get(c, c) for c in mode) if tf.rotation_deg == 90 else mode
+            if 'l' in wmode:
                 right = ox + ow
-                nx = max(0.0, min(right - min_sz, snap_val(ox + dx, step)))
+                nx = max(-mx, min(right - min_sz, snap_val(ox + dx, step)))
                 nw = max(min_sz, round(right - nx, 2))
-            if 'r' in mode:
-                nw = max(min_sz, min(max(min_sz, tf.max_x_m - ox), snap_val(ow + dx, step)))
-            if 'b' in mode:
+            if 'r' in wmode:
+                nw = max(min_sz, min(max(min_sz, tf.max_x_m + mx - ox), snap_val(ow + dx, step)))
+            if 'b' in wmode:
                 top = oy + oh
-                ny = max(0.0, min(top - min_sz, snap_val(oy + dy, step)))
+                ny = max(-my, min(top - min_sz, snap_val(oy + dy, step)))
                 nh = max(min_sz, round(top - ny, 2))
-            if 't' in mode:
-                nh = max(min_sz, min(max(min_sz, tf.max_y_m - oy), snap_val(oh + dy, step)))
+            if 't' in wmode:
+                nh = max(min_sz, min(max(min_sz, tf.max_y_m + my - oy), snap_val(oh + dy, step)))
 
         ann.x = round(nx, 2)
         ann.y = round(ny, 2)

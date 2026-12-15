@@ -706,7 +706,7 @@ def test_zwcad_dxf_and_scr_export(tmp_path):
     assert pat == ['ANSI31', 'ANSI31', 'ANSI37']        # 立面斜線、平面仰視交叉線
     assert sum(1 for h in hatches if h.dxf.solid_fill) == 3   # 每處缺失一個引線端點
     texts = {e.dxf.text for e in msp if e.dxftype() == 'TEXT'}
-    assert {'150', '80', '200', '450'} <= texts          # 平面：位置 X/Y＋尺寸（cm）
+    assert {'150', '80'} <= texts                        # 平面：缺失本體尺寸（cm，不做距邊界距離標註）
     mtexts = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
     assert any('A=1.5m*0.8m=1.20m²' in m for m in mtexts)
     assert any('A=1m*0.5m=0.50m²' in m for m in mtexts)
@@ -758,8 +758,8 @@ def test_leader_callouts_group_same_number(tmp_path):
     assert len(mt) == 1
     txt = mt[0].plain_text()
     assert txt.startswith('No.4') and 'A=0.5m*0.5m*5=1.25m²' in txt and '維修位置:S1橋面板' in txt
-    # 側視圖未勾選 → 該筆列於說明區（舊格式）
-    assert any('No.5' in e.plain_text() for e in msp if e.dxftype() == 'MTEXT')
+    # v2.12：通則說明不再混入未繪出缺失明細（只輸出「編輯說明」內的通則文字）
+    assert not any('No.5' in e.plain_text() for e in msp if e.dxftype() == 'MTEXT')
     assert sum(1 for e in msp if e.dxftype() == 'HATCH' and e.dxf.solid_fill) == 5
     # 引線：每處一條垂直落線到同一條水平線
     x_txt = mt[0].dxf.insert[0]
@@ -1387,12 +1387,11 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
     band_xs = [x for e in msp_p.query('LWPOLYLINE') if e.dxf.layer == '4'
                for x, _y in e.get_points('xy')]
     assert band_xs and min(band_xs) >= -1e-6 and max(band_xs) <= 11.9 + 1e-6
-    # 背牆＋B2 寬度標在圖面外側，跨長再往外
+    # v2.12：左側內層將背牆＋B2 合併為單一尺寸段，外層為跨長
     dims = {e.dxf.text: e.dxf.insert.x for e in msp_p.query('TEXT') if e.dxf.layer == 'DIM'}
-    bw_cm = str(int(round(abut_p.backwall_w * 100)))
-    seat_cm = str(int(round(abut_p.seat_w * 100)))
-    assert bw_cm in dims and seat_cm in dims and '1500' in dims
-    assert 11.9 < dims[seat_cm] < dims['1500']
+    merged_cm = str(int(round((abut_p.backwall_w + abut_p.seat_w) * 100)))
+    assert merged_cm in dims and '1500' in dims
+    assert dims['1500'] < dims[merged_cm] < 0.0
     trap = diaphragm.cantilever_diaphragm_profile(1.0, 0.0, 0.5, 0.1)
     assert trap == [(1.0, 0.0), (0.0, 0.0), (0.0, 0.1), (1.0, 0.5)]
 
@@ -1599,3 +1598,610 @@ def test_v27_rail_u_filter_photo_caption_wrap_dims_and_output_groups(tmp_path):
              for e in msp if e.dxftype() in ('MTEXT', 'TEXT')]
     assert any('橋面板修復平面示意圖' in t for t in texts)
     assert sum(1 for t in texts if t.startswith('No.1')) == 1
+
+
+def test_v28_mirror_leader_merge_and_side_wrap_fixes(tmp_path):
+    """v2.8.000：fmt_num 整數去零修正、右側視圖 X 鏡像、CAD 鏡像操作、相同劣化引線合併與解除。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, VIEW_SECTION, DefectAnnotation,
+        auto_merge_same_defects, callout_group_key, merge_annotations_leader, mirror_annotation,
+        side_wrap_strips, unmerge_annotations_leader,
+    )
+    from bridgerepair.core.section import fmt_num
+
+    # 1. fmt_num(20.0, 0) 不可把整數尾端的 0 截成 '2'
+    assert fmt_num(20.0, 0) == '20'
+    assert fmt_num(100.0, 0) == '100'
+    assert fmt_num(1.50, 2) == '1.5'
+    assert fmt_num(0.0, 0) == '0'
+
+    # 2. CAD 鏡像：左右鏡像對調 X、wrap_left↔wrap_right、dim_v_pos、維修位置 S1-L→S1-R
+    a_left = DefectAnnotation(
+        id='ann_001', view=VIEW_PLAN, span_index=1, x=0.0, y=0.70, width=0.30, height=5.00,
+        target_no='No.1', location_text='S1-L', wrap_left_m=0.20, dim_v_pos='left',
+    )
+    a_right = mirror_annotation(
+        a_left, axis='vertical', axis_pos=10.10 / 2.0,
+        ref_width_m=10.10, ref_height_m=6.30, new_id='ann_002',
+    )
+    assert abs(a_right.x - 9.80) < 1e-6 and abs(a_right.y - 0.70) < 1e-6
+    assert a_right.wrap_left_m == 0.0 and abs(a_right.wrap_right_m - 0.20) < 1e-6
+    assert a_right.location_text == 'S1-R' and a_right.dim_v_pos == 'right'
+    assert a_right.target_no == 'No.1'
+
+    # 上下鏡像對調 Y、A1↔A2、dim_h_pos
+    a_top = mirror_annotation(
+        DefectAnnotation(id='ann_003', view=VIEW_PLAN, span_index=1, x=1.0, y=0.5, width=0.6, height=0.6,
+                         target_no='No.2', location_text='A1橋台-上游', dim_h_pos='below'),
+        axis='horizontal', axis_pos=6.30 / 2.0, ref_width_m=10.10, ref_height_m=6.30, new_id='ann_004',
+    )
+    assert abs(a_top.y - 5.20) < 1e-6 and a_top.location_text == 'A2橋台-上游' and a_top.dim_h_pos == 'above'
+
+    # 立面左右鏡像對調 side L↔R
+    sec_l = DefectAnnotation(id='ann_005', view=VIEW_SECTION, x=0.5, y=0.3, width=0.8, height=0.4, side='L')
+    sec_r = mirror_annotation(sec_l, axis='vertical', axis_pos=5.0, ref_width_m=10.0, ref_height_m=3.0, new_id='ann_006')
+    assert abs(sec_r.x - 8.7) < 1e-6 and sec_r.side == 'R'
+
+    # 3. 側視圖 90° 轉折：左側 x＝y；右側由終點往起點看，x＝span_length_m - (y + height)
+    left_strips = side_wrap_strips([a_left, a_right], 'left', 1, full_width_m=10.10, girder_height_m=0.0, span_length_m=6.30)
+    right_strips = side_wrap_strips([a_left, a_right], 'right', 1, full_width_m=10.10, girder_height_m=0.0, span_length_m=6.30)
+    assert len(left_strips) == 1 and left_strips[0][0].id == 'ann_001' and abs(left_strips[0][1] - 0.70) < 1e-6
+    assert len(right_strips) == 1 and right_strips[0][0].id == 'ann_002' and abs(right_strips[0][1] - 0.60) < 1e-6
+
+    # 4. 相同劣化引線合併（保留原編號 No.1、No.2 與統一編號兩種模式）與解除合併
+    d1 = DefectAnnotation(id='a1', view=VIEW_PLAN, span_index=1, x=0.2, y=1.0, width=0.5, height=1.0,
+                          target_no='No.1', location_text='1G1', repair_type=REPAIR_TYPE_REBAR)
+    d2 = DefectAnnotation(id='a2', view=VIEW_PLAN, span_index=1, x=5.0, y=1.0, width=0.5, height=1.0,
+                          target_no='No.2', location_text='1G3', repair_type=REPAIR_TYPE_REBAR)
+    d3 = DefectAnnotation(id='a3', view=VIEW_PLAN, span_index=1, x=0.2, y=0.1, width=0.6, height=0.6,
+                          target_no='No.3', location_text='A1橋台', repair_type=REPAIR_TYPE_VEG)
+    items = [d1, d2, d3]
+    gcnt, aff = auto_merge_same_defects(items, view=VIEW_PLAN, span_index=1, unify_no=False)
+    assert (gcnt, aff) == (1, 2)
+    assert callout_group_key(d1) == callout_group_key(d2) and callout_group_key(d3) != callout_group_key(d1)
+    callout_txt = cad_export.format_group_callout([d1, d2], 8.0)
+    assert callout_txt.startswith('No.1、No.2\n')
+    assert '維修位置:1G1、1G3' in callout_txt and '=1.00m²' in callout_txt
+
+    # 解除合併後各自獨立
+    assert unmerge_annotations_leader(items, ['a2']) == 1
+    assert callout_group_key(d1) != callout_group_key(d2)
+
+    # 手動合併（統一編號）並驗證 DXF 僅輸出一則合併引線文字
+    assert merge_annotations_leader(items, ['a1', 'a2'], unify_no=True) == 2
+    assert d1.target_no == 'No.1' and d2.target_no == 'No.1'
+
+    # 序列化保留 leader_group
+    merge_annotations_leader(items, ['a1', 'a2'], unify_no=False)
+    rt = DefectAnnotation.from_dict(d1.to_cad_dict(8.0))
+    assert rt.leader_group == d1.leader_group and rt.leader_group != ''
+
+    # DXF 匯出：同 leader_group 的不同編號（No.1、No.2）合成一則 MTEXT
+    d2.target_no = 'No.2'
+    folder = folders.ensure(tmp_path / '08.合併引線橋')
+    data = workspace.load(folder)
+    excel_vals = {'spans': '1', 'length': '6.3', 'full_width': '10.1', 'girder_type': '實心板梁', 'deck': '0.45', 'railing': '0.85'}
+    plan = sheet_layout.build_default_layout(full_width_m=10.1, span_length_m=6.3)
+    res = cad_export.export_zwcad_package(data, '合併引線橋', excel_vals, export_dir=tmp_path / 'out2', scale=100,
+                                          annotations=[d1, d2, d3], include_photos=False, include_location=False,
+                                          layout_plan=plan)
+    msp = ezdxf.readfile(str(res.dxf_path)).modelspace()
+    mtexts = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
+    assert any('No.1、No.2' in t and '1G1、1G3' in t for t in mtexts)
+
+
+def test_v28_out_of_bounds_extension_lines_and_flow_direction(tmp_path):
+    """v2.8.000：橋梁本體外側標註（負座標／超出邊界）、自動與手動延伸線段、水流方向（上下游側）存檔與 DXF 匯出。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core.annotations import (
+        FLOW_L2R, FLOW_R2L, REPAIR_TYPE_VEG, VIEW_PLAN, DefectAnnotation, ExtensionLine,
+        boundary_extension_lines, dimension_chains, load_annotations_extras, mirror_annotation,
+        save_annotations, side_flow_tag,
+    )
+
+    # 1. 木本植生放在 (0, 0) 左下外側 (-0.30, -0.30) 與右側超出邊界：自動產生邊界延伸線與正確連續尺寸
+    veg_bl = DefectAnnotation(
+        id='ann_v1', view=VIEW_PLAN, span_index=1, x=-0.30, y=-0.30, width=0.60, height=0.60,
+        target_no='No.1', location_text='A1橋台-上游側翼牆', repair_type=REPAIR_TYPE_VEG,
+    )
+    veg_tr = DefectAnnotation(
+        id='ann_v2', view=VIEW_PLAN, span_index=1, x=10.20, y=6.10, width=0.60, height=0.60,
+        target_no='No.2', location_text='A2橋台-下游側翼牆', repair_type=REPAIR_TYPE_VEG,
+    )
+    auto_segs = boundary_extension_lines([veg_bl, veg_tr], ref_width_m=10.10, ref_height_m=6.30)
+    # 左下同時超出 x<0 與 y<0；右上同時超出 x>W 與 y>H
+    assert any(x1 < 0.0 and y1 == 0.0 and x2 == 0.0 for x1, y1, x2, y2 in auto_segs)
+    assert any(x1 == 0.0 and y1 < 0.0 and y2 == 0.0 for x1, y1, x2, y2 in auto_segs)
+    assert any(x2 > 10.10 and y1 == 6.30 for x1, y1, x2, y2 in auto_segs)
+    assert any(x1 == 10.10 and y2 > 6.30 for x1, y1, x2, y2 in auto_segs)
+
+    chains = dimension_chains([veg_bl], ref_width_m=10.10, ref_height_m=6.30)
+    assert chains['h'] and chains['h'][0][2] == [-0.30, 0.0, 0.30]
+    assert chains['v'] and chains['v'][0][2] == [-0.30, 0.0, 0.30]
+
+    # 2. 左右鏡像同時支援外側座標，並自動對調「上游↔下游」
+    mir = mirror_annotation(
+        veg_bl, axis='vertical', axis_pos=10.10 / 2.0,
+        ref_width_m=10.10, ref_height_m=6.30, new_id='ann_v3',
+    )
+    assert abs(mir.x - 9.80) < 1e-6 and abs(mir.y - (-0.30)) < 1e-6
+    assert '下游側' in mir.location_text
+
+    # 3. 水流方向與左右側視圖「上游側／下游側」對應
+    assert side_flow_tag(FLOW_L2R, 'left') == '上游側' and side_flow_tag(FLOW_L2R, 'right') == '下游側'
+    assert side_flow_tag(FLOW_R2L, 'left') == '下游側' and side_flow_tag(FLOW_R2L, 'right') == '上游側'
+
+    # 4. 儲存與還原 annotations.json（含 flow_direction 與 extension_lines）
+    folder = folders.ensure(tmp_path / '09.水流延伸橋')
+    ext = ExtensionLine(id='ext_001', view=VIEW_PLAN, span_index=1, x1=-1.50, y1=0.0, x2=0.0, y2=0.0, label='翼牆線')
+    save_annotations(folder, [veg_bl], ref_width_m=10.10, flow_direction=FLOW_L2R, extension_lines=[ext])
+    extras = load_annotations_extras(folder)
+    assert extras['flow_direction'] == FLOW_L2R
+    assert len(extras['extension_lines']) == 1 and extras['extension_lines'][0].label == '翼牆線'
+
+    data = workspace.load(folder)
+    assert data.flow_direction == FLOW_L2R and len(data.extension_lines) == 1
+
+    # 5. DXF 匯出驗證：圖層 '4' 含延伸線段與水流方向文字，側視圖標題帶（上游側）
+    excel_vals = {
+        'spans': '2', 'length': '20', 'full_width': '10.1',
+        'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=10.1, span_length_m=10.0, span_count=2)
+    sl_blk = plan.block_of(sheet_layout.BLOCK_SIDE_LEFT)
+    if sl_blk is not None:
+        sl_blk.visible = True
+    res = cad_export.export_zwcad_package(
+        data, '水流延伸橋', excel_vals, export_dir=tmp_path / 'out_flow', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    texts = [e.dxf.text for e in msp if e.dxftype() == 'TEXT']
+    assert '水流方向' in texts
+    assert '翼牆線' in texts
+    assert any('左側視圖（上游側）' in t for t in texts)
+    dashed_l4 = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '4' and e.dxf.linetype == 'DASHED']
+    assert len(dashed_l4) >= 3
+
+
+def test_v29_presets_cad_fixes_rotation_and_girder_side_pairs(tmp_path):
+    """v2.9：橋面清理與預設工項調整、指北針最上層／標題清除／位置圖參考地標／90°水平引線／主梁左右側成對出圖。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core.annotations import (
+        DEFAULT_LOCATIONS, DEFAULT_METHOD_OPTIONS, DEFAULT_TEXTS,
+        REPAIR_TYPE_CLEAN, REPAIR_TYPE_CRACK, REPAIR_TYPE_OTHER, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG,
+        UNIT_BRIDGE, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, DefectAnnotation,
+        classify_repair_type, save_annotations, summary_text,
+    )
+
+    # 1. 新增工項「橋面清理」與預設工項調整
+    assert DEFAULT_LOCATIONS[REPAIR_TYPE_CLEAN] == '橋梁路面'
+    assert DEFAULT_TEXTS[REPAIR_TYPE_CLEAN] == ('橋面與伸縮縫積土、兩側排水孔阻塞', '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理')
+    assert DEFAULT_TEXTS[REPAIR_TYPE_VEG] == ('木本植物生長', '橋面、橋台、橋面板、護欄附生植物清理')
+    assert 'ST-9a' in DEFAULT_TEXTS[REPAIR_TYPE_REBAR][1]
+    assert len(DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_REBAR]) == 2
+    assert DEFAULT_TEXTS[REPAIR_TYPE_CRACK][1] == '裂縫寬度大於0.3mm修補'
+    assert DEFAULT_TEXTS[REPAIR_TYPE_OTHER][0] == '護欄高度不足'
+    assert len(DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_OTHER]) == 3
+    assert classify_repair_type('橋面', '橋面與伸縮縫積土') == REPAIR_TYPE_CLEAN
+
+    ann_clean = DefectAnnotation(id='c1', view=VIEW_PLAN_UPPER, span_index=1, x=1.0, y=2.0, width=1.6, height=1.0,
+                                 target_no='No.1', location_text='橋梁路面', repair_type=REPAIR_TYPE_CLEAN)
+    assert ann_clean.unit == UNIT_BRIDGE and ann_clean.quantity == 1.0 and ann_clean.quantity_text() == '1座'
+    assert '橋面清理 1 座' in summary_text([ann_clean])
+    assert cad_export.group_quantity_formula([ann_clean]) == '數量:1座'
+
+    # 2. 主梁側視分組自動成對列出左＋右側視圖，支援出圖時同時勾選
+    ann_g2 = DefectAnnotation(id='g2_l', view=VIEW_SIDE_LEFT, span_index=1, x=2.0, y=0.2, width=1.0, height=0.4,
+                              target_no='No.2', output_group='1G2', component_code='1G2')
+    og = sheet_layout.output_groups_of([ann_g2])
+    assert (sheet_layout.BLOCK_SIDE_LEFT, 1, '1G2') in og
+    assert (sheet_layout.BLOCK_SIDE_RIGHT, 1, '1G2') in og
+
+    # 3. DXF 與 .scr 驗證：指北針圖層 BMS-指北針 + DRAWORDER + 標題欄清除 + 位置圖參考地標 + 90° 旋轉後水平引線
+    folder = folders.ensure(tmp_path / '02.修正驗證橋')
+    save_annotations(folder, [ann_clean, ann_g2], ref_width_m=8.0)
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '1', 'length': '15', 'full_width': '8.0',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+        'lat': '23.7099', 'lon': '120.3576', 'landmark': '虎尾鎮北馬光聚落旁',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=8.0, span_length_m=15.0, span_count=1)
+    up_blk = plan.block_of(sheet_layout.BLOCK_PLAN_UPPER)
+    assert up_blk is not None
+    up_blk.rotate_90()
+    res = cad_export.export_zwcad_package(
+        data, '修正驗證橋', excel_vals, export_dir=tmp_path / 'out_v29', scale=100,
+        include_photos=False, include_location=True, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    texts = [e.dxf.text for e in msp if e.dxftype() == 'TEXT']
+    assert '%%U橋梁位置圖' in texts and 'N.T.S.' in texts
+    assert any('橋梁經緯度：' in t for t in texts)
+    assert any('參考地標：虎尾鎮北馬光聚落旁' in t for t in texts)
+    assert any(e.dxf.layer == cad_export.NORTH_LAYER for e in msp)
+    # 旋轉 90° 的上構平面圖：橋面清理雙引線文字繪於圖塊內（不畫面積框），圖名在模型空間（0° 水平）
+    assert any('橋面平面圖(上構：路面＋護欄)' in t for t in texts)
+    scr_txt = res.template_scr_path.read_bytes().decode('cp950')
+    assert 'DRAWORDER' in scr_txt and cad_export.NORTH_LAYER in scr_txt
+    assert 'TEXT,MTEXT' in scr_txt
+    assert 'DWGPREFIX' in scr_txt and 'bms_rel' in scr_txt
+
+
+def test_v210_clean_leader_bend_sync_and_custom_block_scale(tmp_path):
+    """v2.10：其他損傷可選單位(預設m)、彎折高度同步修復示意圖、個別圖說縮放與長橋非等比 N.T.S.。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_OTHER, REPAIR_TYPE_REBAR, UNIT_M, UNIT_M2, VIEW_PLAN,
+        DefectAnnotation, save_annotations, sync_detail_wrap_heights_cm,
+    )
+
+    # 1. 其他損傷預設 m（護欄高度不足），且可手動切換為 m2
+    a_rail = DefectAnnotation(id='o1', view=VIEW_PLAN, width=0.2, height=10.6, repair_type=REPAIR_TYPE_OTHER)
+    assert a_rail.unit == UNIT_M and abs(a_rail.quantity - 10.6) < 1e-6
+    assert cad_export.group_quantity_formula([a_rail]) == 'L=10.60m'
+    a_m2 = DefectAnnotation(id='o2', view=VIEW_PLAN, width=1.0, height=2.0, repair_type=REPAIR_TYPE_OTHER, unit=UNIT_M2)
+    assert a_m2.unit == UNIT_M2 and abs(a_m2.quantity - 2.0) < 1e-6
+
+    # 2. 90° 彎折高度同步至主梁 H / 橋面板 h
+    a_g = DefectAnnotation(id='g1', view=VIEW_PLAN, component_code='1G1', wrap_left_m=0.35, repair_type=REPAIR_TYPE_REBAR)
+    a_s = DefectAnnotation(id='s1', view=VIEW_PLAN, component_code='1S1-1', wrap_right_m=0.20, repair_type=REPAIR_TYPE_REBAR)
+    assert sync_detail_wrap_heights_cm([a_g, a_s], 25, 15) == (35, 20)
+
+    # 3. 單一圖說個別縮放（custom_scale）與長橋非等比（scale_x != scale_y → N.T.S.）
+    folder = folders.ensure(tmp_path / '03.長橋自訂比例')
+    save_annotations(folder, [a_g, a_s], ref_width_m=8.0)
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '1', 'length': '40', 'full_width': '8.0',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_height': '1.0', 'deck': '0.25', 'railing': '0.85',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=8.0, span_length_m=40.0, span_count=1)
+    up = plan.block_of(sheet_layout.BLOCK_PLAN_UPPER)
+    sec_b = plan.block_of(sheet_layout.BLOCK_SECTION)
+    assert up is not None and sec_b is not None
+    up.scale_x, up.scale_y = 2.0, 0.5
+    sec_b.custom_scale = 1.5
+    # to_dict / from_dict 保留個別比例
+    plan2 = sheet_layout.SheetLayoutPlan.from_dict(plan.to_dict())
+    assert abs(plan2.block_of(sheet_layout.BLOCK_PLAN_UPPER).scale_x - 2.0) < 1e-4
+    assert abs(plan2.block_of(sheet_layout.BLOCK_SECTION).custom_scale - 1.5) < 1e-4
+
+    res = cad_export.export_zwcad_package(
+        data, '長橋自訂比例', excel_vals, export_dir=tmp_path / 'out_v210', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan2,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    texts = [e.dxf.text for e in msp if e.dxftype() == 'TEXT']
+    assert any('橋面平面圖(上構：路面＋護欄)' in t for t in texts) and 'N.T.S.' in texts
+    inserts = [e for e in msp if e.dxftype() == 'INSERT']
+    assert any(ins.dxf.name.endswith('-SECTION') and abs(ins.dxf.xscale - 1.5) < 1e-3 for ins in inserts)
+
+
+def test_v211_full_bridge_plan_wrap_rules_leader_pos_and_side_railing(tmp_path):
+    """v2.11：多跨全橋上下構平面、主梁雙側彎折顯示與懸臂單側判斷、引線位置調整、側視圖隱藏護欄。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, diaphragm, folders, section, sheet_layout, workspace
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_REBAR, VIEW_PLAN, DefectAnnotation,
+        allowed_wrap_sides, save_annotations, side_wrap_strips,
+    )
+
+    # 1. 多跨橋梁目錄包含「全橋上構平面」「全橋下構平面」
+    cat2 = sheet_layout.drawing_catalog(span_count=3)
+    kinds2 = [it.kind for it in cat2]
+    assert sheet_layout.BLOCK_PLAN_UPPER_ALL in kinds2 and sheet_layout.BLOCK_PLAN_LOWER_ALL in kinds2
+    cat1 = sheet_layout.drawing_catalog(span_count=1)
+    assert sheet_layout.BLOCK_PLAN_UPPER_ALL not in [it.kind for it in cat1]
+
+    # 2. 主梁寬度＝梁寬 → 啟動雙側彎折；懸臂緊貼左緣 → 只啟左側；緊貼右緣 → 只啟右側
+    sec = section.compute_section_model({
+        'spans': '2', 'length': '30', 'full_width': '8.5',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.3', 'girder_height': '0.9', 'deck': '0.25',
+    })
+    pm = diaphragm.compute_deck_plan_model(sec, None, span_index=1, span_count=2, span_lengths=[15.0, 15.0])
+    g1 = pm.girders[0]
+    a_g1 = DefectAnnotation(id='w1', view=VIEW_PLAN, span_index=1, x=g1.x_left, y=2.0, width=g1.width, height=1.5,
+                            component_code=g1.code, wrap_left_m=0.20, wrap_right_m=0.20,
+                            leader_side='left', leader_dx=-1.0, leader_dy=0.5, repair_type=REPAIR_TYPE_REBAR)
+    assert allowed_wrap_sides(a_g1, pm) == (True, True)
+    a_cant_l = DefectAnnotation(id='w2', view=VIEW_PLAN, span_index=1, x=0.0, y=3.0, width=0.5, height=1.0)
+    assert allowed_wrap_sides(a_cant_l, pm) == (True, False)
+    a_cant_r = DefectAnnotation(id='w3', view=VIEW_PLAN, span_index=1, x=8.0, y=3.0, width=0.5, height=1.0)
+    assert allowed_wrap_sides(a_cant_r, pm) == (False, True)
+
+    # 3. 1G1 雙側彎折在左側視圖與右側視圖皆可顯示（不再因 cx < fw/2 漏掉右側！）
+    s_l = side_wrap_strips([a_g1], 'left', 1, full_width_m=8.5, girder_height_m=0.9, cantilever_m=sec.cantilever_width,
+                           span_length_m=15.0, girder_code=g1.code)
+    s_r = side_wrap_strips([a_g1], 'right', 1, full_width_m=8.5, girder_height_m=0.9, cantilever_m=sec.cantilever_width,
+                           span_length_m=15.0, girder_code=g1.code)
+    assert len(s_l) == 1 and len(s_r) == 1
+
+    # 4. 全橋下構平面＋側視圖隱藏護欄 DXF 匯出無錯
+    folder = folders.ensure(tmp_path / '04.雙跨全橋驗證')
+    save_annotations(folder, [a_g1], ref_width_m=8.5)
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '2', 'length': '30', 'full_width': '8.5',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.3', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=2)
+    plan.side_show_railing = False
+    plan.blocks.append(sheet_layout.LayoutBlock(
+        id=sheet_layout.BLOCK_PLAN_LOWER_ALL, kind=sheet_layout.BLOCK_PLAN_LOWER_ALL,
+        label='全橋下構平面', page=1, x=4.0, y=6.0, width=11.5, height=33.0, visible=True,
+    ))
+    sl_blk = plan.block_of(sheet_layout.BLOCK_SIDE_LEFT)
+    if sl_blk is not None:
+        sl_blk.visible = True
+    res = cad_export.export_zwcad_package(
+        data, '雙跨全橋驗證', excel_vals, export_dir=tmp_path / 'out_v211', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
+    assert any('全橋橋面板平面圖' in t for t in texts)
+
+
+def test_v212_custom_title_hatch_scale_and_defect_dim_filter(tmp_path):
+    """v2.12：自訂圖名輸出、比例置於底下、填充比例依圖面比例縮放、緊貼構件不重複標註劣化尺寸。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, diaphragm, folders, section, sheet_layout, workspace
+    from bridgerepair.core.annotations import REPAIR_TYPE_REBAR, VIEW_PLAN, DefectAnnotation, save_annotations
+
+    sec = section.compute_section_model({
+        'spans': '1', 'length': '15', 'full_width': '8.5',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.4', 'girder_height': '0.9', 'deck': '0.25',
+    })
+    pm = diaphragm.compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[15.0])
+    g1 = pm.girders[0]
+    # 緊貼主梁（寬＝梁寬）→ 不應額外標註 40/100 劣化尺寸；橋面板中間（100×90）→ 應標註 100/90
+    a_on_g = DefectAnnotation(id='d1', view=VIEW_PLAN, span_index=1, x=g1.x_left, y=3.0, width=g1.width, height=1.2,
+                              target_no='No.1', repair_type=REPAIR_TYPE_REBAR)
+    a_mid = DefectAnnotation(id='d2', view=VIEW_PLAN, span_index=1, x=2.2, y=10.0, width=1.0, height=0.9,
+                             target_no='No.2', repair_type=REPAIR_TYPE_REBAR)
+    folder = folders.ensure(tmp_path / '05.v212驗證橋')
+    save_annotations(folder, [a_on_g, a_mid], ref_width_m=8.5)
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '1', 'length': '15', 'full_width': '8.5',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1)
+    lo = plan.block_of(sheet_layout.BLOCK_PLAN_LOWER)
+    assert lo is not None
+    lo.custom_title = '自訂下構修復平面圖'
+    res = cad_export.export_zwcad_package(
+        data, 'v212驗證橋', excel_vals, export_dir=tmp_path / 'out_v212', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    texts = [e.dxf.text for e in msp if e.dxftype() == 'TEXT']
+    assert '%%U自訂下構修復平面圖' in texts and '1:100' in texts
+    dim_texts = [e.dxf.text for e in msp if e.dxftype() == 'TEXT' and e.dxf.layer == 'DIM']
+    assert '90' in dim_texts       # 中間劣化高度 90cm 應標註
+    assert '120' not in dim_texts  # 緊貼主梁的劣化高度 120cm 不應重複標註
+    hatches = [e for e in msp if e.dxftype() == 'HATCH' and not e.dxf.solid_fill]
+    assert hatches and all(abs(h.dxf.pattern_scale - 0.05) < 1e-3 for h in hatches)
+
+
+def test_v214002_full_bridge_preview_callouts_clean_and_90deg_dims(tmp_path):
+    """v2.14.002：全橋平面圖預覽依跨數計算、橋面清理置中、90° 保留 No.1 引線且尺寸恆在下左。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core.annotations import (
+        DefectAnnotation, REPAIR_TYPE_CLEAN, REPAIR_TYPE_OTHER, VIEW_PLAN_UPPER, save_annotations,
+    )
+
+    plan = sheet_layout.build_default_layout(full_width_m=7.9, span_length_m=35.0, span_count=7, scale=100)
+    cat = sheet_layout.drawing_catalog(7, [])
+    item_all = next(it for it in cat if it.kind == sheet_layout.BLOCK_PLAN_UPPER_ALL)
+    blk_all = sheet_layout.place_drawing(
+        plan, item_all, 0,
+        context={'full_width_m': 7.9, 'span_length_m': 35.0, 'span_count': 7},
+    )
+    assert blk_all.height > 240.0   # 7 跨總長（非單跨 35m）
+    assert blk_all.scale_y < 0.30   # 長橋自動縮放進單頁預覽
+    blk_all.rotation = 90
+
+    a_rail = DefectAnnotation(
+        id='r1', view=VIEW_PLAN_UPPER, span_index=1, x=0.0, y=4.0, width=0.3, height=6.0,
+        target_no='No.1', repair_type=REPAIR_TYPE_OTHER, location_text='S1-4L~10L',
+        deterioration='鋼管護欄變形', method='金屬橋欄杆更換', unit='m',
+    )
+    a_clean = DefectAnnotation(
+        id='c1', view=VIEW_PLAN_UPPER, span_index=1, x=1.0, y=15.0, width=5.0, height=2.0,
+        target_no='No.2', repair_type=REPAIR_TYPE_CLEAN,
+    )
+    folder = folders.ensure(tmp_path / '01.鹿窟三號橋')
+    save_annotations(folder, [a_rail, a_clean], ref_width_m=7.9, flow_direction='L2R', flow_offset_rel=(0.15, -0.05))
+    data = workspace.load(folder)
+    assert data.flow_offset_rel == (0.15, -0.05)
+    excel_vals = {
+        'spans': '7', 'length': '246.5', 'full_width': '7.9', 'width_min': '7.5', 'width_max': '7.5',
+        'distribution': '1*35+1*35.5+1*35+1*35.5+1*35+1*35.5+1*35',
+        'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'girder_count': '3',
+        'girder_width': '0.4', 'girder_height': '1.6', 'deck': '0.25', 'railing': '0.85',
+        'crossover': '清水溪',
+    }
+    res = cad_export.export_zwcad_package(
+        data, '鹿窟三號橋', excel_vals, export_dir=tmp_path / 'out_v214002', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    # 1. 模型空間應包含 90° 全橋平面圖的 No.1 引線說明，且水流方向位於上方而非左側尺寸線上
+    mt_texts = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
+    assert any('No.1' in t and 'S1-4L~10L' in t for t in mt_texts)
+    flow_txts = [e for e in msp if e.dxftype() == 'TEXT' and e.dxf.text == '清水溪']
+    bx0, by0 = plan.block_model_origin(blk_all)
+    assert any(e.get_placement()[1].x > bx0 + 10.0 and e.get_placement()[1].y > by0 + 5.0 for e in flow_txts)
+    # 2. 圖塊內：橋面清理置中於全橋中央（y≈0）、寬度尺寸(20/750/790)在圖塊上側、各跨實際跨長(3550/3500)與總長(24650)在左側
+    all_blk = next(b for b in doc.blocks if 'PLAN_UPPER_ALL' in b.name)
+    clean_mts = [e for e in all_blk if e.dxftype() == 'MTEXT' and '伸縮縫清理' in e.plain_text()]
+    assert len(clean_mts) == 1
+    assert abs(clean_mts[0].dxf.insert.y) < 1.5      # 置中於全橋中央（oy=-sl_d/2 → 中點 y=0）
+    assert clean_mts[0].dxf.width >= 8.0             # 90° 水平文字寬度充足，不擠成窄條
+    dim_txts = [e for e in all_blk if e.dxftype() == 'TEXT' and e.dxf.layer == 'DIM']
+    dim_vals = {e.dxf.text for e in dim_txts}
+    assert {'20', '750', '790', '3500', '3550', '24650'}.issubset(dim_vals)
+    assert '3521' not in dim_vals and '600' not in dim_vals
+    dim_790 = [e for e in dim_txts if e.dxf.text == '790']
+    assert dim_790 and dim_790[0].dxf.insert.y > 0   # 圖塊上側（逆時針轉 90° 後恆落於左側）
+    dim_tot = [e for e in dim_txts if e.dxf.text == '24650']
+    assert dim_tot and dim_tot[0].dxf.insert.x < 0   # 圖塊左側（逆時針轉 90° 後恆落於下側）
+
+
+def test_v216_pe_seal_four_zone_edge_guard_and_cross_view_merge(tmp_path):
+    """v2.16.000：整合四區固定骨架、技師圖記避讓、引線防切邊、A1/A2 投影虛線與跨視圖合併拉線。"""
+    import ezdxf
+    from bridgerepair.core import annotations as ann_mod
+    from bridgerepair.core import cad_export, sheet_layout
+
+    # 1. 8 張照片 → 左上位置＋正下方說明 (Zone A2)、首頁 6 張 (2×3)、續頁頂部單列 2 張 (非 L 形)
+    plan = sheet_layout.build_default_layout(
+        full_width_m=9.0, span_length_m=14.0, span_count=1, photo_count=8, scale=100,
+    )
+    loc = plan.block_of(sheet_layout.BLOCK_LOCATION)
+    notes = plan.block_of(sheet_layout.BLOCK_NOTES)
+    assert loc is not None and notes is not None
+    assert notes.page == 0 and abs(notes.x - loc.x) < 0.1 and notes.y + notes.height < loc.y
+    assert not plan.block_hits_seal(notes)
+    p0_ph = [b for b in plan.blocks_of(sheet_layout.BLOCK_PHOTO) if b.page == 0]
+    p1_ph = [b for b in plan.blocks_of(sheet_layout.BLOCK_PHOTO) if b.page == 1]
+    assert len(p0_ph) == 6 and len(p1_ph) == 2 and abs(p1_ph[0].y - p1_ph[1].y) < 1e-6
+
+    # 2. 壓到技師執業圖記區時 check_issues 必報警示
+    sec = plan.block_of(sheet_layout.BLOCK_SECTION)
+    assert sec is not None
+    sec.page, sec.x, sec.y = 0, 66.0, 4.5
+    assert not plan.block_out_of_frame(sec) and plan.block_hits_seal(sec)
+    assert any('技師執業圖記' in s for s in plan.check_issues())
+
+    # 3. 連動對齊平面＋側視，並驗證跨視圖 A1/A2 虛線投影與共用 No.5 合併拉線（面積不重複計算）
+    sl = plan.block_of(sheet_layout.BLOCK_SIDE_LEFT)
+    sl.visible = True
+    sheet_layout.apply_leader_standard_layout(plan)
+    lo = plan.block_of(sheet_layout.BLOCK_PLAN_LOWER)
+    assert lo.rotation == 90 and lo.page == sl.page and abs(lo.x - sl.x) < 1e-6
+    assert not plan.block_hits_seal(lo) and not plan.block_hits_seal(sl)
+
+    folder = folders.ensure(tmp_path / '04.合併投影橋')
+    vals = {
+        'spans': '1', 'length': '14', 'distribution': '1@14M',
+        'full_width': '9.0', 'width_min': '8.0',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '4', 'girder_height': '1.0', 'girder_width': '0.35',
+        'cantilever_width': '0.7', 'inner_slab_width': '2.0',
+    }
+    a_plan = ann_mod.DefectAnnotation(
+        id='ann_p5', view=ann_mod.VIEW_PLAN, span_index=1,
+        x=7.8, y=4.0, width=0.45, height=3.8, target_no='No.5', component_code='1G4',
+    )
+    a_side = ann_mod.DefectAnnotation(
+        id='ann_s5', view=ann_mod.VIEW_SIDE_LEFT, span_index=1,
+        x=4.0, y=0.2, width=3.8, height=0.45, side='L', target_no='No.5', component_code='1G4',
+    )
+    # 額外測試靠近右緣的單獨標註：文字應被防切邊保護夾在黃色內框右緣內
+    a_edge = ann_mod.DefectAnnotation(
+        id='ann_e6', view=ann_mod.VIEW_PLAN, span_index=1,
+        x=1.0, y=10.0, width=1.0, height=0.6, target_no='No.6', component_code='1G1', leader_dx=35.0,
+    )
+    res = cad_export.export_zwcad_package(
+        workspace.load(folder), '合併投影橋', vals,
+        export_dir=folder / folders.BASIC / cad_export.EXPORT_SUBDIR,
+        annotations=[a_plan, a_side, a_edge], layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    mtexts = [e for e in msp if e.dxftype() == 'MTEXT']
+    plain_mts = [e.plain_text() for e in mtexts]
+    # 共用 No.5 合併為單一「No.5（平面＋側視合併）」，面積不重複 *2
+    merged = [t for t in plain_mts if 'No.5（平面＋側視合併）' in t]
+    assert len(merged) == 1 and '0.45m*3.8m=1.71m²' in merged[0]
+    # 靠近右緣的 No.6 引線 MTEXT 寬度與位置被鎖在黃框右緣內（不切邊）
+    no6_ent = next(e for e in mtexts if 'No.6' in e.plain_text())
+    assert no6_ent.dxf.insert.x + no6_ent.dxf.width <= plan.draw_rect[2] + 0.05
+    # A1/A2 跨視圖垂直投影虛線（ox = lo_bx + 2.4）
+    lo_ox = plan.block_model_origin(lo)[0] + 2.4
+    dashed_xs = {
+        round(e.dxf.start.x, 2) for e in msp.query('LINE')
+        if e.dxf.layer == '4' and getattr(e.dxf, 'linetype', '') == 'DASHED'
+        and abs(e.dxf.start.x - e.dxf.end.x) < 1e-4
+    }
+    assert round(lo_ox, 2) in dashed_xs and round(lo_ox + 14.0, 2) in dashed_xs
+
+
+def test_v217_preview_dxf_and_bbox_overflow_audit():
+    """v2.17.000：記憶體內同源 DXF 預覽建置與 ezdxf.bbox 實算壓框／切邊／壓圖記稽核。"""
+    from bridgerepair.core import annotations as ann_mod
+    from bridgerepair.core import cad_export, sheet_layout
+
+    vals = {
+        'spans': '1', 'length': '18', 'distribution': '1@18M',
+        'full_width': '8.5', 'width_min': '7.5',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'girder_height': '1.1', 'girder_width': '0.35',
+        'cantilever_width': '0.7', 'inner_slab_width': '1.8',
+    }
+    anns = [
+        ann_mod.DefectAnnotation(
+            id='p1', view=ann_mod.VIEW_PLAN, span_index=1, component_code='1D1',
+            target_no='No.1', x=2.0, y=5.0, width=1.2, height=0.8, leader_side='top',
+        ),
+    ]
+    plan = sheet_layout.build_default_layout(
+        full_width_m=8.5, span_length_m=18.0, span_count=1,
+        girder_height_m=1.1, pier_height_m=3.5, annotation_count=1, scale=100,
+    )
+    sheet_layout.apply_leader_standard_layout(plan, annotation_count=1)
+
+    # 1. 標準純拉線排版：零磁碟寫入建出有效 DXF，且實算無任何壓框或切邊
+    doc, active = cad_export.build_preview_dxf_doc(
+        None, '實圖檢核橋', vals, scale=100, annotations=anns,
+        include_location=True, include_photos=True, layout_plan=plan,
+    )
+    assert len(doc.audit().errors) == 0
+    assert cad_export.audit_dxf_page_overflows(doc, active, 0) == []
+
+    # 2. 故意將橫斷面移壓右下技師圖記，並加入超出黃框右緣的文字 → 稽核必精準回報兩類警示
+    sec = plan.block_of(sheet_layout.BLOCK_SECTION)
+    assert sec is not None
+    sec.page, sec.x, sec.y = 0, 68.0, 4.8
+    doc2, active2 = cad_export.build_preview_dxf_doc(
+        None, '實圖檢核橋', vals, scale=100, annotations=anns,
+        include_location=True, include_photos=True, layout_plan=plan,
+    )
+    mt = doc2.modelspace().add_mtext(
+        '超長測試文字確認是否超出黃框右緣',
+        dxfattribs={'layer': '2', 'char_height': 0.55, 'width': 8.0, 'attachment_point': 1},
+    )
+    mt.set_location((76.5, 30.0))
+    hits = cad_export.audit_dxf_page_overflows(doc2, active2, 0)
+    reasons = ' '.join(h['reason'] for h in hits)
+    assert '壓到技師執業圖記' in reasons
+    assert '超出黃框右緣' in reasons
+
+
+
+
+
+
+

@@ -37,6 +37,11 @@ BASE_DRAW_X0 = 0.60
 BASE_DRAW_Y0 = 3.97
 BASE_DRAW_X1 = 78.60
 BASE_DRAW_Y1 = 54.85
+# 0.dxf 右下角「技師執業圖記」自動避讓區（相對頁面左下角，1:100）
+BASE_SEAL_X0 = 71.80
+BASE_SEAL_Y0 = 3.97
+BASE_SEAL_X1 = 78.60
+BASE_SEAL_Y1 = 9.20
 
 DEFAULT_GENERAL_NOTE = (
     '說明:\n'
@@ -55,6 +60,8 @@ BLOCK_PHOTOS = 'photos'           # 舊版單一照片群組（載入舊 json �
 BLOCK_SECTION = 'section'
 BLOCK_PLAN_UPPER = 'plan_upper'   # 橋面平面圖（上構：路面＋護欄）
 BLOCK_PLAN_LOWER = 'plan_lower'   # 橋面板平面圖（下構：主梁＋橫隔梁）
+BLOCK_PLAN_UPPER_ALL = 'plan_upper_all'  # 多跨全橋上構平面圖（S1～Sn 串接）
+BLOCK_PLAN_LOWER_ALL = 'plan_lower_all'  # 多跨全橋下構平面圖（S1～Sn 串接）
 BLOCK_PLAN = BLOCK_PLAN_LOWER     # 向後相容別名
 BLOCK_PIER = 'pier'
 BLOCK_SIDE_LEFT = 'side_left'     # 左側視圖（上／下構）
@@ -66,7 +73,7 @@ DETAIL_MAG = 2.0                 # 修復示意圖放大倍率（1:100 圖面上
 DEFAULT_DETAIL_H_CM = 25         # 主梁側面修補高度 H（平均）
 DEFAULT_DETAIL_SLAB_H_CM = 15    # 橋面板側面修補高度 h（平均）
 
-ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER)
+ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
 
 CALLOUT_RESERVE_W_M = 13.0   # 圖面有缺失引線說明時，右側預留的文字寬度（1:100）
 _VIEW_TO_BLOCK = {
@@ -107,12 +114,21 @@ class LayoutBlock:
     photo_filename: str = ''      # kind == 'photo' 時對應 05.otherPic 檔名
     ref: int = 0                  # 跨號（平面圖／側視圖：S1..Sn）或墩號（橋墩立面：P1..Pn-1）；0＝第 1 個
     group: str = ''               # 輸出分組（同一張圖依缺失標註的「輸出分組」重複出圖；空白＝預設圖面）
+    custom_scale: float = 1.0     # 單一圖說個別縮放倍率（1.0＝依本頁比例；可個別放大／縮小）
+    scale_x: float = 1.0          # 非等比寬度倍率（平面圖長橋用，不等於 scale_y 時圖名自動標 N.T.S.）
+    scale_y: float = 1.0          # 非等比長度倍率（平面圖長橋用）
+    custom_title: str = ''        # 使用者自訂圖面標題（空白＝使用系統預設圖名）
 
     def effective_size(self) -> tuple[float, float]:
-        """旋轉 90° 或 270° 時，外接框寬高互換。"""
+        """套用個別縮放與非等比倍率，旋轉 90° 或 270° 時寬高互換。"""
+        cs = max(0.05, min(5.0, float(self.custom_scale or 1.0)))
+        sx = max(0.05, min(5.0, float(self.scale_x or 1.0)))
+        sy = max(0.05, min(5.0, float(self.scale_y or 1.0)))
+        w = round(self.width * cs * sx, 2)
+        h = round(self.height * cs * sy, 2)
         if int(self.rotation) % 180 == 90:
-            return self.height, self.width
-        return self.width, self.height
+            return h, w
+        return w, h
 
     def rotate_90(self) -> int:
         self.rotation = (int(self.rotation) + 90) % 360
@@ -137,6 +153,14 @@ class LayoutBlock:
             d['ref'] = int(self.ref)
         if self.group:
             d['group'] = self.group
+        if abs(float(self.custom_scale or 1.0) - 1.0) > 1e-4:
+            d['custom_scale'] = round(float(self.custom_scale), 3)
+        if abs(float(self.scale_x or 1.0) - 1.0) > 1e-4:
+            d['scale_x'] = round(float(self.scale_x), 3)
+        if abs(float(self.scale_y or 1.0) - 1.0) > 1e-4:
+            d['scale_y'] = round(float(self.scale_y), 3)
+        if self.custom_title.strip():
+            d['custom_title'] = self.custom_title.strip()
         return d
 
     @property
@@ -165,6 +189,10 @@ class LayoutBlock:
             photo_filename=str(raw.get('photo_filename') or ''),
             ref=max(0, int(raw.get('ref') or 0)),
             group=str(raw.get('group') or '').strip(),
+            custom_scale=max(0.05, min(5.0, float(raw.get('custom_scale') or 1.0))),
+            scale_x=max(0.05, min(5.0, float(raw.get('scale_x') or 1.0))),
+            scale_y=max(0.05, min(5.0, float(raw.get('scale_y') or 1.0))),
+            custom_title=str(raw.get('custom_title') or '').strip(),
         )
 
 
@@ -179,6 +207,7 @@ class SheetLayoutPlan:
     confirmed_pages: list[int] = field(default_factory=list)   # 已確認配置的圖頁（0＝S-1）
     detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
+    side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
 
     @property
     def general_note(self) -> str:
@@ -190,6 +219,20 @@ class SheetLayoutPlan:
         k = self.k
         return (round(BASE_DRAW_X0 * k, 3), round(BASE_DRAW_Y0 * k, 3),
                 round(BASE_DRAW_X1 * k, 3), round(BASE_DRAW_Y1 * k, 3))
+
+    @property
+    def pe_seal_rect(self) -> tuple[float, float, float, float]:
+        """右下角「技師執業圖記」自動避讓區 (x0, y0, x1, y1)，相對頁面左下角。"""
+        k = self.k
+        return (round(BASE_SEAL_X0 * k, 3), round(BASE_SEAL_Y0 * k, 3),
+                round(BASE_SEAL_X1 * k, 3), round(BASE_SEAL_Y1 * k, 3))
+
+    def block_hits_seal(self, b: 'LayoutBlock') -> bool:
+        sx0, sy0, sx1, sy1 = self.pe_seal_rect
+        bw, bh = b.effective_size()
+        ox = min(b.x + bw, sx1) - max(b.x, sx0)
+        oy = min(b.y + bh, sy1) - max(b.y, sy0)
+        return ox > 0.35 and oy > 0.35
 
     def block_out_of_frame(self, b: 'LayoutBlock') -> bool:
         x0, y0, x1, y1 = self.draw_rect
@@ -252,6 +295,8 @@ class SheetLayoutPlan:
             for b in vis:
                 if self.block_out_of_frame(b):
                     issues.append(f'{p_tag}「{b.label}」超出有效圖框範圍')
+                if self.block_hits_seal(b):
+                    issues.append(f'{p_tag}「{b.label}」壓到右下角技師執業圖記區')
             for i in range(len(vis)):
                 a = vis[i]
                 aw, ah = a.effective_size()
@@ -276,6 +321,7 @@ class SheetLayoutPlan:
             'confirmed_pages': sorted({int(p) for p in self.confirmed_pages if 0 <= int(p) < self.page_count}),
             'detail_h_girder_cm': int(self.detail_h_girder_cm),
             'detail_h_slab_cm': int(self.detail_h_slab_cm),
+            'side_show_railing': bool(self.side_show_railing),
         }
 
     @classmethod
@@ -296,7 +342,8 @@ class SheetLayoutPlan:
         return cls(scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''),
                    confirmed_pages=sorted(set(conf)),
                    detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
-                   detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM))
+                   detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM),
+                   side_show_railing=bool(raw.get('side_show_railing', True)))
 
 
 def _int_cm(v, default: int) -> int:
@@ -307,10 +354,10 @@ def _int_cm(v, default: int) -> int:
 
 
 def _char_w(ch: str) -> float:
-    """標楷體字寬（相對字高）：全形／中文 1.0，半形約 0.55，空白 0.5。"""
+    """標楷體字寬（相對字高）：保守估算以防 ZWCAD MTEXT 多折一行造成重疊。"""
     if ch == ' ':
-        return 0.5
-    return 1.0 if ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef' else 0.55
+        return 0.52
+    return 1.12 if ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef' else 0.62
 
 
 def mtext_line_count(text: str, char_h: float, width: float) -> int:
@@ -332,20 +379,14 @@ def mtext_height(text: str, char_h: float, width: float) -> float:
 
 def notes_required_height(plan: 'SheetLayoutPlan', width: float, annotation_count: int = 0,
                           listed_count: int = 0) -> float:
-    """說明區塊依文字長度所需的高度（與 cad_export 的排版規則一致）。
-
-    缺失說明改以引線標在各圖面旁，說明區只留一行合計；listed_count 為未畫在任何圖面、需列於說明區的筆數。
-    """
+    """說明區塊依通則文字長度所需的高度（僅輸出「編輯說明」內文字，不混入未繪出缺失明細）。"""
     k = plan.k
-    h = 0.5 * k
-    if annotation_count or listed_count:
-        h += 1.0 * k + 4.2 * k * max(0, int(listed_count or 0))
-    h += 0.8 * k + mtext_height(plan.general_note, NOTE_TEXT_H * k, width) + 0.4 * k
+    h = 0.6 * k + mtext_height(plan.general_note, NOTE_TEXT_H * k, width) + 0.6 * k
     return round(h, 2)
 
 
 def fit_notes_block(plan: 'SheetLayoutPlan', annotation_count: int = 0, listed_count: int = 0) -> bool:
-    """依說明文字長度自動調整說明區塊高度（寬度保留使用者設定），保持下緣位置往上長並鎖在黃色內框內。"""
+    """依說明文字長度自動調整說明區塊高度（寬度保留使用者設定），在位置圖正下方時保持上緣往下長、否則往上長並鎖在黃色內框內。"""
     blk = plan.block_of(BLOCK_NOTES)
     if blk is None:
         return False
@@ -354,20 +395,34 @@ def fit_notes_block(plan: 'SheetLayoutPlan', annotation_count: int = 0, listed_c
     need = notes_required_height(plan, blk.width, annotation_count, listed_count)
     if abs(need - blk.height) < 0.01:
         return False
+    old_top = blk.y + blk.height
     blk.height = need
     _, y0, _, y1 = plan.draw_rect
-    blk.y = round(max(y0, min(blk.y, y1 - need)), 2)   # 保持下緣、往上長；頂到黃框才整體下移
+    loc = plan.block_of(BLOCK_LOCATION)
+    if loc is not None and loc.visible and loc.page == blk.page and abs(loc.x - blk.x) < 4.0 * k and old_top <= loc.y + 0.5 * k:
+        top_limit = min(old_top, loc.y - 0.8 * k)
+        blk.y = round(max(y0, min(top_limit - need, y1 - need)), 2)
+    else:
+        blk.y = round(max(y0, min(blk.y, y1 - need)), 2)
     return True
 
 
-def _default_photo_slot(idx: int, k: float, sh: float) -> tuple[float, float, float, float]:
-    """依 乾淨圖框.dxf S-1 實測紅框位置（3 欄排列，每框 15.0×11.25 + 標題 1.65）計算第 idx 張照片格位。"""
+def _default_photo_slot(idx: int, k: float, sh: float, *, continuation: bool = False) -> tuple[float, float, float, float]:
+    """依 0.dxf 固定照片網格計算格位：
+    - 首頁 (continuation=False)：右上固定 2×3 網格（上限 6 張，嚴禁排成 L 形）
+    - 續頁 (continuation=True)：頂部單列最多 4 張（等高齊平，留出完整下方雙欄空間）
+    """
     pw = round(BASE_PHOTO_W_M * k, 2)
     ph = round((BASE_PHOTO_H_M + BASE_PHOTO_CAP_H_M) * k, 2)
+    if continuation:
+        col = idx % 4
+        x0 = round((2.2 + col * (BASE_PHOTO_W_M + 3.4)) * k, 2)
+        top_y = sh - 1.25 * k
+        y0 = round(top_y - ph, 2)
+        return x0, y0, pw, ph
     col = idx % 3
     row = idx // 3
-    x0 = round((29.03 + col * (BASE_PHOTO_W_M + BASE_PHOTO_GAP_X_M)) * k, 2)
-    # 第 0 列頂端距圖框上緣約 1.25*k（與 乾淨圖框.dxf y1=114.08 / 115.33 一致）
+    x0 = round((24.6 + col * (BASE_PHOTO_W_M + 1.5)) * k, 2)
     top_y = sh - 1.25 * k - row * (BASE_PHOTO_PITCH_Y_M * k)
     y0 = round(top_y - ph, 2)
     return x0, y0, pw, ph
@@ -401,13 +456,14 @@ def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
             blk.label = lbl
             new_photo_blocks.append(blk)
         else:
-            px, py, pw, ph_h = _default_photo_slot(idx, k, sh)
-            page = 0 if py >= plan.title_bar_h_m + 0.5 * k else 1
-            if page >= 1:
-                plan.page_count = max(plan.page_count, page + 1)
+            if idx < 6:
+                px, py, pw, ph_h = _default_photo_slot(idx, k, sh, continuation=False)
+                page = 0
+            else:
                 sub_idx = idx - 6
-                _, py2, _, _ = _default_photo_slot(max(0, sub_idx), k, sh)
-                py = max(plan.title_bar_h_m + 1.5 * k, py2)
+                page = 1 + sub_idx // 4
+                plan.page_count = max(plan.page_count, page + 1)
+                px, py, pw, ph_h = _default_photo_slot(sub_idx % 4, k, sh, continuation=True)
             new_photo_blocks.append(LayoutBlock(
                 id=f'photo_{idx + 1}',
                 kind=BLOCK_PHOTO,
@@ -479,10 +535,10 @@ def build_default_layout(
     side_r_w = round(side_w + (co if BLOCK_SIDE_RIGHT in ck else 0.0), 2)
     side_h = round(max(3.2, total_elev_h + 1.2) + 2.4 * k, 2)
 
-    # 1. 位置圖（依 乾淨圖框.dxf 實測 21.17 × 15.88 + 底部標題與座標 2.4）
+    # 1. Zone A：位置圖（左上角，21.17 × 15.88 + 底部標題／經緯度／參考地標 3.0）
     loc_w = round(BASE_LOC_W_M * k, 2)
-    loc_h = round((BASE_LOC_H_M + 2.4) * k, 2)
-    loc_x = round(3.60 * k, 2)
+    loc_h = round((BASE_LOC_H_M + 3.0) * k, 2)
+    loc_x = round(1.20 * k, 2)
     loc_y = round(sh - 1.25 * k - loc_h, 2)
 
     blocks: list[LayoutBlock] = [
@@ -492,7 +548,7 @@ def build_default_layout(
         )
     ]
 
-    # 2. 獨立照片區塊（幾張照片就生幾個可拖曳紅框，尺寸依 乾淨圖框.dxf 15.00 × 11.25）
+    # 2. Zone B：獨立照片區塊（首頁右上固定 2×3 上限 6 張；第 7 張起進續頁頂部單列 4 張，嚴禁排成 L 形）
     photo_list = list(photos) if photos is not None else [
         {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
     ]
@@ -502,46 +558,59 @@ def build_default_layout(
         fn = str(ph.get('filename') or f'photo_{idx + 1}.jpg')
         cap = str(ph.get('caption') or Path(fn).stem)
         short_cap = cap if len(cap) <= 18 else (cap[:17] + '…')
-        px, py, pw, ph_h = _default_photo_slot(idx, k, sh)
-        if py >= tbh + 1.0 * k and idx < 6:
+        if idx < 6:
+            px, py, pw, ph_h = _default_photo_slot(idx, k, sh, continuation=False)
             p_page = 0
             photo_min_y = min(photo_min_y, py)
         else:
-            p_page = 1
-            page_count = max(page_count, 2)
-            sub_idx = max(0, idx - 6)
-            px, py, pw, ph_h = _default_photo_slot(sub_idx, k, sh)
+            sub_idx = idx - 6
+            p_page = 1 + sub_idx // 4
+            page_count = max(page_count, p_page + 1)
+            px, py, pw, ph_h = _default_photo_slot(sub_idx % 4, k, sh, continuation=True)
         blocks.append(LayoutBlock(
             id=f'photo_{idx + 1}', kind=BLOCK_PHOTO, label=f'📷 {short_cap}',
             page=p_page, x=px, y=py, width=pw, height=ph_h, visible=True,
             photo_filename=fn,
         ))
 
-    # 3. 剩餘下方空間評估
-    top_used_y = min(loc_y, photo_min_y) - 1.4 * k
-    avail_bot_h = max(0.0, top_used_y - (tbh + 1.2 * k))
+    # 3. Zone A2：通則說明（北港 1130 固定放左上位置圖正下方，徹底解放右下角給拉線走廊且永不壓技師圖記）
+    notes_w = loc_w
+    notes_h = round(8.0 * k, 2)
+    notes_x = loc_x
+    notes_y = round(max(BASE_DRAW_Y0 * k + 0.6 * k, loc_y - 1.0 * k - notes_h), 2)
+    notes_blk = LayoutBlock(
+        id='notes', kind=BLOCK_NOTES,
+        label=f'📝 維修說明與通則 ({annotation_count}筆)' if annotation_count else '📝 通則說明',
+        page=0, x=notes_x, y=notes_y, width=notes_w, height=notes_h, visible=True,
+    )
 
-    # 3a. 橋面平面圖（上構：路面＋護欄）
-    up_fits_p0 = (plan_h <= avail_bot_h and 3.6 * k + up_plan_w <= sw - pad)
+    # 4. Zone C 剩餘下方空間評估（右欄 x >= 24.6*k，避開右下角技師執業圖記）
+    top_used_y = (photo_min_y if photo_list else sh - 1.5 * k) - 1.2 * k
+    avail_bot_h = max(0.0, top_used_y - (tbh + 1.0 * k))
+    zone_c_x = round(24.6 * k, 2)
+    safe_right_x = round(BASE_SEAL_X0 * k - 0.8 * k, 2)
+
+    # 4a. 橋面平面圖（上構：路面＋護欄）
+    up_fits_p0 = (plan_h <= avail_bot_h and zone_c_x + up_plan_w <= safe_right_x)
     if up_fits_p0:
-        up_page, up_x, up_y = 0, round(3.6 * k, 2), round(tbh + 1.2 * k, 2)
+        up_page, up_x, up_y = 0, zone_c_x, round(tbh + 1.0 * k, 2)
     else:
         page_count = max(page_count, 2)
-        up_page, up_x, up_y = 1, round(3.6 * k, 2), round(max(tbh + 1.2 * k, sh - pad - plan_h), 2)
+        up_page, up_x, up_y = 1, round(2.2 * k, 2), round(max(tbh + 1.2 * k, sh - pad - plan_h), 2)
     blocks.append(LayoutBlock(
         id='plan_upper', kind=BLOCK_PLAN_UPPER,
         label=f'🛣 橋面平面圖(上構：路面＋護欄) ({fw:.1f}×{sl:.1f}m)',
         page=up_page, x=up_x, y=up_y, width=up_plan_w, height=plan_h, visible=True,
     ))
 
-    # 3b. 橋面板平面圖（下構：主梁＋隔梁）
+    # 4b. 橋面板平面圖（下構：主梁＋隔梁）
     lo_cand_x = round(up_x + up_plan_w + 3.0 * k, 2)
-    if up_page == 0 and plan_h <= avail_bot_h and lo_cand_x + lo_plan_w <= sw - pad:
-        lo_page, lo_x, lo_y = 0, lo_cand_x, round(tbh + 1.2 * k, 2)
+    if up_page == 0 and plan_h <= avail_bot_h and lo_cand_x + lo_plan_w <= safe_right_x:
+        lo_page, lo_x, lo_y = 0, lo_cand_x, round(tbh + 1.0 * k, 2)
     else:
         page_count = max(page_count, 2)
         lo_page = 1
-        lo_x = round(up_x + up_plan_w + 3.0 * k, 2) if up_page == 1 else round(3.6 * k, 2)
+        lo_x = round(up_x + up_plan_w + 3.0 * k, 2) if up_page == 1 else round(2.2 * k, 2)
         lo_y = round(max(tbh + 1.2 * k, sh - pad - plan_h), 2)
     blocks.append(LayoutBlock(
         id='plan_lower', kind=BLOCK_PLAN_LOWER,
@@ -549,26 +618,29 @@ def build_default_layout(
         page=lo_page, x=lo_x, y=lo_y, width=lo_plan_w, height=plan_h, visible=True,
     ))
 
-    # 3c. 橫斷面圖
-    sec_cand_x = round(lo_x + lo_plan_w + 3.0 * k, 2)
-    if lo_page == 0 and sec_h <= avail_bot_h and sec_cand_x + sec_w <= sw - pad:
-        sec_page, sec_x, sec_y = 0, sec_cand_x, round(tbh + 1.2 * k + max(0.0, (avail_bot_h - sec_h) * 0.5), 2)
+    # 4c. 橫斷面圖（優先收於左側 Zone A2 說明正下方，不與右側拉線與技師圖記互搶）
+    if sec_w <= loc_w + 1.0 * k and sec_h <= (notes_y - (BASE_DRAW_Y0 * k + 1.2 * k)):
+        sec_page, sec_x, sec_y = 0, loc_x, round(BASE_DRAW_Y0 * k + 0.8 * k, 2)
     else:
-        page_count = max(page_count, 2)
-        sec_page = 1
-        sec_x = round(min(sw - pad - sec_w, max(3.6 * k, lo_x + lo_plan_w + 3.0 * k)), 2)
-        sec_y = round(max(tbh + 1.2 * k, sh - pad - sec_h), 2)
+        sec_cand_x = round(lo_x + lo_plan_w + 2.5 * k, 2)
+        if lo_page == 0 and sec_h <= max(0.0, top_used_y - (BASE_SEAL_Y1 * k + 0.5 * k)) and sec_cand_x + sec_w <= sw - pad:
+            sec_page, sec_x, sec_y = 0, sec_cand_x, round(BASE_SEAL_Y1 * k + 0.6 * k, 2)
+        else:
+            page_count = max(page_count, 2)
+            sec_page = 1
+            sec_x = round(min(safe_right_x - sec_w, max(2.2 * k, lo_x + lo_plan_w + 3.0 * k)), 2)
+            sec_y = round(max(BASE_SEAL_Y1 * k + 0.6 * k, sh - pad - sec_h), 2)
     blocks.append(LayoutBlock(
         id='section', kind=BLOCK_SECTION, label=f'📐 S1 橫斷面圖 ({fw:.1f}m)',
         page=sec_page, x=sec_x, y=sec_y, width=sec_w, height=sec_h, visible=True,
     ))
 
-    # 3d. 多跨橋梁才有橋墩立面圖（單跨完全不加入）
+    # 4d. 多跨橋梁才有橋墩立面圖（單跨完全不加入）
     if span_count >= 2:
         pier_page = 1 if page_count >= 2 else 0
-        pier_x = round(3.6 * k, 2)
+        pier_x = round(2.2 * k, 2)
         pier_y = round(tbh + 1.2 * k, 2)
-        if pier_page == 0 and (pier_h > avail_bot_h or up_page == 0):
+        if pier_page == 0:
             page_count = max(page_count, 2)
             pier_page = 1
         blocks.append(LayoutBlock(
@@ -576,30 +648,20 @@ def build_default_layout(
             page=pier_page, x=pier_x, y=pier_y, width=pier_w, height=pier_h, visible=True,
         ))
 
-    # 3e. 左側視圖／右側視圖（預設勾選關閉，需要標註側面劣化時一鍵勾選加入）
+    # 4e. 左側視圖／右側視圖（預設勾選關閉，需要標註側面劣化時一鍵勾選加入）
     side_page = max(1, page_count - 1) if page_count >= 2 else 0
     blocks.append(LayoutBlock(
         id='side_left', kind=BLOCK_SIDE_LEFT, label=f'📏 左側視圖(上/下構) ({sl:.1f}m)',
-        page=side_page, x=round(3.6 * k, 2), y=round(tbh + 1.5 * k, 2),
+        page=side_page, x=round(2.2 * k, 2), y=round(tbh + 1.5 * k, 2),
         width=side_l_w, height=side_h, visible=False,
     ))
     blocks.append(LayoutBlock(
         id='side_right', kind=BLOCK_SIDE_RIGHT, label=f'📏 右側視圖(上/下構) ({sl:.1f}m)',
-        page=side_page, x=round(3.6 * k + side_l_w + 2.5 * k, 2), y=round(tbh + 1.5 * k, 2),
+        page=side_page, x=round(min(safe_right_x - side_r_w, 2.2 * k + side_l_w + 2.5 * k), 2), y=round(tbh + 1.5 * k, 2),
         width=side_r_w, height=side_h, visible=False,
     ))
 
-    # 4. 維修說明與通則（置於右下角）
-    notes_w = round(22.0 * k, 2)
-    notes_h = round(8.0 * k, 2)
-    notes_x = round(max(pad, sw - 2.0 * k - notes_w), 2)
-    notes_y = round(tbh + 1.2 * k, 2)
-    blocks.append(LayoutBlock(
-        id='notes', kind=BLOCK_NOTES,
-        label=f'📝 維修說明與通則 ({annotation_count}筆)' if annotation_count else '📝 通則說明',
-        page=0, x=notes_x, y=notes_y, width=notes_w, height=notes_h, visible=True,
-    ))
-
+    blocks.append(notes_blk)
     plan = SheetLayoutPlan(scale=scale, page_count=page_count, blocks=blocks)
     if span_count >= 2:   # 多跨：預設圖面為第 1 跨／P1，標籤加上跨號、墩號
         for b in plan.blocks:
@@ -610,6 +672,14 @@ def build_default_layout(
                 b.ref = 1
                 b.label = '🏛 P1 橋墩立面圖(防落)'
     fit_notes_block(plan, annotation_count)
+    # 說明框依通則調整高度後，確保與 Zone A2 橫斷面不重疊
+    sec_b = plan.block_of(BLOCK_SECTION)
+    if sec_b is not None and sec_b.page == 0 and abs(sec_b.x - notes_blk.x) < 2.0 * k:
+        if sec_b.y + sec_b.height > notes_blk.y - 0.5 * k:
+            plan.page_count = max(plan.page_count, 2)
+            sec_b.page = 1
+            sec_b.x = round(2.2 * k, 2)
+            sec_b.y = round(max(BASE_SEAL_Y1 * k + 0.6 * k, sh - pad - sec_b.height), 2)
     return plan
 
 
@@ -636,12 +706,14 @@ def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
 # ─────────────────────────────────────────────────────────────────────────────
 SPAN_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
 REF_KINDS = SPAN_KINDS + (BLOCK_PIER, BLOCK_SECTION_ABUT)
-SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_SECTION, BLOCK_SECTION_DETAIL, BLOCK_NOTES)
+SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL, BLOCK_SECTION, BLOCK_SECTION_DETAIL, BLOCK_NOTES)
 
 _KIND_TITLES = {
     BLOCK_LOCATION: '位置圖',
     BLOCK_PLAN_UPPER: '上構平面',
     BLOCK_PLAN_LOWER: '下構平面',
+    BLOCK_PLAN_UPPER_ALL: '全橋上構平面',
+    BLOCK_PLAN_LOWER_ALL: '全橋下構平面',
     BLOCK_SECTION: '橫斷面',
     BLOCK_SECTION_ABUT: '橫斷面（含橋台）',
     BLOCK_SECTION_DETAIL: '主梁、橋面板修復示意圖（橫斷面局部）',
@@ -700,7 +772,10 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
 
 
 def output_groups_of(annotations) -> list[tuple[str, int, str]]:
-    """缺失標註中有設定「輸出分組」者 → [(圖面種類, 跨／墩號, 分組)]（供圖面清單列出重複出圖的項目）。"""
+    """缺失標註中有設定「輸出分組」者 → [(圖面種類, 跨／墩號, 分組)]（供圖面清單列出重複出圖的項目）。
+
+    若任一側視圖分組（例主梁 1G2）有標註，自動同時成對列出左／右側視圖，方便出圖時一次勾選同時出圖。
+    """
     out: list[tuple[str, int, str]] = []
     for a in annotations or []:
         g = str(getattr(a, 'output_group', '') or '').strip()
@@ -708,9 +783,10 @@ def output_groups_of(annotations) -> list[tuple[str, int, str]]:
         if not g or not kind:
             continue
         ref = 0 if kind == BLOCK_SECTION else max(1, int(getattr(a, 'span_index', 1) or 1))
-        key = (kind, ref, g)
-        if key not in out:
-            out.append(key)
+        keys = [(BLOCK_SIDE_LEFT, ref, g), (BLOCK_SIDE_RIGHT, ref, g)] if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT) else [(kind, ref, g)]
+        for key in keys:
+            if key not in out:
+                out.append(key)
     return out
 
 
@@ -742,6 +818,9 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
         cap = str(ph.get('caption') or Path(fn).stem)
         items.append(DrawingItem(f'photo_{i + 1}', BLOCK_PHOTO, 0, '位置圖與照片',
                                  f'📷 {cap if len(cap) <= 18 else cap[:17] + "…"}', photo_filename=fn))
+    if sc >= 2:
+        items.append(DrawingItem(BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_UPPER_ALL, 0, '全橋平面', f'全橋簡單平面圖（S1～S{sc}・四湖N7式）'))
+        items.append(DrawingItem(BLOCK_PLAN_LOWER_ALL, BLOCK_PLAN_LOWER_ALL, 0, '全橋平面', f'全橋下構平面（S1～S{sc}）'))
     for s_no in range(1, sc + 1):
         grp = f'第 {s_no} 跨（S{s_no}）' if sc >= 2 else '上構／下構'
         for kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
@@ -769,10 +848,11 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
 
 def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: float,
                    girder_height_m: float = 1.0, pier_height_m: float = 3.5,
-                   clearance_m: float | None = None, callout_kinds=()) -> tuple[float, float]:
+                   clearance_m: float | None = None, callout_kinds=(), span_count: int = 1) -> tuple[float, float]:
     """各種圖面區塊的預設尺寸（與 build_default_layout 相同規則）。"""
     w, h = _block_size(kind, k=k, full_width_m=full_width_m, span_length_m=span_length_m,
-                       girder_height_m=girder_height_m, pier_height_m=pier_height_m, clearance_m=clearance_m)
+                       girder_height_m=girder_height_m, pier_height_m=pier_height_m,
+                       clearance_m=clearance_m, span_count=span_count)
     if kind in (callout_kinds or ()):
         w = round(w + CALLOUT_RESERVE_W_M * k, 2)
     return w, h
@@ -780,24 +860,26 @@ def block_size_for(kind: str, *, k: float, full_width_m: float, span_length_m: f
 
 def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: float,
                 girder_height_m: float = 1.0, pier_height_m: float = 3.5,
-                clearance_m: float | None = None) -> tuple[float, float]:
+                clearance_m: float | None = None, span_count: int = 1) -> tuple[float, float]:
     fw = max(2.0, float(full_width_m or 8.5))
     sl = max(3.0, float(span_length_m or 15.0))
     gh = max(0.0, float(girder_height_m or 0.0))
     total_elev_h = max(2.2, gh + 1.6)
     if kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
-        return round(fw + 3.0 * k, 2), round(sl + 3.0 * k, 2)
+        return round(fw + 3.6 * k, 2), round(sl + 5.8 * k, 2)
+    if kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL):
+        return round(fw + 3.6 * k, 2), round(sl * max(1, int(span_count or 1)) + 5.8 * k, 2)
     if kind == BLOCK_SECTION:
-        return round(fw + 3.0 * k, 2), round(total_elev_h + 2.4 * k, 2)
+        return round(fw + 3.2 * k, 2), round(total_elev_h + 3.8 * k, 2)
     if kind == BLOCK_SECTION_ABUT:   # 橫斷面＋支承＋梁下淨高＋地面下截斷
         clr = float(clearance_m or pier_height_m or 3.0)
-        return round(fw + 3.0 * k, 2), round(total_elev_h + clr + 0.9 + 2.4 * k, 2)
+        return round(fw + 3.2 * k, 2), round(total_elev_h + clr + 0.9 + 3.8 * k, 2)
     if kind == BLOCK_PIER:
-        return round(fw + 3.0 * k, 2), round(max(3.5, pier_height_m + 2.2) + 2.2 * k, 2)
+        return round(fw + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + 3.6 * k, 2)
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
-        return round(sl + 3.0 * k, 2), round(max(3.2, total_elev_h + 1.2) + 2.4 * k, 2)
+        return round(sl + 3.4 * k, 2), round(max(3.2, total_elev_h + 1.2) + 3.8 * k, 2)
     if kind == BLOCK_LOCATION:
-        return round(BASE_LOC_W_M * k, 2), round((BASE_LOC_H_M + 2.4) * k, 2)
+        return round(BASE_LOC_W_M * k, 2), round((BASE_LOC_H_M + 3.0) * k, 2)
     if kind == BLOCK_PHOTO:
         return round(BASE_PHOTO_W_M * k, 2), round((BASE_PHOTO_H_M + BASE_PHOTO_CAP_H_M) * k, 2)
     if kind == BLOCK_NOTES:
@@ -809,7 +891,8 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
 
 
 def _block_label(item: DrawingItem, w: float, h: float) -> str:
-    icons = {BLOCK_LOCATION: '📍', BLOCK_PLAN_UPPER: '🛣', BLOCK_PLAN_LOWER: '🗺', BLOCK_SECTION: '📐',
+    icons = {BLOCK_LOCATION: '📍', BLOCK_PLAN_UPPER: '🛣', BLOCK_PLAN_LOWER: '🗺',
+             BLOCK_PLAN_UPPER_ALL: '🛣', BLOCK_PLAN_LOWER_ALL: '🗺', BLOCK_SECTION: '📐',
              BLOCK_SECTION_ABUT: '🏗', BLOCK_SECTION_DETAIL: '🔍',
              BLOCK_PIER: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
     if item.kind == BLOCK_PHOTO:
@@ -872,11 +955,16 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
         item.kind, k=plan.k, full_width_m=ctx.get('full_width_m', 8.5), span_length_m=ctx.get('span_length_m', 15.0),
         girder_height_m=ctx.get('girder_height_m', 1.0), pier_height_m=ctx.get('pier_height_m', 3.5),
         clearance_m=ctx.get('clearance_m'), callout_kinds=ctx.get('callout_kinds') or (),
+        span_count=ctx.get('span_count', 1),
     )
-    x, y = _free_spot(plan, page, w, h)
+    init_sy = 1.0
+    if item.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL) and h > 45.0 * plan.k:
+        init_sy = round(max(0.05, min(1.0, (42.0 * plan.k) / max(1.0, h))), 2)
+    x, y = _free_spot(plan, page, round(w, 2), round(h * init_sy, 2))
     blk = LayoutBlock(id=item.key, kind=item.kind, label=_block_label(item, w, h), page=page, x=x, y=y,
                       width=w, height=h, visible=True, photo_filename=item.photo_filename,
-                      ref=item.ref if item.kind in REF_KINDS else 0, group=item.out_group)
+                      ref=item.ref if item.kind in REF_KINDS else 0, group=item.out_group,
+                      scale_y=init_sy)
     plan.blocks.append(blk)
     unconfirm_page(plan, page)
     return blk
@@ -946,31 +1034,216 @@ def confirm_page(plan: SheetLayoutPlan, page: int) -> list[str]:
     return issues
 
 
+def align_plan_and_side(
+    plan: 'SheetLayoutPlan',
+    *,
+    plan_kind: str = BLOCK_PLAN_LOWER,
+    side_kind: str = BLOCK_SIDE_LEFT,
+    ref: int = 1,
+) -> bool:
+    """一鍵將平面圖轉為水平並與側視圖同頁上下嚴格對齊（匯出 CAD 自動加上 A1/A2 跨視圖虛線投影線）。
+    - 左側視圖 (A1→A2)：平面圖轉 90°
+    - 右側視圖 (A2→A1)：平面圖轉 270°
+    """
+    p_blk = find_block(plan, plan_kind, ref) or plan.block_of(plan_kind) or plan.block_of(BLOCK_PLAN_LOWER) or plan.block_of(BLOCK_PLAN_UPPER)
+    s_blk = find_block(plan, side_kind, ref) or plan.block_of(side_kind) or plan.block_of(BLOCK_SIDE_LEFT) or plan.block_of(BLOCK_SIDE_RIGHT)
+    if p_blk is None or s_blk is None:
+        return False
+
+    k = plan.k
+    p_blk.rotation = 270 if s_blk.kind == BLOCK_SIDE_RIGHT else 90
+    p_blk.visible = True
+    s_blk.visible = True
+    s_blk.page = p_blk.page
+
+    x0, y0, x1, y1 = plan.draw_rect
+    sx0, _, _, sy1 = plan.pe_seal_rect
+    pw, ph = p_blk.effective_size()
+    sw, sh = s_blk.effective_size()
+    gap = round(1.8 * k, 2)
+    max_w = max(pw, sw)
+
+    ax = x0 if max_w >= (x1 - x0) else min(max(p_blk.x, x0 + 0.8 * k), x1 - max_w)
+    ax = round(ax, 2)
+    min_y = (sy1 + 0.4 * k) if (ax + max_w > sx0 - 0.3 * k) else (y0 + 0.8 * k)
+
+    if p_blk.y >= min_y + sh + gap and p_blk.y + ph <= y1:
+        plan_y = round(p_blk.y, 2)
+        side_y = round(plan_y - gap - sh, 2)
+    else:
+        side_y = round(min_y, 2)
+        plan_y = round(min(y1 - ph, side_y + sh + gap), 2)
+        if plan_y < side_y + sh + 0.4 * k:
+            side_y = round(max(y0, plan_y - gap - sh), 2)
+
+    p_blk.x, p_blk.y = plan.clamp_into_frame(p_blk, ax, plan_y)
+    s_blk.x, s_blk.y = plan.clamp_into_frame(s_blk, p_blk.x, side_y)
+    unconfirm_page(plan, p_blk.page)
+    return True
+
+
+def apply_leader_standard_layout(plan: 'SheetLayoutPlan', annotation_count: int = 0) -> 'SheetLayoutPlan':
+    """套用核可之「100% 傳統正交拉線標準骨架」：
+    - 左上 Zone A 位置圖 ＋ 正下方固定 Zone A2 說明欄（北港 1130 風格，徹底解放右下角）
+    - 右上 Zone B 照片固定 2×3 上限 6 張，第 7 張起進續頁頂部單列 4 張（嚴禁 L 形）
+    - 下中 Zone C 水平平面圖 (90°) 並預留右側引線走廊（自動避讓右下角技師圖記）
+    - 若啟用側視圖，自動與平面圖同頁上下對齊以輸出 A1/A2 跨視圖虛線投影
+    """
+    k = plan.k
+    sh = plan.sheet_height_m
+    x0, y0, x1, y1 = plan.draw_rect
+    _, _, _, seal_y1 = plan.pe_seal_rect
+
+    loc = plan.block_of(BLOCK_LOCATION)
+    loc_x = round(1.20 * k, 2)
+    loc_y = round(sh - 1.25 * k - (loc.height if loc else (BASE_LOC_H_M + 3.0) * k), 2)
+    if loc is not None:
+        loc.page = 0
+        loc.x, loc.y = plan.clamp_into_frame(loc, loc_x, loc_y)
+        loc_y = loc.y
+
+    notes = plan.block_of(BLOCK_NOTES)
+    if notes is not None:
+        notes.page = 0
+        notes.visible = True
+        notes.width = round(BASE_LOC_W_M * k, 2)
+        notes.x = loc_x
+        notes.y = round(max(y0 + 0.5 * k, loc_y - 1.0 * k - notes.height), 2)
+        fit_notes_block(plan, annotation_count)
+
+    photos = [b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.visible]
+    p0_photo_min_y = loc_y
+    p1_has_photos = False
+    for idx, ph in enumerate(photos):
+        if idx < 6:
+            px, py, _, _ = _default_photo_slot(idx, k, sh, continuation=False)
+            ph.page = 0
+            ph.x, ph.y = plan.clamp_into_frame(ph, px, py)
+            p0_photo_min_y = min(p0_photo_min_y, ph.y)
+        else:
+            sub = idx - 6
+            ph.page = 1 + sub // 4
+            plan.page_count = max(plan.page_count, ph.page + 1)
+            px, py, _, _ = _default_photo_slot(sub % 4, k, sh, continuation=True)
+            ph.x, ph.y = plan.clamp_into_frame(ph, px, py)
+            if ph.page == 1:
+                p1_has_photos = True
+
+    p0_top = (p0_photo_min_y if photos else (y1 - 0.5 * k)) - 1.2 * k
+    p1_top = (sh - 1.25 * k - (BASE_PHOTO_H_M + BASE_PHOTO_CAP_H_M) * k - 1.2 * k) if p1_has_photos else (y1 - 1.0 * k)
+    zone_c_x = round(24.6 * k, 2)
+
+    up = plan.block_of(BLOCK_PLAN_UPPER)
+    lo = plan.block_of(BLOCK_PLAN_LOWER)
+    sl = plan.block_of(BLOCK_SIDE_LEFT)
+    sr = plan.block_of(BLOCK_SIDE_RIGHT)
+    active_side = sr if (sr and sr.visible and not (sl and sl.visible)) else (sl if (sl and sl.visible) else None)
+
+    cur_p0_top = p0_top
+    for blk in (up, lo):
+        if blk is None or not blk.visible:
+            continue
+        blk.rotation = 270 if (blk is lo and active_side is sr and active_side is not None) else 90
+        bw, bh = blk.effective_size()
+        fits_p0 = (zone_c_x + bw <= x1 - 0.5 * k) and (cur_p0_top - bh >= y0 + 0.8 * k)
+        if fits_p0 and not (blk is lo and active_side is not None and (cur_p0_top - bh - active_side.effective_size()[1] - 1.8 * k < y0 + 0.5 * k)):
+            blk.page = 0
+            blk.x, blk.y = plan.clamp_into_frame(blk, zone_c_x, cur_p0_top - bh)
+            if plan.block_hits_seal(blk):
+                blk.y = round(max(y0, seal_y1 + 0.4 * k), 2)
+            cur_p0_top = blk.y - 1.4 * k
+        else:
+            plan.page_count = max(plan.page_count, 2)
+            blk.page = 1
+            blk.x, blk.y = plan.clamp_into_frame(blk, round(2.2 * k, 2), max(y0 + 1.0 * k, p1_top - bh))
+
+    if active_side is not None:
+        target_plan_kind = BLOCK_PLAN_LOWER if (lo and lo.visible) else BLOCK_PLAN_UPPER
+        align_plan_and_side(plan, plan_kind=target_plan_kind, side_kind=active_side.kind, ref=active_side.ref_no)
+
+    sec = plan.block_of(BLOCK_SECTION)
+    if sec is not None and sec.visible:
+        notes_bot = notes.y if notes else loc_y
+        sw_s, sh_s = sec.effective_size()
+        if sw_s <= BASE_LOC_W_M * k + 1.0 * k and notes_bot - (y0 + 1.4 * k) >= sh_s + 0.6 * k:
+            sec.page = 0
+            sec.x, sec.y = plan.clamp_into_frame(sec, loc_x, y0 + 1.4 * k)
+        else:
+            plan.page_count = max(plan.page_count, 2)
+            sec.page = 1
+            sec.x, sec.y = plan.clamp_into_frame(sec, round(40.0 * k, 2), max(seal_y1 + 0.8 * k, p1_top - sh_s))
+
+    plan.confirmed_pages = []
+    return plan
+
+
 def auto_arrange_page(plan: SheetLayoutPlan, page: int) -> bool:
-    """③ 本頁自動排版：位置圖與照片靠上、圖面由大到小逐列排放、說明放右下角，鎖在黃色內框內。"""
+    """③ 本頁自動排版：位置圖放左上、說明固定於位置圖正下方（無位置圖則放左下）、照片頂部整齊排、圖面避開右下技師圖記。"""
     blocks = plan.blocks_on_page(page)
     if not blocks:
         return False
+    k = plan.k
     x0, y0, x1, y1 = plan.draw_rect
-    gap = 1.0 * plan.k
-    order = {BLOCK_LOCATION: 0, BLOCK_PHOTO: 1}
+    sx0, _, _, sy1 = plan.pe_seal_rect
+    gap = 1.0 * k
+
+    loc = next((b for b in blocks if b.kind == BLOCK_LOCATION), None)
     notes = [b for b in blocks if b.kind == BLOCK_NOTES]
-    rest = [b for b in blocks if b.kind != BLOCK_NOTES]
-    rest.sort(key=lambda b: (order.get(b.kind, 2), -b.effective_size()[1] if b.kind not in order else 0))
-    cur_x, cur_top, row_h = x0 + gap, y1 - gap, 0.0
+    photos = [b for b in blocks if b.kind == BLOCK_PHOTO]
+    rest = [b for b in blocks if b.kind not in (BLOCK_LOCATION, BLOCK_NOTES, BLOCK_PHOTO)]
+
+    left_col_x = round(x0 + 0.6 * k, 2)
+    right_start_x = left_col_x
+    cur_top = y1 - gap
+
+    if loc is not None:
+        lw, lh = loc.effective_size()
+        loc.x, loc.y = plan.clamp_into_frame(loc, left_col_x, y1 - gap - lh)
+        right_start_x = round(loc.x + lw + 1.6 * k, 2)
+        note_top = loc.y - 0.9 * k
+        for nb in notes:
+            nw, nh = nb.effective_size()
+            nb.width = round(min(nb.width, lw), 2) if nb.width > lw + 1.0 * k else nb.width
+            nb.x, nb.y = plan.clamp_into_frame(nb, left_col_x, max(y0 + gap, note_top - nh))
+            note_top = nb.y - 0.9 * k
+    else:
+        for nb in notes:
+            nw, nh = nb.effective_size()
+            nb.x, nb.y = plan.clamp_into_frame(nb, left_col_x, y0 + gap)
+
+    # 照片整齊排在上方（有位置圖時從 right_start_x 起 3 欄；續頁從左起 4 欄）
+    photo_min_y = y1 - gap
+    px_cur = right_start_x
+    p_row_h = 0.0
+    p_top = y1 - gap
+    for pb in photos:
+        pw, ph = pb.effective_size()
+        if px_cur + pw > x1 - gap + 1e-6 and px_cur > right_start_x:
+            px_cur = right_start_x
+            p_top -= p_row_h + gap
+            p_row_h = 0.0
+        pb.x, pb.y = plan.clamp_into_frame(pb, px_cur, p_top - ph)
+        photo_min_y = min(photo_min_y, pb.y)
+        px_cur += pw + gap
+        p_row_h = max(p_row_h, ph)
+
+    # 其餘工程圖面排在照片下方，自動避讓右下角技師執業圖記
+    rest.sort(key=lambda b: -b.effective_size()[1])
+    cur_x = right_start_x if (loc is not None and not photos) else (right_start_x if loc is not None else left_col_x)
+    cur_top = (photo_min_y - gap) if photos else (y1 - gap)
+    row_h = 0.0
     for b in rest:
         w, h = b.effective_size()
-        if cur_x + w > x1 - gap + 1e-6 and cur_x > x0 + gap:
-            cur_x = x0 + gap
+        if cur_x + w > x1 - gap + 1e-6 and cur_x > (right_start_x if loc is not None else left_col_x):
+            cur_x = right_start_x if loc is not None else left_col_x
             cur_top -= row_h + gap
             row_h = 0.0
-        b.x = round(cur_x, 2)
-        b.y = round(max(y0 + gap, cur_top - h) if h < y1 - y0 else y0, 2)
+        cand_y = max(y0 + gap, cur_top - h) if h < y1 - y0 else y0
+        if cur_x + w > sx0 - 0.2 * k and cand_y < sy1 + 0.3 * k:
+            cand_y = min(y1 - h, sy1 + 0.4 * k)
+        b.x, b.y = plan.clamp_into_frame(b, cur_x, cand_y)
         cur_x += w + gap
         row_h = max(row_h, h)
-    for b in notes:
-        w, h = b.effective_size()
-        b.x = round(x1 - gap - w, 2)
-        b.y = round(y0 + gap, 2)
+
     unconfirm_page(plan, page)
     return True

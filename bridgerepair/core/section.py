@@ -100,13 +100,17 @@ def to_float(value) -> float | None:
 
 
 def fmt_num(value: float | None, decimals: int = 2) -> str:
-    """格式化浮點數：去掉尾端多餘 0（例：1.50 -> '1.5'，0.0 -> '0'）。"""
+    """格式化浮點數：去掉小數點後尾端多餘 0（例：1.50 -> '1.5'，20.0 (decimals=0) -> '20'，0.0 -> '0'）。"""
     if value is None:
         return ''
     rounded = round(float(value), decimals)
     if abs(rounded) < 1e-9:
         return '0'
-    text = f'{rounded:.{decimals}f}'.rstrip('0').rstrip('.')
+    if decimals <= 0:
+        return str(int(round(rounded)))
+    text = f'{rounded:.{decimals}f}'
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.')
     return text or '0'
 
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .diaphragm import DeckPlanModel
@@ -25,32 +25,69 @@ REPAIR_TYPE_REBAR = '鋼筋外露修補'
 REPAIR_TYPE_CRACK = '混凝土裂縫修補'
 REPAIR_TYPE_VEG = '木本植生清除'
 REPAIR_TYPE_RAIL = '金屬護欄損傷'
+REPAIR_TYPE_CLEAN = '橋面清理'
 REPAIR_TYPE_OTHER = '其他修補'
 UNIT_M2 = 'm2'
 UNIT_M = 'm'
 UNIT_EACH = '處'
+UNIT_BRIDGE = '座'
+VALID_UNITS = (UNIT_M2, UNIT_M, UNIT_EACH, UNIT_BRIDGE)
 
-# 缺失標註種類：(計價單位, 簡稱)。裂縫以標註框長邊為裂縫長度 (m)；木本植生每框計 1 處。
+# 缺失標註種類：(計價單位, 簡稱)。裂縫／護欄以標註框長邊為長度 (m)；木本植生每框計 1 處；橋面清理每框計 1 座。
 REPAIR_TYPES = {
     REPAIR_TYPE_REBAR: (UNIT_M2, '鋼筋外露'),
     REPAIR_TYPE_CRACK: (UNIT_M, '混凝土裂縫'),
     REPAIR_TYPE_VEG: (UNIT_EACH, '木本植生'),
     REPAIR_TYPE_RAIL: (UNIT_M, '金屬護欄損傷'),
-    REPAIR_TYPE_OTHER: (UNIT_M2, '其他修補'),
+    REPAIR_TYPE_CLEAN: (UNIT_BRIDGE, '橋面清理'),
+    REPAIR_TYPE_OTHER: (UNIT_M, '其他損傷'),
 }
-# 長度計價（取框的長邊）：裂縫、金屬護欄
-LENGTH_TYPES = (REPAIR_TYPE_CRACK, REPAIR_TYPE_RAIL)
+# 長度計價（取框的長邊）：裂縫、金屬護欄、其他損傷（護欄高度不足預設 m，可於備註視窗切換單位）
+LENGTH_TYPES = (REPAIR_TYPE_CRACK, REPAIR_TYPE_RAIL, REPAIR_TYPE_OTHER)
+# 單件計價（每框計 1 處或 1 座）
+COUNT_UNITS = (UNIT_EACH, UNIT_BRIDGE)
+# 各種類的預設維修位置（空白＝由圖面構件自動判讀）
+DEFAULT_LOCATIONS = {
+    REPAIR_TYPE_CLEAN: '橋梁路面',
+}
 # 各種類的預設劣化類型與維修工法（引線說明用；標註可在備註視窗改寫）
 DEFAULT_TEXTS = {
-    REPAIR_TYPE_REBAR: ('混凝土剝落鋼筋外露', '混凝土剝落(鋼筋裸露)修補，詳ST-8'),
-    REPAIR_TYPE_CRACK: ('混凝土裂縫', '混凝土裂縫修補(注射)'),
-    REPAIR_TYPE_VEG: ('木本植生', '木本植生清除(含根部)'),
+    REPAIR_TYPE_REBAR: ('混凝土剝落鋼筋外露', '混凝土剝落(鋼筋裸露)修補，詳圖ST-9a'),
+    REPAIR_TYPE_CRACK: ('混凝土裂縫', '裂縫寬度大於0.3mm修補'),
+    REPAIR_TYPE_VEG: ('木本植物生長', '橋面、橋台、橋面板、護欄附生植物清理'),
     REPAIR_TYPE_RAIL: ('金屬護欄損傷', '金屬護欄損傷修復(更換)'),
-    REPAIR_TYPE_OTHER: ('', ''),
+    REPAIR_TYPE_CLEAN: ('橋面與伸縮縫積土、兩側排水孔阻塞', '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理'),
+    REPAIR_TYPE_OTHER: ('護欄高度不足', '金屬橋欄杆，鋼管(單管)加高'),
+}
+# 各種類可選預設維修工法清單（備註視窗快速下拉套用，仍可自由修改）
+DEFAULT_METHOD_OPTIONS = {
+    REPAIR_TYPE_REBAR: (
+        '混凝土剝落(鋼筋裸露)修補，詳圖ST-9a',
+        'UHPC混凝土剝落(鋼筋裸露)修補，詳圖ST-9a',
+    ),
+    REPAIR_TYPE_CRACK: (
+        '裂縫寬度大於0.3mm修補',
+    ),
+    REPAIR_TYPE_VEG: (
+        '橋面、橋台、橋面板、護欄附生植物清理',
+    ),
+    REPAIR_TYPE_RAIL: (
+        '金屬護欄損傷修復(更換)',
+    ),
+    REPAIR_TYPE_CLEAN: (
+        '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理',
+    ),
+    REPAIR_TYPE_OTHER: (
+        '金屬橋欄杆，鋼管(單管)加高',
+        '金屬橋欄杆，鋼管(雙管)加高',
+        '紐澤西護欄重作+金屬橋欄杆，鋼管(單管)加高',
+    ),
 }
 _TYPE_ALIASES = {'鋼筋外露': REPAIR_TYPE_REBAR, '混凝土裂縫': REPAIR_TYPE_CRACK, '裂縫': REPAIR_TYPE_CRACK,
                  '木本植生': REPAIR_TYPE_VEG, '植生': REPAIR_TYPE_VEG, '金屬護欄': REPAIR_TYPE_RAIL,
-                 '護欄損傷': REPAIR_TYPE_RAIL, '其他': REPAIR_TYPE_OTHER}
+                 '護欄損傷': REPAIR_TYPE_RAIL, '橋面清理': REPAIR_TYPE_CLEAN, '積土': REPAIR_TYPE_CLEAN,
+                 '排水孔阻塞': REPAIR_TYPE_CLEAN, '洩水孔': REPAIR_TYPE_CLEAN,
+                 '其他損傷': REPAIR_TYPE_OTHER, '其他': REPAIR_TYPE_OTHER}
 
 
 def normalize_repair_type(raw) -> str:
@@ -76,6 +113,8 @@ def format_quantity(qty: float, unit: str) -> str:
         return f'{qty:.2f}m²'
     if unit == UNIT_M:
         return f'L={qty:.2f}m'
+    if unit == UNIT_BRIDGE:
+        return f'{int(round(qty))}座'
     return f'{int(round(qty))}處'
 
 VIEW_PLAN = 'plan'
@@ -91,6 +130,7 @@ VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LE
 _REBAR_KEYWORDS = ('鋼筋外露', '保護層剝落', '鋼筋銹蝕', '鋼筋鏽蝕', '鋼筋裸露', '混凝土剝落')
 _CRACK_KEYWORDS = ('裂縫', '龜裂', '裂紋')
 _VEG_KEYWORDS = ('木本植生', '植生', '樹木', '雜木', '植物')
+_CLEAN_KEYWORDS = ('積土', '淤積', '排水孔阻塞', '洩水孔', '排水孔', '泥沙', '橋面清理')
 _RAIL_COMPONENTS = ('護欄', '欄杆')
 _RAIL_KEYWORDS = ('金屬', '鋼管', '鋼製', '鋁', '鐵', '損傷', '變形', '撞損', '撞擊', '斷裂', '缺損', '脫落', '鏽', '銹',
                   '腐蝕', '彎曲', '鬆動')
@@ -153,7 +193,7 @@ class DefectAnnotation:
     der_id: str = ''                      # 對應 BMS2 劣化 ID
     component_code: str = ''              # 自動或手動對應構件編碼（例 '1S1-2', '1G2', 'P1'）
     repair_type: str = REPAIR_TYPE_REBAR
-    unit: str = UNIT_M2
+    unit: str = ''
     note: str = ''
     # 引線說明（空白＝依種類預設）：維修位置／劣化類型／維修工法
     location_text: str = ''
@@ -164,9 +204,14 @@ class DefectAnnotation:
     wrap_right_m: float = 0.0             # 平面圖 90° 轉折：右側面高度（m）
     dim_h_pos: str = 'below'              # 水平位置尺寸線：'below' | 'above'
     dim_v_pos: str = 'left'               # 垂直位置尺寸線：'left' | 'right'
+    leader_group: str = ''                # 引線合併群組 ID（相同 ID 共用一條引線；空白時依 target_no 合併）
+    leader_side: str = ''                 # 引線文字方向：''/right | left | top | bottom | center（橋面清理預設 center）
+    leader_dx: float = 0.0                # 引線文字額外水平偏移 (m)
+    leader_dy: float = 0.0                # 引線文字額外垂直偏移 (m)
 
     def __post_init__(self) -> None:
-        self.unit = unit_of(normalize_repair_type(self.repair_type))
+        if self.unit not in VALID_UNITS:
+            self.unit = unit_of(normalize_repair_type(self.repair_type))
 
     @property
     def unfolded_width(self) -> float:
@@ -186,22 +231,23 @@ class DefectAnnotation:
 
     @property
     def quantity(self) -> float:
-        """計價數量：鋼筋外露＝面積 m²；混凝土裂縫＝框長邊長度 m；木本植生＝1 處。"""
-        unit = unit_of(self.repair_type)
+        """計價數量：依 self.unit 計算（m²＝面積；m＝框長邊長度；處／座＝1）。"""
+        unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
         if unit == UNIT_M:
             return _round2(max(self.width, self.height))
-        if unit == UNIT_EACH:
+        if unit in COUNT_UNITS:
             return 1.0
         return self.area_m2
 
     def quantity_text(self) -> str:
-        return format_quantity(self.quantity, unit_of(self.repair_type))
+        unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
+        return format_quantity(self.quantity, unit)
 
     def x_left_m(self) -> float:
-        return _round2(max(0.0, self.x))
+        return _round2(self.x)
 
     def x_right_m(self, ref_width_m: float) -> float:
-        return _round2(max(0.0, float(ref_width_m) - (self.x + self.width)))
+        return _round2(float(ref_width_m) - (self.x + self.width))
 
     def resolved_side(self, ref_width_m: float) -> str:
         """立面左右側：若已明確指定 'L'/'R' 則尊重之，否則依修補框中心相對於全寬中心自動判讀。"""
@@ -259,7 +305,7 @@ class DefectAnnotation:
             'height': _round2(self.height),
             'area_m2': self.area_m2,
             'quantity': self.quantity,
-            'quantity_unit': unit_of(self.repair_type),
+            'quantity_unit': self.unit,
             'note': self.note,
             'location_text': self.location_text,
             'deterioration': self.deterioration,
@@ -269,6 +315,10 @@ class DefectAnnotation:
             'wrap_right_m': _round2(self.wrap_right_m),
             'dim_h_pos': self.dim_h_pos,
             'dim_v_pos': self.dim_v_pos,
+            'leader_group': self.leader_group,
+            'leader_side': self.leader_side,
+            'leader_dx': _round2(self.leader_dx),
+            'leader_dy': _round2(self.leader_dy),
         }
 
     @classmethod
@@ -289,7 +339,11 @@ class DefectAnnotation:
             der_id=str(raw.get('der_id') or ''),
             component_code=str(raw.get('component_code') or ''),
             repair_type=normalize_repair_type(raw.get('repair_type')),
-            unit=unit_of(normalize_repair_type(raw.get('repair_type'))),
+            unit=(
+                str(raw.get('unit') or raw.get('quantity_unit') or '')
+                if str(raw.get('unit') or raw.get('quantity_unit') or '') in VALID_UNITS
+                else unit_of(normalize_repair_type(raw.get('repair_type')))
+            ),
             note=str(raw.get('note') or ''),
             location_text=str(raw.get('location_text') or ''),
             deterioration=str(raw.get('deterioration') or ''),
@@ -299,6 +353,10 @@ class DefectAnnotation:
             wrap_right_m=max(0.0, _round2(_float(raw.get('wrap_right_m')))),
             dim_h_pos='above' if raw.get('dim_h_pos') == 'above' else 'below',
             dim_v_pos='right' if raw.get('dim_v_pos') == 'right' else 'left',
+            leader_group=str(raw.get('leader_group') or '').strip(),
+            leader_side=str(raw.get('leader_side') or '').strip(),
+            leader_dx=_round2(_float(raw.get('leader_dx'))),
+            leader_dy=_round2(_float(raw.get('leader_dy'))),
         )
 
 
@@ -341,8 +399,9 @@ def summarize_annotations(items: list[DefectAnnotation]) -> dict:
         sub = [a for a in items if normalize_repair_type(a.repair_type) == rtype]
         if sub:
             qty = _round2(sum(a.quantity for a in sub))
+            u_lbl = unit if unit in COUNT_UNITS else '處'
             by_type[rtype] = {'count': len(sub), 'quantity': qty, 'unit': unit, 'short': short,
-                              'text': f'{short} {len(sub)} 處（{format_quantity(qty, unit) if unit != UNIT_EACH else f"共 {len(sub)} 處"}）'}
+                              'text': f'{short} {len(sub)} {u_lbl}（{format_quantity(qty, unit) if unit not in COUNT_UNITS else f"共 {len(sub)} {u_lbl}"}）'}
     return {
         'repair_type': REPAIR_TYPE_REBAR,
         'unit': UNIT_M2,
@@ -363,12 +422,45 @@ def summary_text(items: list[DefectAnnotation]) -> str:
     for v in bt.values():
         if v['unit'] == UNIT_M2:
             extra = f"（合計 {v['quantity']:.2f} m²）"
+            u_lbl = '處'
         elif v['unit'] == UNIT_M:
             extra = f"（合計長 {v['quantity']:.2f} m）"
+            u_lbl = '處'
+        elif v['unit'] == UNIT_BRIDGE:
+            extra = ''
+            u_lbl = '座'
         else:
             extra = ''
-        parts.append(f"{v['short']} {v['count']} 處{extra}")
+            u_lbl = '處'
+        parts.append(f"{v['short']} {v['count']} {u_lbl}{extra}")
     return '｜'.join(parts)
+
+
+def sync_detail_wrap_heights_cm(
+    anns: list[DefectAnnotation] | None,
+    default_girder_cm: int = 25,
+    default_slab_cm: int = 15,
+) -> tuple[int, int]:
+    """若缺失標註有設定 90° 彎折（wrap_left_m / wrap_right_m），自動同步為主梁 H / 橋面板 h 修補高度（cm）。"""
+    h_girder = int(default_girder_cm or 25)
+    h_slab = int(default_slab_cm or 15)
+    g_vals: list[int] = []
+    s_vals: list[int] = []
+    for a in anns or []:
+        wm = max(float(getattr(a, 'wrap_left_m', 0.0) or 0.0), float(getattr(a, 'wrap_right_m', 0.0) or 0.0))
+        if wm <= 0.005:
+            continue
+        cm = max(1, int(round(wm * 100)))
+        tag = f'{getattr(a, "component_code", "")} {getattr(a, "location_text", "")}'
+        if any(k in tag for k in ('橋面板', '懸臂', '板')) or ('S' in getattr(a, 'component_code', '') and 'G' not in getattr(a, 'component_code', '')):
+            s_vals.append(cm)
+        else:
+            g_vals.append(cm)
+    if g_vals:
+        h_girder = max(g_vals)
+    if s_vals:
+        h_slab = max(s_vals)
+    return h_girder, h_slab
 
 
 def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, w: float, h: float) -> str:
@@ -390,11 +482,11 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
     return ''
 
 
-def dimension_chains(anns: list['DefectAnnotation'], ref_width_m: float) -> dict:
-    """缺失位置＋尺寸連續標註的配置（畫布與 DXF 共用；單位 m、左下原點）。
+def dimension_chains(anns: list['DefectAnnotation'], ref_width_m: float, ref_height_m: float = 0.0) -> dict:
+    """缺失位置＋尺寸連續標註的配置（畫布與 DXF 共用；單位 m、左下原點，支援負座標與超出邊界標註）。
 
-    同一列（底緣同高且尺寸線同側）的缺失串成一條水平連續尺寸，自參考邊（左緣；立面全在右側時自右緣）起算；
-    垂直方向於該列最左（尺寸線在右時為最右）一處標「距底＋高度」，同列高度不同者另標高度。
+    同一列（底緣同高且尺寸線同側）的缺失串成一條水平連續尺寸，自最近參考邊起算；
+    垂直方向於該列最左（尺寸線在右時為最右）一處標「距底／頂＋高度」，同列高度不同者另標高度。
     回傳 {'h': [(edge_y, above, [x...])], 'v': [(edge_x, right, [y...])]}。
     """
     rows: list[list[DefectAnnotation]] = []
@@ -407,46 +499,444 @@ def dimension_chains(anns: list['DefectAnnotation'], ref_width_m: float) -> dict
             rows.append([ann])
     h_chains: list[tuple[float, bool, list[float]]] = []
     v_chains: list[tuple[float, bool, list[float]]] = []
+    rw = float(ref_width_m or 0.0)
+    rh = float(ref_height_m or 0.0)
     for row in rows:
         row.sort(key=lambda a: a.x)
         above = row[0].dim_h_pos == 'above'
         edge_y = max(a.y + a.height for a in row) if above else min(a.y for a in row)
-        xs = sorted({round(a.x, 4) for a in row} | {round(a.x + a.width, 4) for a in row})
-        right_ref = row[0].view not in PLAN_VIEWS and all(a.resolved_side(ref_width_m) == 'R' for a in row)
-        xs = xs + [float(ref_width_m)] if right_ref else [0.0] + xs
+        x_pts = {round(a.x, 4) for a in row} | {round(a.x + a.width, 4) for a in row}
+        all_past_right = rw > 0 and min(x_pts) >= rw - 1e-6
+        right_ref = all_past_right or (row[0].view not in PLAN_VIEWS and all(a.resolved_side(rw) == 'R' for a in row))
+        anchor_x = rw if (right_ref and rw > 0) else 0.0
+        xs = sorted(x_pts | {round(anchor_x, 4)})
         h_chains.append((edge_y, above, xs))
+
         v_right = row[0].dim_v_pos == 'right'
         ref = row[-1] if v_right else row[0]
         edge_x = ref.x + ref.width if v_right else ref.x
-        v_chains.append((edge_x, v_right, [0.0, ref.y, ref.y + ref.height]))
+        anchor_y = rh if (rh > 0 and ref.y >= rh - 1e-6) else 0.0
+        ys = sorted({round(anchor_y, 4), round(ref.y, 4), round(ref.y + ref.height, 4)})
+        v_chains.append((edge_x, v_right, ys))
         for a in row:
             if a is not ref and abs(a.height - ref.height) > 0.005:
-                v_chains.append((a.x + a.width, True, [a.y, a.y + a.height]))
+                v_chains.append((a.x + a.width, True, sorted({round(a.y, 4), round(a.y + a.height, 4)})))
     return {'h': h_chains, 'v': v_chains}
 
 
-def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int, *, full_width_m: float,
-                     girder_height_m: float, cantilever_m: float = 0.0) -> list[tuple['DefectAnnotation', float, float, float, float]]:
-    """平面圖缺失的 90° 轉折側面，在左／右側視圖上的範圍 [(ann, x, z, w, h)]（x 沿里程＝平面 Y；z 自主梁底起算）。
+def boundary_extension_lines(
+    anns: list['DefectAnnotation'],
+    ref_width_m: float,
+    ref_height_m: float,
+    *,
+    overhang_m: float = 0.25,
+) -> list[tuple[float, float, float, float]]:
+    """當標註超出橋梁本體邊界 [0, W]×[0, H] 時，自動產生從橋緣延伸至標註外的參考延伸線 [(x1, y1, x2, y2)]。"""
+    w = float(ref_width_m or 0.0)
+    h = float(ref_height_m or 0.0)
+    if w <= 0 or h <= 0 or not anns:
+        return []
+    ov = max(0.05, float(overhang_m))
+    # 統計四側邊界需要往外延伸到的最遠端（水平沿 y=0 / y=h；垂直沿 x=0 / x=w）
+    min_x_bot = 0.0
+    max_x_bot = w
+    min_x_top = 0.0
+    max_x_top = w
+    min_y_left = 0.0
+    max_y_left = h
+    min_y_right = 0.0
+    max_y_right = h
 
-    左側視圖看左緣（平面 X 由 0 起）、右側視圖看右緣；落在懸臂板（外側主梁外）者畫在橋面板側面
-    （z 自板底起），其餘（主梁）畫在主梁側面（z 自梁底起）。
+    for a in anns:
+        x0, x1 = a.x, a.x + a.width
+        y0, y1 = a.y, a.y + a.height
+        cy = (y0 + y1) / 2.0
+        cx = (x0 + x1) / 2.0
+        if x0 < -1e-4:
+            if cy <= h / 2.0:
+                min_x_bot = min(min_x_bot, x0 - ov)
+            else:
+                min_x_top = min(min_x_top, x0 - ov)
+        if x1 > w + 1e-4:
+            if cy <= h / 2.0:
+                max_x_bot = max(max_x_bot, x1 + ov)
+            else:
+                max_x_top = max(max_x_top, x1 + ov)
+        if y0 < -1e-4:
+            if cx <= w / 2.0:
+                min_y_left = min(min_y_left, y0 - ov)
+            else:
+                min_y_right = min(min_y_right, y0 - ov)
+        if y1 > h + 1e-4:
+            if cx <= w / 2.0:
+                max_y_left = max(max_y_left, y1 + ov)
+            else:
+                max_y_right = max(max_y_right, y1 + ov)
+
+    segs: list[tuple[float, float, float, float]] = []
+    if min_x_bot < -1e-4:
+        segs.append((min_x_bot, 0.0, 0.0, 0.0))
+    if max_x_bot > w + 1e-4:
+        segs.append((w, 0.0, max_x_bot, 0.0))
+    if min_x_top < -1e-4:
+        segs.append((min_x_top, h, 0.0, h))
+    if max_x_top > w + 1e-4:
+        segs.append((w, h, max_x_top, h))
+    if min_y_left < -1e-4:
+        segs.append((0.0, min_y_left, 0.0, 0.0))
+    if max_y_left > h + 1e-4:
+        segs.append((0.0, h, 0.0, max_y_left))
+    if min_y_right < -1e-4:
+        segs.append((w, min_y_right, w, 0.0))
+    if max_y_right > h + 1e-4:
+        segs.append((w, h, w, max_y_right))
+    return segs
+
+
+def allowed_wrap_sides(ann: 'DefectAnnotation', plan_model: DeckPlanModel | None,
+                       full_width_m: float = 0.0) -> tuple[bool, bool]:
+    """判斷平面圖標註是否允許啟動左右 90° 彎折：(allow_left, allow_right)。
+
+    1. 主梁：標註落在主梁上且寬度 ≈ 梁寬（容差 0.06m）→ 左右兩側彎折皆啟動。
+    2. 橋面板懸臂端：左緣緊貼橋梁左邊界（x <= 0.06）→ 僅左側啟動；右緣緊貼右邊界（x+w >= 全寬-0.06）→ 僅右側啟動。
+    """
+    if ann.view != VIEW_PLAN:
+        return False, False
+    fw = float((plan_model.full_width_m if plan_model is not None else 0.0) or full_width_m or 0.0)
+    cx = ann.x + ann.width / 2.0
+    if plan_model is not None and plan_model.girders:
+        for g in plan_model.girders:
+            if g.x_left - 0.08 <= cx <= g.x_right + 0.08:
+                if abs(ann.width - max(0.10, g.width)) <= 0.06:
+                    return True, True
+    if fw > 0:
+        touch_l = ann.x <= 0.06
+        touch_r = (ann.x + ann.width) >= fw - 0.06
+        if touch_l and not touch_r:
+            return True, False
+        if touch_r and not touch_l:
+            return False, True
+        if touch_l and touch_r:
+            return True, True
+    return False, False
+
+
+def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int, *, full_width_m: float,
+                     girder_height_m: float, cantilever_m: float = 0.0,
+                     span_length_m: float = 0.0, girder_code: str = '') -> list[tuple['DefectAnnotation', float, float, float, float]]:
+    """平面圖缺失的 90° 轉折側面，在左／右側視圖上的範圍 [(ann, x, z, w, h)]（x 沿側視圖由左至右；z 自主梁底起算）。
+
+    主梁雙側彎折時，左／右側視圖皆可顯示該主梁對應側面（不因主梁位於橋左半或右半而被濾掉）；
+    懸臂端則僅在緊貼該側橋緣時顯示於對應側視圖。
     """
     out = []
     fw = float(full_width_m or 0.0)
+    sl = float(span_length_m or 0.0)
+    gc = str(girder_code or '').strip()
     for a in anns:
         if a.view != VIEW_PLAN or a.span_index != span_index:
+            continue
+        if gc and a.component_code.strip() != gc and a.output_group.strip() != gc:
             continue
         wrap = a.wrap_left_m if side == 'left' else a.wrap_right_m
         if wrap <= 0:
             continue
         cx = a.x + a.width / 2.0
-        if (side == 'left' and cx > fw / 2.0) or (side == 'right' and cx < fw / 2.0):
-            continue
         on_cant = cantilever_m > 0 and (cx < cantilever_m or cx > fw - cantilever_m)
+        if not gc and on_cant:
+            if (side == 'left' and cx > fw / 2.0) or (side == 'right' and cx < fw / 2.0):
+                continue
         z0 = float(girder_height_m) if on_cant else 0.0
-        out.append((a, a.y, z0, a.height, wrap))
+        sx = max(0.0, _round2(sl - (a.y + a.height))) if (side == 'right' and sl > 0) else a.y
+        out.append((a, sx, z0, a.height, wrap))
     return out
+
+
+# ── 引線合併與 CAD 鏡像 ──────────────────────────────────────────────────
+
+def callout_group_key(ann: DefectAnnotation) -> str:
+    """引線說明分組鍵：明確指定 leader_group 者共用同一引線，否則沿用同一編號 (target_no) 合併。"""
+    if ann.leader_group.strip():
+        return f'grp:{ann.leader_group.strip()}'
+    return ann.target_no.strip() or ann.id
+
+
+def same_defect_signature(ann: DefectAnnotation) -> tuple[str, str, str, str]:
+    """判定「相同劣化」的特徵簽章：(修補種類, 劣化類型, 維修工法, 輸出分組)。"""
+    det, meth = ann.texts()
+    return (normalize_repair_type(ann.repair_type), det, meth, ann.output_group.strip())
+
+
+def next_leader_group_id(items: list[DefectAnnotation]) -> str:
+    used = {a.leader_group for a in items if a.leader_group}
+    n = 1
+    while f'G{n}' in used:
+        n += 1
+    return f'G{n}'
+
+
+def merge_annotations_leader(
+    items: list[DefectAnnotation],
+    target_ids: list[str] | set[str],
+    *,
+    unify_no: bool = False,
+) -> int:
+    """將指定標註合併共用一條引線（回傳合併筆數）。
+
+    - unify_no=True ：全部改為首筆標註的 target_no，並同步劣化類型／維修工法（與既有同編號合併完全一致）。
+    - unify_no=False：保留各自編號（引線標題顯示 No.1、No.2），透過 leader_group 共用一條引線。
+    """
+    id_set = set(target_ids)
+    picked = [a for a in items if a.id in id_set]
+    if len(picked) < 2:
+        return 0
+    lead = picked[0]
+    lead_det = next((a.deterioration.strip() for a in picked if a.deterioration.strip()), '')
+    lead_meth = next((a.method.strip() for a in picked if a.method.strip()), '')
+    if unify_no:
+        no = lead.target_no.strip() or next_target_no(items)
+        for a in picked:
+            a.target_no = no
+            a.leader_group = ''
+            if lead_det and not a.deterioration.strip():
+                a.deterioration = lead_det
+            if lead_meth and not a.method.strip():
+                a.method = lead_meth
+    else:
+        grp = next((a.leader_group.strip() for a in picked if a.leader_group.strip()), '') or next_leader_group_id(items)
+        for a in picked:
+            a.leader_group = grp
+            if lead_det and not a.deterioration.strip():
+                a.deterioration = lead_det
+            if lead_meth and not a.method.strip():
+                a.method = lead_meth
+    return len(picked)
+
+
+def auto_merge_same_defects(
+    items: list[DefectAnnotation],
+    *,
+    view: str,
+    span_index: int = 1,
+    unify_no: bool = False,
+) -> tuple[int, int]:
+    """自動將目前圖面（同 view＋span_index）內「相同劣化」的標註合併引線。
+
+    回傳 (合併的群組數, 受影響的標註筆數)。
+    """
+    is_span_view = view in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
+    cand = [a for a in items if a.view == view and (not is_span_view or a.span_index == span_index)]
+    buckets: dict[tuple[str, str, str, str], list[DefectAnnotation]] = {}
+    for a in cand:
+        buckets.setdefault(same_defect_signature(a), []).append(a)
+    merged_groups = 0
+    affected = 0
+    for grp in buckets.values():
+        if len(grp) < 2:
+            continue
+        keys = {callout_group_key(a) for a in grp}
+        if len(keys) <= 1 and (not unify_no or len({a.target_no for a in grp}) <= 1):
+            continue
+        cnt = merge_annotations_leader(items, [a.id for a in grp], unify_no=unify_no)
+        if cnt >= 2:
+            merged_groups += 1
+            affected += cnt
+    return merged_groups, affected
+
+
+def unmerge_annotations_leader(items: list[DefectAnnotation], target_ids: list[str] | set[str]) -> int:
+    """解除指定標註的引線合併（拆回各自獨立引線；若與同圖其他標註撞編號，自動配發新編號）。"""
+    id_set = set(target_ids)
+    changed = 0
+    for a in items:
+        if a.id not in id_set:
+            continue
+        siblings = [b for b in items if b.id != a.id and b.view == a.view and b.span_index == a.span_index]
+        same_key = any(callout_group_key(b) == callout_group_key(a) for b in siblings)
+        if not a.leader_group and not same_key:
+            continue
+        a.leader_group = ''
+        if any(b.target_no == a.target_no and a.target_no for b in siblings):
+            a.target_no = next_target_no(items)
+        changed += 1
+    return changed
+
+
+def _flip_location_text(text: str, axis: str) -> str:
+    """鏡像時智慧對調維修位置中的左右／上下游或起終點字樣（如 S1-L ↔ S1-R、上游 ↔ 下游、A1 ↔ A2）。"""
+    s = str(text or '')
+    if not s:
+        return s
+    if axis == 'vertical':
+        # 左右鏡像：先用暫存標記避免雙重替換
+        pairs = (
+            (r'(?<![A-Za-z])L(?![A-Za-z])', r'(?<![A-Za-z])R(?![A-Za-z])', 'L', 'R'),
+            ('左', '右', '左', '右'),
+            ('上游', '下游', '上游', '下游'),
+        )
+        for pat_a, pat_b, rep_a, rep_b in pairs:
+            tok_a, tok_b = '\x01A\x01', '\x01B\x01'
+            s = re.sub(pat_a, tok_a, s)
+            s = re.sub(pat_b, tok_b, s)
+            s = s.replace(tok_a, rep_b).replace(tok_b, rep_a)
+        return s
+    # 上下鏡像（起終點／橋台 A1↔A2；中文與數字相鄰無 \b，改用英數邊界）
+    for pat_a, pat_b, rep_a, rep_b in (
+        (r'(?<![A-Za-z0-9])A1(?![A-Za-z0-9])', r'(?<![A-Za-z0-9])A2(?![A-Za-z0-9])', 'A1', 'A2'),
+        ('起點', '終點', '起點', '終點'),
+    ):
+        tok_a, tok_b = '\x01A\x01', '\x01B\x01'
+        s = re.sub(pat_a, tok_a, s)
+        s = re.sub(pat_b, tok_b, s)
+        s = s.replace(tok_a, rep_b).replace(tok_b, rep_a)
+    return s
+
+
+def mirror_annotation(
+    ann: DefectAnnotation,
+    *,
+    axis: str,
+    axis_pos: float,
+    ref_width_m: float,
+    ref_height_m: float,
+    new_id: str,
+    new_target_no: str | None = None,
+    plan_model: DeckPlanModel | None = None,
+) -> DefectAnnotation:
+    """類似 CAD MIRROR 指令：依垂直軸（左右鏡像）或水平軸（上下鏡像）產生鏡像後的標註。
+
+    - axis='vertical'  ：對 X = axis_pos 左右鏡像；自動對調 wrap_left_m↔wrap_right_m、dim_v_pos、立面 side、位置 L↔R/左↔右/上游↔下游。
+    - axis='horizontal'：對 Y = axis_pos 上下鏡像；自動對調 dim_h_pos、位置 A1↔A2/起點↔終點。
+    - 支援橋梁本體外側（負座標或超出全寬／跨長）對稱鏡像；預設沿用原 target_no 與 leader_group。
+    """
+    margin_x = max(5.0, float(ref_width_m) * 0.5)
+    margin_y = max(5.0, float(ref_height_m) * 0.5)
+    nx, ny = ann.x, ann.y
+    wl, wr = ann.wrap_left_m, ann.wrap_right_m
+    dh, dv = ann.dim_h_pos, ann.dim_v_pos
+    side = ann.side
+    if axis == 'vertical':
+        raw_x = 2.0 * float(axis_pos) - (ann.x + ann.width)
+        nx = _round2(max(-margin_x, min(float(ref_width_m) + margin_x - ann.width, raw_x)))
+        wl, wr = wr, wl
+        dv = 'right' if dv == 'left' else 'left'
+        if ann.view in ELEVATION_VIEWS:
+            side = 'R' if ann.resolved_side(ref_width_m) == 'L' else 'L'
+    else:
+        raw_y = 2.0 * float(axis_pos) - (ann.y + ann.height)
+        ny = _round2(max(-margin_y, min(float(ref_height_m) + margin_y - ann.height, raw_y)))
+        dh = 'above' if dh == 'below' else 'below'
+
+    comp = ann.component_code
+    if ann.view == VIEW_PLAN and plan_model is not None:
+        detected = detect_plan_component(plan_model, nx, ny, ann.width, ann.height)
+        if detected:
+            comp = detected
+
+    return replace(
+        ann,
+        id=new_id,
+        x=nx,
+        y=ny,
+        side=side,
+        target_no=ann.target_no if new_target_no is None else new_target_no,
+        component_code=comp,
+        location_text=_flip_location_text(ann.location_text, axis),
+        wrap_left_m=wl,
+        wrap_right_m=wr,
+        dim_h_pos=dh,
+        dim_v_pos=dv,
+    )
+
+
+# ── 延伸線段與水流方向（上下游側） ─────────────────────────────────────────
+
+FLOW_NONE = ''
+FLOW_L2R = 'L2R'   # 左 → 右（左＝上游側、右＝下游側）
+FLOW_R2L = 'R2L'   # 右 → 左（右＝上游側、左＝下游側）
+FLOW_T2B = 'T2B'   # 上 → 下（上＝上游側、下＝下游側）
+FLOW_B2T = 'B2T'   # 下 → 上（下＝上游側、上＝下游側）
+
+FLOW_CHOICES: tuple[tuple[str, str], ...] = (
+    (FLOW_NONE, '水流：未標示'),
+    (FLOW_L2R, '水流：左 → 右（左上游／右下游）'),
+    (FLOW_R2L, '水流：右 → 左（右上游／左下游）'),
+    (FLOW_T2B, '水流：上 → 下（上上游／下下游）'),
+    (FLOW_B2T, '水流：下 → 上（下上游／上下游）'),
+)
+_VALID_FLOWS = {k for k, _ in FLOW_CHOICES}
+
+
+def normalize_flow_direction(raw) -> str:
+    s = str(raw or '').strip().upper()
+    return s if s in _VALID_FLOWS else FLOW_NONE
+
+
+def side_flow_tag(flow_direction: str, side: str) -> str:
+    """依水流方向回傳左／右側視圖對應的「上游側」或「下游側」（無或縱向水流回傳空字串）。"""
+    fd = normalize_flow_direction(flow_direction)
+    if fd == FLOW_L2R:
+        return '上游側' if side == 'left' else '下游側'
+    if fd == FLOW_R2L:
+        return '下游側' if side == 'left' else '上游側'
+    return ''
+
+
+@dataclass
+class ExtensionLine:
+    """圖面手動延伸線段（如橋台翼牆、外側參考基準線；左下角原點、單位 m，支援負座標與超出邊界）。"""
+
+    id: str
+    view: str = VIEW_PLAN
+    span_index: int = 1
+    x1: float = 0.0
+    y1: float = 0.0
+    x2: float = 0.0
+    y2: float = 0.0
+    label: str = ''
+    dashed: bool = True
+
+    @property
+    def length_m(self) -> float:
+        return _round2(((self.x2 - self.x1) ** 2 + (self.y2 - self.y1) ** 2) ** 0.5)
+
+    def to_dict(self) -> dict:
+        return {
+            'id': self.id,
+            'view': self.view,
+            'span_index': int(self.span_index),
+            'x1': _round2(self.x1),
+            'y1': _round2(self.y1),
+            'x2': _round2(self.x2),
+            'y2': _round2(self.y2),
+            'label': self.label,
+            'dashed': bool(self.dashed),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> 'ExtensionLine':
+        view = str(raw.get('view') or VIEW_PLAN)
+        if view not in VALID_VIEWS:
+            view = VIEW_PLAN
+        return cls(
+            id=str(raw.get('id') or 'ext_001'),
+            view=view,
+            span_index=max(1, int(raw.get('span_index') or 1)),
+            x1=_round2(_float(raw.get('x1'))),
+            y1=_round2(_float(raw.get('y1'))),
+            x2=_round2(_float(raw.get('x2'))),
+            y2=_round2(_float(raw.get('y2'))),
+            label=str(raw.get('label') or '').strip(),
+            dashed=bool(raw.get('dashed', True)),
+        )
+
+
+def next_extension_line_id(lines: list[ExtensionLine]) -> str:
+    used = {ln.id for ln in lines}
+    n = 1
+    while f'ext_{n:03d}' in used:
+        n += 1
+    return f'ext_{n:03d}'
 
 
 def classify_repair_type(component: str, text: str) -> str:
@@ -462,6 +952,8 @@ def classify_repair_type(component: str, text: str) -> str:
         return REPAIR_TYPE_CRACK
     if any(k in blob for k in _VEG_KEYWORDS):
         return REPAIR_TYPE_VEG
+    if any(k in blob for k in _CLEAN_KEYWORDS):
+        return REPAIR_TYPE_CLEAN
     return REPAIR_TYPE_OTHER
 
 
@@ -530,6 +1022,8 @@ def extract_rebar_targets(latest_scan: dict | None, *, min_u: int = 0) -> list[d
             w, h = (1.0, 0.15)
         elif rtype == REPAIR_TYPE_VEG:
             w, h = 0.6, 0.6
+        elif rtype == REPAIR_TYPE_CLEAN:
+            w, h = 1.6, 1.0
         else:
             w, h = 1.0, 0.6
         if rtype in LENGTH_TYPES and not parsed and d['unit'] in ('m', '公尺', 'M'):
@@ -603,11 +1097,53 @@ def load_annotations(folder: Path | str | None) -> list[DefectAnnotation]:
     return [DefectAnnotation.from_dict(x) for x in items if isinstance(x, dict)]
 
 
-def save_annotations(folder: Path | str, items: list[DefectAnnotation], *, ref_width_m: float = 0.0) -> Path:
+def load_annotations_extras(folder: Path | str | None) -> dict:
+    """讀取 annotations.json 中的輔助設定：水流方向、水流偏移、延伸線段與各橋獨立製圖區狀態。"""
+    empty = {'flow_direction': FLOW_NONE, 'flow_offset_rel': (0.0, 0.0), 'extension_lines': [], 'diagram_state': {}}
+    if not folder:
+        return empty
     path = Path(folder) / BASIC / ANNOTATIONS_FILE
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(raw, dict):
+        return empty
+    fd = normalize_flow_direction(raw.get('flow_direction'))
+    raw_off = raw.get('flow_offset_rel')
+    if isinstance(raw_off, (list, tuple)) and len(raw_off) >= 2:
+        try:
+            foff = (float(raw_off[0]), float(raw_off[1]))
+        except (TypeError, ValueError):
+            foff = (0.0, 0.0)
+    else:
+        foff = (0.0, 0.0)
+    raw_lines = raw.get('extension_lines') or []
+    lines = [ExtensionLine.from_dict(x) for x in raw_lines if isinstance(x, dict)]
+    dstate = dict(raw.get('diagram_state')) if isinstance(raw.get('diagram_state'), dict) else {}
+    return {'flow_direction': fd, 'flow_offset_rel': foff, 'extension_lines': lines, 'diagram_state': dstate}
+
+
+def save_annotations(
+    folder: Path | str,
+    items: list[DefectAnnotation],
+    *,
+    ref_width_m: float = 0.0,
+    flow_direction: str = FLOW_NONE,
+    flow_offset_rel: tuple[float, float] = (0.0, 0.0),
+    extension_lines: list[ExtensionLine] | None = None,
+    diagram_state: dict | None = None,
+) -> Path:
+    path = Path(folder) / BASIC / ANNOTATIONS_FILE
+    dx_r = round(float(flow_offset_rel[0]), 4) if flow_offset_rel else 0.0
+    dy_r = round(float(flow_offset_rel[1]), 4) if flow_offset_rel else 0.0
     payload = {
         'schema': 'bridgerepair.annotations/1',
         'summary': summarize_annotations(items),
+        'flow_direction': normalize_flow_direction(flow_direction),
+        'flow_offset_rel': [dx_r, dy_r],
+        'diagram_state': dict(diagram_state) if isinstance(diagram_state, dict) else {},
+        'extension_lines': [ln.to_dict() for ln in (extension_lines or [])],
         'items': [a.to_cad_dict(ref_width_m) for a in items],
     }
     return atomic_write_json(path, payload)

@@ -588,6 +588,7 @@ class RepairWindow(QMainWindow):
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
         self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
+        self.overview_panel.save_diagram_state_requested.connect(self.save_bridge_diagram_state)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
         self.tabs.addTab(self.overview_panel, '📋 總覽')
@@ -1849,9 +1850,21 @@ class RepairWindow(QMainWindow):
         if folder is None:
             return
         ref_w = float(self.overview_panel._section_model.full_width or 0.0)
-        workspace.save_bridge_annotations(folder, items, ref_width_m=ref_w)
+        flow_dir = self.overview_panel.section_diagram.flow_direction()
+        flow_off = self.overview_panel.section_diagram.flow_offset_rel()
+        ext_lines = self.overview_panel.section_diagram.extension_lines()
+        dstate = self.overview_panel.section_diagram.diagram_state()
+        workspace.save_bridge_annotations(
+            folder, items, ref_width_m=ref_w,
+            flow_direction=flow_dir, flow_offset_rel=flow_off,
+            extension_lines=ext_lines, diagram_state=dstate,
+        )
         if self.data is not None:
             self.data.annotations = list(items)
+            self.data.flow_direction = flow_dir
+            self.data.flow_offset_rel = flow_off
+            self.data.diagram_state = dict(dstate)
+            self.data.extension_lines = list(ext_lines)
             merged_vals = dict(self.current.values)
             for k, v in self.overview_panel.current_form_values().items():
                 if v:
@@ -1888,6 +1901,18 @@ class RepairWindow(QMainWindow):
         if self.data is not None:
             self.data.sheet_layout = plan
 
+    def save_bridge_diagram_state(self):
+        """手動儲存本橋目前的製圖區按鈕狀態（橫向90°、圖層、跨號、護欄等）、標註、水流與排版設定。"""
+        if self.current is None:
+            return
+        anns = self.overview_panel.section_diagram.annotations()
+        self.save_bridge_annotations(anns)
+        plan = self.overview_panel.section_diagram.sheet_layout()
+        if plan is not None:
+            self.save_bridge_sheet_layout(plan)
+        self.log(f'{self.current.label}：已儲存目前製圖區狀態、標註與排版設定')
+        theme.show_toast(self, f'✓ 已儲存「{self.current.name}」目前製圖區設定與標註', kind='success', ms=2500)
+
     def _run_zwcad_export(
         self,
         *,
@@ -1911,6 +1936,9 @@ class RepairWindow(QMainWindow):
             if v:
                 merged_vals[k] = v
         anns = self.overview_panel.section_diagram.annotations()
+        flow_dir = self.overview_panel.section_diagram.flow_direction()
+        flow_off = self.overview_panel.section_diagram.flow_offset_rel()
+        ext_lines = self.overview_panel.section_diagram.extension_lines()
         # 有設定維修資料夾時匯出到 {維修資料夾}\cad_export（DXF 圖片連結隨成果一起保存）
         export_dir = (self.data.cad_export_dir() if self.data is not None
                       else folder / folders.BASIC / cad_export.EXPORT_SUBDIR)
@@ -1922,6 +1950,9 @@ class RepairWindow(QMainWindow):
                 export_dir=export_dir,
                 scale=scale,
                 annotations=anns,
+                flow_direction=flow_dir,
+                flow_offset_rel=flow_off,
+                extension_lines=ext_lines,
                 include_location=include_location,
                 include_photos=include_photos,
                 layout_plan=layout_plan,
