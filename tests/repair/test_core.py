@@ -1599,3 +1599,174 @@ def test_v27_rail_u_filter_photo_caption_wrap_dims_and_output_groups(tmp_path):
              for e in msp if e.dxftype() in ('MTEXT', 'TEXT')]
     assert any('橋面板修復平面示意圖' in t for t in texts)
     assert sum(1 for t in texts if t.startswith('No.1')) == 1
+
+
+def test_v28_mirror_leader_merge_and_side_wrap_fixes(tmp_path):
+    """v2.8.000：fmt_num 整數去零修正、右側視圖 X 鏡像、CAD 鏡像操作、相同劣化引線合併與解除。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, VIEW_SECTION, DefectAnnotation,
+        auto_merge_same_defects, callout_group_key, merge_annotations_leader, mirror_annotation,
+        side_wrap_strips, unmerge_annotations_leader,
+    )
+    from bridgerepair.core.section import fmt_num
+
+    # 1. fmt_num(20.0, 0) 不可把整數尾端的 0 截成 '2'
+    assert fmt_num(20.0, 0) == '20'
+    assert fmt_num(100.0, 0) == '100'
+    assert fmt_num(1.50, 2) == '1.5'
+    assert fmt_num(0.0, 0) == '0'
+
+    # 2. CAD 鏡像：左右鏡像對調 X、wrap_left↔wrap_right、dim_v_pos、維修位置 S1-L→S1-R
+    a_left = DefectAnnotation(
+        id='ann_001', view=VIEW_PLAN, span_index=1, x=0.0, y=0.70, width=0.30, height=5.00,
+        target_no='No.1', location_text='S1-L', wrap_left_m=0.20, dim_v_pos='left',
+    )
+    a_right = mirror_annotation(
+        a_left, axis='vertical', axis_pos=10.10 / 2.0,
+        ref_width_m=10.10, ref_height_m=6.30, new_id='ann_002',
+    )
+    assert abs(a_right.x - 9.80) < 1e-6 and abs(a_right.y - 0.70) < 1e-6
+    assert a_right.wrap_left_m == 0.0 and abs(a_right.wrap_right_m - 0.20) < 1e-6
+    assert a_right.location_text == 'S1-R' and a_right.dim_v_pos == 'right'
+    assert a_right.target_no == 'No.1'
+
+    # 上下鏡像對調 Y、A1↔A2、dim_h_pos
+    a_top = mirror_annotation(
+        DefectAnnotation(id='ann_003', view=VIEW_PLAN, span_index=1, x=1.0, y=0.5, width=0.6, height=0.6,
+                         target_no='No.2', location_text='A1橋台-上游', dim_h_pos='below'),
+        axis='horizontal', axis_pos=6.30 / 2.0, ref_width_m=10.10, ref_height_m=6.30, new_id='ann_004',
+    )
+    assert abs(a_top.y - 5.20) < 1e-6 and a_top.location_text == 'A2橋台-上游' and a_top.dim_h_pos == 'above'
+
+    # 立面左右鏡像對調 side L↔R
+    sec_l = DefectAnnotation(id='ann_005', view=VIEW_SECTION, x=0.5, y=0.3, width=0.8, height=0.4, side='L')
+    sec_r = mirror_annotation(sec_l, axis='vertical', axis_pos=5.0, ref_width_m=10.0, ref_height_m=3.0, new_id='ann_006')
+    assert abs(sec_r.x - 8.7) < 1e-6 and sec_r.side == 'R'
+
+    # 3. 側視圖 90° 轉折：左側 x＝y；右側由終點往起點看，x＝span_length_m - (y + height)
+    left_strips = side_wrap_strips([a_left, a_right], 'left', 1, full_width_m=10.10, girder_height_m=0.0, span_length_m=6.30)
+    right_strips = side_wrap_strips([a_left, a_right], 'right', 1, full_width_m=10.10, girder_height_m=0.0, span_length_m=6.30)
+    assert len(left_strips) == 1 and left_strips[0][0].id == 'ann_001' and abs(left_strips[0][1] - 0.70) < 1e-6
+    assert len(right_strips) == 1 and right_strips[0][0].id == 'ann_002' and abs(right_strips[0][1] - 0.60) < 1e-6
+
+    # 4. 相同劣化引線合併（保留原編號 No.1、No.2 與統一編號兩種模式）與解除合併
+    d1 = DefectAnnotation(id='a1', view=VIEW_PLAN, span_index=1, x=0.2, y=1.0, width=0.5, height=1.0,
+                          target_no='No.1', location_text='1G1', repair_type=REPAIR_TYPE_REBAR)
+    d2 = DefectAnnotation(id='a2', view=VIEW_PLAN, span_index=1, x=5.0, y=1.0, width=0.5, height=1.0,
+                          target_no='No.2', location_text='1G3', repair_type=REPAIR_TYPE_REBAR)
+    d3 = DefectAnnotation(id='a3', view=VIEW_PLAN, span_index=1, x=0.2, y=0.1, width=0.6, height=0.6,
+                          target_no='No.3', location_text='A1橋台', repair_type=REPAIR_TYPE_VEG)
+    items = [d1, d2, d3]
+    gcnt, aff = auto_merge_same_defects(items, view=VIEW_PLAN, span_index=1, unify_no=False)
+    assert (gcnt, aff) == (1, 2)
+    assert callout_group_key(d1) == callout_group_key(d2) and callout_group_key(d3) != callout_group_key(d1)
+    callout_txt = cad_export.format_group_callout([d1, d2], 8.0)
+    assert callout_txt.startswith('No.1、No.2\n')
+    assert '維修位置:1G1、1G3' in callout_txt and '=1.00m²' in callout_txt
+
+    # 解除合併後各自獨立
+    assert unmerge_annotations_leader(items, ['a2']) == 1
+    assert callout_group_key(d1) != callout_group_key(d2)
+
+    # 手動合併（統一編號）並驗證 DXF 僅輸出一則合併引線文字
+    assert merge_annotations_leader(items, ['a1', 'a2'], unify_no=True) == 2
+    assert d1.target_no == 'No.1' and d2.target_no == 'No.1'
+
+    # 序列化保留 leader_group
+    merge_annotations_leader(items, ['a1', 'a2'], unify_no=False)
+    rt = DefectAnnotation.from_dict(d1.to_cad_dict(8.0))
+    assert rt.leader_group == d1.leader_group and rt.leader_group != ''
+
+    # DXF 匯出：同 leader_group 的不同編號（No.1、No.2）合成一則 MTEXT
+    d2.target_no = 'No.2'
+    folder = folders.ensure(tmp_path / '08.合併引線橋')
+    data = workspace.load(folder)
+    excel_vals = {'spans': '1', 'length': '6.3', 'full_width': '10.1', 'girder_type': '實心板梁', 'deck': '0.45', 'railing': '0.85'}
+    plan = sheet_layout.build_default_layout(full_width_m=10.1, span_length_m=6.3)
+    res = cad_export.export_zwcad_package(data, '合併引線橋', excel_vals, export_dir=tmp_path / 'out2', scale=100,
+                                          annotations=[d1, d2, d3], include_photos=False, include_location=False,
+                                          layout_plan=plan)
+    msp = ezdxf.readfile(str(res.dxf_path)).modelspace()
+    mtexts = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
+    assert any('No.1、No.2' in t and '1G1、1G3' in t for t in mtexts)
+
+
+def test_v28_out_of_bounds_extension_lines_and_flow_direction(tmp_path):
+    """v2.8.000：橋梁本體外側標註（負座標／超出邊界）、自動與手動延伸線段、水流方向（上下游側）存檔與 DXF 匯出。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core.annotations import (
+        FLOW_L2R, FLOW_R2L, REPAIR_TYPE_VEG, VIEW_PLAN, DefectAnnotation, ExtensionLine,
+        boundary_extension_lines, dimension_chains, load_annotations_extras, mirror_annotation,
+        save_annotations, side_flow_tag,
+    )
+
+    # 1. 木本植生放在 (0, 0) 左下外側 (-0.30, -0.30) 與右側超出邊界：自動產生邊界延伸線與正確連續尺寸
+    veg_bl = DefectAnnotation(
+        id='ann_v1', view=VIEW_PLAN, span_index=1, x=-0.30, y=-0.30, width=0.60, height=0.60,
+        target_no='No.1', location_text='A1橋台-上游側翼牆', repair_type=REPAIR_TYPE_VEG,
+    )
+    veg_tr = DefectAnnotation(
+        id='ann_v2', view=VIEW_PLAN, span_index=1, x=10.20, y=6.10, width=0.60, height=0.60,
+        target_no='No.2', location_text='A2橋台-下游側翼牆', repair_type=REPAIR_TYPE_VEG,
+    )
+    auto_segs = boundary_extension_lines([veg_bl, veg_tr], ref_width_m=10.10, ref_height_m=6.30)
+    # 左下同時超出 x<0 與 y<0；右上同時超出 x>W 與 y>H
+    assert any(x1 < 0.0 and y1 == 0.0 and x2 == 0.0 for x1, y1, x2, y2 in auto_segs)
+    assert any(x1 == 0.0 and y1 < 0.0 and y2 == 0.0 for x1, y1, x2, y2 in auto_segs)
+    assert any(x2 > 10.10 and y1 == 6.30 for x1, y1, x2, y2 in auto_segs)
+    assert any(x1 == 10.10 and y2 > 6.30 for x1, y1, x2, y2 in auto_segs)
+
+    chains = dimension_chains([veg_bl], ref_width_m=10.10, ref_height_m=6.30)
+    assert chains['h'] and chains['h'][0][2] == [-0.30, 0.0, 0.30]
+    assert chains['v'] and chains['v'][0][2] == [-0.30, 0.0, 0.30]
+
+    # 2. 左右鏡像同時支援外側座標，並自動對調「上游↔下游」
+    mir = mirror_annotation(
+        veg_bl, axis='vertical', axis_pos=10.10 / 2.0,
+        ref_width_m=10.10, ref_height_m=6.30, new_id='ann_v3',
+    )
+    assert abs(mir.x - 9.80) < 1e-6 and abs(mir.y - (-0.30)) < 1e-6
+    assert '下游側' in mir.location_text
+
+    # 3. 水流方向與左右側視圖「上游側／下游側」對應
+    assert side_flow_tag(FLOW_L2R, 'left') == '上游側' and side_flow_tag(FLOW_L2R, 'right') == '下游側'
+    assert side_flow_tag(FLOW_R2L, 'left') == '下游側' and side_flow_tag(FLOW_R2L, 'right') == '上游側'
+
+    # 4. 儲存與還原 annotations.json（含 flow_direction 與 extension_lines）
+    folder = folders.ensure(tmp_path / '09.水流延伸橋')
+    ext = ExtensionLine(id='ext_001', view=VIEW_PLAN, span_index=1, x1=-1.50, y1=0.0, x2=0.0, y2=0.0, label='翼牆線')
+    save_annotations(folder, [veg_bl], ref_width_m=10.10, flow_direction=FLOW_L2R, extension_lines=[ext])
+    extras = load_annotations_extras(folder)
+    assert extras['flow_direction'] == FLOW_L2R
+    assert len(extras['extension_lines']) == 1 and extras['extension_lines'][0].label == '翼牆線'
+
+    data = workspace.load(folder)
+    assert data.flow_direction == FLOW_L2R and len(data.extension_lines) == 1
+
+    # 5. DXF 匯出驗證：圖層 '4' 含延伸線段與水流方向文字，側視圖標題帶（上游側）
+    excel_vals = {
+        'spans': '2', 'length': '20', 'full_width': '10.1',
+        'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=10.1, span_length_m=10.0, span_count=2)
+    sl_blk = plan.block_of(sheet_layout.BLOCK_SIDE_LEFT)
+    if sl_blk is not None:
+        sl_blk.visible = True
+    res = cad_export.export_zwcad_package(
+        data, '水流延伸橋', excel_vals, export_dir=tmp_path / 'out_flow', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    msp = doc.modelspace()
+    texts = [e.dxf.text for e in msp if e.dxftype() == 'TEXT']
+    assert '水流方向' in texts and '上游側' in texts and '下游側' in texts
+    assert '翼牆線' in texts
+    assert any('左側視圖（上游側）' in t for t in texts)
+    dashed_l4 = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '4' and e.dxf.linetype == 'DASHED']
+    assert len(dashed_l4) >= 3
+
+

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -28,6 +29,7 @@ from ..core.annotations import (
     REPAIR_TYPES,
     VIEW_PLAN,
     DefectAnnotation,
+    callout_group_key,
     normalize_repair_type,
     parse_photo_caption,
     unit_of,
@@ -44,7 +46,7 @@ class AnnotationNoteDialog(QDialog):
                  groups: list[str] | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f'缺失備註 — {ann.target_no or ann.id}')
-        self.resize(620, 560)
+        self.resize(560, 520)
         self._orig = ann
         self._siblings = [a for a in (siblings or []) if a.id != ann.id]
         self._ref_w = float(ref_width_m or 8.5)
@@ -52,7 +54,7 @@ class AnnotationNoteDialog(QDialog):
         self._targets = list(targets or [])
 
         lay = QVBoxLayout(self)
-        tip = QLabel('連點兩下標註即可開啟；同一編號（No.）的缺失會合併成一則引線說明。')
+        tip = QLabel('連點兩下標註即可開啟；同編號或已合併引線群組的缺失會共用一則引線說明。')
         tip.setStyleSheet('color:#475569;')
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -139,7 +141,12 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('備註', self.note_edit)
         lay.addLayout(form)
 
-        lay.addWidget(QLabel('引線說明預覽（同編號合併）：'))
+        # 同引線群組同步選項（避免修改第 2 筆時被第 1 筆的舊劣化／工法蓋掉）
+        self.sync_group_cb = QCheckBox('同步「劣化類型、維修工法、輸出分組」至同引線群組的其他標註')
+        self.sync_group_cb.setChecked(True)
+        lay.addWidget(self.sync_group_cb)
+
+        lay.addWidget(QLabel('引線說明預覽（同編號／同群組合併）：'))
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setStyleSheet('font-family:"Microsoft JhengHei"; background:#f8fafc;')
@@ -201,6 +208,9 @@ class AnnotationNoteDialog(QDialog):
             if rt:
                 self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(rt)))
 
+    def sync_to_group(self) -> bool:
+        return self.sync_group_cb.isChecked() and not self.sync_group_cb.isHidden()
+
     def result_annotation(self) -> DefectAnnotation:
         rtype = normalize_repair_type(self.kind_box.currentData())
         is_plan = self._orig.view == VIEW_PLAN
@@ -223,8 +233,15 @@ class AnnotationNoteDialog(QDialog):
     def _refresh_preview(self, *_):
         from ..core.cad_export import format_group_callout
         ann = self.result_annotation()
-        key = ann.target_no or ann.id
-        group = [ann] + [a for a in self._siblings if (a.target_no or a.id) == key and a.view == ann.view]
+        key = callout_group_key(ann)
+        peers = [
+            a for a in self._siblings
+            if callout_group_key(a) == key and a.view == ann.view and a.span_index == ann.span_index
+        ]
+        self.sync_group_cb.setVisible(bool(peers))
+        if peers:
+            self.sync_group_cb.setText(f'同步「劣化類型、維修工法、輸出分組」至同引線群組（共 {len(peers) + 1} 筆）')
+        group = [ann] + peers
         self.preview.setPlainText(format_group_callout(group, self._ref_w))
 
 

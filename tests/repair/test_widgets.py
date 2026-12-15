@@ -1235,3 +1235,201 @@ def test_annotation_note_dialog_zoom_keys_groups_and_side_sync(tmp_path, monkeyp
     rail = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_RAIL)
     assert rail.unit == 'm' and rail.quantity == max(rail.width, rail.height)
     _ = QPointF
+
+
+def test_v28_cad_mirror_leader_merge_undo_and_side_sync_ui(tmp_path, monkeypatch):
+    """v2.8.000：CAD 鏡像（含兩點指定軸線）、相同劣化引線合併、復原／重做、快切下拉與同步側視圖修正。"""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtTest import QTest
+    from bridgerepair.core.annotations import REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, callout_group_key
+    from bridgerepair.ui import annotation_note_dialog as nd
+
+    lst = tmp_path / 'v28_test.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['板橋測試'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'spans': '1', 'length': '6.3', 'distribution': '1@6.3M', 'full_width': '10.1', 'width_min': '9.5',
+        'girder_type': '實心板梁', 'girder_material': '鋼筋混凝土', 'deck': '0.45', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1360, 840)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    sd = panel.section_diagram
+    sd.show_tab(1)
+
+    # 1. 建立左側邊緣 S1-L（90° 左側面 20cm），測試同步側視圖與鏡像到 S1-R
+    a1 = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_REBAR)
+    a1.x, a1.y, a1.width, a1.height = 0.0, 0.70, 0.30, 5.00
+    a1.location_text = 'S1-L'
+    a1.wrap_left_m = 0.20
+    sd._sync_overlays()
+    sd._refresh_wrap_strips()
+    assert not sd.plan_side_canvas.isHidden() and sd.plan_side_canvas.side() == 'left'
+    assert abs(sd.plan_side_canvas._wrap_strips[0][1] - 0.70) < 1e-6
+
+    # 渲染精簡高度同步側視圖（150px）確認不會出錯
+    img_side = QImage(820, 150, QImage.Format.Format_ARGB32)
+    ps = QPainter(img_side)
+    sd.plan_side_canvas.render_to(ps, img_side.rect())
+    ps.end()
+
+    # 一鍵左右鏡像（沿橋中心線）：產生 S1-R、自動換成右側面 20cm，並切換同步側視圖到右側（X＝0.60m）
+    mirrored = sd.mirror_selected('vertical', keep_source=True)
+    assert len(mirrored) == 1
+    m1 = mirrored[0]
+    assert abs(m1.x - 9.80) < 1e-6 and m1.location_text == 'S1-R' and abs(m1.wrap_right_m - 0.20) < 1e-6
+    assert sd.plan_side_canvas.side() == 'right'
+    assert sd.plan_side_canvas._wrap_strips and abs(sd.plan_side_canvas._wrap_strips[0][1] - 0.60) < 1e-6
+
+    # 手動切換同步側視圖與關閉按鈕
+    sd._set_plan_side_manual('left')
+    assert sd.plan_side_canvas.side() == 'left'
+    sd._set_plan_side_manual('hidden')
+    assert sd.plan_side_canvas.isHidden()
+
+    # 2. CAD 兩點指定鏡像軸互動模式
+    img_plan = QImage(900, 620, QImage.Format.Format_ARGB32)
+    pp = QPainter(img_plan)
+    sd.plan_canvas.render_to(pp, img_plan.rect())
+    pp.end()
+    sd.plan_canvas.resize(900, 620)
+    sd._on_overlay_selection_changed(a1.id)
+    sd.start_cad_mirror(keep_source=True)
+    assert sd.plan_canvas.overlay.is_mirror_mode()
+    tf = sd.plan_canvas.overlay.transform()
+    p1 = tf.to_px(5.05, 1.0).toPoint()
+    p2 = tf.to_px(5.05, 5.0).toPoint()
+    QTest.mouseClick(sd.plan_canvas, Qt.MouseButton.LeftButton, pos=p1)
+    QTest.mouseMove(sd.plan_canvas, pos=p2)
+    QTest.mouseClick(sd.plan_canvas, Qt.MouseButton.LeftButton, pos=p2)
+    assert not sd.plan_canvas.overlay.is_mirror_mode()
+    assert len(sd.annotations()) == 3
+
+    # 復原（Ctrl+Z）移除兩點鏡像新增的標註，重做恢復
+    sd.undo_annotations()
+    assert len(sd.annotations()) == 2
+    sd.redo_annotations()
+    assert len(sd.annotations()) == 3
+    sd.undo_annotations()
+    assert len(sd.annotations()) == 2
+
+    # 3. 相同劣化引線合併（保留原編號 No.1、No.2）＋ 不同劣化不受影響 ＋ 解除合併
+    a3 = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_REBAR)
+    a3.target_no = 'No.2'
+    a4 = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_VEG)
+    a4.target_no = 'No.3'
+    gcnt, aff = sd.auto_merge_current_view(unify_no=False)
+    assert gcnt == 1 and aff == 3
+    cur_a1 = next(a for a in sd.annotations() if a.id == a1.id)
+    assert callout_group_key(cur_a1) == callout_group_key(a3)
+    assert callout_group_key(a4) != callout_group_key(cur_a1)
+
+    # 編輯備註時「同步至同引線群組」生效
+    def fake_exec(dlg):
+        assert not dlg.sync_group_cb.isHidden() and dlg.sync_group_cb.isChecked()
+        dlg.meth_edit.setText('混凝土剝落(鋼筋裸露)修補，詳ST-9a')
+        return True
+
+    monkeypatch.setattr(nd.AnnotationNoteDialog, 'exec', fake_exec)
+    sd.open_note_dialog(a3.id)
+    assert all(a.method == '混凝土剝落(鋼筋裸露)修補，詳ST-9a' for a in sd.annotations() if a.id in (a1.id, m1.id, a3.id))
+
+    # 解除合併
+    sd._on_overlay_selection_changed(a3.id)
+    assert sd.unmerge_selected_leaders() == 1
+    assert callout_group_key(sd._selected_annotation()) != callout_group_key(next(a for a in sd.annotations() if a.id == a1.id))
+
+    # 快切下拉可直接選取標註
+    idx_a4 = sd.ann_pick_box.findData(a4.id)
+    assert idx_a4 > 0
+    sd.ann_pick_box.setCurrentIndex(idx_a4)
+    assert sd._selected_ann_id == a4.id
+    _ = QPoint
+
+
+def test_v28_out_of_bounds_extension_lines_and_flow_ui(tmp_path):
+    """v2.8.000：橋體外側標註（負座標／拖曳跨界）、CAD 兩點延伸線段繪製與刪除、水流方向標註 UI 與畫布渲染。"""
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtTest import QTest
+    from bridgerepair.core.annotations import FLOW_L2R, FLOW_R2L, FLOW_T2B, REPAIR_TYPE_VEG, VIEW_PLAN
+
+    lst = tmp_path / 'v28_flow.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['植生水流橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'spans': '2', 'length': '20', 'distribution': '2@10M', 'full_width': '10.1', 'width_min': '9.5',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '4',
+        'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1360, 840)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    sd = panel.section_diagram
+    sd.show_tab(1)
+
+    # 1. 新增木本植生並透過微調條移動至 (0,0) 外側 (-0.30, -0.30)，不再被邊界卡回 0.0
+    veg = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_VEG)
+    sd.ann_x_spin.setValue(-0.30)
+    sd.ann_y_spin.setValue(-0.30)
+    assert abs(veg.x - (-0.30)) < 1e-6 and abs(veg.y - (-0.30)) < 1e-6
+
+    # 方向鍵往左移可繼續負方向跨出邊界
+    sd.plan_canvas.resize(900, 620)
+    img = QImage(900, 620, QImage.Format.Format_ARGB32)
+    p = QPainter(img)
+    sd.plan_canvas.render_to(p, img.rect())
+    p.end()
+    QTest.keyClick(sd.plan_canvas, Qt.Key.Key_Left)
+    assert veg.x < -0.30
+
+    # 2. CAD 兩點延伸線段互動模式（點擊 (0,0) → (-1.5, 0)）＋ 點選線段按 Del 刪除 ＋ 復原
+    sd.start_extension_line_mode()
+    assert sd.plan_canvas.overlay.is_line_mode()
+    tf = sd.plan_canvas.overlay.transform()
+    p1 = tf.to_px(0.0, 0.0).toPoint()
+    p2 = tf.to_px(-1.50, 0.0).toPoint()
+    QTest.mouseClick(sd.plan_canvas, Qt.MouseButton.LeftButton, pos=p1)
+    QTest.mouseMove(sd.plan_canvas, pos=p2)
+    QTest.mouseClick(sd.plan_canvas, Qt.MouseButton.LeftButton, pos=p2)
+    assert not sd.plan_canvas.overlay.is_line_mode()
+    assert len(sd.extension_lines()) == 1
+    ln = sd.extension_lines()[0]
+    assert abs(ln.x1 - 0.0) < 1e-6 and ln.x2 < -0.5
+
+    # 點選線段中點並按 Del 刪除，再復原回來
+    mid_px = tf.to_px((ln.x1 + ln.x2) / 2.0, (ln.y1 + ln.y2) / 2.0).toPoint()
+    QTest.mouseClick(sd.plan_canvas, Qt.MouseButton.LeftButton, pos=mid_px)
+    QTest.keyClick(sd.plan_canvas, Qt.Key.Key_Delete)
+    assert len(sd.extension_lines()) == 0
+    sd.undo_annotations()
+    assert len(sd.extension_lines()) == 1
+
+    # 一鍵延伸橋台邊界線（左右各 1 條）與清除
+    added = sd.add_boundary_extension_guides(1.5)
+    assert len(added) == 2 and len(sd.extension_lines()) == 3
+    assert sd.clear_view_extension_lines() == 3 and len(sd.extension_lines()) == 0
+
+    # 3. 水流方向切換（L2R / R2L / T2B）同步至四張畫布並無異常渲染
+    idx_l2r = sd.flow_dir_box.findData(FLOW_L2R)
+    assert idx_l2r > 0
+    sd.flow_dir_box.setCurrentIndex(idx_l2r)
+    assert sd.flow_direction() == FLOW_L2R
+    assert sd.plan_canvas._flow_dir == FLOW_L2R
+    assert sd.bridge_canvas._flow_dir == FLOW_L2R
+    assert sd.pier_canvas._flow_dir == FLOW_L2R
+    assert sd.side_canvas._flow_dir == FLOW_L2R
+
+    for fd in (FLOW_L2R, FLOW_R2L, FLOW_T2B):
+        sd.set_flow_direction(fd, emit=False)
+        for canvas in (sd.plan_canvas, sd.bridge_canvas, sd.pier_canvas, sd.side_canvas):
+            im = QImage(820, 520, QImage.Format.Format_ARGB32)
+            qp = QPainter(im)
+            canvas.render_to(qp, im.rect())
+            qp.end()
+
+

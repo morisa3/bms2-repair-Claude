@@ -1849,9 +1849,16 @@ class RepairWindow(QMainWindow):
         if folder is None:
             return
         ref_w = float(self.overview_panel._section_model.full_width or 0.0)
-        workspace.save_bridge_annotations(folder, items, ref_width_m=ref_w)
+        flow_dir = self.overview_panel.section_diagram.flow_direction()
+        ext_lines = self.overview_panel.section_diagram.extension_lines()
+        workspace.save_bridge_annotations(
+            folder, items, ref_width_m=ref_w,
+            flow_direction=flow_dir, extension_lines=ext_lines,
+        )
         if self.data is not None:
             self.data.annotations = list(items)
+            self.data.flow_direction = flow_dir
+            self.data.extension_lines = list(ext_lines)
             merged_vals = dict(self.current.values)
             for k, v in self.overview_panel.current_form_values().items():
                 if v:
@@ -1911,6 +1918,8 @@ class RepairWindow(QMainWindow):
             if v:
                 merged_vals[k] = v
         anns = self.overview_panel.section_diagram.annotations()
+        flow_dir = self.overview_panel.section_diagram.flow_direction()
+        ext_lines = self.overview_panel.section_diagram.extension_lines()
         # 有設定維修資料夾時匯出到 {維修資料夾}\cad_export（DXF 圖片連結隨成果一起保存）
         export_dir = (self.data.cad_export_dir() if self.data is not None
                       else folder / folders.BASIC / cad_export.EXPORT_SUBDIR)
@@ -1922,6 +1931,8 @@ class RepairWindow(QMainWindow):
                 export_dir=export_dir,
                 scale=scale,
                 annotations=anns,
+                flow_direction=flow_dir,
+                extension_lines=ext_lines,
                 include_location=include_location,
                 include_photos=include_photos,
                 layout_plan=layout_plan,

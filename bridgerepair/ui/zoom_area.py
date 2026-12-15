@@ -19,6 +19,9 @@ class ZoomArea(QScrollArea):
         super().__init__(parent)
         self._canvas = canvas
         self._zoom = 1.0
+        self._panning = False
+        self._pan_start = QPoint()
+        self._pan_scroll = (0, 0)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWidgetResizable(True)
         self.setWidget(canvas)
@@ -72,12 +75,28 @@ class ZoomArea(QScrollArea):
             self._apply_size()
 
     def eventFilter(self, obj, event):
-        if obj is self._canvas and event.type() == QEvent.Type.Wheel \
-                and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            pos = self._canvas.mapTo(self.viewport(), event.position().toPoint())
-            factor = ZOOM_STEP if event.angleDelta().y() > 0 else 1.0 / ZOOM_STEP
-            self.set_zoom(self._zoom * factor, pos)
-            return True
+        if obj is self._canvas:
+            et = event.type()
+            if et == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                pos = self._canvas.mapTo(self.viewport(), event.position().toPoint())
+                factor = ZOOM_STEP if event.angleDelta().y() > 0 else 1.0 / ZOOM_STEP
+                self.set_zoom(self._zoom * factor, pos)
+                return True
+            if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
+                self._panning = True
+                self._pan_start = event.globalPosition().toPoint()
+                self._pan_scroll = (self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+                self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+                return True
+            if et == QEvent.Type.MouseMove and self._panning:
+                delta = event.globalPosition().toPoint() - self._pan_start
+                self.horizontalScrollBar().setValue(self._pan_scroll[0] - delta.x())
+                self.verticalScrollBar().setValue(self._pan_scroll[1] - delta.y())
+                return True
+            if et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.MiddleButton and self._panning:
+                self._panning = False
+                self._canvas.unsetCursor()
+                return True
         return False
 
 

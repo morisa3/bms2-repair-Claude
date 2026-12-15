@@ -18,7 +18,9 @@ from datetime import datetime
 from pathlib import Path
 
 from . import folders
-from .annotations import DefectAnnotation, load_annotations, save_annotations
+from .annotations import (
+    DefectAnnotation, ExtensionLine, load_annotations, load_annotations_extras, save_annotations,
+)
 from .folders import BASIC, DEFECTS, LOCATION, OTHER, PHOTOS, atomic_write_json
 from .photos import read_index
 from .sheet_layout import SheetLayoutPlan, load_sheet_layout, save_sheet_layout
@@ -46,6 +48,8 @@ class BridgeData:
     triggers: dict = field(default_factory=dict)       # {維修前檢測日期: 掃描 dict}
     cad: dict = field(default_factory=dict)            # 01.brigdeFEdata\\cad.json（斷面／擴建／橫隔梁／橋墩備份來源）
     annotations: list[DefectAnnotation] = field(default_factory=list)  # 01.brigdeFEdata\\annotations.json
+    flow_direction: str = ''                           # 水流方向（'' | 'L2R' | 'R2L' | 'T2B' | 'B2T'）
+    extension_lines: list[ExtensionLine] = field(default_factory=list)  # 手動延伸線段
     sheet_layout: SheetLayoutPlan | None = None        # 01.brigdeFEdata\\sheet_layout.json
 
     @property
@@ -172,6 +176,9 @@ def load(folder) -> BridgeData:
     if not anns and isinstance(data.cad.get('defect_annotations'), list):
         anns = [DefectAnnotation.from_dict(x) for x in data.cad['defect_annotations'] if isinstance(x, dict)]
     data.annotations = anns
+    extras = load_annotations_extras(folder)
+    data.flow_direction = extras['flow_direction']
+    data.extension_lines = extras['extension_lines']
     data.sheet_layout = load_sheet_layout(folder)
     latest, prior = _latest(folder / DEFECTS, '最新期'), _latest(folder / DEFECTS, '前一期')
     data.latest = _read(latest) if latest else None
@@ -288,8 +295,18 @@ def save_cad(data: BridgeData, label: str = '', excel_values: dict | None = None
     return path
 
 
-def save_bridge_annotations(folder: Path, items: list[DefectAnnotation], *, ref_width_m: float = 0.0) -> Path:
-    return save_annotations(folder, items, ref_width_m=ref_width_m)
+def save_bridge_annotations(
+    folder: Path,
+    items: list[DefectAnnotation],
+    *,
+    ref_width_m: float = 0.0,
+    flow_direction: str = '',
+    extension_lines: list[ExtensionLine] | None = None,
+) -> Path:
+    return save_annotations(
+        folder, items, ref_width_m=ref_width_m,
+        flow_direction=flow_direction, extension_lines=extension_lines,
+    )
 
 
 def save_bridge_sheet_layout(folder: Path, plan: SheetLayoutPlan) -> Path:

@@ -8,20 +8,24 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
     QMessageBox, QPushButton, QSizePolicy, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..core.annotations import (
+    FLOW_CHOICES, FLOW_NONE,
     PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
-    REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, detect_plan_component, extract_rebar_targets, next_annotation_id,
-    next_target_no, normalize_repair_type, summary_text, unit_of,
-    summarize_annotations, side_wrap_strips,
+    REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
+    detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
+    next_annotation_id, next_extension_line_id, next_target_no, normalize_flow_direction,
+    normalize_repair_type, side_wrap_strips,
+    summarize_annotations, summary_text, unit_of, unmerge_annotations_leader,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms
@@ -37,7 +41,7 @@ from .annotation_note_dialog import AnnotationNoteDialog
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .zoom_area import ZoomArea
 from .abutment_canvas import AbutmentElevationCanvas, draw_abutment_in_section, section_abutment_extra_height
-from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas, SideElevationCanvas
+from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas, SideElevationCanvas, draw_flow_direction
 from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
 
@@ -474,9 +478,14 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._abut: AbutmentModel | None = None
         self._af_blocks: list = []
         self._show_abut = False
+        self._flow_dir = FLOW_NONE
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SECTION, self)
         self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_flow_direction(self, flow_dir: str):
+        self._flow_dir = normalize_flow_direction(flow_dir)
+        self.update()
 
     def set_model(self, model: SectionModel):
         self._model = model
@@ -533,6 +542,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         if m.is_widened:
             self._render_widened(p, rect, m)
+            draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
             self.overlay.paint(p)
             return
 
@@ -712,6 +722,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                 gx1 = target_cx - gw_px / 2.0
                 _draw_hdim(p, gx1, gx1 + gw_px, target_y,
                            f'梁寬 {fmt_num(g_w, 2)}', ext_from_y=bot_y, above=False, color=_DIM_SEC)
+        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
         self.overlay.paint(p)
 
     def _draw_one_girder(
@@ -1291,10 +1302,16 @@ class SectionDiagramWidget(QWidget):
         self._pier_model = PierModel()
         self._bridge_name = ''
         self._annotations: list[DefectAnnotation] = []
+        self._extension_lines: list[ExtensionLine] = []
+        self._flow_direction: str = FLOW_NONE
         self._rebar_targets: list[dict] = []
         self._latest_scan: dict | None = None
         self._u_filter = True          # 從劣化帶入：只列 U≥2（剔除 U=1）
         self._selected_ann_id: str = ''
+        self._selected_ann_ids: list[str] = []
+        self._undo_stack: list[tuple[list[DefectAnnotation], list[ExtensionLine]]] = []
+        self._redo_stack: list[tuple[list[DefectAnnotation], list[ExtensionLine]]] = []
+        self._plan_side_manual: str = ''   # '' 自動 | 'left' | 'right' | 'hidden'
         self._annotate_mode = False
         self._syncing_ann_ui = False
 
@@ -1321,10 +1338,15 @@ class SectionDiagramWidget(QWidget):
         self.show_abut_cb = QCheckBox('顯示橋台')
         self.show_abut_cb.setToolTip('橫斷面圖顯示／關閉橋台（面向橋台：橋座、背牆、牆身折斷線、頭尾橫隔梁、支承與防落設施）')
         self.show_abut_cb.toggled.connect(self._on_show_abut_toggled)
+        self.flow_dir_box = WheelSafeCombo()
+        for fval, flbl in FLOW_CHOICES:
+            self.flow_dir_box.addItem(flbl, fval)
+        self.flow_dir_box.setToolTip('標註水流方向：自動於平面圖、橫斷面、橋墩立面與側視圖顯示「上游側／下游側」並同步匯出 DXF')
+        self.flow_dir_box.currentIndexChanged.connect(self._on_flow_dir_changed)
         self.annotate_btn = QPushButton('✏️ 缺失標註')
         self.annotate_btn.setCheckable(True)
         self.annotate_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
-        self.annotate_btn.setToolTip('開啟即時拖動缺失標註模式（鋼筋外露修補 m²：平面 X/Y、立面左側 xL／右側 xR）')
+        self.annotate_btn.setToolTip('開啟即時拖動缺失標註模式（支援移出橋梁邊界外、延伸線段、CAD 鏡像與合併引線）')
         self.annotate_btn.toggled.connect(self.set_annotate_mode)
         self.export_btn = QPushButton('📤 匯出PNG')
         self.export_btn.setToolTip('將目前分頁所顯示的工程圖存成 PNG 檔供檢視')
@@ -1343,6 +1365,7 @@ class SectionDiagramWidget(QWidget):
         bar.addWidget(self.view_box)
         bar.addWidget(self.show_abut_cb)
         bar.addWidget(self.span_box)
+        bar.addWidget(self.flow_dir_box)
         bar.addWidget(self.annotate_btn)
         self.zoom_out_btn = QPushButton('－')
         self.zoom_lbl = QPushButton('100%')
@@ -1410,13 +1433,43 @@ class SectionDiagramWidget(QWidget):
         self.plan_canvas = DeckPlanCanvas()
         self.plan_zoom = ZoomArea(self.plan_canvas)
         # 點選主梁／懸臂端的缺失時，下方同步顯示對應的左／右側視圖（90° 轉折的側面範圍）
+        self.plan_side_wrap = QWidget()
+        psw_lay = QVBoxLayout(self.plan_side_wrap)
+        psw_lay.setContentsMargins(0, 0, 0, 0)
+        psw_lay.setSpacing(2)
+        self.plan_side_bar = QFrame()
+        self.plan_side_bar.setStyleSheet('QFrame{background:#f1f5f9; border:1px solid #cbd5e1; border-radius:3px;}')
+        psb_lay = QHBoxLayout(self.plan_side_bar)
+        psb_lay.setContentsMargins(6, 2, 6, 2)
+        psb_lay.setSpacing(4)
+        self.plan_side_title = QLabel('📏 同步側視圖（90° 轉折預覽）')
+        self.plan_side_title.setStyleSheet('color:#334155; font-size:8.5pt; font-weight:bold; border:none;')
+        self.plan_side_l_btn = QPushButton('左側視圖')
+        self.plan_side_r_btn = QPushButton('右側視圖')
+        for b_, sd_ in ((self.plan_side_l_btn, 'left'), (self.plan_side_r_btn, 'right')):
+            b_.setCheckable(True)
+            b_.setStyleSheet('QPushButton{padding:1px 7px; min-width:0px; font-size:8.5pt;}')
+            b_.clicked.connect(lambda _c=False, s=sd_: self._set_plan_side_manual(s))
+        self.plan_side_close_btn = QPushButton('×')
+        self.plan_side_close_btn.setFixedWidth(22)
+        self.plan_side_close_btn.setToolTip('暫時收合同步側視圖（點選其他有 90° 轉折的標註時會再顯示）')
+        self.plan_side_close_btn.setStyleSheet('QPushButton{padding:0px; min-width:0px; font-size:9pt;}')
+        self.plan_side_close_btn.clicked.connect(lambda: self._set_plan_side_manual('hidden'))
+        psb_lay.addWidget(self.plan_side_title)
+        psb_lay.addStretch(1)
+        psb_lay.addWidget(self.plan_side_l_btn)
+        psb_lay.addWidget(self.plan_side_r_btn)
+        psb_lay.addWidget(self.plan_side_close_btn)
         self.plan_side_canvas = SideElevationCanvas()
         self.plan_side_canvas.setMinimumHeight(150)
         self.plan_side_canvas.overlay.set_enabled(False)
+        psw_lay.addWidget(self.plan_side_bar)
+        psw_lay.addWidget(self.plan_side_canvas, 1)
         self.plan_split = QSplitter(Qt.Orientation.Vertical)
         self.plan_split.addWidget(self.plan_zoom)
-        self.plan_split.addWidget(self.plan_side_canvas)
-        self.plan_split.setSizes([520, 200])
+        self.plan_split.addWidget(self.plan_side_wrap)
+        self.plan_split.setSizes([500, 210])
+        self.plan_side_wrap.hide()
         self.plan_side_canvas.hide()
         plan_lay.addWidget(self.plan_split, 1)
         self.diagram_tabs.addTab(plan_page, '🗺 橋面板平面圖(橫隔梁)')
@@ -1497,7 +1550,7 @@ class SectionDiagramWidget(QWidget):
 
         root.addWidget(self.diagram_tabs, 1)
 
-        # ── 缺失標註工具與即時微調條（鋼筋外露修補 m²：平面 X/Y、立面左側 xL／右側 xR）──
+        # ── 缺失標註工具與即時微調條（CAD 鏡像／相同劣化引線合併／復原／多選／快切）──
         self.ann_panel = QFrame()
         self.ann_panel.setStyleSheet(
             'QFrame{background:#fff7f7; border:1px solid #fca5a5; border-radius:5px;}'
@@ -1507,53 +1560,145 @@ class SectionDiagramWidget(QWidget):
         ap_lay.setSpacing(4)
 
         ap_row1 = QHBoxLayout()
-        ap_row1.setSpacing(5)
+        ap_row1.setSpacing(4)
         self.ann_type_box = WheelSafeCombo()
         for rtype, (unit, short) in REPAIR_TYPES.items():
             unit_lbl = {'m2': 'm²', 'm': 'm 長', '處': '處'}.get(unit, unit)
             self.ann_type_box.addItem(f'{short}（{unit_lbl}）', rtype)
-        self.ann_type_box.setToolTip('新增標註的種類：鋼筋外露修補（面積 m²）、混凝土裂縫修補（長度 m，取框的長邊）、木本植生清除（每框 1 處）')
+        self.ann_type_box.setToolTip('新增標註的種類：鋼筋外露修補（m²）、混凝土裂縫（m）、木本植生（處）、金屬護欄（m）、其他（m²）')
         self.ann_add_btn = QPushButton('＋ 新增')
-        self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:56px; font-weight:bold;}')
+        self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:52px; font-weight:bold;}')
         self.ann_add_btn.setToolTip('在目前圖面新增一處所選種類的缺失標註框，可直接滑鼠拖動位置與 8 向拉縮尺寸')
         self.ann_add_btn.clicked.connect(lambda: self.add_rebar_annotation(repair_type=self.ann_type_box.currentData()))
 
         self.ann_import_btn = QToolButton()
-        self.ann_import_btn.setText('📋 從劣化帶入')
+        self.ann_import_btn.setText('📋 帶入')
         self.ann_import_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.ann_import_btn.setToolTip('從本橋最新期檢測紀錄帶入鋼筋外露、混凝土裂縫、木本植生項目（自動解析備註尺寸）')
+        self.ann_import_btn.setToolTip('從本橋最新期檢測紀錄帶入劣化項目（自動解析備註尺寸，可勾選只列 U≥2）')
         self._ann_import_menu = QMenu(self.ann_import_btn)
         self._ann_import_menu.aboutToShow.connect(self._populate_rebar_target_menu)
         self.ann_import_btn.setMenu(self._ann_import_menu)
 
-        self.ann_summary_lbl = QLabel('缺失標註：0 處')
-        self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:9pt; border:none;')
+        # CAD 鏡像功能（支援左右中心線／上下跨中線／CAD 兩點指定鏡像軸）
+        self.ann_mirror_btn = QToolButton()
+        self.ann_mirror_btn.setText('🪞 鏡像')
+        self.ann_mirror_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.ann_mirror_btn.setToolTip('類似 CAD MIRROR：左右／上下快速鏡像，或點兩點指定任意鏡像軸（Ctrl+M 左右鏡像）')
+        self._ann_mirror_menu = QMenu(self.ann_mirror_btn)
+        self._ann_mirror_menu.aboutToShow.connect(self._populate_mirror_menu)
+        self.ann_mirror_btn.setMenu(self._ann_mirror_menu)
 
-        self.ann_callout_cb = QCheckBox('顯示引線說明')
+        # 相同劣化引線合併功能
+        self.ann_merge_btn = QToolButton()
+        self.ann_merge_btn.setText('🔗 合併引線')
+        self.ann_merge_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.ann_merge_btn.setToolTip('將相同劣化或已選取的多處標註合併共用一條引線，或解除合併')
+        self._ann_merge_menu = QMenu(self.ann_merge_btn)
+        self._ann_merge_menu.aboutToShow.connect(self._populate_merge_menu)
+        self.ann_merge_btn.setMenu(self._ann_merge_menu)
+
+        # 延伸線段功能（標註橋梁本體外側缺失／翼牆參考線）
+        self.ann_ext_btn = QToolButton()
+        self.ann_ext_btn.setText('📐 延伸線')
+        self.ann_ext_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.ann_ext_btn.setToolTip('繪製外側延伸線段或延伸橋台邊界參考線（標註移出橋體外時亦會自動補上邊界虛線）')
+        self._ann_ext_menu = QMenu(self.ann_ext_btn)
+        self._ann_ext_menu.aboutToShow.connect(self._populate_ext_line_menu)
+        self.ann_ext_btn.setMenu(self._ann_ext_menu)
+
+        self.ann_undo_btn = QPushButton('↶')
+        self.ann_undo_btn.setFixedWidth(26)
+        self.ann_undo_btn.setStyleSheet('QPushButton{padding:2px; min-width:0px;}')
+        self.ann_undo_btn.setToolTip('復原上一步標註變更（Ctrl+Z）')
+        self.ann_undo_btn.setEnabled(False)
+        self.ann_undo_btn.clicked.connect(self.undo_annotations)
+
+        self.ann_redo_btn = QPushButton('↷')
+        self.ann_redo_btn.setFixedWidth(26)
+        self.ann_redo_btn.setStyleSheet('QPushButton{padding:2px; min-width:0px;}')
+        self.ann_redo_btn.setToolTip('重做標註變更（Ctrl+Y）')
+        self.ann_redo_btn.setEnabled(False)
+        self.ann_redo_btn.clicked.connect(self.redo_annotations)
+
+        self.ann_callout_cb = QCheckBox('引線說明')
         self.ann_callout_cb.setChecked(InteractiveAnnotationOverlay.show_callouts)
         self.ann_callout_cb.setToolTip('在圖面顯示與 DXF 相同的位置／尺寸連續標註（cm）與引線說明排版')
         self.ann_callout_cb.toggled.connect(self._on_callout_toggled)
 
-        self.ann_hint_lbl = QLabel('拖動／方向鍵移動（Shift 0.01m）・Ctrl＋方向鍵改寬高・連點兩下寫備註・Ctrl＋滾輪放大')
-        self.ann_hint_lbl.setStyleSheet('color:#64748b; font-size:9pt; border:none;')
+        self.ann_summary_lbl = QLabel('缺失標註：0 處')
+        self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:9pt; border:none;')
+        self.ann_summary_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        ap_row1.addWidget(self.ann_type_box)
-        ap_row1.addWidget(self.ann_add_btn)
-        ap_row1.addWidget(self.ann_import_btn)
-        ap_row1.addWidget(self.ann_summary_lbl)
-        ap_row1.addWidget(self.ann_callout_cb)
-        ap_row1.addStretch(1)
-        ap_row1.addWidget(self.ann_hint_lbl)
+        self.ann_help_btn = QPushButton('?')
+        self.ann_help_btn.setFixedWidth(22)
+        self.ann_help_btn.setStyleSheet('QPushButton{padding:1px; min-width:0px; font-weight:bold; color:#475569;}')
+        self.ann_help_btn.setToolTip(
+            '快捷操作說明：\n'
+            '• 拖曳／方向鍵移動（Shift 0.01m、Alt 拖曳 0.01m），可自由移出橋梁本體邊界外（如橋頭／翼牆植生）\n'
+            '• 標註超出邊界會自動繪製邊界延伸虛線，亦可用「📐 延伸線」兩點繪製自訂線段（點選線段後按 Del 可刪）\n'
+            '• Ctrl＋方向鍵調整寬高｜Del 刪除｜Ctrl＋D 複製｜Ctrl＋M 左右鏡像\n'
+            '• Ctrl＋點選可多選標註（一起移動／鏡像／合併引線）\n'
+            '• 連點兩下開啟備註視窗｜右鍵開啟快速選單\n'
+            '• Ctrl＋滾輪縮放｜中鍵拖曳平移畫布｜Ctrl＋Z 復原'
+        )
+        self.ann_help_btn.clicked.connect(lambda: QMessageBox.information(self, '標註操作說明', self.ann_help_btn.toolTip()))
+
+        for w in (
+            self.ann_type_box, self.ann_add_btn, self.ann_import_btn,
+            self.ann_mirror_btn, self.ann_merge_btn, self.ann_ext_btn,
+            self.ann_undo_btn, self.ann_redo_btn,
+            self.ann_callout_cb,
+        ):
+            ap_row1.addWidget(w)
+        ap_row1.addWidget(self.ann_summary_lbl, 1)
+        ap_row1.addWidget(self.ann_help_btn)
         ap_lay.addLayout(ap_row1)
 
-        # 選取框時的即時數值微調列（平面：X / Y / W / H；立面：側別 xL/xR / 距邊 / Z / W / H）
+        # Row 2：本圖標註快切 ＋ 單筆數值微調 ／ 多選快捷動作條
         self.ann_inspector = QWidget()
         ai_lay = QHBoxLayout(self.ann_inspector)
         ai_lay.setContentsMargins(0, 0, 0, 0)
         ai_lay.setSpacing(4)
 
+        self.ann_pick_box = WheelSafeCombo()
+        self.ann_pick_box.setMinimumWidth(92)
+        self.ann_pick_box.setMaximumWidth(155)
+        self.ann_pick_box.setToolTip('快速切換選取本圖面上的任意標註（標註重疊時特別好用）')
+        self.ann_pick_box.currentIndexChanged.connect(self._on_pick_box_changed)
+        ai_lay.addWidget(self.ann_pick_box)
+
+        # 多選時顯示的批次動作條
+        self.ann_multi_wrap = QWidget()
+        mw_lay = QHBoxLayout(self.ann_multi_wrap)
+        mw_lay.setContentsMargins(0, 0, 0, 0)
+        mw_lay.setSpacing(4)
+        self.ann_multi_lbl = QLabel('')
+        self.ann_multi_lbl.setStyleSheet('color:#1d4ed8; font-weight:bold; font-size:9pt; border:none;')
+        self.ann_multi_merge_btn = QPushButton('🔗 合併引線')
+        self.ann_multi_merge_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.ann_multi_merge_btn.clicked.connect(lambda: self.merge_selected_leaders(unify_no=False))
+        self.ann_multi_mirror_btn = QPushButton('🪞 左右鏡像')
+        self.ann_multi_mirror_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.ann_multi_mirror_btn.clicked.connect(lambda: self.mirror_selected('vertical', keep_source=True))
+        self.ann_multi_del_btn = QPushButton('🗑 刪除已選')
+        self.ann_multi_del_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.ann_multi_del_btn.clicked.connect(self.delete_selected_annotation)
+        mw_lay.addWidget(self.ann_multi_lbl)
+        mw_lay.addWidget(self.ann_multi_merge_btn)
+        mw_lay.addWidget(self.ann_multi_mirror_btn)
+        mw_lay.addWidget(self.ann_multi_del_btn)
+        mw_lay.addStretch(1)
+        self.ann_multi_wrap.hide()
+        ai_lay.addWidget(self.ann_multi_wrap, 1)
+
+        # 單筆選取時的即時數值微調列
+        self.ann_single_wrap = QWidget()
+        sw_lay = QHBoxLayout(self.ann_single_wrap)
+        sw_lay.setContentsMargins(0, 0, 0, 0)
+        sw_lay.setSpacing(4)
+
         self.ann_no_edit = QLineEdit()
-        self.ann_no_edit.setFixedWidth(54)
+        self.ann_no_edit.setFixedWidth(52)
         self.ann_no_edit.setPlaceholderText('No.1')
         self.ann_no_edit.setToolTip('標註編號（如 No.1）')
         self.ann_no_edit.textChanged.connect(self._on_inspector_edited)
@@ -1572,20 +1717,22 @@ class SectionDiagramWidget(QWidget):
 
         self.ann_x_lbl = QLabel('X:')
         self.ann_x_lbl.setStyleSheet('border:none; font-size:9pt;')
-        self.ann_x_spin = self._make_meter_spin(0.0, 200.0)
+        self.ann_x_spin = self._make_meter_spin(-50.0, 200.0)
+        self.ann_x_spin.setToolTip('水平位置（m；支援負值或超出橋寬，將標註置於橋梁本體外側）')
         self.ann_x_spin.valueChanged.connect(self._on_inspector_edited)
 
         self.ann_y_lbl = QLabel('Y:')
         self.ann_y_lbl.setStyleSheet('border:none; font-size:9pt;')
-        self.ann_y_spin = self._make_meter_spin(0.0, 200.0)
+        self.ann_y_spin = self._make_meter_spin(-50.0, 200.0)
+        self.ann_y_spin.setToolTip('縱向／高程位置（m；支援負值或超出跨長，將標註置於橋台外側）')
         self.ann_y_spin.valueChanged.connect(self._on_inspector_edited)
 
-        w_lbl = QLabel('寬W:')
+        w_lbl = QLabel('W:')
         w_lbl.setStyleSheet('border:none; font-size:9pt;')
         self.ann_w_spin = self._make_meter_spin(0.10, 50.0)
         self.ann_w_spin.valueChanged.connect(self._on_inspector_edited)
 
-        h_lbl = QLabel('高H:')
+        h_lbl = QLabel('H:')
         h_lbl.setStyleSheet('border:none; font-size:9pt;')
         self.ann_h_spin = self._make_meter_spin(0.10, 50.0)
         self.ann_h_spin.valueChanged.connect(self._on_inspector_edited)
@@ -1597,15 +1744,21 @@ class SectionDiagramWidget(QWidget):
         self.ann_note_edit.setPlaceholderText('備註／構件說明…')
         self.ann_note_edit.textChanged.connect(self._on_inspector_edited)
 
+        self.ann_dup_btn = QPushButton('📋')
+        self.ann_dup_btn.setFixedWidth(26)
+        self.ann_dup_btn.setStyleSheet('QPushButton{padding:2px; min-width:0px;}')
+        self.ann_dup_btn.setToolTip('複製此標註（Ctrl+D）')
+        self.ann_dup_btn.clicked.connect(self.duplicate_selected_annotations)
+
         self.ann_edit_btn = QPushButton('✏ 備註…')
         self.ann_edit_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
         self.ann_edit_btn.setToolTip('開啟備註視窗（維修位置、劣化類型、維修工法、輸出分組、90° 轉折、尺寸線位置）')
         self.ann_edit_btn.clicked.connect(lambda: self.open_note_dialog(self._selected_ann_id))
 
         self.ann_del_btn = QPushButton('🗑')
-        self.ann_del_btn.setFixedWidth(28)
+        self.ann_del_btn.setFixedWidth(26)
         self.ann_del_btn.setStyleSheet('QPushButton{padding:2px; min-width:0px;}')
-        self.ann_del_btn.setToolTip('刪除此筆缺失標註')
+        self.ann_del_btn.setToolTip('刪除此筆缺失標註（Del）')
         self.ann_del_btn.clicked.connect(self.delete_selected_annotation)
 
         for w in (
@@ -1614,9 +1767,10 @@ class SectionDiagramWidget(QWidget):
             self.ann_y_lbl, self.ann_y_spin,
             w_lbl, self.ann_w_spin,
             h_lbl, self.ann_h_spin,
-            self.ann_area_lbl, self.ann_note_edit, self.ann_edit_btn, self.ann_del_btn,
+            self.ann_area_lbl, self.ann_note_edit, self.ann_dup_btn, self.ann_edit_btn, self.ann_del_btn,
         ):
-            ai_lay.addWidget(w)
+            sw_lay.addWidget(w)
+        ai_lay.addWidget(self.ann_single_wrap, 1)
         self.ann_inspector.hide()
         ap_lay.addWidget(self.ann_inspector)
         self.ann_panel.hide()
@@ -1625,9 +1779,22 @@ class SectionDiagramWidget(QWidget):
         # 綁定四個畫布的互動標註控制器（橫斷面、平面、橋墩、側視）
         for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay, self.side_canvas.overlay):
             ov.selection_changed.connect(self._on_overlay_selection_changed)
+            ov.multi_selection_changed.connect(self._on_overlay_multi_selection_changed)
             ov.annotation_changed.connect(self._on_overlay_annotation_changed)
+            ov.drag_started.connect(self._push_undo)
             ov.edit_requested.connect(self.open_note_dialog)
+            ov.context_menu_requested.connect(self._show_canvas_context_menu)
+            ov.delete_requested.connect(self.delete_selected_annotation)
+            ov.duplicate_requested.connect(self.duplicate_selected_annotations)
+            ov.undo_requested.connect(self.undo_annotations)
+            ov.redo_requested.connect(self.redo_annotations)
+            ov.mirror_committed.connect(lambda ax, pos, keep: self.mirror_selected(ax, axis_pos=pos, keep_source=keep))
+            ov.extension_line_added.connect(self._on_extension_line_added)
+            ov.extension_line_deleted.connect(self.delete_extension_line)
         self.annotations_changed.connect(self._on_annotations_changed_internal)
+
+        # 快捷鍵：Ctrl+M 左右鏡像（沿橋中心線）
+        QShortcut(QKeySequence('Ctrl+M'), self, lambda: self.mirror_selected('vertical', keep_source=True))
 
         self._apply_status_style('neutral')
         self._on_tab_changed(0)
@@ -1690,6 +1857,7 @@ class SectionDiagramWidget(QWidget):
         self.show_abut_cb.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
         self.span_box.setVisible((is_plan or is_side) and self.span_box.count() > 1)
+        self.flow_dir_box.setVisible(not is_layout)
         self.annotate_btn.setVisible(not is_layout)
         if hasattr(self, 'zoom_lbl'):
             za = self._current_zoom_area()
@@ -1700,7 +1868,9 @@ class SectionDiagramWidget(QWidget):
         if hasattr(self, 'plan_side_canvas'):
             self._sync_plan_side_preview()
         if hasattr(self, 'ann_panel'):
-            self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
+            self.ann_panel.setVisible(
+                (not is_layout) and (self._annotate_mode or bool(self._annotations) or bool(self._extension_lines))
+            )
             self._sync_overlays()
             self._refresh_ann_inspector()
 
@@ -1731,9 +1901,10 @@ class SectionDiagramWidget(QWidget):
             idx = self.span_box.findData(plan.span_index)
             self.span_box.setCurrentIndex(idx if idx >= 0 else 0)
             self.span_box.blockSignals(False)
-        self.span_box.setVisible(self.diagram_tabs.currentIndex() == 1 and self.span_box.count() > 1)
+        self.span_box.setVisible(self.diagram_tabs.currentIndex() in (TAB_PLAN, TAB_SIDE) and self.span_box.count() > 1)
         self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
         self._refresh_abut_canvas()
+        self._refresh_wrap_strips()
 
     def set_pier_model(self, sec: SectionModel, pier: PierModel):
         self._pier_model = pier
@@ -1825,6 +1996,7 @@ class SectionDiagramWidget(QWidget):
                 self.detail_seg_box.hide()
             self.detail_canvas.set_model(model, 0)
         self._refresh_status()
+        self._refresh_wrap_strips()
 
     def _on_detail_seg_changed(self, index: int):
         if self._model.is_widened and index >= 0:
@@ -2015,26 +2187,191 @@ class SectionDiagramWidget(QWidget):
         for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay, self.side_canvas.overlay):
             ov.set_enabled(self._annotate_mode)
         is_layout = self.diagram_tabs.currentIndex() in (TAB_LAYOUT, TAB_ABUT)
-        self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
+        self.ann_panel.setVisible(
+            (not is_layout) and (self._annotate_mode or bool(self._annotations) or bool(self._extension_lines))
+        )
         self._refresh_ann_inspector()
 
     def is_annotate_mode(self) -> bool:
         return self._annotate_mode
 
-    def set_annotations(self, items: list[DefectAnnotation] | None, *, latest_scan: dict | None = None):
+    def set_annotations(
+        self,
+        items: list[DefectAnnotation] | None,
+        *,
+        latest_scan: dict | None = None,
+        flow_direction: str | None = None,
+        extension_lines: list[ExtensionLine] | None = None,
+    ):
         self._annotations = list(items or [])
+        if extension_lines is not None:
+            self._extension_lines = list(extension_lines)
+        if flow_direction is not None:
+            self.set_flow_direction(flow_direction, emit=False)
         self._latest_scan = latest_scan
         self._rebar_targets = extract_rebar_targets(latest_scan, min_u=2 if self._u_filter else 0)
         self.layout_composer.set_output_groups(output_groups_of(self._annotations))
         self._selected_ann_id = ''
+        self._selected_ann_ids = []
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._refresh_undo_buttons()
         self._sync_overlays()
+        self._refresh_wrap_strips()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
         is_layout = self.diagram_tabs.currentIndex() in (TAB_LAYOUT, TAB_ABUT)
-        self.ann_panel.setVisible((not is_layout) and (self._annotate_mode or bool(self._annotations)))
+        self.ann_panel.setVisible(
+            (not is_layout) and (self._annotate_mode or bool(self._annotations) or bool(self._extension_lines))
+        )
 
     def annotations(self) -> list[DefectAnnotation]:
         return list(self._annotations)
+
+    def extension_lines(self) -> list[ExtensionLine]:
+        return list(self._extension_lines)
+
+    def flow_direction(self) -> str:
+        return self._flow_direction
+
+    def set_flow_direction(self, flow_dir: str, *, emit: bool = True):
+        fd = normalize_flow_direction(flow_dir)
+        self._flow_direction = fd
+        if hasattr(self, 'flow_dir_box'):
+            idx = max(0, self.flow_dir_box.findData(fd))
+            if self.flow_dir_box.currentIndex() != idx:
+                self.flow_dir_box.blockSignals(True)
+                self.flow_dir_box.setCurrentIndex(idx)
+                self.flow_dir_box.blockSignals(False)
+        for c in (self.bridge_canvas, self.plan_canvas, self.pier_canvas, self.side_canvas, self.plan_side_canvas):
+            c.set_flow_direction(fd)
+        if emit:
+            self.annotations_changed.emit(list(self._annotations))
+
+    def _on_flow_dir_changed(self, _idx: int):
+        fd = str(self.flow_dir_box.currentData() or FLOW_NONE)
+        if fd != self._flow_direction:
+            self.set_flow_direction(fd, emit=True)
+
+    # ── 延伸線段（外側參考線）─────────────────────────────────────
+
+    def _current_view_extension_lines(self) -> list[ExtensionLine]:
+        v = self._current_view_kind()
+        si = self.current_span_index()
+        if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            return [ln for ln in self._extension_lines if ln.view == v and ln.span_index == si]
+        return [ln for ln in self._extension_lines if ln.view == v]
+
+    def _populate_ext_line_menu(self):
+        self._ann_ext_menu.clear()
+        self._ann_ext_menu.addAction(
+            '✏️ 兩點繪製延伸線段（可吸附橋角／Shift 鎖 45°）…',
+            self.start_extension_line_mode,
+        )
+        self._ann_ext_menu.addAction(
+            '↔ 一鍵延伸橋台邊界線（左／右各 1.5m）',
+            lambda: self.add_boundary_extension_guides(1.5),
+        )
+        self._ann_ext_menu.addSeparator()
+        cur_lines = self._current_view_extension_lines()
+        clear_act = self._ann_ext_menu.addAction(
+            f'🗑 清除本圖延伸線（{len(cur_lines)} 條）',
+            self.clear_view_extension_lines,
+        )
+        clear_act.setEnabled(bool(cur_lines))
+
+    def start_extension_line_mode(self):
+        """進入 CAD 兩點繪製延伸線段模式（自動啟用缺失標註模式）。"""
+        if not self._annotate_mode:
+            self.set_annotate_mode(True)
+        ov = self._active_overlay()
+        if ov is not None:
+            ov.start_line_mode()
+
+    def _on_extension_line_added(self, x1: float, y1: float, x2: float, y2: float):
+        self.add_extension_line(x1, y1, x2, y2)
+
+    def add_extension_line(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        *,
+        label: str = '',
+        dashed: bool = True,
+    ) -> ExtensionLine:
+        self._push_undo()
+        view = self._current_view_kind()
+        si = self.current_span_index()
+        ln = ExtensionLine(
+            id=next_extension_line_id(self._extension_lines),
+            view=view,
+            span_index=si,
+            x1=round(float(x1), 2),
+            y1=round(float(y1), 2),
+            x2=round(float(x2), 2),
+            y2=round(float(y2), 2),
+            label=label,
+            dashed=dashed,
+        )
+        self._extension_lines.append(ln)
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))
+        return ln
+
+    def add_boundary_extension_guides(self, length_m: float = 1.5) -> list[ExtensionLine]:
+        """在目前圖面底邊（橋台線 y=0）左右兩側各延伸一條參考線（預設 1.5m），方便標註橋頭／翼牆外側缺失。"""
+        self._push_undo()
+        view = self._current_view_kind()
+        si = self.current_span_index()
+        ref_w = self._ref_width_for_view(view)
+        ext = max(0.3, round(float(length_m), 2))
+        added: list[ExtensionLine] = []
+        for x1, y1, x2, y2 in ((-ext, 0.0, 0.0, 0.0), (ref_w, 0.0, round(ref_w + ext, 2), 0.0)):
+            ln = ExtensionLine(
+                id=next_extension_line_id(self._extension_lines),
+                view=view,
+                span_index=si,
+                x1=x1, y1=y1, x2=x2, y2=y2,
+                dashed=True,
+            )
+            self._extension_lines.append(ln)
+            added.append(ln)
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))
+        return added
+
+    def delete_extension_line(self, line_id: str) -> bool:
+        if not any(ln.id == line_id for ln in self._extension_lines):
+            return False
+        self._push_undo()
+        self._extension_lines = [ln for ln in self._extension_lines if ln.id != line_id]
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))
+        return True
+
+    def clear_view_extension_lines(self) -> int:
+        cur = {ln.id for ln in self._current_view_extension_lines()}
+        if not cur:
+            return 0
+        self._push_undo()
+        self._extension_lines = [ln for ln in self._extension_lines if ln.id not in cur]
+        self._sync_overlays()
+        self.annotations_changed.emit(list(self._annotations))
+        return len(cur)
+
+    def _active_overlay(self) -> InteractiveAnnotationOverlay | None:
+        idx = self.diagram_tabs.currentIndex()
+        if idx == TAB_SECTION:
+            return self.bridge_canvas.overlay
+        if idx == TAB_PLAN:
+            return self.plan_canvas.overlay
+        if idx == TAB_PIER:
+            return self.pier_canvas.overlay
+        if idx == TAB_SIDE:
+            return self.side_canvas.overlay
+        return None
 
     def _ref_width_for_view(self, view: str) -> float:
         if view in PLAN_VIEWS:
@@ -2045,14 +2382,115 @@ class SectionDiagramWidget(QWidget):
             return max(2.0, float(self._pier_model.full_width_m or self._model.full_width or 8.5))
         return max(2.0, float(self._model.full_width or 8.5))
 
+    def _ref_height_for_view(self, view: str) -> float:
+        ov = self._active_overlay()
+        if ov is not None and ov.view_kind == view and ov.transform() is not None:
+            return max(1.0, float(ov.transform().max_y_m))
+        if view in PLAN_VIEWS:
+            return max(3.0, float(self._plan_model.span_length_m or 15.0))
+        if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            return max(1.5, self._effective_girder_height() + (self._model.deck_thickness or 0.25) + (self._model.railing_height or 0.85))
+        if view == VIEW_PIER:
+            return max(2.0, float(self._pier_model.pier_height_m or 3.5) + float(self._pier_model.cap_height_m or 0.8))
+        return max(1.5, self._effective_girder_height() + (self._model.deck_thickness or 0.25) + (self._model.railing_height or 0.85))
+
+    def _effective_girder_height(self) -> float:
+        """與 SideElevationCanvas 一致的主梁高度（實心板梁＝0；擴建取最大梁高；未填預設 0.90m）。"""
+        sec = self._model
+        if sec.is_widened and sec.segments:
+            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
+            return float(max(ghs)) if ghs else 0.90
+        if sec.kind == KIND_SOLID_SLAB:
+            return 0.0
+        return float(sec.girder_height) if sec.girder_height > 0 else 0.90
+
+    def _current_view_items(self) -> list[DefectAnnotation]:
+        v = self._current_view_kind()
+        si = self.current_span_index()
+        if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            return [a for a in self._annotations if a.view == v and a.span_index == si]
+        return [a for a in self._annotations if a.view == v]
+
+    def _active_selected_ids(self) -> list[str]:
+        vis_ids = {a.id for a in self._current_view_items()}
+        ids = [i for i in self._selected_ann_ids if i in vis_ids]
+        if self._selected_ann_id in vis_ids and self._selected_ann_id not in ids:
+            ids.insert(0, self._selected_ann_id)
+        return ids
+
+    # ── Undo / Redo ──────────────────────────────────────────────
+
+    def _snapshot_annotations(self) -> tuple[list[DefectAnnotation], list[ExtensionLine]]:
+        return ([replace(a) for a in self._annotations], [replace(ln) for ln in self._extension_lines])
+
+    def _push_undo(self):
+        self._undo_stack.append(self._snapshot_annotations())
+        if len(self._undo_stack) > 40:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._refresh_undo_buttons()
+
+    def _refresh_undo_buttons(self):
+        if hasattr(self, 'ann_undo_btn'):
+            self.ann_undo_btn.setEnabled(bool(self._undo_stack))
+            self.ann_redo_btn.setEnabled(bool(self._redo_stack))
+
+    def undo_annotations(self):
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(self._snapshot_annotations())
+        self._annotations, self._extension_lines = self._undo_stack.pop()
+        valid = {a.id for a in self._annotations}
+        self._selected_ann_ids = [i for i in self._selected_ann_ids if i in valid]
+        if self._selected_ann_id not in valid:
+            self._selected_ann_id = self._selected_ann_ids[0] if self._selected_ann_ids else ''
+        self._refresh_undo_buttons()
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+
+    def redo_annotations(self):
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(self._snapshot_annotations())
+        self._annotations, self._extension_lines = self._redo_stack.pop()
+        valid = {a.id for a in self._annotations}
+        self._selected_ann_ids = [i for i in self._selected_ann_ids if i in valid]
+        if self._selected_ann_id not in valid:
+            self._selected_ann_id = self._selected_ann_ids[0] if self._selected_ann_ids else ''
+        self._refresh_undo_buttons()
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+
+    # ── 畫布同步 ─────────────────────────────────────────────────
+
     def _sync_overlays(self):
         si = self.current_span_index()
-        self.bridge_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
-        self.plan_canvas.overlay.set_context(
-            self._annotations, span_index=si, selected_id=self._selected_ann_id, plan_model=self._plan_model,
+        sel_ids = list(self._selected_ann_ids)
+        exts = self._extension_lines
+        self.bridge_canvas.overlay.set_context(
+            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
+            extension_lines=exts,
         )
-        self.pier_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
-        self.side_canvas.overlay.set_context(self._annotations, span_index=si, selected_id=self._selected_ann_id)
+        self.plan_canvas.overlay.set_context(
+            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
+            plan_model=self._plan_model, extension_lines=exts,
+        )
+        self.pier_canvas.overlay.set_context(
+            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
+            extension_lines=exts,
+        )
+        self.side_canvas.overlay.set_context(
+            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
+            extension_lines=exts,
+        )
+        self.plan_side_canvas.overlay.set_context(
+            self._annotations, span_index=si, selected_id='', selected_ids=[],
+            extension_lines=exts,
+        )
 
     def _selected_annotation(self) -> DefectAnnotation | None:
         if not self._selected_ann_id:
@@ -2083,6 +2521,294 @@ class SectionDiagramWidget(QWidget):
     def _set_u_filter(self, on: bool):
         self._u_filter = bool(on)
         self._rebar_targets = extract_rebar_targets(self._latest_scan, min_u=2 if self._u_filter else 0)
+
+    # ── CAD 鏡像操作 ─────────────────────────────────────────────
+
+    def _populate_mirror_menu(self):
+        self._ann_mirror_menu.clear()
+        sel_ids = self._active_selected_ids()
+        has_sel = bool(sel_ids)
+        lbl_cnt = f'（已選 {len(sel_ids)} 筆）' if len(sel_ids) > 1 else ''
+        actions = [
+            (f'↔ 左右鏡像・沿橋中心線（保留原標註）{lbl_cnt}', lambda: self.mirror_selected('vertical', keep_source=True)),
+            (f'↕ 上下鏡像・沿跨中線（保留原標註）{lbl_cnt}', lambda: self.mirror_selected('horizontal', keep_source=True)),
+            (f'📐 CAD 兩點指定鏡像軸（保留原標註）…{lbl_cnt}', lambda: self.start_cad_mirror(keep_source=True)),
+            None,
+            (f'↔ 左右鏡像・不保留原標註（移動）{lbl_cnt}', lambda: self.mirror_selected('vertical', keep_source=False)),
+            (f'↕ 上下鏡像・不保留原標註（移動）{lbl_cnt}', lambda: self.mirror_selected('horizontal', keep_source=False)),
+            (f'📐 CAD 兩點指定鏡像軸（移動）…{lbl_cnt}', lambda: self.start_cad_mirror(keep_source=False)),
+        ]
+        for item in actions:
+            if item is None:
+                self._ann_mirror_menu.addSeparator()
+                continue
+            txt, fn = item
+            act = self._ann_mirror_menu.addAction(txt, fn)
+            act.setEnabled(has_sel)
+        if not has_sel:
+            self._ann_mirror_menu.addSeparator()
+            hint = self._ann_mirror_menu.addAction('（請先點選要鏡像的標註；Ctrl＋點選可多選）')
+            hint.setEnabled(False)
+
+    def start_cad_mirror(self, *, keep_source: bool = True):
+        """進入 CAD 兩點指定鏡像軸互動模式。"""
+        if not self._active_selected_ids():
+            return
+        if not self._annotate_mode:
+            self.set_annotate_mode(True)
+        ov = self._active_overlay()
+        if ov is not None:
+            ov.start_mirror_mode(keep_source=keep_source)
+
+    def mirror_selected(
+        self,
+        axis: str = 'vertical',
+        *,
+        axis_pos: float | None = None,
+        keep_source: bool = True,
+    ) -> list[DefectAnnotation]:
+        """對目前選取的標註執行鏡像（axis='vertical' 左右鏡像，'horizontal' 上下鏡像）。"""
+        sel_ids = self._active_selected_ids()
+        if not sel_ids:
+            return []
+        targets = [a for a in self._annotations if a.id in sel_ids]
+        if not targets:
+            return []
+        v = targets[0].view
+        ref_w = self._ref_width_for_view(v)
+        ref_h = self._ref_height_for_view(v)
+        pos = (ref_w / 2.0 if axis == 'vertical' else ref_h / 2.0) if axis_pos is None else float(axis_pos)
+
+        self._push_undo()
+        created: list[DefectAnnotation] = []
+        plan_m = self._plan_model if v == VIEW_PLAN else None
+        if keep_source:
+            for a in targets:
+                m_ann = mirror_annotation(
+                    a, axis=axis, axis_pos=pos, ref_width_m=ref_w, ref_height_m=ref_h,
+                    new_id=next_annotation_id(self._annotations),
+                    plan_model=plan_m,
+                )
+                self._annotations.append(m_ann)
+                created.append(m_ann)
+            self._selected_ann_ids = [a.id for a in created]
+            self._selected_ann_id = created[-1].id
+        else:
+            repl: dict[str, DefectAnnotation] = {}
+            for a in targets:
+                m_ann = mirror_annotation(
+                    a, axis=axis, axis_pos=pos, ref_width_m=ref_w, ref_height_m=ref_h,
+                    new_id=a.id, plan_model=plan_m,
+                )
+                repl[a.id] = m_ann
+                created.append(m_ann)
+            self._annotations = [repl.get(a.id, a) for a in self._annotations]
+        self._plan_side_manual = ''
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self._refresh_wrap_strips()
+        self.annotations_changed.emit(list(self._annotations))
+        return created
+
+    # ── 相同劣化引線合併 ──────────────────────────────────────────
+
+    def _populate_merge_menu(self):
+        self._ann_merge_menu.clear()
+        vis = self._current_view_items()
+        sel_ids = self._active_selected_ids()
+
+        a_auto_keep = self._ann_merge_menu.addAction(
+            '✨ 自動合併本圖相同劣化引線（保留原編號，例 No.1、No.2）',
+            lambda: self.auto_merge_current_view(unify_no=False),
+        )
+        a_auto_uni = self._ann_merge_menu.addAction(
+            '✨ 自動合併本圖相同劣化引線（統一為同一編號）',
+            lambda: self.auto_merge_current_view(unify_no=True),
+        )
+        a_auto_keep.setEnabled(len(vis) >= 2)
+        a_auto_uni.setEnabled(len(vis) >= 2)
+
+        self._ann_merge_menu.addSeparator()
+        a_sel_keep = self._ann_merge_menu.addAction(
+            f'🔗 合併已選標註引線（保留原編號）' + (f'（{len(sel_ids)} 筆）' if len(sel_ids) >= 2 else ''),
+            lambda: self.merge_selected_leaders(unify_no=False),
+        )
+        a_sel_uni = self._ann_merge_menu.addAction(
+            f'🔗 合併已選標註引線（統一為首筆編號）' + (f'（{len(sel_ids)} 筆）' if len(sel_ids) >= 2 else ''),
+            lambda: self.merge_selected_leaders(unify_no=True),
+        )
+        a_sel_keep.setEnabled(len(sel_ids) >= 2)
+        a_sel_uni.setEnabled(len(sel_ids) >= 2)
+
+        # 單選時可直接選擇併入本圖的另一個引線群組（不需按 Ctrl 多選也能合併！）
+        if len(sel_ids) == 1:
+            cur = self._selected_annotation()
+            if cur is not None:
+                cur_key = callout_group_key(cur)
+                other_groups: dict[str, list[DefectAnnotation]] = {}
+                for a in vis:
+                    k = callout_group_key(a)
+                    if k != cur_key:
+                        other_groups.setdefault(k, []).append(a)
+                if other_groups:
+                    sub = self._ann_merge_menu.addMenu('🔗 將目前標註併入…')
+                    for k, grp in other_groups.items():
+                        nos = '、'.join(dict.fromkeys(x.target_no or x.id for x in grp))
+                        det, _ = grp[0].texts()
+                        sub.addAction(
+                            f'{nos}（{det or grp[0].repair_type}）— 保留各自編號',
+                            lambda _c=False, tk=k: self.merge_into_group(tk, unify_no=False),
+                        )
+                        sub.addAction(
+                            f'{nos}（{det or grp[0].repair_type}）— 統一為 {grp[0].target_no or nos}',
+                            lambda _c=False, tk=k: self.merge_into_group(tk, unify_no=True),
+                        )
+
+        self._ann_merge_menu.addSeparator()
+        can_unmerge = False
+        if sel_ids:
+            for sid in sel_ids:
+                a = next((x for x in vis if x.id == sid), None)
+                if a is not None:
+                    k = callout_group_key(a)
+                    if a.leader_group or sum(1 for x in vis if callout_group_key(x) == k) >= 2:
+                        can_unmerge = True
+                        break
+        a_unmerge = self._ann_merge_menu.addAction('✂ 解除引線合併（獨立為單獨引線）', self.unmerge_selected_leaders)
+        a_unmerge.setEnabled(can_unmerge)
+
+    def auto_merge_current_view(self, *, unify_no: bool = False) -> tuple[int, int]:
+        """自動合併目前圖面內「相同劣化（同種類＋同劣化類型＋同工法＋同分組）」的引線。"""
+        v = self._current_view_kind()
+        si = self.current_span_index()
+        snap = self._snapshot_annotations()
+        groups_cnt, affected = auto_merge_same_defects(self._annotations, view=v, span_index=si, unify_no=unify_no)
+        if groups_cnt == 0:
+            return 0, 0
+        self._undo_stack.append(snap)
+        self._redo_stack.clear()
+        self._refresh_undo_buttons()
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+        return groups_cnt, affected
+
+    def merge_selected_leaders(self, *, unify_no: bool = False) -> int:
+        sel_ids = self._active_selected_ids()
+        if len(sel_ids) < 2:
+            return 0
+        self._push_undo()
+        cnt = merge_annotations_leader(self._annotations, sel_ids, unify_no=unify_no)
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+        return cnt
+
+    def merge_into_group(self, target_group_key: str, *, unify_no: bool = False) -> int:
+        cur = self._selected_annotation()
+        if cur is None:
+            return 0
+        vis = self._current_view_items()
+        peers = [a for a in vis if callout_group_key(a) == target_group_key]
+        if not peers:
+            return 0
+        self._push_undo()
+        cnt = merge_annotations_leader(self._annotations, [peers[0].id] + [p.id for p in peers[1:]] + [cur.id], unify_no=unify_no)
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+        return cnt
+
+    def unmerge_selected_leaders(self) -> int:
+        sel_ids = self._active_selected_ids()
+        if not sel_ids:
+            return 0
+        snap = self._snapshot_annotations()
+        cnt = unmerge_annotations_leader(self._annotations, sel_ids)
+        if cnt == 0:
+            return 0
+        self._undo_stack.append(snap)
+        self._redo_stack.clear()
+        self._refresh_undo_buttons()
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
+        return cnt
+
+    # ── 複製與右鍵選單 ────────────────────────────────────────────
+
+    def duplicate_selected_annotations(self) -> list[DefectAnnotation]:
+        sel_ids = self._active_selected_ids()
+        if not sel_ids:
+            return []
+        targets = [a for a in self._annotations if a.id in sel_ids]
+        if not targets:
+            return []
+        self._push_undo()
+        created: list[DefectAnnotation] = []
+        v = targets[0].view
+        ref_w = self._ref_width_for_view(v)
+        ref_h = self._ref_height_for_view(v)
+        for a in targets:
+            nx = round(min(ref_w + 5.0 - a.width, a.x + 0.30), 2)
+            ny = round(min(ref_h + 5.0 - a.height, a.y + 0.30), 2)
+            dup = replace(
+                a,
+                id=next_annotation_id(self._annotations),
+                x=nx,
+                y=ny,
+            )
+            if dup.view == VIEW_PLAN:
+                code = detect_plan_component(self._plan_model, dup.x, dup.y, dup.width, dup.height)
+                if code:
+                    dup.component_code = code
+            else:
+                dup.update_auto_side(ref_w)
+            self._annotations.append(dup)
+            created.append(dup)
+        self._selected_ann_ids = [a.id for a in created]
+        self._selected_ann_id = created[-1].id
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self._refresh_wrap_strips()
+        self.annotations_changed.emit(list(self._annotations))
+        return created
+
+    def _show_canvas_context_menu(self, global_pos, hit_ann_id: str):
+        menu = QMenu(self)
+        sel_ids = self._active_selected_ids()
+        if hit_ann_id or sel_ids:
+            if len(sel_ids) <= 1 and self._selected_ann_id:
+                menu.addAction('✏ 編輯備註與引線說明…', lambda: self.open_note_dialog(self._selected_ann_id))
+            menu.addAction('📋 複製標註 (Ctrl+D)', self.duplicate_selected_annotations)
+            menu.addSeparator()
+            menu.addAction('↔ 左右鏡像（沿橋中心線・保留原標註）', lambda: self.mirror_selected('vertical', keep_source=True))
+            menu.addAction('↕ 上下鏡像（沿跨中線・保留原標註）', lambda: self.mirror_selected('horizontal', keep_source=True))
+            menu.addAction('📐 CAD 兩點指定鏡像軸…', lambda: self.start_cad_mirror(keep_source=True))
+            menu.addSeparator()
+            if len(sel_ids) >= 2:
+                menu.addAction('🔗 合併已選標註引線（保留編號）', lambda: self.merge_selected_leaders(unify_no=False))
+                menu.addAction('🔗 合併已選標註引線（統一編號）', lambda: self.merge_selected_leaders(unify_no=True))
+            menu.addAction('✨ 自動合併本圖相同劣化引線', lambda: self.auto_merge_current_view(unify_no=False))
+            menu.addAction('✂ 解除引線合併', self.unmerge_selected_leaders)
+            menu.addSeparator()
+            menu.addAction('🗑 刪除已選標註 (Del)', self.delete_selected_annotation)
+        else:
+            menu.addAction('＋ 在本圖新增標註', lambda: self.add_rebar_annotation(repair_type=self.ann_type_box.currentData()))
+            menu.addAction('📐 繪製延伸線段…', self.start_extension_line_mode)
+            menu.addAction('↔ 延伸橋台邊界線（左／右 1.5m）', lambda: self.add_boundary_extension_guides(1.5))
+            if len(self._current_view_items()) >= 2:
+                menu.addAction('✨ 自動合併本圖相同劣化引線', lambda: self.auto_merge_current_view(unify_no=False))
+            if self._undo_stack:
+                menu.addSeparator()
+                menu.addAction('↶ 復原 (Ctrl+Z)', self.undo_annotations)
+        menu.exec(global_pos)
 
     # ------------------------------------------------------------ 縮放／引線說明／備註視窗／側視同步
 
@@ -2124,31 +2850,59 @@ class SectionDiagramWidget(QWidget):
         )
         if not dlg.exec():
             return
+        self._push_undo()
         new = dlg.result_annotation()
-        self._annotations = [new if a.id == ann_id else a for a in self._annotations]
+        sync_peers = dlg.sync_to_group()
+        new_key = callout_group_key(new)
+        updated: list[DefectAnnotation] = []
+        for a in self._annotations:
+            if a.id == ann_id:
+                updated.append(new)
+            elif sync_peers and a.view == new.view and a.span_index == new.span_index and callout_group_key(a) == new_key:
+                updated.append(replace(
+                    a,
+                    deterioration=new.deterioration,
+                    method=new.method,
+                    output_group=new.output_group,
+                ))
+            else:
+                updated.append(a)
+        self._annotations = updated
         self._selected_ann_id = new.id
+        self._selected_ann_ids = [new.id]
+        self._plan_side_manual = ''
         self._sync_overlays()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
         self.annotations_changed.emit(list(self._annotations))
 
-    def _wrap_strips_for(self, side: str) -> list[tuple[str, float, float, float, float]]:
+    def _wrap_strips_for(self, side: str) -> list[tuple[str, float, float, float, float, str]]:
         sec = self._model
-        g_h = sec.max_girder_height if sec.is_widened else (sec.girder_height or 0.0)
-        strips = side_wrap_strips(self._annotations, side, self.current_span_index(),
-                                  full_width_m=float(self._plan_model.full_width_m or sec.full_width or 8.5),
-                                  girder_height_m=float(g_h or 0.0), cantilever_m=float(sec.cantilever_width or 0.0))
-        return [(a.target_no or a.id, x, z, w, h) for a, x, z, w, h in strips]
+        g_h = self._effective_girder_height()
+        span_l = max(3.0, float(self._plan_model.span_length_m or 15.0))
+        strips = side_wrap_strips(
+            self._annotations, side, self.current_span_index(),
+            full_width_m=float(self._plan_model.full_width_m or sec.full_width or 8.5),
+            girder_height_m=g_h,
+            cantilever_m=float(sec.cantilever_width or 0.0),
+            span_length_m=span_l,
+        )
+        return [(a.target_no or a.id, x, z, w, h, a.id) for a, x, z, w, h in strips]
 
     def _refresh_wrap_strips(self):
         self.side_canvas.set_wrap_strips(self._wrap_strips_for(self.side_canvas.side()))
+        self._sync_plan_side_preview()
+
+    def _set_plan_side_manual(self, mode: str):
+        self._plan_side_manual = mode
         self._sync_plan_side_preview()
 
     def _sync_plan_side_preview(self):
         """平面圖點選主梁／懸臂端（或有 90° 轉折）的缺失時，下方顯示對應側的側視圖。"""
         ann = self._selected_annotation()
         show = False
-        if ann is not None and ann.view == VIEW_PLAN and self.diagram_tabs.currentIndex() == TAB_PLAN:
+        side = 'left'
+        if self._plan_side_manual != 'hidden' and ann is not None and ann.view == VIEW_PLAN and self.diagram_tabs.currentIndex() == TAB_PLAN:
             fw = float(self._plan_model.full_width_m or self._model.full_width or 8.5)
             cant = float(self._model.cantilever_width or 0.0)
             cx = ann.x + ann.width / 2.0
@@ -2158,14 +2912,25 @@ class SectionDiagramWidget(QWidget):
             on_cant = cant > 0 and (cx < cant or cx > fw - cant)
             show = on_edge_girder or on_cant or ann.wrap_left_m > 0 or ann.wrap_right_m > 0
             if show:
-                side = 'left' if cx <= fw / 2.0 else 'right'
+                if self._plan_side_manual in ('left', 'right'):
+                    side = self._plan_side_manual
+                else:
+                    side = 'left' if cx <= fw / 2.0 else 'right'
+                    # 若只設單側轉折且落在對應側，確保顯示有轉折的那一側
+                    if side == 'left' and ann.wrap_left_m <= 0 and ann.wrap_right_m > 0 and abs(cx - fw / 2.0) < 0.5:
+                        side = 'right'
+                    elif side == 'right' and ann.wrap_right_m <= 0 and ann.wrap_left_m > 0 and abs(cx - fw / 2.0) < 0.5:
+                        side = 'left'
                 self.plan_side_canvas.set_side(side)
-                self.plan_side_canvas.set_wrap_strips(self._wrap_strips_for(side), highlight=ann.target_no or ann.id)
+                self.plan_side_canvas.set_wrap_strips(self._wrap_strips_for(side), highlight=ann.id)
+                self.plan_side_l_btn.setChecked(side == 'left')
+                self.plan_side_r_btn.setChecked(side == 'right')
+        self.plan_side_wrap.setVisible(show)
         self.plan_side_canvas.setVisible(show)
 
     def add_rebar_annotation(self, *, target: dict | None = None, view: str | None = None,
                              repair_type: str | None = None) -> DefectAnnotation:
-        """新增缺失標註（預設鋼筋外露；repair_type 或劣化帶入的種類可為混凝土裂縫／木本植生）。"""
+        """新增缺失標註（預設鋼筋外露；repair_type 或劣化帶入的種類可為混凝土裂縫／木本植生／金屬護欄／其他）。"""
         rtype = normalize_repair_type(repair_type or (target or {}).get('repair_type') or REPAIR_TYPE_REBAR)
         if not self._annotate_mode:
             self.set_annotate_mode(True)
@@ -2174,7 +2939,7 @@ class SectionDiagramWidget(QWidget):
         if v == VIEW_PIER and not self.diagram_tabs.isTabVisible(2):
             v = VIEW_SECTION
         ref_w = self._ref_width_for_view(v)
-        default_wh = {'混凝土裂縫修補': (1.2, 0.15), '木本植生清除': (0.6, 0.6)}.get(rtype, (1.0, 0.6))
+        default_wh = {'混凝土裂縫修補': (1.2, 0.15), '金屬護欄損傷': (1.2, 0.25), '木本植生清除': (0.6, 0.6)}.get(rtype, (1.0, 0.6))
         w = float(target['width']) if target else default_wh[0]
         h = float(target['height']) if target else default_wh[1]
         w = min(max(0.10, round(w, 2)), max(0.20, round(ref_w * 0.8, 2)))
@@ -2192,6 +2957,7 @@ class SectionDiagramWidget(QWidget):
             comp = target['code'] if target else ''
             side = 'L' if (x + w / 2.0) <= ref_w / 2.0 else 'R'
 
+        self._push_undo()
         ann = DefectAnnotation(
             id=next_annotation_id(self._annotations),
             view=v,
@@ -2210,6 +2976,8 @@ class SectionDiagramWidget(QWidget):
         )
         self._annotations.append(ann)
         self._selected_ann_id = ann.id
+        self._selected_ann_ids = [ann.id]
+        self._plan_side_manual = ''
         self._sync_overlays()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
@@ -2218,10 +2986,16 @@ class SectionDiagramWidget(QWidget):
         return ann
 
     def delete_selected_annotation(self):
-        if not self._selected_ann_id:
+        sel_ids = self._active_selected_ids()
+        if not sel_ids and self._selected_ann_id:
+            sel_ids = [self._selected_ann_id]
+        if not sel_ids:
             return
-        self._annotations = [a for a in self._annotations if a.id != self._selected_ann_id]
+        self._push_undo()
+        drop = set(sel_ids)
+        self._annotations = [a for a in self._annotations if a.id not in drop]
         self._selected_ann_id = ''
+        self._selected_ann_ids = []
         self._sync_overlays()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
@@ -2229,6 +3003,22 @@ class SectionDiagramWidget(QWidget):
 
     def _on_overlay_selection_changed(self, ann_id: str):
         self._selected_ann_id = ann_id or ''
+        if self._selected_ann_id:
+            if self._selected_ann_id not in self._selected_ann_ids:
+                self._selected_ann_ids = [self._selected_ann_id]
+        else:
+            self._selected_ann_ids = []
+        self._plan_side_manual = ''
+        self._sync_overlays()
+        self._refresh_ann_inspector()
+        self._sync_plan_side_preview()
+
+    def _on_overlay_multi_selection_changed(self, ids: list):
+        self._selected_ann_ids = list(ids or [])
+        if self._selected_ann_ids and self._selected_ann_id not in self._selected_ann_ids:
+            self._selected_ann_id = self._selected_ann_ids[0]
+        elif not self._selected_ann_ids:
+            self._selected_ann_id = ''
         self._sync_overlays()
         self._refresh_ann_inspector()
         self._sync_plan_side_preview()
@@ -2239,12 +3029,69 @@ class SectionDiagramWidget(QWidget):
         self._refresh_ann_inspector()
         self.annotations_changed.emit(list(self._annotations))
 
+    def _refresh_pick_box(self):
+        vis = self._current_view_items()
+        self.ann_pick_box.blockSignals(True)
+        self.ann_pick_box.clear()
+        if not vis:
+            self.ann_pick_box.addItem('（本圖無標註）', '')
+        else:
+            self.ann_pick_box.addItem(f'本圖 {len(vis)} 處…', '')
+            for a in vis:
+                loc = a.location_text or a.component_code or ''
+                lbl = f'{a.target_no or a.id} {loc} ({a.quantity_text()})'.strip()
+                self.ann_pick_box.addItem(lbl, a.id)
+            idx = self.ann_pick_box.findData(self._selected_ann_id)
+            self.ann_pick_box.setCurrentIndex(idx if idx >= 0 else 0)
+        self.ann_pick_box.blockSignals(False)
+
+    def _on_pick_box_changed(self, _idx: int):
+        if self._syncing_ann_ui:
+            return
+        aid = str(self.ann_pick_box.currentData() or '')
+        if not aid:
+            return
+        if not self._annotate_mode:
+            self.set_annotate_mode(True)
+        self._selected_ann_id = aid
+        self._selected_ann_ids = [aid]
+        self._plan_side_manual = ''
+        self._sync_overlays()
+        self._refresh_ann_inspector()
+        self._sync_plan_side_preview()
+
     def _refresh_ann_inspector(self):
+        vis = self._current_view_items()
+        self._syncing_ann_ui = True
+        try:
+            self._refresh_pick_box()
+        finally:
+            self._syncing_ann_ui = False
+
+        sel_ids = self._active_selected_ids()
         ann = self._selected_annotation()
-        if ann is None or ann.view != self._current_view_kind():
+        if not vis and ann is None:
             self.ann_inspector.hide()
             return
+        if ann is None or ann.view != self._current_view_kind():
+            # 本圖有標註但尚未選取：仍顯示快切下拉，方便點擊選取重疊標註
+            if vis and self._annotate_mode:
+                self.ann_inspector.show()
+                self.ann_multi_wrap.hide()
+                self.ann_single_wrap.hide()
+            else:
+                self.ann_inspector.hide()
+            return
+
         self.ann_inspector.show()
+        if len(sel_ids) >= 2:
+            self.ann_single_wrap.hide()
+            self.ann_multi_wrap.show()
+            self.ann_multi_lbl.setText(f'已選 {len(sel_ids)} 筆（可一起移動／鏡像／合併引線）')
+            return
+
+        self.ann_multi_wrap.hide()
+        self.ann_single_wrap.show()
         self._syncing_ann_ui = True
         try:
             ref_w = self._ref_width_for_view(ann.view)
@@ -2276,6 +3123,7 @@ class SectionDiagramWidget(QWidget):
         ann = self._selected_annotation()
         if ann is None:
             return
+        self._push_undo()
         ann.repair_type = normalize_repair_type(self.ann_kind_box.currentData())
         ann.unit = unit_of(ann.repair_type)
         self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
@@ -2289,6 +3137,7 @@ class SectionDiagramWidget(QWidget):
         ann = self._selected_annotation()
         if ann is None or ann.view in PLAN_VIEWS:
             return
+        self._push_undo()
         ref_w = self._ref_width_for_view(ann.view)
         sd = str(self.ann_side_box.currentData() or 'L')
         ann.side = sd
@@ -2312,9 +3161,9 @@ class SectionDiagramWidget(QWidget):
         ann.note = self.ann_note_edit.text().strip()
         ann.width = max(0.10, round(self.ann_w_spin.value(), 2))
         ann.height = max(0.10, round(self.ann_h_spin.value(), 2))
-        ann.y = max(0.0, round(self.ann_y_spin.value(), 2))
+        ann.y = round(self.ann_y_spin.value(), 2)
         if ann.view in PLAN_VIEWS:
-            ann.x = max(0.0, round(self.ann_x_spin.value(), 2))
+            ann.x = round(self.ann_x_spin.value(), 2)
             if ann.view == VIEW_PLAN:
                 code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
                 if code:
@@ -2322,11 +3171,11 @@ class SectionDiagramWidget(QWidget):
         else:
             sd = str(self.ann_side_box.currentData() or 'L')
             ann.side = sd
-            val = max(0.0, round(self.ann_x_spin.value(), 2))
+            val = round(self.ann_x_spin.value(), 2)
             if sd == 'R':
-                ann.x = max(0.0, round(ref_w - ann.width - val, 2))
+                ann.x = round(ref_w - ann.width - val, 2)
             else:
-                ann.x = max(0.0, min(max(0.0, ref_w - ann.width), val))
+                ann.x = val
         self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
         self._refresh_ann_summary()
         self._sync_overlays()

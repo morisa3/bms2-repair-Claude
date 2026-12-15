@@ -30,6 +30,11 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
 from .annotations import (
+    FLOW_B2T,
+    FLOW_L2R,
+    FLOW_NONE,
+    FLOW_R2L,
+    FLOW_T2B,
     PLAN_VIEWS,
     VIEW_PIER,
     VIEW_PLAN,
@@ -42,8 +47,13 @@ from .annotations import (
     REPAIR_TYPE_REBAR,
     REPAIR_TYPE_VEG,
     DefectAnnotation,
+    ExtensionLine,
+    boundary_extension_lines,
+    callout_group_key,
     dimension_chains,
+    normalize_flow_direction,
     normalize_repair_type,
+    side_flow_tag,
     side_wrap_strips,
     summary_text,
     summarize_annotations,
@@ -339,7 +349,7 @@ def _cm(v: float) -> str:
 
 
 def _ann_key(ann: DefectAnnotation) -> str:
-    return ann.target_no or ann.id
+    return callout_group_key(ann)
 
 
 def _fmt_m(v: float) -> str:
@@ -347,7 +357,12 @@ def _fmt_m(v: float) -> str:
 
 
 def group_quantity_formula(group: list[DefectAnnotation], *, single_fixed: bool = False) -> str:
-    """同一編號多處缺失的數量算式（依個人標註習慣：A=0.5m*0.5m*5=1.25m²、A=(0.5m+0.25m*2)*10m*2=10.00m²）。"""
+    """同一編號／引線群組多處缺失的數量算式（依個人標註習慣：A=0.5m*0.5m*5=1.25m²、A=(0.5m+0.25m*2)*10m*2=10.00m²）。"""
+    # 若手動合併含不同計價單位（例面積＋長度），各別計算後以「；」連接
+    units = list(dict.fromkeys(a.unit for a in group))
+    if len(units) > 1:
+        parts = [group_quantity_formula([a for a in group if a.unit == u], single_fixed=single_fixed) for u in units]
+        return '；'.join(parts)
     rtype = normalize_repair_type(group[0].repair_type)
     fm = (lambda v: f'{v:.2f}m') if single_fixed else _fmt_m
     if rtype == REPAIR_TYPE_VEG:
@@ -380,12 +395,15 @@ def group_quantity_formula(group: list[DefectAnnotation], *, single_fixed: bool 
 
 
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:
-    """引線說明文字：No.x／維修位置／劣化類型／維修工法／數量算式（同編號合併一則）。
+    """引線說明文字：No.x／維修位置／劣化類型／維修工法／數量算式（同引線群組或同編號合併一則）。
 
     位置已由圖上的連續尺寸標出，維修位置只寫構件（或備註視窗自訂的維修位置）；未填時才以圖面名稱＋座標表示。
     """
     first = group[0]
     lines = format_rebar_callout_mtext(first, ref_width_m).split('\n')
+    # 合併引線保留各自編號時，標題顯示「No.1、No.2」；同編號則顯示「No.1」
+    nos = list(dict.fromkeys(a.target_no.strip() or a.id for a in group))
+    lines[0] = '、'.join(nos)
     custom = list(dict.fromkeys(a.location_text.strip() for a in group if a.location_text.strip()))
     locs = list(dict.fromkeys(a.component_code for a in group if a.component_code))
     if custom:
@@ -396,6 +414,11 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
         pos = '、'.join(dict.fromkeys(a.position_tag(ref_width_m) for a in group))
         view_loc = lines[1].split(':', 1)[1].split('（', 1)[0]
         lines[1] = f'維修位置:{view_loc}（{pos}）'
+    det_custom = next((a.deterioration.strip() for a in group if a.deterioration.strip()), '')
+    meth_custom = next((a.method.strip() for a in group if a.method.strip()), '')
+    def_det, def_meth = first.texts()
+    lines[2] = f'劣化類型:{det_custom or def_det}'
+    lines[3] = f'維修工法:{meth_custom or def_meth}'
     lines[4] = group_quantity_formula(group)
     lines = [ln for ln in lines if not ln.startswith('備註:')]
     notes = list(dict.fromkeys(a.note for a in group if a.note))
@@ -409,6 +432,66 @@ def _leader_dot(msp, x: float, y: float, r: float, layer: str = '2'):
     h.paths.add_edge_path().add_arc((x, y), r, 0, 360)
 
 
+def _draw_flow_arrow_dxf(
+    msp,
+    flow_dir: str,
+    ox: float,
+    oy: float,
+    ref_w: float,
+    ref_h: float,
+    *,
+    k: float,
+    mode: str = 'plan',
+    y_override: float | None = None,
+):
+    """在 DXF 圖面繪製水流方向箭頭與「上游側／下游側」文字（圖層 '4'）。"""
+    fd = normalize_flow_direction(flow_dir)
+    if fd == FLOW_NONE:
+        return
+    if mode == 'elevation' and fd not in (FLOW_L2R, FLOW_R2L):
+        return
+    th = 0.34 * k
+    ah = 0.28 * k
+    aw = 0.14 * k
+    if fd in (FLOW_L2R, FLOW_R2L):
+        l_lbl = '上游側' if fd == FLOW_L2R else '下游側'
+        r_lbl = '下游側' if fd == FLOW_L2R else '上游側'
+        cx = ox + ref_w / 2.0
+        half = min(max(1.2 * k, ref_w * 0.28), 2.4 * k)
+        x1, x2 = cx - half, cx + half
+        if y_override is not None:
+            yf = y_override
+        elif mode == 'elevation':
+            yf = oy + ref_h + 1.55 * k
+        else:
+            yf = oy - 1.25 * k
+        msp.add_line((x1, yf), (x2, yf), dxfattribs={'layer': '4'})
+        if fd == FLOW_L2R:
+            msp.add_lwpolyline([(x2, yf), (x2 - ah, yf + aw), (x2 - ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
+        else:
+            msp.add_lwpolyline([(x1, yf), (x1 + ah, yf + aw), (x1 + ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
+        _add_text(msp, '水流方向', cx, yf + 0.16 * k, th * 0.9, layer='4', align=TextEntityAlignment.BOTTOM_CENTER)
+        _add_text(msp, l_lbl, x1 - 0.18 * k, yf, th, layer='4', align=TextEntityAlignment.MIDDLE_RIGHT)
+        _add_text(msp, r_lbl, x2 + 0.18 * k, yf, th, layer='4', align=TextEntityAlignment.MIDDLE_LEFT)
+        return
+
+    # 縱向水流（平面圖左側）
+    t_lbl = '上游側' if fd == FLOW_T2B else '下游側'
+    b_lbl = '下游側' if fd == FLOW_T2B else '上游側'
+    xf = ox - 1.55 * k
+    cy = oy + ref_h * 0.58
+    half = min(max(1.2 * k, ref_h * 0.22), 2.2 * k)
+    y1, y2 = cy - half, cy + half
+    msp.add_line((xf, y1), (xf, y2), dxfattribs={'layer': '4'})
+    if fd == FLOW_T2B:
+        msp.add_lwpolyline([(xf, y1), (xf - aw, y1 + ah), (xf + aw, y1 + ah)], close=True, dxfattribs={'layer': '4'})
+    else:
+        msp.add_lwpolyline([(xf, y2), (xf - aw, y2 - ah), (xf + aw, y2 - ah)], close=True, dxfattribs={'layer': '4'})
+    _add_text(msp, t_lbl, xf, y2 + 0.18 * k, th, layer='4', align=TextEntityAlignment.BOTTOM_CENTER)
+    _add_text(msp, b_lbl, xf, y1 - 0.18 * k, th, layer='4', align=TextEntityAlignment.TOP_CENTER)
+    _add_text(msp, '水流方向', xf - 0.22 * k, cy, th * 0.9, layer='4', align=TextEntityAlignment.MIDDLE_RIGHT)
+
+
 def _draw_annotations_in_view(
     msp,
     anns: list[DefectAnnotation],
@@ -417,14 +500,37 @@ def _draw_annotations_in_view(
     ref_width_m: float,
     *,
     k: float,
+    ref_height_m: float = 0.0,
+    ext_lines: list[ExtensionLine] | None = None,
     text_x: float | None = None,
     top_y: float | None = None,
 ):
-    """在指定圖面原點 (左下角 origin_x, origin_y) 繪製缺失範圍、位置／尺寸標註（cm）與引線說明。
+    """在指定圖面原點 (左下角 origin_x, origin_y) 繪製延伸線段、缺失範圍、位置／尺寸標註（cm）與引線說明。
 
     依個人標註習慣：修補範圍以斜線（平面仰視為交叉線）填充；範圍下方、左側以連續尺寸標出距參考邊的位置與
-    範圍尺寸；同一編號的缺失共用一條引線（垂直落到各處中心＋水平線），說明文字靠圖面右側、左對齊。
+    範圍尺寸；標註移出橋梁本體邊界外時自動補上邊界延伸虛線；同一編號或同一引線群組的缺失共用一條引線，
+    說明文字靠圖面右側、左對齊。
     """
+    # 1. 自動邊界延伸虛線 ＋ 手動延伸線段（圖層 '4'）
+    auto_segs = boundary_extension_lines(anns, ref_width_m, ref_height_m) if anns else []
+    for x1, y1, x2, y2 in auto_segs:
+        msp.add_line(
+            (origin_x + x1, origin_y + y1),
+            (origin_x + x2, origin_y + y2),
+            dxfattribs={'layer': '4', 'linetype': 'DASHED'},
+        )
+    for ln in (ext_lines or []):
+        attrs = {'layer': '4', 'linetype': 'DASHED'} if ln.dashed else {'layer': '4'}
+        p1 = (origin_x + ln.x1, origin_y + ln.y1)
+        p2 = (origin_x + ln.x2, origin_y + ln.y2)
+        msp.add_line(p1, p2, dxfattribs=attrs)
+        if ln.label:
+            _add_text(
+                msp, ln.label,
+                (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0 + 0.12 * k,
+                0.28 * k, layer='4', align=TextEntityAlignment.BOTTOM_CENTER,
+            )
+
     if not anns:
         return
     groups: dict[str, list[DefectAnnotation]] = {}
@@ -469,7 +575,7 @@ def _draw_annotations_in_view(
     # 位置＋尺寸連續標註（cm）：配置與畫布共用（annotations.dimension_chains），尺寸線上／下、左／右可逐筆切換
     dk = k * 0.8
     off = 0.35 * k
-    chains = dimension_chains(anns, ref_width_m)
+    chains = dimension_chains(anns, ref_width_m, ref_height_m)
     for edge_y, above, xs in chains['h']:
         ye = origin_y + edge_y
         yl = ye + off if above else ye - off
@@ -683,6 +789,8 @@ def _draw_cross_section(
     af_blocks=None,
     cant_diaphs=None,
     title: str = '',
+    flow_direction: str = FLOW_NONE,
+    ext_lines: list[ExtensionLine] | None = None,
 ) -> tuple[float, float]:
     """繪製橫斷面圖（ox＝左緣、oy＝主梁底；回傳佔用寬高）。
 
@@ -754,10 +862,16 @@ def _draw_cross_section(
     if g_h > 0:
         _draw_vdim(msp, ox + full_w + 1.3 * k, oy, deck_bot_y, f'{int(round(g_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 
+    # 水流方向（上游側／下游側）
+    _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, top_y - oy, k=k, mode='elevation')
+
     # 鋼筋外露標註（S1 橫斷面）
     if abut is None:
-        _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w, k=k,
-                                  text_x=ox + full_w + 2.2 * k)
+        sec_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_SECTION]
+        _draw_annotations_in_view(
+            msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w,
+            k=k, ref_height_m=top_y - oy, ext_lines=sec_exts, text_x=ox + full_w + 2.2 * k,
+        )
 
     # 圖名
     title = (f'%%U{title} 1:{scale}' if title
@@ -840,6 +954,8 @@ def _draw_deck_plan(
     scale: int,
     k: float,
     title: str = '',
+    flow_direction: str = FLOW_NONE,
+    ext_lines: list[ExtensionLine] | None = None,
 ) -> tuple[float, float]:
     """繪製橋面板平面圖（左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程）。"""
     full_w = max(2.0, float(plan.full_width_m or 8.5))
@@ -923,14 +1039,22 @@ def _draw_deck_plan(
     _add_text(msp, 'X', ox - 0.8 + ax_len + 0.2, oy, 0.30 * k, layer='1', align=TextEntityAlignment.MIDDLE_LEFT)
     _add_text(msp, 'Y', ox - 0.8, oy + ax_len + 0.2, 0.30 * k, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
 
-    # 鋼筋外露標註
+    # 鋼筋外露標註與延伸線段
     plan_anns = [a for a in anns if a.view == VIEW_PLAN and a.span_index == plan.span_index]
-    _draw_annotations_in_view(msp, plan_anns, ox, oy, full_w, k=k, text_x=ox + full_w + 0.3 + 3.0 * k,
-                              top_y=oy + span_l + 0.6 * k)
+    plan_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_PLAN and ln.span_index == plan.span_index]
+    _draw_annotations_in_view(
+        msp, plan_anns, ox, oy, full_w, k=k, ref_height_m=span_l, ext_lines=plan_exts,
+        text_x=ox + full_w + 0.3 + 3.0 * k, top_y=oy + span_l + 0.6 * k,
+    )
+
+    # 水流方向（上游側／下游側）
+    fd = normalize_flow_direction(flow_direction)
+    title_y = oy - sup_h - (1.85 * k if fd in (FLOW_L2R, FLOW_R2L) else 1.1 * k)
+    _draw_flow_arrow_dxf(msp, fd, ox, oy, full_w, span_l, k=k, mode='plan', y_override=oy - sup_h - 0.85 * k)
 
     # 圖名
     _add_text(msp, f'%%U{title or f"橋面板平面圖 (第{plan.span_index}跨)"} 1:{scale}', ox + full_w / 2.0,
-              oy - sup_h - 1.1 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+              title_y, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
     return full_w, span_l
 
 
@@ -945,6 +1069,8 @@ def _draw_pier_elevation(
     k: float,
     pier_no: int = 1,
     title: str = '',
+    flow_direction: str = FLOW_NONE,
+    ext_lines: list[ExtensionLine] | None = None,
 ) -> tuple[float, float]:
     """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號）。"""
     full_w = max(2.0, float(pier.full_width_m or pier.cap_width_m or 8.5))
@@ -997,9 +1123,15 @@ def _draw_pier_elevation(
     _draw_vdim(msp, ox + full_w + 0.8 * k, y_foot_top, y_cap_bot,
                f'{int(round(pier_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 
-    # 鋼筋外露標註
-    _draw_annotations_in_view(msp, [a for a in anns if a.view == VIEW_PIER and a.span_index == pier_no], ox, oy, full_w, k=k,
-                              text_x=ox + full_w + 1.8 * k)
+    # 水流方向（上游側／下游側）
+    _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, y_cap_top - oy, k=k, mode='elevation')
+
+    # 鋼筋外露標註與延伸線段
+    pier_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_PIER]
+    _draw_annotations_in_view(
+        msp, [a for a in anns if a.view == VIEW_PIER and a.span_index == pier_no], ox, oy, full_w,
+        k=k, ref_height_m=y_cap_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
+    )
 
     _add_text(msp, f'%%U{title or f"P{pier_no} 橋墩立面圖 ({pier.pier_type})"} 1:{scale}', ox + full_w / 2.0,
               oy - 1.2 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
@@ -1017,6 +1149,8 @@ def _draw_deck_plan_upper(
     k: float,
     bridge_name: str = '',
     title: str = '',
+    flow_direction: str = FLOW_NONE,
+    ext_lines: list[ExtensionLine] | None = None,
 ) -> tuple[float, float]:
     """繪製橋面平面圖（上構：路面＋左右橋護欄＋起終端橋台／橋墩，對應竹園橋橋面修復示意圖）。"""
     full_w = max(2.0, float(plan.full_width_m or 8.5))
@@ -1046,14 +1180,22 @@ def _draw_deck_plan_upper(
     _draw_vdim(msp, ox + full_w + 0.8 * k, oy, oy + span_l,
                f'{int(round(span_l * 100))}', ext_x=ox + full_w, k=k, right=True)
 
-    # 上構平面缺失標註
+    # 上構平面缺失標註與延伸線段
     up_anns = [a for a in anns if a.view == VIEW_PLAN_UPPER and a.span_index == plan.span_index]
-    _draw_annotations_in_view(msp, up_anns, ox, oy, full_w, k=k, text_x=ox + full_w + 1.8 * k,
-                              top_y=oy + span_l + 0.6 * k)
+    up_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_PLAN_UPPER and ln.span_index == plan.span_index]
+    _draw_annotations_in_view(
+        msp, up_anns, ox, oy, full_w, k=k, ref_height_m=span_l, ext_lines=up_exts,
+        text_x=ox + full_w + 1.8 * k, top_y=oy + span_l + 0.6 * k,
+    )
+
+    # 水流方向（上游側／下游側）
+    fd = normalize_flow_direction(flow_direction)
+    title_y = oy - sup_h - (1.85 * k if fd in (FLOW_L2R, FLOW_R2L) else 1.1 * k)
+    _draw_flow_arrow_dxf(msp, fd, ox, oy, full_w, span_l, k=k, mode='plan', y_override=oy - sup_h - 0.85 * k)
 
     title_prefix = f'{bridge_name}' if bridge_name else f'第{plan.span_index}跨'
     _add_text(msp, f'%%U{title or f"{title_prefix}橋面平面圖(上構：路面＋護欄)"} 1:{scale}', ox + full_w / 2.0,
-              oy - sup_h - 1.1 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+              title_y, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
     return full_w, span_l
 
 
@@ -1070,6 +1212,8 @@ def _draw_side_elevation(
     k: float,
     title: str = '',
     wrap_anns: list[DefectAnnotation] | None = None,
+    flow_direction: str = FLOW_NONE,
+    ext_lines: list[ExtensionLine] | None = None,
 ) -> tuple[float, float]:
     """繪製縱向左側視圖或右側視圖（上構：護欄＋橋面板側面；下構：外緣主梁＋兩端支承）。"""
     span_l = max(3.0, float(plan.span_length_m or 15.0))
@@ -1110,13 +1254,18 @@ def _draw_side_elevation(
     if g_h > 0.02:
         _draw_vdim(msp, ox + span_l + 0.7 * k, y_gbot, y_dbot, f'{int(round(g_h * 100))}', ext_x=ox + span_l, k=k, right=True)
 
-    # 側視缺失標註（原點為左下角主梁底 (ox, y_gbot)）
+    # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)）
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
     side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
-    _draw_annotations_in_view(msp, side_anns, ox, y_gbot, span_l, k=k, text_x=ox + span_l + 1.8 * k)
+    side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index]
+    _draw_annotations_in_view(
+        msp, side_anns, ox, y_gbot, span_l, k=k, ref_height_m=g_h + deck_t + rail_h,
+        ext_lines=side_exts, text_x=ox + span_l + 1.8 * k,
+    )
     # 平面圖缺失的 90° 轉折側面（主梁側面 H／懸臂端面 h）：同步畫在側視圖，標高度
     for ann_w, sx, sz, sw, sh in side_wrap_strips(anns if wrap_anns is None else wrap_anns, side, plan.span_index, full_width_m=sec.full_width,
-                                                  girder_height_m=g_h, cantilever_m=sec.cantilever_width):
+                                                  girder_height_m=g_h, cantilever_m=sec.cantilever_width,
+                                                  span_length_m=span_l):
         rx, ry = ox + sx, y_gbot + sz
         _rect(msp, rx, ry, sw, sh, layer='1')
         hatch = msp.add_hatch(dxfattribs={'layer': '1'})
@@ -1127,7 +1276,9 @@ def _draw_side_elevation(
                   align=TextEntityAlignment.BOTTOM_CENTER)
 
     side_name = '右側視圖' if side == 'right' else '左側視圖'
-    _add_text(msp, f'%%U{title or f"{side_name} (上／下構・第{plan.span_index}跨)"} 1:{scale}', ox + span_l / 2.0,
+    ftag = side_flow_tag(flow_direction, side)
+    ftag_suffix = f'（{ftag}）' if ftag else ''
+    _add_text(msp, f'%%U{title or f"{side_name}{ftag_suffix} (上／下構・第{plan.span_index}跨)"} 1:{scale}', ox + span_l / 2.0,
               oy - 1.1 * k, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
     return span_l, (y_rtop - oy)
 
@@ -1237,6 +1388,8 @@ def export_zwcad_package(
     export_dir: Path,
     scale: int = 100,
     annotations: list[DefectAnnotation] | None = None,
+    flow_direction: str | None = None,
+    extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
     include_photos: bool = True,
     layout_plan: SheetLayoutPlan | None = None,
@@ -1299,6 +1452,10 @@ def export_zwcad_package(
     )
 
     anns = list(annotations if annotations is not None else (data.annotations if data else []))
+    flow_dir = normalize_flow_direction(
+        flow_direction if flow_direction is not None else (data.flow_direction if data else FLOW_NONE)
+    )
+    ext_lines = list(extension_lines if extension_lines is not None else (data.extension_lines if data else []))
     photos = collect_other_photos(data) if (include_photos and data is not None) else []
     loc_img = data.location_image if (include_location and data is not None and data.location_image.is_file()) else None
 
@@ -1435,30 +1592,35 @@ def export_zwcad_package(
             blk_up,
             lambda target, ox, oy, _pm=pm_up, _b=blk_up: _draw_deck_plan_upper(
                 target, _pm, ox, oy, _anns_for(_b), scale=scale, k=k, bridge_name=bridge_name, title=_title_for(_b),
+                flow_direction=flow_dir, ext_lines=ext_lines,
             ),
         )
 
     # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉）──
     if not active_plan.blocks_of(BLOCK_PLAN_LOWER):
-        _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k)
+        _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k,
+                        flow_direction=flow_dir, ext_lines=ext_lines)
     for blk_lo in _visible_blocks(BLOCK_PLAN_LOWER):
         pm_lo = _plan_of(blk_lo.ref_no)
         _place_rotatable_plan(
             f'{block_name}-PLAN_LOWER_S{blk_lo.ref_no}{_gid(blk_lo)}',
             blk_lo,
-            lambda target, ox, oy, _pm=pm_lo, _b=blk_lo: _draw_deck_plan(target, _pm, ox, oy, _anns_for(_b), scale=scale,
-                                                                         k=k, title=_title_for(_b)),
+            lambda target, ox, oy, _pm=pm_lo, _b=blk_lo: _draw_deck_plan(
+                target, _pm, ox, oy, _anns_for(_b), scale=scale, k=k, title=_title_for(_b),
+                flow_direction=flow_dir, ext_lines=ext_lines,
+            ),
         )
 
     # ── Zone 4: 全橋橫斷面圖 ──
     blk_sec = active_plan.block_of(BLOCK_SECTION)
     if blk_sec is None or blk_sec.visible:
         bx, by = active_plan.block_model_origin(blk_sec) if blk_sec else (2.2 * k, active_plan.title_bar_h_m + 2.2 * k)
-        _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, _anns_for(blk_sec), scale=scale, k=k)
+        _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, _anns_for(blk_sec), scale=scale, k=k,
+                            flow_direction=flow_dir, ext_lines=ext_lines)
     for blk_sg in [b for b in active_plan.blocks_of(BLOCK_SECTION) if b.visible and b.group]:
         bx, by = active_plan.block_model_origin(blk_sg)
         _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k, _anns_for(blk_sg), scale=scale, k=k,
-                            title=_title_for(blk_sg))
+                            title=_title_for(blk_sg), flow_direction=flow_dir, ext_lines=ext_lines)
 
     # ── Zone 4c: 主梁、橋面板修復示意圖（橫斷面局部＋垂直截斷線）──
     blk_det = active_plan.block_of(BLOCK_SECTION_DETAIL)
@@ -1488,18 +1650,20 @@ def export_zwcad_package(
             _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, anns, scale=scale, k=k,
                                 abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
                                 af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
-                                if af_src is not None else None)
+                                if af_src is not None else None,
+                                flow_direction=flow_dir)
 
     # ── Zone 5: 橋墩立面圖（僅多跨橋梁繪製；可分別插入 P1、P2…）──
     if pier is not None:
         pier_blocks = [b for b in active_plan.blocks_of(BLOCK_PIER) if b.visible and b.ref_no < span_count]
         if not active_plan.blocks_of(BLOCK_PIER):
             _draw_pier_elevation(msp, pier, 36.0 * k + 1.2 * k, active_plan.title_bar_h_m + 3.6 * k, anns,
-                                 scale=scale, k=k)
+                                 scale=scale, k=k, flow_direction=flow_dir, ext_lines=ext_lines)
         for blk_pier in pier_blocks:
             bx, by = active_plan.block_model_origin(blk_pier)
             _draw_pier_elevation(msp, pier, bx + 1.2 * k, by + 1.4 * k, _anns_for(blk_pier), scale=scale, k=k,
-                                 pier_no=blk_pier.ref_no, title=_title_for(blk_pier))
+                                 pier_no=blk_pier.ref_no, title=_title_for(blk_pier),
+                                 flow_direction=flow_dir, ext_lines=ext_lines)
 
     # ── Zone 5b: 左側視圖／右側視圖（上／下構；依使用者勾選繪製，各跨可分別插入）──
     for kind, side in ((BLOCK_SIDE_LEFT, 'left'), (BLOCK_SIDE_RIGHT, 'right')):
@@ -1507,7 +1671,8 @@ def export_zwcad_package(
             bx, by = active_plan.block_model_origin(blk_sd)
             _draw_side_elevation(msp, sec, _plan_of(blk_sd.ref_no), bx + 1.4 * k, by + 1.4 * k, _anns_for(blk_sd),
                                  side=side, scale=scale, k=k, title=_title_for(blk_sd),
-                                 wrap_anns=None if blk_sd.group else anns)
+                                 wrap_anns=None if blk_sd.group else anns,
+                                 flow_direction=flow_dir, ext_lines=ext_lines)
 
     # ── Zone 6: 標準維修說明（圖層 '2', 字高 0.45）＋ 通則說明（圖層 'TEXT', 字高 0.55）──
     # 已在圖面以引線標註者不再重複列於說明區；未繪出的（圖面未勾選）才列出明細

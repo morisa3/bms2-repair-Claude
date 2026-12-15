@@ -1253,6 +1253,8 @@ class OverviewPanel(QWidget):
         self.section_diagram.set_annotations(
             data.annotations if data else [],
             latest_scan=data.latest if data else None,
+            flow_direction=data.flow_direction if data else '',
+            extension_lines=data.extension_lines if data else [],
         )
         self._sync_sheet_layout_context()
         self._update_detached_diagram_title()
