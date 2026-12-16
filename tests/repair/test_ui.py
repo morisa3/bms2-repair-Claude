@@ -166,18 +166,19 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
     """建立總表整段流程（網站讀取以假資料替換）：查橋 → 掃描兩期 → 基本資料 → 照片 → 位置圖 → 存檔 → 寫回總表。"""
     from bridgefill.site.pages import BridgeMatch, InspectionRecord
     import bridgerepair.ui.main_window as mw
+    import bridgerepair.ui.site_build_actions as sba
     from bridgerepair.ui.settings import Settings
     prior, latest = scans()
     rec = lambda date, iid: InspectionRecord(iid, '31132', date, '某檢測公司', '', f'https://bms2.iot.gov.tw/x/{iid}', '',  # noqa: E731
                                              '四湖N40', '19-053', '雲林縣四湖鄉公所', '雲林縣四湖鄉', '四湖')
     history = [rec('2025-06-09', '901'), rec('2023-05-01', '900')]
     searched = []
-    monkeypatch.setattr(mw, 'parse_history', lambda html: history)
-    monkeypatch.setattr(mw, 'group_bridges', lambda records: [BridgeMatch('31132', '四湖N40', '雲林縣四湖鄉公所', '雲林縣', history)])
-    monkeypatch.setattr(mw, 'scan_record', lambda record, fetch, **o: FakeScan(latest if record.inspect_id == '901' else prior))
-    monkeypatch.setattr(mw, 'scan_basic', lambda *a, **k: basic())
-    monkeypatch.setattr(mw, 'deck_thickness', lambda *a, **k: {'value': '0.25', 'spans': {'S1': '0.25'}})
-    monkeypatch.setattr(mw, 'parse_repairs', lambda html: [])
+    monkeypatch.setattr(sba, 'parse_history', lambda html: history)
+    monkeypatch.setattr(sba, 'group_bridges', lambda records: [BridgeMatch('31132', '四湖N40', '雲林縣四湖鄉公所', '雲林縣', history)])
+    monkeypatch.setattr(sba, 'scan_record', lambda record, fetch, **o: FakeScan(latest if record.inspect_id == '901' else prior))
+    monkeypatch.setattr(sba, 'scan_basic', lambda *a, **k: basic())
+    monkeypatch.setattr(sba, 'deck_thickness', lambda *a, **k: {'value': '0.25', 'spans': {'S1': '0.25'}})
+    monkeypatch.setattr(sba, 'parse_repairs', lambda html: [])
     messages = []
     for kind in ('information', 'warning'):
         monkeypatch.setattr(mw.QMessageBox, kind, staticmethod(lambda *a, **k: messages.append(a[1:3])))
@@ -188,13 +189,14 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
         dest.parent.mkdir(parents=True, exist_ok=True)
         img.save(str(dest))
         return dest
-    monkeypatch.setattr(mw, 'capture_location', fake_capture)
+    monkeypatch.setattr(sba, 'capture_location', fake_capture)
     lst = tmp_path / '115年待維修橋梁總表.xlsx'
     make_list(lst)
     settings = Settings(list_path=str(lst), work_root=str(tmp_path / 'work'))
     settings.save = lambda *a, **k: None
     window = mw.RepairWindow(settings, profile=profile, start_url=None)
     monkeypatch.setattr(mw, 'BACKUP_DIR', tmp_path / 'backup')
+    monkeypatch.setattr(sba, 'BACKUP_DIR', tmp_path / 'backup')
     window.fetcher.get = lambda url: ''
     window.fetcher.search = lambda name: searched.append(name) or ''
     window.fetcher.pause = lambda ms: None
@@ -229,7 +231,7 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
 
         # 再建一次：已建檔的兩期沿用，不重新掃描（同填報助手）
         scanned = []
-        monkeypatch.setattr(mw, 'scan_record', lambda record, fetch, **o: scanned.append(record) or FakeScan(latest))
+        monkeypatch.setattr(sba, 'scan_record', lambda record, fetch, **o: scanned.append(record) or FakeScan(latest))
         window.build_bridges([window.bridges[1]])
         assert scanned == []
         window.build_bridges([window.bridges[1]], rescan=True)              # 重新掃描：不沿用
@@ -238,11 +240,11 @@ def test_build_one_end_to_end(tmp_path, profile, monkeypatch):
         # 批次：沒有 ID、網站查到兩座同名橋 → 批次結束後手動配對；掃描不完整 → 不寫總表、序號黃色
         twins = [BridgeMatch('1001', '過港橋', '雲林縣', '雲林縣北港鎮', history),
                  BridgeMatch('1002', '過港橋', '嘉義縣', '嘉義縣東石鄉', history)]
-        monkeypatch.setattr(mw, 'group_bridges', lambda records: twins)
+        monkeypatch.setattr(sba, 'group_bridges', lambda records: twins)
         asked = []
         monkeypatch.setattr(window, 'ask_choice', lambda wanted, bridges, reason='': asked.append((wanted, reason)) or bridges[1])
         broken = {'header': {'橋梁名稱': '過港橋'}, 'rows': []}           # 缺檢測日期
-        monkeypatch.setattr(mw, 'scan_record', lambda record, fetch, **o: FakeScan(broken))
+        monkeypatch.setattr(sba, 'scan_record', lambda record, fetch, **o: FakeScan(broken))
         window.build_bridges([window.bridges[0], window.bridges[2]], confirm=False)
         # 過港橋在北港工作表：依工作表鄉鎮（北港）自動分流，不用手動配對；但掃描不完整 → 失敗
         ws = load_workbook(lst)['北港待維修橋梁總表']
