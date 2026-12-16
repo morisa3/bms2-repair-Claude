@@ -955,72 +955,11 @@ class InteractiveAnnotationOverlay(QObject):
 
         # CAD 兩點繪製延伸線段模式優先攔截滑鼠與 Esc
         if self._line_active:
-            if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
-                self.cancel_line_mode()
-                return True
-            if et == QEvent.Type.MouseButtonPress:
-                if event.button() == Qt.MouseButton.RightButton:
-                    self.cancel_line_mode()
-                    return True
-                if event.button() == Qt.MouseButton.LeftButton:
-                    pos = event.position()
-                    mods = event.modifiers()
-                    shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-                    alt = bool(mods & Qt.KeyboardModifier.AltModifier)
-                    if self._line_p1_world is None:
-                        wpt = self._snap_line_point(pos, alt=alt)
-                        self._line_p1_world = wpt
-                        self._line_hover_world = wpt
-                        self._canvas.update()
-                    else:
-                        p1 = self._line_p1_world
-                        p2 = self._snap_line_point(pos, ortho_from=p1, shift=shift, alt=alt)
-                        self.cancel_line_mode(emit=False)
-                        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 0.05:
-                            self.extension_line_added.emit(p1[0], p1[1], p2[0], p2[1])
-                    return True
-            if et == QEvent.Type.MouseMove:
-                pos = event.position()
-                mods = event.modifiers()
-                shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-                alt = bool(mods & Qt.KeyboardModifier.AltModifier)
-                self._line_hover_world = self._snap_line_point(
-                    pos, ortho_from=self._line_p1_world, shift=shift, alt=alt,
-                )
-                self._canvas.update()
-                return True
-            return False
+            return self._line_mode_event(event, et)
 
         # CAD 兩點鏡像模式優先攔截滑鼠與 Esc
         if self._mirror_active:
-            if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
-                self.cancel_mirror_mode()
-                return True
-            if et == QEvent.Type.MouseButtonPress:
-                if event.button() == Qt.MouseButton.RightButton:
-                    self.cancel_mirror_mode()
-                    return True
-                if event.button() == Qt.MouseButton.LeftButton:
-                    pos = event.position()
-                    wpt = self._transform.to_world(pos.x(), pos.y())
-                    if self._mirror_p1_world is None:
-                        self._mirror_p1_world = wpt
-                        self._mirror_hover_world = wpt
-                        self._canvas.update()
-                    else:
-                        self._mirror_hover_world = wpt
-                        axis_info = self._mirror_axis_preview()
-                        keep = self._mirror_keep_source
-                        self.cancel_mirror_mode(emit=False)
-                        if axis_info is not None:
-                            self.mirror_committed.emit(axis_info[0], axis_info[1], keep)
-                    return True
-            if et == QEvent.Type.MouseMove:
-                pos = event.position()
-                self._mirror_hover_world = self._transform.to_world(pos.x(), pos.y())
-                self._canvas.update()
-                return True
-            return False
+            return self._mirror_mode_event(event, et)
 
         if et == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
             ann, _mode = self._hit_test(event.position())
@@ -1035,153 +974,240 @@ class InteractiveAnnotationOverlay(QObject):
             return self._handle_key(event)
 
         if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
-            pos = event.position()
-            ann, _mode = self._hit_test(pos)
-            if ann is not None and ann.id not in self._selected_ids:
-                self._selected_id = ann.id
-                self._selected_ids = [ann.id]
-                self._selected_line_id = ''
-                self.selection_changed.emit(ann.id)
-                self.multi_selection_changed.emit(list(self._selected_ids))
-                self._canvas.update()
-            gpos = event.globalPosition().toPoint() if hasattr(event, 'globalPosition') else QPoint()
-            self.context_menu_requested.emit(gpos, ann.id if ann is not None else '')
-            return True
+            return self._on_right_press(event)
 
         if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-            pos = event.position()
-            ann, mode = self._hit_test(pos)
-            multi_mod = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
-            if ann is not None:
-                self._selected_line_id = ''
-                self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
-                if multi_mod and mode == 'move':
-                    if ann.id in self._selected_ids:
-                        if len(self._selected_ids) > 1:
-                            self._selected_ids.remove(ann.id)
-                            self._selected_id = self._selected_ids[0]
-                    else:
-                        self._selected_ids.append(ann.id)
-                        self._selected_id = ann.id
-                    self.selection_changed.emit(self._selected_id)
-                    self.multi_selection_changed.emit(list(self._selected_ids))
-                    self._canvas.update()
-                    return True
-                if ann.id not in self._selected_ids or mode != 'move':
-                    self._selected_id = ann.id
-                    self._selected_ids = [ann.id]
-                    self.selection_changed.emit(ann.id)
-                    self.multi_selection_changed.emit(list(self._selected_ids))
-                elif self._selected_id != ann.id:
-                    self._selected_id = ann.id
-                    self.selection_changed.emit(ann.id)
-                self._drag_ann = ann
-                self._drag_mode = mode
-                self._drag_moved = False
-                self._drag_start_world = self._transform.to_world(pos.x(), pos.y())
-                self._drag_orig_box = (ann.x, ann.y, ann.width, ann.height)
-                self._drag_multi_orig = {
-                    a.id: (a.x, a.y) for a in self.visible_items() if a.id in self._selected_ids
-                }
-                self._canvas.update()
-                return True
-            hit_line = self._hit_extension_line(pos)
-            if hit_line is not None:
-                self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
-                if self._selected_id or self._selected_ids:
-                    self._selected_id = ''
-                    self._selected_ids = []
-                    self.selection_changed.emit('')
-                    self.multi_selection_changed.emit([])
-                self._selected_line_id = hit_line.id
-                self._canvas.update()
-                return True
-            # 直接左鍵拖曳引線說明文字框以調整引線位置（leader_dx / leader_dy；若舊值超界則由目前實際位置起算）
-            for crect, cgroup in self._callout_rects:
-                if crect.contains(pos):
-                    self._drag_callout = cgroup
-                    self._drag_callout_start_px = pos
-                    orig_dx = max(-15.0, min(15.0, float(cgroup[0].leader_dx or 0.0)))
-                    orig_dy = max(-12.0, min(12.0, float(cgroup[0].leader_dy or 0.0)))
-                    if abs(float(cgroup[0].leader_dy or 0.0)) > 12.0 and self._transform is not None:
-                        tf_c = self._transform
-                        px_y = tf_c.sx if tf_c.rotation_deg in (90, 270) else tf_c.sy
-                        top_ref = min(tf_c.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in cgroup)
-                        orig_dy = snap_val((top_ref - crect.top()) / max(px_y, 1e-6), 0.1)
-                    self._drag_callout_orig_dxy = (orig_dx, orig_dy)
-                    self._drag_moved = False
-                    self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
-                    return True
-            changed_sel = bool(self._selected_id or self._selected_ids or self._selected_line_id)
-            if changed_sel:
-                self._selected_id = ''
-                self._selected_ids = []
-                self._selected_line_id = ''
-                self.selection_changed.emit('')
-                self.multi_selection_changed.emit([])
-                self._canvas.update()
-            return False
+            return self._on_left_press(event)
 
         if et == QEvent.Type.MouseMove:
-            pos = event.position()
-            if self._drag_callout is not None and self._transform is not None:
-                if not self._drag_moved:
-                    self._drag_moved = True
-                    self.drag_started.emit()
-                step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.1
-                dpx = pos.x() - self._drag_callout_start_px.x()
-                dpy = pos.y() - self._drag_callout_start_px.y()
-                px_per_x = self._transform.sy if self._transform.rotation_deg in (90, 270) else self._transform.sx
-                px_per_y = self._transform.sx if self._transform.rotation_deg in (90, 270) else self._transform.sy
-                ndx = max(-15.0, min(15.0, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
-                ndy = max(-12.0, min(12.0, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
-                for a in self._drag_callout:
-                    a.leader_dx = ndx
-                    a.leader_dy = ndy
-                self._canvas.update()
-                return True
-            if self._drag_ann is not None and self._drag_mode:
-                if not self._drag_moved:
-                    self._drag_moved = True
-                    self.drag_started.emit()
-                step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.05
-                self._apply_drag(pos, step)
-                return True
-            _, mode = self._hit_test(pos)
-            if mode == 'move':
-                self._canvas.setCursor(Qt.CursorShape.SizeAllCursor)
-            elif mode in _HANDLE_CURSORS:
-                self._canvas.setCursor(_HANDLE_CURSORS[mode])
-            elif any(crect.contains(pos) for crect, _g in self._callout_rects):
-                self._canvas.setCursor(Qt.CursorShape.OpenHandCursor)
-            elif self._hit_extension_line(pos) is not None:
-                self._canvas.setCursor(Qt.CursorShape.PointingHandCursor)
-            else:
-                self._canvas.unsetCursor()
-            return False
+            return self._on_mouse_move(event)
 
         if et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
-            if self._drag_callout is not None:
-                cid = self._drag_callout[0].id
-                was_moved = self._drag_moved
-                self._drag_callout = None
-                self._drag_moved = False
-                self._canvas.unsetCursor()
-                if was_moved:
-                    self.annotation_changed.emit(cid)
+            return self._on_left_release(event)
+
+        return False
+
+    def _line_mode_event(self, event, et) -> bool:
+        """延伸線段兩點繪製模式：Esc／右鍵取消、左鍵點兩點、移動時即時預覽（吸附與 Shift 鎖角）。"""
+        if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.cancel_line_mode()
+            return True
+        if et == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.RightButton:
+                self.cancel_line_mode()
+                return True
+            if event.button() == Qt.MouseButton.LeftButton:
+                pos = event.position()
+                mods = event.modifiers()
+                shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+                if self._line_p1_world is None:
+                    wpt = self._snap_line_point(pos, alt=alt)
+                    self._line_p1_world = wpt
+                    self._line_hover_world = wpt
+                    self._canvas.update()
+                else:
+                    p1 = self._line_p1_world
+                    p2 = self._snap_line_point(pos, ortho_from=p1, shift=shift, alt=alt)
+                    self.cancel_line_mode(emit=False)
+                    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 0.05:
+                        self.extension_line_added.emit(p1[0], p1[1], p2[0], p2[1])
+                return True
+        if et == QEvent.Type.MouseMove:
+            pos = event.position()
+            mods = event.modifiers()
+            shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+            self._line_hover_world = self._snap_line_point(
+                pos, ortho_from=self._line_p1_world, shift=shift, alt=alt,
+            )
+            self._canvas.update()
+            return True
+        return False
+
+    def _mirror_mode_event(self, event, et) -> bool:
+        """兩點鏡像模式：Esc／右鍵取消、左鍵點兩點定鏡像軸、移動時即時預覽。"""
+        if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.cancel_mirror_mode()
+            return True
+        if et == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.RightButton:
+                self.cancel_mirror_mode()
+                return True
+            if event.button() == Qt.MouseButton.LeftButton:
+                pos = event.position()
+                wpt = self._transform.to_world(pos.x(), pos.y())
+                if self._mirror_p1_world is None:
+                    self._mirror_p1_world = wpt
+                    self._mirror_hover_world = wpt
+                    self._canvas.update()
+                else:
+                    self._mirror_hover_world = wpt
+                    axis_info = self._mirror_axis_preview()
+                    keep = self._mirror_keep_source
+                    self.cancel_mirror_mode(emit=False)
+                    if axis_info is not None:
+                        self.mirror_committed.emit(axis_info[0], axis_info[1], keep)
+                return True
+        if et == QEvent.Type.MouseMove:
+            pos = event.position()
+            self._mirror_hover_world = self._transform.to_world(pos.x(), pos.y())
+            self._canvas.update()
+            return True
+        return False
+
+    def _on_right_press(self, event) -> bool:
+        """右鍵：未選取的缺失先改為單選，再發出右鍵選單請求。"""
+        pos = event.position()
+        ann, _mode = self._hit_test(pos)
+        if ann is not None and ann.id not in self._selected_ids:
+            self._selected_id = ann.id
+            self._selected_ids = [ann.id]
+            self._selected_line_id = ''
+            self.selection_changed.emit(ann.id)
+            self.multi_selection_changed.emit(list(self._selected_ids))
+            self._canvas.update()
+        gpos = event.globalPosition().toPoint() if hasattr(event, 'globalPosition') else QPoint()
+        self.context_menu_requested.emit(gpos, ann.id if ann is not None else '')
+        return True
+
+    def _on_left_press(self, event) -> bool:
+        """左鍵按下：選取／多選（Ctrl、Shift）、開始拖曳缺失或控制點、選取延伸線段、拖曳引線說明框，或點空白處取消選取。"""
+        pos = event.position()
+        ann, mode = self._hit_test(pos)
+        multi_mod = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+        if ann is not None:
+            self._selected_line_id = ''
+            self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
+            if multi_mod and mode == 'move':
+                if ann.id in self._selected_ids:
+                    if len(self._selected_ids) > 1:
+                        self._selected_ids.remove(ann.id)
+                        self._selected_id = self._selected_ids[0]
+                else:
+                    self._selected_ids.append(ann.id)
+                    self._selected_id = ann.id
+                self.selection_changed.emit(self._selected_id)
+                self.multi_selection_changed.emit(list(self._selected_ids))
                 self._canvas.update()
                 return True
-            if self._drag_ann is not None:
-                changed_id = self._drag_ann.id
-                was_moved = self._drag_moved
-                self._drag_ann = None
-                self._drag_mode = ''
-                self._drag_multi_orig.clear()
+            if ann.id not in self._selected_ids or mode != 'move':
+                self._selected_id = ann.id
+                self._selected_ids = [ann.id]
+                self.selection_changed.emit(ann.id)
+                self.multi_selection_changed.emit(list(self._selected_ids))
+            elif self._selected_id != ann.id:
+                self._selected_id = ann.id
+                self.selection_changed.emit(ann.id)
+            self._drag_ann = ann
+            self._drag_mode = mode
+            self._drag_moved = False
+            self._drag_start_world = self._transform.to_world(pos.x(), pos.y())
+            self._drag_orig_box = (ann.x, ann.y, ann.width, ann.height)
+            self._drag_multi_orig = {
+                a.id: (a.x, a.y) for a in self.visible_items() if a.id in self._selected_ids
+            }
+            self._canvas.update()
+            return True
+        hit_line = self._hit_extension_line(pos)
+        if hit_line is not None:
+            self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
+            if self._selected_id or self._selected_ids:
+                self._selected_id = ''
+                self._selected_ids = []
+                self.selection_changed.emit('')
+                self.multi_selection_changed.emit([])
+            self._selected_line_id = hit_line.id
+            self._canvas.update()
+            return True
+        # 直接左鍵拖曳引線說明文字框以調整引線位置（leader_dx / leader_dy；若舊值超界則由目前實際位置起算）
+        for crect, cgroup in self._callout_rects:
+            if crect.contains(pos):
+                self._drag_callout = cgroup
+                self._drag_callout_start_px = pos
+                orig_dx = max(-15.0, min(15.0, float(cgroup[0].leader_dx or 0.0)))
+                orig_dy = max(-12.0, min(12.0, float(cgroup[0].leader_dy or 0.0)))
+                if abs(float(cgroup[0].leader_dy or 0.0)) > 12.0 and self._transform is not None:
+                    tf_c = self._transform
+                    px_y = tf_c.sx if tf_c.rotation_deg in (90, 270) else tf_c.sy
+                    top_ref = min(tf_c.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in cgroup)
+                    orig_dy = snap_val((top_ref - crect.top()) / max(px_y, 1e-6), 0.1)
+                self._drag_callout_orig_dxy = (orig_dx, orig_dy)
                 self._drag_moved = False
-                if was_moved:
-                    self.annotation_changed.emit(changed_id)
-                self._canvas.update()
+                self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
                 return True
+        changed_sel = bool(self._selected_id or self._selected_ids or self._selected_line_id)
+        if changed_sel:
+            self._selected_id = ''
+            self._selected_ids = []
+            self._selected_line_id = ''
+            self.selection_changed.emit('')
+            self.multi_selection_changed.emit([])
+            self._canvas.update()
+        return False
+
+    def _on_mouse_move(self, event) -> bool:
+        """滑鼠移動：拖曳引線說明框、拖曳缺失／控制點，否則依位置更新游標形狀。"""
+        pos = event.position()
+        if self._drag_callout is not None and self._transform is not None:
+            if not self._drag_moved:
+                self._drag_moved = True
+                self.drag_started.emit()
+            step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.1
+            dpx = pos.x() - self._drag_callout_start_px.x()
+            dpy = pos.y() - self._drag_callout_start_px.y()
+            px_per_x = self._transform.sy if self._transform.rotation_deg in (90, 270) else self._transform.sx
+            px_per_y = self._transform.sx if self._transform.rotation_deg in (90, 270) else self._transform.sy
+            ndx = max(-15.0, min(15.0, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
+            ndy = max(-12.0, min(12.0, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
+            for a in self._drag_callout:
+                a.leader_dx = ndx
+                a.leader_dy = ndy
+            self._canvas.update()
+            return True
+        if self._drag_ann is not None and self._drag_mode:
+            if not self._drag_moved:
+                self._drag_moved = True
+                self.drag_started.emit()
+            step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.05
+            self._apply_drag(pos, step)
+            return True
+        _, mode = self._hit_test(pos)
+        if mode == 'move':
+            self._canvas.setCursor(Qt.CursorShape.SizeAllCursor)
+        elif mode in _HANDLE_CURSORS:
+            self._canvas.setCursor(_HANDLE_CURSORS[mode])
+        elif any(crect.contains(pos) for crect, _g in self._callout_rects):
+            self._canvas.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif self._hit_extension_line(pos) is not None:
+            self._canvas.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self._canvas.unsetCursor()
+        return False
+
+    def _on_left_release(self, event) -> bool:
+        """左鍵放開：結束引線說明框或缺失拖曳並通知變更。"""
+        if self._drag_callout is not None:
+            cid = self._drag_callout[0].id
+            was_moved = self._drag_moved
+            self._drag_callout = None
+            self._drag_moved = False
+            self._canvas.unsetCursor()
+            if was_moved:
+                self.annotation_changed.emit(cid)
+            self._canvas.update()
+            return True
+        if self._drag_ann is not None:
+            changed_id = self._drag_ann.id
+            was_moved = self._drag_moved
+            self._drag_ann = None
+            self._drag_mode = ''
+            self._drag_multi_orig.clear()
+            self._drag_moved = False
+            if was_moved:
+                self.annotation_changed.emit(changed_id)
+            self._canvas.update()
+            return True
         return False
 
     def _handle_key(self, event) -> bool:
