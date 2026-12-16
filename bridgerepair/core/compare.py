@@ -13,6 +13,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from bridgefill.core.config import COMPONENTS
@@ -534,20 +535,91 @@ def _align_section_rows(
     return aligned
 
 
-def build_side_compare(
-    prior_scan: dict | None,
-    current_scan: dict | None,
-    photo_index: dict | None = None,
-    *,
-    bridge_title: str = '',
-) -> SideCompareModel:
-    """從前一期與最新期掃描資料（＋本機照片索引 by_der）建構離線並排比對模型。"""
-    prior_scan = prior_scan or {}
-    current_scan = current_scan or {}
-    photo_index = photo_index or {}
-    p_head = prior_scan.get('header') or {}
-    c_head = current_scan.get('header') or {}
+def _compare_defect_identity(row_dict: dict, d: dict, *, is_current: bool) -> str:
+    mid = str(d.get('method_id') or '').strip()
+    did = str(d.get('der_id') or '').strip()
+    primary = (mid or did) if is_current else (did or mid)
+    if primary:
+        return primary
+    rk = _row_key_of(row_dict)
+    return f"{rk[0]}:{rk[1]}:{d.get('deterioration', '')}:{d.get('fields', {}).get('remark', '')}"
 
+
+def _compare_side_rows(scan: dict, is_current: bool, prior_pair_map: dict, current_pair_map: dict,
+                       photo_index: dict) -> dict[str, list[CompareRow]]:
+    """單側掃描資料 → 依構件分組的比對列（缺失列標示新增／已維修／前期獨有；無缺失列標示良好／無法檢測／未檢）。"""
+    by_comp: dict[str, list[CompareRow]] = {}
+    for row_dict in (scan.get('rows') or []):
+        if not isinstance(row_dict, dict):
+            continue
+        comp_raw = str(row_dict.get('component') or '').strip()
+        if not comp_raw:
+            continue
+        canon = canonical_component(comp_raw)
+        cols = row_dict.get('columns') or {}
+        pos = format_position_label(canon, cols, fallback_label=str(row_dict.get('label') or ''))
+        defects = [
+            d for d in (row_dict.get('defects') or [])
+            if isinstance(d, dict) and (d.get('status') == '缺失' or str(d.get('deterioration') or '').strip())
+        ]
+        bucket = by_comp.setdefault(canon, [])
+        if defects:
+            for d in defects:
+                ident = _compare_defect_identity(row_dict, d, is_current=is_current)
+                f = d.get('fields') or {}
+                deru_raw = str(d.get('deru') or '')
+                det_val = str(d.get('deterioration') or f.get('deterioration') or '').strip()
+                meth_val = str(f.get('method') or '').strip()
+                amt_val = str(f.get('amount') or '').strip()
+                unit_val = str(f.get('unit') or '').strip()
+                rem_val = str(f.get('remark') or '').strip()
+                dloc_val = str(f.get('d_location') or '').strip()
+                dd, ee, rr, uu = _split_deru(deru_raw)
+                did = str(d.get('der_id') or '').strip()
+                pair_obj = current_pair_map.get(ident) if is_current else prior_pair_map.get(ident)
+                crow = CompareRow(
+                    position=pos, d=dd, e=ee, r=rr, u=uu,
+                    deterioration=det_val, method=meth_val,
+                    amount=amt_val, unit=unit_val, remark=rem_val,
+                    d_location=dloc_val,
+                    row_kind='defect',
+                    der_id=did,
+                    local_photos=list(photo_index.get(did, [])),
+                    remote_photos=list(d.get('photos') or []),
+                    pair_key=getattr(pair_obj, 'key', '') if pair_obj is not None else '',
+                    _match_id=ident,
+                )
+                if pair_obj is not None:
+                    if is_current and pair_obj.prior is None:
+                        crow.diff_status = 'added'
+                    elif not is_current and pair_obj.current is None:
+                        if pair_obj.kind == KIND_REPAIRED or getattr(pair_obj.prior, 'repaired', False):
+                            crow.diff_status = 'repaired'
+                        else:
+                            crow.diff_status = 'removed'
+                bucket.append(crow)
+        else:
+            status = str(row_dict.get('status') or '').strip()
+            uninspected = bool(row_dict.get('uninspected'))
+            dd, ee, rr, uu = _split_deru(str(row_dict.get('deru') or ''), status=status)
+            if uninspected:
+                rkind = 'uninspected'
+                rem_txt = '（未檢／無紀錄）'
+            elif status == '無法檢測' or ee == '0':
+                rkind = 'unable'
+                rem_txt = ''
+            else:
+                rkind = 'good'
+                rem_txt = ''
+            bucket.append(CompareRow(
+                position=pos, d=dd, e=ee, r=rr, u=uu,
+                remark=rem_txt, row_kind=rkind,
+            ))
+    return by_comp
+
+
+def _compare_pair_maps(prior_scan: dict, current_scan: dict) -> tuple[dict, dict, dict[str, str]]:
+    """前後期缺失配對：前期 ID → 配對、本期 ID → 配對，以及前期 ID → 本期 ID 的明確連結。"""
     pairs = match_scans(prior_scan, current_scan).pairs if (prior_scan.get('rows') and current_scan.get('rows')) else []
     prior_pair_map: dict[str, object] = {}
     current_pair_map: dict[str, object] = {}
@@ -561,89 +633,12 @@ def build_side_compare(
             current_pair_map[cid] = pair
         if pid and cid:
             explicit_links[pid] = cid
+    return prior_pair_map, current_pair_map, explicit_links
 
-    def _defect_identity(row_dict: dict, d: dict, *, is_current: bool) -> str:
-        mid = str(d.get('method_id') or '').strip()
-        did = str(d.get('der_id') or '').strip()
-        primary = (mid or did) if is_current else (did or mid)
-        if primary:
-            return primary
-        rk = _row_key_of(row_dict)
-        return f"{rk[0]}:{rk[1]}:{d.get('deterioration', '')}:{d.get('fields', {}).get('remark', '')}"
 
-    def _extract_side_rows(scan: dict, is_current: bool) -> dict[str, list[CompareRow]]:
-        by_comp: dict[str, list[CompareRow]] = {}
-        for row_dict in (scan.get('rows') or []):
-            if not isinstance(row_dict, dict):
-                continue
-            comp_raw = str(row_dict.get('component') or '').strip()
-            if not comp_raw:
-                continue
-            canon = canonical_component(comp_raw)
-            cols = row_dict.get('columns') or {}
-            pos = format_position_label(canon, cols, fallback_label=str(row_dict.get('label') or ''))
-            defects = [
-                d for d in (row_dict.get('defects') or [])
-                if isinstance(d, dict) and (d.get('status') == '缺失' or str(d.get('deterioration') or '').strip())
-            ]
-            bucket = by_comp.setdefault(canon, [])
-            if defects:
-                for d in defects:
-                    ident = _defect_identity(row_dict, d, is_current=is_current)
-                    f = d.get('fields') or {}
-                    deru_raw = str(d.get('deru') or '')
-                    det_val = str(d.get('deterioration') or f.get('deterioration') or '').strip()
-                    meth_val = str(f.get('method') or '').strip()
-                    amt_val = str(f.get('amount') or '').strip()
-                    unit_val = str(f.get('unit') or '').strip()
-                    rem_val = str(f.get('remark') or '').strip()
-                    dloc_val = str(f.get('d_location') or '').strip()
-                    dd, ee, rr, uu = _split_deru(deru_raw)
-                    did = str(d.get('der_id') or '').strip()
-                    pair_obj = current_pair_map.get(ident) if is_current else prior_pair_map.get(ident)
-                    crow = CompareRow(
-                        position=pos, d=dd, e=ee, r=rr, u=uu,
-                        deterioration=det_val, method=meth_val,
-                        amount=amt_val, unit=unit_val, remark=rem_val,
-                        d_location=dloc_val,
-                        row_kind='defect',
-                        der_id=did,
-                        local_photos=list(photo_index.get(did, [])),
-                        remote_photos=list(d.get('photos') or []),
-                        pair_key=getattr(pair_obj, 'key', '') if pair_obj is not None else '',
-                        _match_id=ident,
-                    )
-                    if pair_obj is not None:
-                        if is_current and pair_obj.prior is None:
-                            crow.diff_status = 'added'
-                        elif not is_current and pair_obj.current is None:
-                            if pair_obj.kind == KIND_REPAIRED or getattr(pair_obj.prior, 'repaired', False):
-                                crow.diff_status = 'repaired'
-                            else:
-                                crow.diff_status = 'removed'
-                    bucket.append(crow)
-            else:
-                status = str(row_dict.get('status') or '').strip()
-                uninspected = bool(row_dict.get('uninspected'))
-                dd, ee, rr, uu = _split_deru(str(row_dict.get('deru') or ''), status=status)
-                if uninspected:
-                    rkind = 'uninspected'
-                    rem_txt = '（未檢／無紀錄）'
-                elif status == '無法檢測' or ee == '0':
-                    rkind = 'unable'
-                    rem_txt = ''
-                else:
-                    rkind = 'good'
-                    rem_txt = ''
-                bucket.append(CompareRow(
-                    position=pos, d=dd, e=ee, r=rr, u=uu,
-                    remark=rem_txt, row_kind=rkind,
-                ))
-        return by_comp
-
-    prior_by_comp = _extract_side_rows(prior_scan, is_current=False)
-    current_by_comp = _extract_side_rows(current_scan, is_current=True)
-
+def _compare_sections(prior_by_comp: dict, current_by_comp: dict,
+                      explicit_links: dict[str, str]) -> list[CompareSection]:
+    """依構件排序，將前後期列 1 對 1 對齊成並排比對區段。"""
     all_comps = sorted(set(prior_by_comp) | set(current_by_comp), key=component_sort_key)
     sections: list[CompareSection] = []
     for comp in all_comps:
@@ -659,7 +654,11 @@ def build_side_compare(
             current_rows=ordered_c,
             aligned_rows=aligned,
         ))
+    return sections
 
+
+def _compare_stats(sections: list[CompareSection]) -> dict:
+    """比對統計：差異構件數、前後期缺失數、新增／變化／已維修／前期獨有筆數與照片數。"""
     prior_defects = sum(1 for s in sections for r in s.prior_rows if r.is_defect)
     current_defects = sum(1 for s in sections for r in s.current_rows if r.is_defect)
     added_cnt = sum(1 for s in sections for r in s.current_rows if r.diff_status == 'added')
@@ -672,7 +671,23 @@ def build_side_compare(
     local_photos = sum(len(r.local_photos) for r in all_defect_rows)
     remote_photos = sum(len(r.remote_photos) for r in all_defect_rows)
     missing_photos = sum(max(0, len(r.remote_photos) - len(r.local_photos)) for r in all_defect_rows)
+    return {
+        'sections': len(sections),
+        'diff_sections': diff_sections,
+        'prior_defects': prior_defects,
+        'current_defects': current_defects,
+        'added': added_cnt,
+        'changed': changed_cnt,
+        'repaired': repaired_cnt,
+        'removed': removed_cnt,
+        'local_photos': local_photos,
+        'remote_photos': remote_photos,
+        'missing_photos': missing_photos,
+    }
 
+
+def _scan_inventory_id(current_scan: dict, prior_scan: dict) -> str:
+    """從掃描列 keys 取二代系統 ID（最新期優先）。"""
     inv = ''
     for scan in (current_scan, prior_scan):
         for r in (scan.get('rows') or []):
@@ -681,26 +696,36 @@ def build_side_compare(
                 break
         if inv:
             break
+    return inv
+
+
+def build_side_compare(
+    prior_scan: dict | None,
+    current_scan: dict | None,
+    photo_index: dict | None = None,
+    *,
+    bridge_title: str = '',
+) -> SideCompareModel:
+    """從前一期與最新期掃描資料（＋本機照片索引 by_der）建構離線並排比對模型。"""
+    prior_scan = prior_scan or {}
+    current_scan = current_scan or {}
+    photo_index = photo_index or {}
+    p_head = prior_scan.get('header') or {}
+    c_head = current_scan.get('header') or {}
+
+    prior_pair_map, current_pair_map, explicit_links = _compare_pair_maps(prior_scan, current_scan)
+
+    prior_by_comp = _compare_side_rows(prior_scan, False, prior_pair_map, current_pair_map, photo_index)
+    current_by_comp = _compare_side_rows(current_scan, True, prior_pair_map, current_pair_map, photo_index)
+    sections = _compare_sections(prior_by_comp, current_by_comp, explicit_links)
 
     return SideCompareModel(
         bridge=bridge_title or str(c_head.get('橋梁名稱') or p_head.get('橋梁名稱') or '').strip() or '（未命名橋梁）',
-        inventory_id=inv,
+        inventory_id=_scan_inventory_id(current_scan, prior_scan),
         prior_date=str(p_head.get('檢測日期') or '').strip() or '—',
         current_date=str(c_head.get('檢測日期') or '').strip() or '—',
         sections=sections,
-        stats={
-            'sections': len(sections),
-            'diff_sections': diff_sections,
-            'prior_defects': prior_defects,
-            'current_defects': current_defects,
-            'added': added_cnt,
-            'changed': changed_cnt,
-            'repaired': repaired_cnt,
-            'removed': removed_cnt,
-            'local_photos': local_photos,
-            'remote_photos': remote_photos,
-            'missing_photos': missing_photos,
-        },
+        stats=_compare_stats(sections),
     )
 
 
@@ -725,6 +750,292 @@ def _aligned_matches_search(ar: AlignedCompareRow, q: str) -> bool:
     return _row_matches_search(ar.left, q) or _row_matches_search(ar.right, q)
 
 
+# 並排比對 HTML 配色（淺色／深色主題）
+_COMPARE_PALETTE_LIGHT = {
+    'bg': '#f4f6f9',
+    'surface': '#ffffff',
+    'text': '#1e293b',
+    'muted': '#64748b',
+    'border': '#94a3b8',
+    'th_bg': '#eef2f6',
+    'comp_bg': '#e2ecf7',
+    'comp_fg': '#0f2c4c',
+    'prior_hdr_bg': '#fef3c7',
+    'prior_hdr_fg': '#92400e',
+    'curr_hdr_bg': '#e0f2fe',
+    'curr_hdr_fg': '#075985',
+    'added_bg': '#fff9c4',
+    'repaired_bg': '#dcfce7',
+    'removed_bg': '#ffedd5',
+    'cell_diff_bg': '#fef08a',
+    'cell_diff_fg': '#713f12',
+    'u_up_bg': '#fecaca',
+    'u_up_fg': '#991b1b',
+    'u_dn_bg': '#dbeafe',
+    'u_dn_fg': '#1e40af',
+    'good_fg': '#475569',
+    'placeholder_bg': '#f8fafc',
+    'placeholder_fg': '#64748b',
+    'link_fg': '#005fb8',
+    'warn_fg': '#b45309',
+}
+
+_COMPARE_PALETTE_DARK = {
+    'bg': '#11161d',
+    'surface': '#18202b',
+    'text': '#e6edf5',
+    'muted': '#94a3b8',
+    'border': '#334155',
+    'th_bg': '#222d3d',
+    'comp_bg': '#1e2f47',
+    'comp_fg': '#93c5fd',
+    'prior_hdr_bg': '#3b2b12',
+    'prior_hdr_fg': '#fbbf24',
+    'curr_hdr_bg': '#172c47',
+    'curr_hdr_fg': '#7dd3fc',
+    'added_bg': '#3f3412',
+    'repaired_bg': '#173624',
+    'removed_bg': '#432018',
+    'cell_diff_bg': '#453110',
+    'cell_diff_fg': '#fde68a',
+    'u_up_bg': '#5c1f24',
+    'u_up_fg': '#fecaca',
+    'u_dn_bg': '#163554',
+    'u_dn_fg': '#bae6fd',
+    'good_fg': '#94a3b8',
+    'placeholder_bg': '#141c26',
+    'placeholder_fg': '#7b8aa0',
+    'link_fg': '#7dd3fc',
+    'warn_fg': '#fbbf24',
+}
+
+
+def _compare_palette(dark: bool) -> SimpleNamespace:
+    return SimpleNamespace(**(_COMPARE_PALETTE_DARK if dark else _COMPARE_PALETTE_LIGHT))
+
+
+def _compare_photo_href(side: str, sec_idx: int, row_idx: int, r: CompareRow, section_name: str) -> str:
+    title = f'{section_name} {r.position} {r.remark[:24]}'.strip()
+    return f'photo://{side}?s={sec_idx}&r={row_idx}&t={quote(title, safe="")}'
+
+
+def _compare_row_cells(
+    r: CompareRow | None,
+    other: CompareRow | None,
+    side: str,
+    section_name: str,
+    sec_idx: int,
+    row_idx: int,
+    *,
+    c: SimpleNamespace,
+    highlight_diff: bool,
+    with_photo_links: bool,
+) -> str:
+    """單側（前一期或最新期）一列的 10 欄儲存格；該側無資料時以佔位列顯示。"""
+    cell_bd = f'border:1px solid {c.border};'
+    if r is None:
+        pos_txt = other.position if other is not None else ''
+        if side == 'prior':
+            note = '前一期無缺失'
+        else:
+            st = other.diff_status if other is not None else ''
+            if st == 'repaired':
+                note = '最新期無缺失（已維修）'
+            elif st == 'gone':
+                note = '最新期無缺失（已消失）'
+            else:
+                note = '最新期無缺失'
+        return (
+            f'<td style="{cell_bd} text-align:center; background:{c.placeholder_bg}; color:{c.placeholder_fg};">{_esc(pos_txt)}</td>'
+            f'<td colspan="9" style="{cell_bd} text-align:center; background:{c.placeholder_bg}; color:{c.placeholder_fg}; font-style:italic;">'
+            f'— {note} —</td>'
+        )
+
+    row_bg = ''
+    tag = ''
+    if highlight_diff:
+        if r.diff_status == 'added':
+            row_bg = f'background:{c.added_bg};'
+            tag = '<b>[新增]</b> '
+        elif r.diff_status == 'repaired':
+            row_bg = f'background:{c.repaired_bg};'
+            tag = '<b>[已維修]</b> '
+        elif r.diff_status == 'gone':
+            row_bg = f'background:{c.repaired_bg};'
+            tag = '<b>[已消失]</b> '
+        elif r.diff_status == 'removed':
+            row_bg = f'background:{c.removed_bg};'
+            tag = '<b>[前期獨有]</b> '
+    base_fg = f'color:{c.good_fg};' if not r.is_defect else ''
+
+    def _cell_style(field_name: str, align: str = 'left') -> str:
+        st = [cell_bd, f'text-align:{align};']
+        if highlight_diff and field_name in r.diff_fields and r.diff_status == 'changed':
+            if field_name == 'u' and r.u_delta > 0:
+                st.append(f'background:{c.u_up_bg}; color:{c.u_up_fg}; font-weight:bold;')
+            elif field_name == 'u' and r.u_delta < 0:
+                st.append(f'background:{c.u_dn_bg}; color:{c.u_dn_fg}; font-weight:bold;')
+            else:
+                st.append(f'background:{c.cell_diff_bg}; color:{c.cell_diff_fg}; font-weight:bold;')
+        elif row_bg:
+            st.append(row_bg)
+        else:
+            st.append(f'background:{c.surface};')
+        if base_fg and 'color:' not in ''.join(st):
+            st.append(base_fg)
+        return ' '.join(st)
+
+    photo_html = ''
+    if with_photo_links and r.is_defect:
+        href = _compare_photo_href(side, sec_idx, row_idx, r, section_name)
+        if r.local_photos:
+            label = f'[照片({len(r.local_photos)})]'
+            color = c.link_fg
+        elif r.remote_photos:
+            label = f'[照片(未下載:{len(r.remote_photos)})]'
+            color = c.warn_fg
+        else:
+            label = '[詳情]'
+            color = c.muted
+        photo_html = f' <a href="{html.escape(href, quote=True)}" style="color:{color}; text-decoration:none; font-weight:bold;">{label}</a>'
+
+    _u_mark = ''
+    if highlight_diff and 'u' in r.diff_fields and r.diff_status == 'changed' and r.u_delta:
+        _u_mark = ' ▲' if r.u_delta > 0 else ' ▼'
+    pos_bg = row_bg or f'background:{c.surface};'
+    return (
+        f'<td style="{cell_bd} text-align:center; {pos_bg} {base_fg}"><b>{_esc(r.position)}</b></td>'
+        f'<td style="{_cell_style("d", "center")}">{_esc(r.d)}</td>'
+        f'<td style="{_cell_style("e", "center")}">{_esc(r.e)}</td>'
+        f'<td style="{_cell_style("r", "center")}">{_esc(r.r)}</td>'
+        f'<td style="{_cell_style("u", "center")}">{_esc(r.u)}{_u_mark}</td>'
+        f'<td style="{_cell_style("deterioration", "center")}">{_esc(r.deterioration)}</td>'
+        f'<td style="{_cell_style("method", "left")}">{_esc(r.method)}</td>'
+        f'<td style="{_cell_style("amount", "center")}">{_esc(r.amount)}</td>'
+        f'<td style="{_cell_style("unit", "center")}">{_esc(r.unit)}</td>'
+        f'<td style="{_cell_style("remark", "left")}">{tag}{_esc(r.remark)}{photo_html}</td>'
+    )
+
+
+def _compare_section_rows(sec, *, only_diff: bool, show_good_unable: bool, min_u: int, q: str):
+    """依篩選條件取出構件要顯示的 (列序, 對齊列)；回傳 None＝整個構件不顯示。"""
+    if only_diff and not sec.has_diff:
+        return None
+    if not show_good_unable and not sec.has_any_defect and not sec.has_diff:
+        return None
+    indexed_rows = [
+        (r_idx, ar) for r_idx, ar in enumerate(sec.aligned_rows)
+        if (show_good_unable or ar.is_defect or (ar.left and ar.left.row_kind == 'uninspected') or (ar.right and ar.right.row_kind == 'uninspected'))
+    ]
+    if min_u > 0:
+        indexed_rows = [
+            (r_idx, ar) for r_idx, ar in indexed_rows
+            if max(ar.left.u_int if ar.left else 0, ar.right.u_int if ar.right else 0) >= min_u
+        ]
+        if not indexed_rows:
+            return None
+    if q:
+        comp_hit = q in sec.display_name.casefold()
+        if not comp_hit:
+            indexed_rows = [(r_idx, ar) for r_idx, ar in indexed_rows if _aligned_matches_search(ar, q)]
+        if not comp_hit and not indexed_rows:
+            return None
+    return indexed_rows
+
+
+def _compare_section_table(sec, idx: int, indexed_rows, *, c: SimpleNamespace, dark: bool,
+                           highlight_diff: bool, with_photo_links: bool) -> str:
+    """單一構件的並排表格：構件名稱＋比對徽章、21 欄表頭與各對齊列。"""
+    cell_bd = f'border:1px solid {c.border};'
+    gap_td = f'<td style="border:none; background:{c.bg}; padding:0;" width="1.6%"></td>'
+    th_col_st = f'{cell_bd} background:{c.th_bg}; color:{c.text}; font-weight:bold; text-align:center; font-size:8.6pt;'
+    th_lbl_st = f'{cell_bd} background:{c.comp_bg}; color:{c.comp_fg}; font-weight:bold; text-align:center;'
+    th_name_st = f'{cell_bd} background:{c.comp_bg}; color:{c.comp_fg}; font-weight:bold; font-size:9.8pt; text-align:left; padding-left:8px;'
+    is_water = sec.component == '河道'
+    pos_head = '河川名稱' if is_water else '位置'
+    badge_txt, badge_kind = sec.badge_text()
+    b_colors = {
+        'same': ('#166534' if not dark else '#86efac', '#dcfce7' if not dark else '#173624'),
+        'changed': ('#9a3412' if not dark else '#fdba74', '#ffedd5' if not dark else '#432018'),
+        'added': ('#854d0e' if not dark else '#fde047', '#fef9c3' if not dark else '#3f3412'),
+        'removed': ('#1e40af' if not dark else '#93c5fd', '#dbeafe' if not dark else '#172c47'),
+    }[badge_kind]
+    badge_html = (
+        f' <span style="font-size:8.5pt; padding:1px 6px; border-radius:4px; '
+        f'background:{b_colors[1]}; color:{b_colors[0]}; font-weight:normal;">{_esc(badge_txt)}</span>'
+    )
+
+    cols_hdr = (
+        f'<th style="{th_col_st}" width="6.8%">{pos_head}</th>'
+        f'<th style="{th_col_st}" width="1.9%">D</th><th style="{th_col_st}" width="1.9%">E</th>'
+        f'<th style="{th_col_st}" width="1.9%">R</th><th style="{th_col_st}" width="1.9%">U</th>'
+        f'<th style="{th_col_st}" width="6.9%">劣化類型</th>'
+        f'<th style="{th_col_st}" width="9.3%">維修工法</th>'
+        f'<th style="{th_col_st}" width="3.0%">數量</th>'
+        f'<th style="{th_col_st}" width="3.4%">單位</th>'
+        f'<th style="{th_col_st}" width="12.2%">備註</th>'
+    )
+    tbl = [
+        f'<a name="comp-{idx}"></a>',
+        f'<table class="pair-tbl" width="100%" cellspacing="0" cellpadding="4">',
+        f'<tr>'
+        f'<th style="{th_lbl_st}">檢測項目</th>'
+        f'<th style="{th_name_st}" colspan="9" align="left">{_esc(sec.display_name)}</th>'
+        f'{gap_td}'
+        f'<th style="{th_lbl_st}">檢測項目</th>'
+        f'<th style="{th_name_st}" colspan="9" align="left">{_esc(sec.display_name)}{badge_html}</th>'
+        f'</tr>',
+        f'<tr>{cols_hdr}{gap_td}{cols_hdr}</tr>',
+    ]
+    if not indexed_rows:
+        empty_td = f'<td colspan="10" align="center" style="{cell_bd} background:{c.surface}; color:{c.muted}; padding:8px;">（無符合條件資料）</td>'
+        tbl.append(f'<tr>{empty_td}{gap_td}{empty_td}</tr>')
+    else:
+        for r_idx, ar in indexed_rows:
+            left_cells = _compare_row_cells(ar.left, ar.right, 'prior', sec.display_name, idx, r_idx, c=c, highlight_diff=highlight_diff,
+                                                with_photo_links=with_photo_links)
+            right_cells = _compare_row_cells(ar.right, ar.left, 'current', sec.display_name, idx, r_idx, c=c, highlight_diff=highlight_diff,
+                                                 with_photo_links=with_photo_links)
+            tbl.append(f'<tr>{left_cells}{gap_td}{right_cells}</tr>')
+    tbl.append('</table>')
+    return '\n'.join(tbl)
+
+
+def _compare_css(c: SimpleNamespace) -> str:
+    css = f"""
+    body {{
+        margin: 8px; background: {c.bg}; color: {c.text};
+        font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif; font-size: 9pt;
+    }}
+    table.top-hdr {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
+    table.pair-tbl {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; }}
+    table.pair-tbl th, table.pair-tbl td {{ padding: 4px 5px; vertical-align: middle; word-break: break-all; }}
+    .side-banner-prior {{
+        background: {c.prior_hdr_bg}; color: {c.prior_hdr_fg}; font-weight: bold; font-size: 10pt;
+        padding: 6px 10px; border: 1px solid {c.border}; text-align: center;
+    }}
+    .side-banner-curr {{
+        background: {c.curr_hdr_bg}; color: {c.curr_hdr_fg}; font-weight: bold; font-size: 10pt;
+        padding: 6px 10px; border: 1px solid {c.border}; text-align: center;
+    }}
+    @media print {{
+        body {{ background: #ffffff; color: #000000; font-size: 8pt; }}
+        table.pair-tbl {{ page-break-inside: avoid; }}
+    }}
+    """
+    return css
+
+
+def _compare_top_header(model: SideCompareModel) -> str:
+    return (
+        f'<table class="top-hdr" width="100%" cellspacing="0" cellpadding="0"><tr>'
+        f'<td width="49.2%"><div class="side-banner-prior">前一期檢測紀錄（{_esc(model.prior_date)}）— 缺失 {model.stats.get("prior_defects", 0)} 筆</div></td>'
+        f'<td width="1.6%"></td>'
+        f'<td width="49.2%"><div class="side-banner-curr">最新期檢測紀錄（{_esc(model.current_date)}）— 缺失 {model.stats.get("current_defects", 0)} 筆</div></td>'
+        f'</tr></table>'
+    )
+
+
 def render_side_compare_html(
     model: SideCompareModel,
     *,
@@ -739,269 +1050,24 @@ def render_side_compare_html(
     """產出前一期（左）與最新期（右）1 對 1 水平切齊的並排比對檢核 HTML（原填報助手 21 欄版型）。"""
     q = str(search or '').strip().casefold()
 
-    if dark:
-        bg = '#11161d'
-        surface = '#18202b'
-        text = '#e6edf5'
-        muted = '#94a3b8'
-        border = '#334155'
-        th_bg = '#222d3d'
-        comp_bg = '#1e2f47'
-        comp_fg = '#93c5fd'
-        prior_hdr_bg = '#3b2b12'
-        prior_hdr_fg = '#fbbf24'
-        curr_hdr_bg = '#172c47'
-        curr_hdr_fg = '#7dd3fc'
-        added_bg = '#3f3412'
-        repaired_bg = '#173624'
-        removed_bg = '#432018'
-        cell_diff_bg = '#453110'
-        cell_diff_fg = '#fde68a'
-        u_up_bg = '#5c1f24'
-        u_up_fg = '#fecaca'
-        u_dn_bg = '#163554'
-        u_dn_fg = '#bae6fd'
-        good_fg = '#94a3b8'
-        placeholder_bg = '#141c26'
-        placeholder_fg = '#7b8aa0'
-        link_fg = '#7dd3fc'
-        warn_fg = '#fbbf24'
-    else:
-        bg = '#f4f6f9'
-        surface = '#ffffff'
-        text = '#1e293b'
-        muted = '#64748b'
-        border = '#94a3b8'
-        th_bg = '#eef2f6'
-        comp_bg = '#e2ecf7'
-        comp_fg = '#0f2c4c'
-        prior_hdr_bg = '#fef3c7'
-        prior_hdr_fg = '#92400e'
-        curr_hdr_bg = '#e0f2fe'
-        curr_hdr_fg = '#075985'
-        added_bg = '#fff9c4'
-        repaired_bg = '#dcfce7'
-        removed_bg = '#ffedd5'
-        cell_diff_bg = '#fef08a'
-        cell_diff_fg = '#713f12'
-        u_up_bg = '#fecaca'
-        u_up_fg = '#991b1b'
-        u_dn_bg = '#dbeafe'
-        u_dn_fg = '#1e40af'
-        good_fg = '#475569'
-        placeholder_bg = '#f8fafc'
-        placeholder_fg = '#64748b'
-        link_fg = '#005fb8'
-        warn_fg = '#b45309'
-
-    cell_bd = f'border:1px solid {border};'
-    gap_td = f'<td style="border:none; background:{bg}; padding:0;" width="1.6%"></td>'
-
-    def _photo_href(side: str, sec_idx: int, row_idx: int, r: CompareRow, section_name: str) -> str:
-        title = f'{section_name} {r.position} {r.remark[:24]}'.strip()
-        return f'photo://{side}?s={sec_idx}&r={row_idx}&t={quote(title, safe="")}'
-
-    def _render_cells(
-        r: CompareRow | None,
-        other: CompareRow | None,
-        side: str,
-        section_name: str,
-        sec_idx: int,
-        row_idx: int,
-    ) -> str:
-        if r is None:
-            pos_txt = other.position if other is not None else ''
-            if side == 'prior':
-                note = '前一期無缺失'
-            else:
-                st = other.diff_status if other is not None else ''
-                if st == 'repaired':
-                    note = '最新期無缺失（已維修）'
-                elif st == 'gone':
-                    note = '最新期無缺失（已消失）'
-                else:
-                    note = '最新期無缺失'
-            return (
-                f'<td style="{cell_bd} text-align:center; background:{placeholder_bg}; color:{placeholder_fg};">{_esc(pos_txt)}</td>'
-                f'<td colspan="9" style="{cell_bd} text-align:center; background:{placeholder_bg}; color:{placeholder_fg}; font-style:italic;">'
-                f'— {note} —</td>'
-            )
-
-        row_bg = ''
-        tag = ''
-        if highlight_diff:
-            if r.diff_status == 'added':
-                row_bg = f'background:{added_bg};'
-                tag = '<b>[新增]</b> '
-            elif r.diff_status == 'repaired':
-                row_bg = f'background:{repaired_bg};'
-                tag = '<b>[已維修]</b> '
-            elif r.diff_status == 'gone':
-                row_bg = f'background:{repaired_bg};'
-                tag = '<b>[已消失]</b> '
-            elif r.diff_status == 'removed':
-                row_bg = f'background:{removed_bg};'
-                tag = '<b>[前期獨有]</b> '
-        base_fg = f'color:{good_fg};' if not r.is_defect else ''
-
-        def _cell_style(field_name: str, align: str = 'left') -> str:
-            st = [cell_bd, f'text-align:{align};']
-            if highlight_diff and field_name in r.diff_fields and r.diff_status == 'changed':
-                if field_name == 'u' and r.u_delta > 0:
-                    st.append(f'background:{u_up_bg}; color:{u_up_fg}; font-weight:bold;')
-                elif field_name == 'u' and r.u_delta < 0:
-                    st.append(f'background:{u_dn_bg}; color:{u_dn_fg}; font-weight:bold;')
-                else:
-                    st.append(f'background:{cell_diff_bg}; color:{cell_diff_fg}; font-weight:bold;')
-            elif row_bg:
-                st.append(row_bg)
-            else:
-                st.append(f'background:{surface};')
-            if base_fg and 'color:' not in ''.join(st):
-                st.append(base_fg)
-            return ' '.join(st)
-
-        photo_html = ''
-        if with_photo_links and r.is_defect:
-            href = _photo_href(side, sec_idx, row_idx, r, section_name)
-            if r.local_photos:
-                label = f'[照片({len(r.local_photos)})]'
-                color = link_fg
-            elif r.remote_photos:
-                label = f'[照片(未下載:{len(r.remote_photos)})]'
-                color = warn_fg
-            else:
-                label = '[詳情]'
-                color = muted
-            photo_html = f' <a href="{html.escape(href, quote=True)}" style="color:{color}; text-decoration:none; font-weight:bold;">{label}</a>'
-
-        _u_mark = ''
-        if highlight_diff and 'u' in r.diff_fields and r.diff_status == 'changed' and r.u_delta:
-            _u_mark = ' ▲' if r.u_delta > 0 else ' ▼'
-        pos_bg = row_bg or f'background:{surface};'
-        return (
-            f'<td style="{cell_bd} text-align:center; {pos_bg} {base_fg}"><b>{_esc(r.position)}</b></td>'
-            f'<td style="{_cell_style("d", "center")}">{_esc(r.d)}</td>'
-            f'<td style="{_cell_style("e", "center")}">{_esc(r.e)}</td>'
-            f'<td style="{_cell_style("r", "center")}">{_esc(r.r)}</td>'
-            f'<td style="{_cell_style("u", "center")}">{_esc(r.u)}{_u_mark}</td>'
-            f'<td style="{_cell_style("deterioration", "center")}">{_esc(r.deterioration)}</td>'
-            f'<td style="{_cell_style("method", "left")}">{_esc(r.method)}</td>'
-            f'<td style="{_cell_style("amount", "center")}">{_esc(r.amount)}</td>'
-            f'<td style="{_cell_style("unit", "center")}">{_esc(r.unit)}</td>'
-            f'<td style="{_cell_style("remark", "left")}">{tag}{_esc(r.remark)}{photo_html}</td>'
-        )
-
+    c = _compare_palette(dark)
     blocks: list[str] = []
-    th_col_st = f'{cell_bd} background:{th_bg}; color:{text}; font-weight:bold; text-align:center; font-size:8.6pt;'
-    th_lbl_st = f'{cell_bd} background:{comp_bg}; color:{comp_fg}; font-weight:bold; text-align:center;'
-    th_name_st = f'{cell_bd} background:{comp_bg}; color:{comp_fg}; font-weight:bold; font-size:9.8pt; text-align:left; padding-left:8px;'
-
     for idx, sec in enumerate(model.sections):
-        if only_diff and not sec.has_diff:
+        indexed_rows = _compare_section_rows(sec, only_diff=only_diff, show_good_unable=show_good_unable,
+                                             min_u=min_u, q=q)
+        if indexed_rows is None:
             continue
-        if not show_good_unable and not sec.has_any_defect and not sec.has_diff:
-            continue
-        indexed_rows = [
-            (r_idx, ar) for r_idx, ar in enumerate(sec.aligned_rows)
-            if (show_good_unable or ar.is_defect or (ar.left and ar.left.row_kind == 'uninspected') or (ar.right and ar.right.row_kind == 'uninspected'))
-        ]
-        if min_u > 0:
-            indexed_rows = [
-                (r_idx, ar) for r_idx, ar in indexed_rows
-                if max(ar.left.u_int if ar.left else 0, ar.right.u_int if ar.right else 0) >= min_u
-            ]
-            if not indexed_rows:
-                continue
-        if q:
-            comp_hit = q in sec.display_name.casefold()
-            if not comp_hit:
-                indexed_rows = [(r_idx, ar) for r_idx, ar in indexed_rows if _aligned_matches_search(ar, q)]
-            if not comp_hit and not indexed_rows:
-                continue
-
-        is_water = sec.component == '河道'
-        pos_head = '河川名稱' if is_water else '位置'
-        badge_txt, badge_kind = sec.badge_text()
-        b_colors = {
-            'same': ('#166534' if not dark else '#86efac', '#dcfce7' if not dark else '#173624'),
-            'changed': ('#9a3412' if not dark else '#fdba74', '#ffedd5' if not dark else '#432018'),
-            'added': ('#854d0e' if not dark else '#fde047', '#fef9c3' if not dark else '#3f3412'),
-            'removed': ('#1e40af' if not dark else '#93c5fd', '#dbeafe' if not dark else '#172c47'),
-        }[badge_kind]
-        badge_html = (
-            f' <span style="font-size:8.5pt; padding:1px 6px; border-radius:4px; '
-            f'background:{b_colors[1]}; color:{b_colors[0]}; font-weight:normal;">{_esc(badge_txt)}</span>'
-        )
-
-        cols_hdr = (
-            f'<th style="{th_col_st}" width="6.8%">{pos_head}</th>'
-            f'<th style="{th_col_st}" width="1.9%">D</th><th style="{th_col_st}" width="1.9%">E</th>'
-            f'<th style="{th_col_st}" width="1.9%">R</th><th style="{th_col_st}" width="1.9%">U</th>'
-            f'<th style="{th_col_st}" width="6.9%">劣化類型</th>'
-            f'<th style="{th_col_st}" width="9.3%">維修工法</th>'
-            f'<th style="{th_col_st}" width="3.0%">數量</th>'
-            f'<th style="{th_col_st}" width="3.4%">單位</th>'
-            f'<th style="{th_col_st}" width="12.2%">備註</th>'
-        )
-        tbl = [
-            f'<a name="comp-{idx}"></a>',
-            f'<table class="pair-tbl" width="100%" cellspacing="0" cellpadding="4">',
-            f'<tr>'
-            f'<th style="{th_lbl_st}">檢測項目</th>'
-            f'<th style="{th_name_st}" colspan="9" align="left">{_esc(sec.display_name)}</th>'
-            f'{gap_td}'
-            f'<th style="{th_lbl_st}">檢測項目</th>'
-            f'<th style="{th_name_st}" colspan="9" align="left">{_esc(sec.display_name)}{badge_html}</th>'
-            f'</tr>',
-            f'<tr>{cols_hdr}{gap_td}{cols_hdr}</tr>',
-        ]
-        if not indexed_rows:
-            empty_td = f'<td colspan="10" align="center" style="{cell_bd} background:{surface}; color:{muted}; padding:8px;">（無符合條件資料）</td>'
-            tbl.append(f'<tr>{empty_td}{gap_td}{empty_td}</tr>')
-        else:
-            for r_idx, ar in indexed_rows:
-                left_cells = _render_cells(ar.left, ar.right, 'prior', sec.display_name, idx, r_idx)
-                right_cells = _render_cells(ar.right, ar.left, 'current', sec.display_name, idx, r_idx)
-                tbl.append(f'<tr>{left_cells}{gap_td}{right_cells}</tr>')
-        tbl.append('</table>')
-        blocks.append('\n'.join(tbl))
+        blocks.append(_compare_section_table(sec, idx, indexed_rows, c=c, dark=dark, highlight_diff=highlight_diff,
+                                             with_photo_links=with_photo_links))
 
     if not blocks:
         blocks.append(
-            f'<div style="text-align:center; padding:28px; color:{muted}; font-size:10.5pt;">'
+            f'<div style="text-align:center; padding:28px; color:{c.muted}; font-size:10.5pt;">'
             f'沒有符合目前篩選條件的構件資料。</div>'
         )
 
-    css = f"""
-    body {{
-        margin: 8px; background: {bg}; color: {text};
-        font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif; font-size: 9pt;
-    }}
-    table.top-hdr {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
-    table.pair-tbl {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; }}
-    table.pair-tbl th, table.pair-tbl td {{ padding: 4px 5px; vertical-align: middle; word-break: break-all; }}
-    .side-banner-prior {{
-        background: {prior_hdr_bg}; color: {prior_hdr_fg}; font-weight: bold; font-size: 10pt;
-        padding: 6px 10px; border: 1px solid {border}; text-align: center;
-    }}
-    .side-banner-curr {{
-        background: {curr_hdr_bg}; color: {curr_hdr_fg}; font-weight: bold; font-size: 10pt;
-        padding: 6px 10px; border: 1px solid {border}; text-align: center;
-    }}
-    @media print {{
-        body {{ background: #ffffff; color: #000000; font-size: 8pt; }}
-        table.pair-tbl {{ page-break-inside: avoid; }}
-    }}
-    """
-
-    top_header = (
-        f'<table class="top-hdr" width="100%" cellspacing="0" cellpadding="0"><tr>'
-        f'<td width="49.2%"><div class="side-banner-prior">前一期檢測紀錄（{_esc(model.prior_date)}）— 缺失 {model.stats.get("prior_defects", 0)} 筆</div></td>'
-        f'<td width="1.6%"></td>'
-        f'<td width="49.2%"><div class="side-banner-curr">最新期檢測紀錄（{_esc(model.current_date)}）— 缺失 {model.stats.get("current_defects", 0)} 筆</div></td>'
-        f'</tr></table>'
-    )
+    css = _compare_css(c)
+    top_header = _compare_top_header(model)
 
     return (
         f'<!DOCTYPE html><html><head><meta charset="utf-8">'

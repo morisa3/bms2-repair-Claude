@@ -499,6 +499,20 @@ def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class _SheetGeom:
+    """build_default_layout 各區共用的圖紙尺寸（依比例 k 換算後，m）與橋梁全寬／跨長。"""
+    k: float
+    sw: float
+    sh: float
+    tbh: float
+    pad: float
+    fw: float
+    sl: float
+    zone_c_x: float
+    safe_right_x: float
+
+
 def build_default_layout(
     *,
     full_width_m: float,
@@ -524,6 +538,9 @@ def build_default_layout(
     sl = max(3.0, float(span_length_m or 15.0))
     gh = max(0.0, float(girder_height_m or 0.0))
     total_elev_h = max(2.2, gh + 1.6)
+    zone_c_x = round(24.6 * k, 2)
+    safe_right_x = round(BASE_SEAL_X0 * k - 0.8 * k, 2)
+    g = _SheetGeom(k=k, sw=sw, sh=sh, tbh=tbh, pad=pad, fw=fw, sl=sl, zone_c_x=zone_c_x, safe_right_x=safe_right_x)
 
     sec_w, sec_h = _block_size(BLOCK_SECTION, k=k, full_width_m=fw, span_length_m=sl, girder_height_m=gh, pier_height_m=pier_height_m)
     plan_w, plan_h = _block_size(BLOCK_PLAN_LOWER, k=k, full_width_m=fw, span_length_m=sl, girder_height_m=gh, pier_height_m=pier_height_m)
@@ -554,6 +571,44 @@ def build_default_layout(
     ]
 
     # 2. Zone B：獨立照片區塊（首頁右上固定 2×3 上限 6 張；第 7 張起進續頁頂部單列 4 張，嚴禁排成 L 形）
+    page_count, photo_list, photo_min_y = _layout_photo_blocks(blocks, g, loc_y, photo_count, photos)
+
+    # 3. Zone A2：通則說明（北港 1130 固定放左上位置圖正下方，徹底解放右下角給拉線走廊且永不壓技師圖記）
+    notes_w = loc_w
+    notes_h = round(8.0 * k, 2)
+    notes_x = loc_x
+    notes_y = round(max(BASE_DRAW_Y0 * k + 0.6 * k, loc_y - 1.0 * k - notes_h), 2)
+    notes_blk = LayoutBlock(
+        id='notes', kind=BLOCK_NOTES,
+        label=f'📝 維修說明與通則 ({annotation_count}筆)' if annotation_count else '📝 通則說明',
+        page=0, x=notes_x, y=notes_y, width=notes_w, height=notes_h, visible=True,
+    )
+
+    # 4. Zone C 剩餘下方空間評估（右欄 x >= 24.6*k，避開右下角技師執業圖記）
+    top_used_y = (photo_min_y if photo_list else sh - 1.5 * k) - 1.2 * k
+    avail_bot_h = max(0.0, top_used_y - (tbh + 1.0 * k))
+
+    # 4a. 橋面平面圖（上構：路面＋護欄）
+    lo_page, lo_x, page_count = _layout_plan_blocks(blocks, g, avail_bot_h, lo_plan_w, page_count, plan_h, up_plan_w)
+
+    # 4c. 橫斷面圖（優先收於左側 Zone A2 說明正下方，不與右側拉線與技師圖記互搶）
+    page_count = _layout_section_block(blocks, g, lo_page, lo_plan_w, lo_x, loc_w, loc_x, notes_y, page_count,
+                                       sec_h, sec_w, top_used_y)
+
+    # 4d. 多跨橋梁才有橋墩立面圖（單跨完全不加入）
+    page_count = _layout_pier_and_side_blocks(blocks, g, page_count, pier_h, pier_w, side_h, side_l_w, side_r_w, span_count)
+
+    blocks.append(notes_blk)
+    plan = SheetLayoutPlan(scale=scale, page_count=page_count, blocks=blocks)
+    _label_multi_span_refs(plan, span_count)
+    fit_notes_block(plan, annotation_count)
+    # 說明框依通則調整高度後，確保與 Zone A2 橫斷面不重疊
+    _keep_section_clear_of_notes(plan, g, notes_blk)
+    return plan
+
+def _layout_photo_blocks(blocks, g, loc_y, photo_count, photos):
+    """Zone B：獨立照片區塊（首頁右上固定 2×3 上限 6 張；第 7 張起進續頁頂部單列 4 張，嚴禁排成 L 形）。"""
+    k, sh = g.k, g.sh
     photo_list = list(photos) if photos is not None else [
         {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
     ]
@@ -577,25 +632,11 @@ def build_default_layout(
             page=p_page, x=px, y=py, width=pw, height=ph_h, visible=True,
             photo_filename=fn,
         ))
+    return page_count, photo_list, photo_min_y
 
-    # 3. Zone A2：通則說明（北港 1130 固定放左上位置圖正下方，徹底解放右下角給拉線走廊且永不壓技師圖記）
-    notes_w = loc_w
-    notes_h = round(8.0 * k, 2)
-    notes_x = loc_x
-    notes_y = round(max(BASE_DRAW_Y0 * k + 0.6 * k, loc_y - 1.0 * k - notes_h), 2)
-    notes_blk = LayoutBlock(
-        id='notes', kind=BLOCK_NOTES,
-        label=f'📝 維修說明與通則 ({annotation_count}筆)' if annotation_count else '📝 通則說明',
-        page=0, x=notes_x, y=notes_y, width=notes_w, height=notes_h, visible=True,
-    )
-
-    # 4. Zone C 剩餘下方空間評估（右欄 x >= 24.6*k，避開右下角技師執業圖記）
-    top_used_y = (photo_min_y if photo_list else sh - 1.5 * k) - 1.2 * k
-    avail_bot_h = max(0.0, top_used_y - (tbh + 1.0 * k))
-    zone_c_x = round(24.6 * k, 2)
-    safe_right_x = round(BASE_SEAL_X0 * k - 0.8 * k, 2)
-
-    # 4a. 橋面平面圖（上構：路面＋護欄）
+def _layout_plan_blocks(blocks, g, avail_bot_h, lo_plan_w, page_count, plan_h, up_plan_w):
+    """Zone C：橋面平面圖（上構）與橋面板平面圖（下構），放得下時收在首頁下方，否則移到第 2 頁。"""
+    k, sh, tbh, pad, fw, sl, zone_c_x, safe_right_x = g.k, g.sh, g.tbh, g.pad, g.fw, g.sl, g.zone_c_x, g.safe_right_x
     up_fits_p0 = (plan_h <= avail_bot_h and zone_c_x + up_plan_w <= safe_right_x)
     if up_fits_p0:
         up_page, up_x, up_y = 0, zone_c_x, round(tbh + 1.0 * k, 2)
@@ -622,8 +663,12 @@ def build_default_layout(
         label=f'🗺 橋面板平面圖(下構：主梁＋隔梁) ({fw:.1f}×{sl:.1f}m)',
         page=lo_page, x=lo_x, y=lo_y, width=lo_plan_w, height=plan_h, visible=True,
     ))
+    return lo_page, lo_x, page_count
 
-    # 4c. 橫斷面圖（優先收於左側 Zone A2 說明正下方，不與右側拉線與技師圖記互搶）
+def _layout_section_block(blocks, g, lo_page, lo_plan_w, lo_x, loc_w, loc_x, notes_y, page_count, sec_h, sec_w,
+                          top_used_y):
+    """橫斷面圖：優先收於左側 Zone A2 說明正下方，其次首頁右側，否則第 2 頁。"""
+    k, sw, sh, pad, fw, safe_right_x = g.k, g.sw, g.sh, g.pad, g.fw, g.safe_right_x
     if sec_w <= loc_w + 1.0 * k and sec_h <= (notes_y - (BASE_DRAW_Y0 * k + 1.2 * k)):
         sec_page, sec_x, sec_y = 0, loc_x, round(BASE_DRAW_Y0 * k + 0.8 * k, 2)
     else:
@@ -639,8 +684,11 @@ def build_default_layout(
         id='section', kind=BLOCK_SECTION, label=f'📐 S1 橫斷面圖 ({fw:.1f}m)',
         page=sec_page, x=sec_x, y=sec_y, width=sec_w, height=sec_h, visible=True,
     ))
+    return page_count
 
-    # 4d. 多跨橋梁才有橋墩立面圖（單跨完全不加入）
+def _layout_pier_and_side_blocks(blocks, g, page_count, pier_h, pier_w, side_h, side_l_w, side_r_w, span_count):
+    """多跨橋梁的橋墩立面圖（單跨不加入），以及預設隱藏的左／右側視圖。"""
+    k, tbh, sl, safe_right_x = g.k, g.tbh, g.sl, g.safe_right_x
     if span_count >= 2:
         pier_page = 1 if page_count >= 2 else 0
         pier_x = round(2.2 * k, 2)
@@ -665,9 +713,10 @@ def build_default_layout(
         page=side_page, x=round(min(safe_right_x - side_r_w, 2.2 * k + side_l_w + 2.5 * k), 2), y=round(tbh + 1.5 * k, 2),
         width=side_r_w, height=side_h, visible=False,
     ))
+    return page_count
 
-    blocks.append(notes_blk)
-    plan = SheetLayoutPlan(scale=scale, page_count=page_count, blocks=blocks)
+def _label_multi_span_refs(plan, span_count):
+    """多跨：預設圖面為第 1 跨／P1，標籤加上跨號、墩號。"""
     if span_count >= 2:   # 多跨：預設圖面為第 1 跨／P1，標籤加上跨號、墩號
         for b in plan.blocks:
             if b.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
@@ -676,8 +725,10 @@ def build_default_layout(
             elif b.kind == BLOCK_PIER:
                 b.ref = 1
                 b.label = '🏛 P1 橋墩立面圖(防落)'
-    fit_notes_block(plan, annotation_count)
-    # 說明框依通則調整高度後，確保與 Zone A2 橫斷面不重疊
+
+def _keep_section_clear_of_notes(plan, g, notes_blk):
+    """說明框依通則調整高度後，確保與 Zone A2 橫斷面不重疊（重疊時移到第 2 頁）。"""
+    k, sh, pad = g.k, g.sh, g.pad
     sec_b = plan.block_of(BLOCK_SECTION)
     if sec_b is not None and sec_b.page == 0 and abs(sec_b.x - notes_blk.x) < 2.0 * k:
         if sec_b.y + sec_b.height > notes_blk.y - 0.5 * k:
@@ -685,7 +736,6 @@ def build_default_layout(
             sec_b.page = 1
             sec_b.x = round(2.2 * k, 2)
             sec_b.y = round(max(BASE_SEAL_Y1 * k + 0.6 * k, sh - pad - sec_b.height), 2)
-    return plan
 
 
 def load_sheet_layout(folder: Path | str | None) -> SheetLayoutPlan | None:

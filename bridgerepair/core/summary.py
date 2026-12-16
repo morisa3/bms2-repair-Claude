@@ -239,12 +239,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     cad = dict(values.get('cad') or {})
     site_fields = dict(values.get('site_fields') or {})
     excel_vals = dict(excel_values or {})
-    spans = []
-    for st in basic.get('structures') or []:
-        for s in st.get('spans') or []:
-            spans.append({'structure': st.get('extended_id', ''), 'code': s.get('code', ''),
-                          'length': s.get('length', ''), 'net_width': s.get('net_width', ''),
-                          'full_width': s.get('full_width', ''), 'girders': list(s.get('girders') or [])})
+    spans = _cad_spans(basic)
     table = list_values(inventory_id, basic, latest, prior, repairs, triggers)
 
     def _pick(field_key: str) -> str:
@@ -253,156 +248,20 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
             return ev
         return str(table.get(field_key, '') or '').strip()
 
-    dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
-                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'girder_type', 'girder_material', 'girder_count',
-                                  'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
-                                  'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
-                                  'diaphragm_data', 'pier_data', 'abutment_data',
-                                  'section', 'height_prior', 'height_now')}
-    lm = _pick('landmark')
-    if lm:
-        cad['參考地標'] = lm
-    cs = _pick('corrosion_steel')
-    if cs:
-        cad['腐蝕等級(碳鋼)'] = cs
-    cz = _pick('corrosion_zinc')
-    if cz:
-        cad['腐蝕等級(鋅)'] = cz
+    dims = _cad_dims(_pick, cad)
     cad_for_type = dict(cad)
     if dims.get('girder_type'):
         cad_for_type['主梁型式'] = dims['girder_type']
     bridge_type = superstructure_kind(cad_for_type)
     sec_model = compute_section_model(dims)
 
-    latest_defects = defect_entries(latest, '最新期', photo_index)
-    targets = sorted((d for d in latest_defects if d['u'] >= 2 and not d['repaired']),
-                     key=lambda d: (-d['u'], d['component'], d['code']))
-    target_notes = []
-    for n, d in enumerate(targets, 1):
-        d['no'] = f'No.{n}'
-        det_label = d['deterioration'] or '劣化'
-        d['caption'] = det_label
-        d['photo_items'] = [
-            {
-                'path': p,
-                'kind': 'mark' if '_示意圖' in str(p) else 'real',
-                'caption': f"{d['no']} {d['code']}{d['component']} {det_label}".strip(),
-                'deterioration': det_label,
-            }
-            for p in (d.get('photos') or [])
-        ]
-        parts = [f"{d['no']}：{d['code']}{d['component']} {det_label}".strip()]
-        if d.get('remark'):
-            parts.append(d['remark'])
-        if d.get('method'):
-            qty = f"（{d['amount']}{d['unit']}）" if d.get('amount') else ''
-            parts.append(f"建議工法：{d['method']}{qty}")
-        d['annotation_text'] = '，'.join(parts)
-        target_notes.append(d['annotation_text'])
+    latest_defects, target_notes, targets = _cad_repair_targets(latest, photo_index)
 
-    span_lengths = [str(x) for x in basic.get('distribution') or []]
-    span_lengths_f = [float(x) for x in basic.get('distribution') or [] if _num(x) is not None]
-    try:
-        span_count_int = max(1, int(float(dims.get('spans') or len(span_lengths_f) or 1)))
-    except Exception:
-        span_count_int = max(1, len(span_lengths_f) or 1)
-    hidden_dims = hidden_section_fields(sec_model.kind, sec_model.girder_type)
-    if sec_model.is_widened:
-        hidden_dims = set(hidden_dims) | {
-            'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
-            'inner_slab_width', 't_haunch_height', 'pci_dimensions',
-        }
-    else:
-        hidden_dims = set(hidden_dims) | {'section_group', 'widened_section'}
-    if sec_model.railing_type != RAILING_BLOCK_SPACED:
-        hidden_dims = set(hidden_dims) | {'railing_spacing'}
-    visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
-    site_pier_type = cad.get('橋墩型式') or site_fields.get('橋墩型式', '')
-    clearance_val = parse_clearance_m(dims.get('height_now')) or parse_clearance_m(dims.get('height_prior'))
-    has_af_hint = any(
-        '防落' in str(d.get('component') or '')
-        for d in (latest_defects or [])
-    )
-    abut_model = compute_abutment_model(
-        sec_model,
-        dims.get('abutment_data'),
-        site_abut_type=cad.get('橋台型式') or site_fields.get('橋台型式', ''),
-        clearance_m=clearance_val,
-        has_anti_fall_hint=has_af_hint,
-    )
-    pier_model = compute_pier_model(
-        sec_model,
-        dims.get('pier_data'),
-        site_pier_type=site_pier_type,
-        clearance_m=clearance_val,
-        has_anti_fall_hint=has_af_hint,
-        span_count=span_count_int,
-        abut_seat_m=abut_model.seat_w,
-    )
-    deck_plan_model = compute_deck_plan_model(
-        sec_model,
-        dims.get('diaphragm_data'),
-        span_index=1,
-        span_count=span_count_int,
-        span_lengths=span_lengths_f or None,
-        **plan_support_kwargs(abut_model, pier_model.cap_short_m if span_count_int >= 2 else None),
-    )
-    lower_geom: dict = {
-        'bridge_type': bridge_type,
-        'section_kind': sec_model.kind,
-        'is_widened': sec_model.is_widened,
-        'girder_origin': sec_model.girder_origin,
-        'girder_type': dims['girder_type'],
-        'girder_material': dims['girder_material'],
-    }
-    if sec_model.is_widened:
-        lower_geom.update({
-            'section_group': sec_model.section_group,
-            'girder_count': str(sec_model.girder_count),
-            'segments': [s.to_cad_dict() for s in sec_model.segments],
-            'joints': sec_model.joint_positions_cad(),
-            'girders': sec_model.flat_girders_cad(),
-        })
-    else:
-        for dim_key, out_key in (
-            ('girder_count', 'girder_count'),
-            ('girder_height', 'girder_height'),
-            ('girder_width', 'girder_width'),
-            ('girder_spacing', 'girder_spacing'),
-            ('cantilever_width', 'cantilever_width'),
-            ('inner_slab_width', 'inner_slab_width'),
-            ('t_haunch_height', 't_haunch_height'),
-            ('pci_dimensions', 'pci_dimensions'),
-            ('section', 'section_estimate'),
-        ):
-            if dim_key not in hidden_dims:
-                lower_geom[out_key] = dims[dim_key]
-        if 'pci_dimensions' not in hidden_dims:
-            lower_geom['pci_spec_cm'] = sec_model.pci_spec
-        girders_flat = sec_model.flat_girders_cad()
-        if girders_flat:
-            lower_geom['girders'] = girders_flat
-    lower_geom.update({
-        'clearance_prior': dims['height_prior'],
-        'clearance_now': dims['height_now'],
-        'abutment_type': cad.get('橋台型式') or site_fields.get('橋台型式', ''),
-        'pier_type': cad.get('橋墩型式') or site_fields.get('橋墩型式', ''),
-        'foundation_type': cad.get('基礎型式') or site_fields.get('基礎型式', ''),
-    })
-    upper_geom: dict = {
-        'railing_type': sec_model.railing_type,
-        'railing_height': dims['railing'],
-        'railing_spec': railing_spec_dict(sec_model.railing_type, sec_model.railing_height, sec_model.railing_spacing, sec_model.railing_width),
-        'deck_thickness': dims['deck'],
-        'full_width': dims['full_width'],
-        'width_min': dims['width_min'],
-        'width_max': dims['width_max'],
-        'total_length': dims['length'],
-        'span_count': dims['spans'],
-        'span_lengths': span_lengths,
-    }
-    if sec_model.railing_type == RAILING_BLOCK_SPACED:
-        upper_geom['railing_spacing'] = str(sec_model.railing_spacing)
+    span_count_int, span_lengths, span_lengths_f = _cad_span_counts(basic, dims)
+    hidden_dims, visible_dims = _cad_visible_dims(dims, sec_model)
+    abut_model, deck_plan_model, pier_model = _cad_structure_models(cad, dims, latest_defects, sec_model, site_fields, span_count_int, span_lengths_f)
+    lower_geom = _cad_lower_geometry(bridge_type, cad, dims, hidden_dims, sec_model, site_fields)
+    upper_geom = _cad_upper_geometry(dims, sec_model, span_lengths)
     cad_geometry = {
         'upper': upper_geom,
         'lower': lower_geom,
@@ -453,6 +312,187 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     if selected_photos:
         out['selected_photos'] = list(selected_photos)
     return out
+
+def _cad_spans(basic):
+    """基本資料各結構的跨別清單（跨號、跨長、淨寬、全寬、主梁）。"""
+    spans = []
+    for st in basic.get('structures') or []:
+        for s in st.get('spans') or []:
+            spans.append({'structure': st.get('extended_id', ''), 'code': s.get('code', ''),
+                          'length': s.get('length', ''), 'net_width': s.get('net_width', ''),
+                          'full_width': s.get('full_width', ''), 'girders': list(s.get('girders') or [])})
+    return spans
+
+def _cad_dims(_pick, cad):
+    """斷面／設計尺寸欄（總表優先，否則取掃描值），並補參考地標與腐蝕等級到橋梁資料。"""
+    dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
+                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'girder_type', 'girder_material', 'girder_count',
+                                  'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
+                                  'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
+                                  'diaphragm_data', 'pier_data', 'abutment_data',
+                                  'section', 'height_prior', 'height_now')}
+    lm = _pick('landmark')
+    if lm:
+        cad['參考地標'] = lm
+    cs = _pick('corrosion_steel')
+    if cs:
+        cad['腐蝕等級(碳鋼)'] = cs
+    cz = _pick('corrosion_zinc')
+    if cz:
+        cad['腐蝕等級(鋅)'] = cz
+    return dims
+
+def _cad_repair_targets(latest, photo_index):
+    """步驟 2／5／6：最新期 U≥2 且未維修的缺失依序編號，附照片項目與說明文字。"""
+    latest_defects = defect_entries(latest, '最新期', photo_index)
+    targets = sorted((d for d in latest_defects if d['u'] >= 2 and not d['repaired']),
+                     key=lambda d: (-d['u'], d['component'], d['code']))
+    target_notes = []
+    for n, d in enumerate(targets, 1):
+        d['no'] = f'No.{n}'
+        det_label = d['deterioration'] or '劣化'
+        d['caption'] = det_label
+        d['photo_items'] = [
+            {
+                'path': p,
+                'kind': 'mark' if '_示意圖' in str(p) else 'real',
+                'caption': f"{d['no']} {d['code']}{d['component']} {det_label}".strip(),
+                'deterioration': det_label,
+            }
+            for p in (d.get('photos') or [])
+        ]
+        parts = [f"{d['no']}：{d['code']}{d['component']} {det_label}".strip()]
+        if d.get('remark'):
+            parts.append(d['remark'])
+        if d.get('method'):
+            qty = f"（{d['amount']}{d['unit']}）" if d.get('amount') else ''
+            parts.append(f"建議工法：{d['method']}{qty}")
+        d['annotation_text'] = '，'.join(parts)
+        target_notes.append(d['annotation_text'])
+    return latest_defects, target_notes, targets
+
+def _cad_span_counts(basic, dims):
+    """跨長清單（文字與數值）與跨數。"""
+    span_lengths = [str(x) for x in basic.get('distribution') or []]
+    span_lengths_f = [float(x) for x in basic.get('distribution') or [] if _num(x) is not None]
+    try:
+        span_count_int = max(1, int(float(dims.get('spans') or len(span_lengths_f) or 1)))
+    except Exception:
+        span_count_int = max(1, len(span_lengths_f) or 1)
+    return span_count_int, span_lengths, span_lengths_f
+
+def _cad_visible_dims(dims, sec_model):
+    """依斷面種類／擴建與否／護欄型式隱藏不適用的尺寸欄。"""
+    hidden_dims = hidden_section_fields(sec_model.kind, sec_model.girder_type)
+    if sec_model.is_widened:
+        hidden_dims = set(hidden_dims) | {
+            'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
+            'inner_slab_width', 't_haunch_height', 'pci_dimensions',
+        }
+    else:
+        hidden_dims = set(hidden_dims) | {'section_group', 'widened_section'}
+    if sec_model.railing_type != RAILING_BLOCK_SPACED:
+        hidden_dims = set(hidden_dims) | {'railing_spacing'}
+    visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
+    return hidden_dims, visible_dims
+
+def _cad_structure_models(cad, dims, latest_defects, sec_model, site_fields, span_count_int, span_lengths_f):
+    """橋台、橋墩（含防落）與第 1 跨橋面板平面模型。"""
+    site_pier_type = cad.get('橋墩型式') or site_fields.get('橋墩型式', '')
+    clearance_val = parse_clearance_m(dims.get('height_now')) or parse_clearance_m(dims.get('height_prior'))
+    has_af_hint = any(
+        '防落' in str(d.get('component') or '')
+        for d in (latest_defects or [])
+    )
+    abut_model = compute_abutment_model(
+        sec_model,
+        dims.get('abutment_data'),
+        site_abut_type=cad.get('橋台型式') or site_fields.get('橋台型式', ''),
+        clearance_m=clearance_val,
+        has_anti_fall_hint=has_af_hint,
+    )
+    pier_model = compute_pier_model(
+        sec_model,
+        dims.get('pier_data'),
+        site_pier_type=site_pier_type,
+        clearance_m=clearance_val,
+        has_anti_fall_hint=has_af_hint,
+        span_count=span_count_int,
+        abut_seat_m=abut_model.seat_w,
+    )
+    deck_plan_model = compute_deck_plan_model(
+        sec_model,
+        dims.get('diaphragm_data'),
+        span_index=1,
+        span_count=span_count_int,
+        span_lengths=span_lengths_f or None,
+        **plan_support_kwargs(abut_model, pier_model.cap_short_m if span_count_int >= 2 else None),
+    )
+    return abut_model, deck_plan_model, pier_model
+
+def _cad_lower_geometry(bridge_type, cad, dims, hidden_dims, sec_model, site_fields):
+    """步驟 4：下構幾何（梁橋／板橋、擴建分段或單一斷面尺寸、主梁位置、淨高與下構型式）。"""
+    lower_geom: dict = {
+        'bridge_type': bridge_type,
+        'section_kind': sec_model.kind,
+        'is_widened': sec_model.is_widened,
+        'girder_origin': sec_model.girder_origin,
+        'girder_type': dims['girder_type'],
+        'girder_material': dims['girder_material'],
+    }
+    if sec_model.is_widened:
+        lower_geom.update({
+            'section_group': sec_model.section_group,
+            'girder_count': str(sec_model.girder_count),
+            'segments': [s.to_cad_dict() for s in sec_model.segments],
+            'joints': sec_model.joint_positions_cad(),
+            'girders': sec_model.flat_girders_cad(),
+        })
+    else:
+        for dim_key, out_key in (
+            ('girder_count', 'girder_count'),
+            ('girder_height', 'girder_height'),
+            ('girder_width', 'girder_width'),
+            ('girder_spacing', 'girder_spacing'),
+            ('cantilever_width', 'cantilever_width'),
+            ('inner_slab_width', 'inner_slab_width'),
+            ('t_haunch_height', 't_haunch_height'),
+            ('pci_dimensions', 'pci_dimensions'),
+            ('section', 'section_estimate'),
+        ):
+            if dim_key not in hidden_dims:
+                lower_geom[out_key] = dims[dim_key]
+        if 'pci_dimensions' not in hidden_dims:
+            lower_geom['pci_spec_cm'] = sec_model.pci_spec
+        girders_flat = sec_model.flat_girders_cad()
+        if girders_flat:
+            lower_geom['girders'] = girders_flat
+    lower_geom.update({
+        'clearance_prior': dims['height_prior'],
+        'clearance_now': dims['height_now'],
+        'abutment_type': cad.get('橋台型式') or site_fields.get('橋台型式', ''),
+        'pier_type': cad.get('橋墩型式') or site_fields.get('橋墩型式', ''),
+        'foundation_type': cad.get('基礎型式') or site_fields.get('基礎型式', ''),
+    })
+    return lower_geom
+
+def _cad_upper_geometry(dims, sec_model, span_lengths):
+    """步驟 3：上構幾何（護欄與橋面板、全寬／淨寬、跨長）。"""
+    upper_geom: dict = {
+        'railing_type': sec_model.railing_type,
+        'railing_height': dims['railing'],
+        'railing_spec': railing_spec_dict(sec_model.railing_type, sec_model.railing_height, sec_model.railing_spacing, sec_model.railing_width),
+        'deck_thickness': dims['deck'],
+        'full_width': dims['full_width'],
+        'width_min': dims['width_min'],
+        'width_max': dims['width_max'],
+        'total_length': dims['length'],
+        'span_count': dims['spans'],
+        'span_lengths': span_lengths,
+    }
+    if sec_model.railing_type == RAILING_BLOCK_SPACED:
+        upper_geom['railing_spacing'] = str(sec_model.railing_spacing)
+    return upper_geom
 
 
 def to_plain(value):
