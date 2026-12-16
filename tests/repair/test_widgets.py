@@ -377,7 +377,7 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert t0.edits['girder_height'].isHidden() and t0.num_frame.isHidden()
 
     # 驗證 T 梁多邊形：懸臂側為垂直線（5 點），雙側內梁為 6 點
-    from bridgerepair.ui.section_diagram import _new_jersey_railing_points, _t_girder_polygon_points
+    from bridgerepair.ui.cross_section_canvas import _new_jersey_railing_points, _t_girder_polygon_points
     pts_edge_l = _t_girder_polygon_points(100, 50, 0.5, 1.2, 0.25, 100, left_haunch=False, right_haunch=True)
     pts_inner = _t_girder_polygon_points(100, 50, 0.5, 1.2, 0.25, 100, left_haunch=True, right_haunch=True)
     assert len(pts_edge_l) == 5 and abs(pts_edge_l[0][0] - pts_edge_l[4][0]) < 1e-6  # 左懸臂側垂直
@@ -385,7 +385,7 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
 
     # 驗證紐澤西護欄 Type-A/B 幾何點與全部 9 種欄杆型式即時切換與繪圖
     from bridgerepair.core.section import RAILING_BLOCK_SPACED, RAILING_TYPES
-    from bridgerepair.ui.section_diagram import _new_jersey_b_points, _spaced_block_railing_points
+    from bridgerepair.ui.cross_section_canvas import _new_jersey_b_points, _spaced_block_railing_points
     nj_l = _new_jersey_railing_points(0, 100, 40, 100, 'left', 0.40)
     nj_r = _new_jersey_railing_points(200, 100, 40, 100, 'right', 0.40)
     assert len(nj_l) == 6 and nj_l[0][0] == 0 and nj_l[5][0] == 40
@@ -1138,7 +1138,7 @@ def test_abutment_editor_tab_and_section_toggle():
 def test_widened_section_canvas_shows_shared_abutment():
     from PySide6.QtGui import QImage, QPainter
     from bridgerepair.core import abutment as ab, section
-    from bridgerepair.ui.section_diagram import _BridgeCrossSectionCanvas
+    from bridgerepair.ui.cross_section_canvas import _BridgeCrossSectionCanvas
     spec_w = section.build_default_widened_spec(
         [3, 2], 11.9, {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '11.9',
                        'girder_height': '1.0', 'girder_width': '0.3'})
