@@ -89,6 +89,29 @@ class AnnotationNoteDialog(QDialog):
         tip.setWordWrap(True)
         lay.addWidget(tip)
 
+        self._build_source_row(lay)
+
+        form = QFormLayout()
+        self._build_kind_rows(ann, form, groups)
+
+        self._build_text_rows(ann, form)
+
+        self._build_wrap_row(ann, form, plan_model)
+
+        self._build_leader_row(ann, form)
+
+        self._build_dim_row(ann, form)
+
+        self.note_edit = _BreakableTextEdit(ann.note, height=52)
+        form.addRow('備註', self._with_break_btn(self.note_edit))
+        lay.addLayout(form)
+
+        self._build_preview_and_buttons(lay)
+
+        self._connect_signals()
+
+    def _build_source_row(self, lay):
+        """從劣化照片／劣化紀錄帶入維修位置與劣化類型的下拉選單與「帶入」鈕。"""
         # 從劣化照片／劣化紀錄帶入
         src_row = QHBoxLayout()
         self.src_box = QComboBox()
@@ -106,7 +129,8 @@ class AnnotationNoteDialog(QDialog):
         src_row.addWidget(self.src_btn)
         lay.addLayout(src_row)
 
-        form = QFormLayout()
+    def _build_kind_rows(self, ann, form, groups):
+        """編號、種類＋計價單位、輸出分組。"""
         self.no_edit = QLineEdit(ann.target_no)
         self.no_edit.setPlaceholderText('No.1')
         form.addRow('編號 No.', self.no_edit)
@@ -140,32 +164,21 @@ class AnnotationNoteDialog(QDialog):
                                   '「橋面板修復平面示意圖」等可另外插入的同一張圖，只畫該分組的缺失。相同名稱＝合併輸出，不同名稱＝分開輸出')
         form.addRow('輸出分組', self.group_box)
 
-        def _with_break_btn(editor: _BreakableTextEdit, extra_widget=None) -> QWidget:
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 0, 0, 0)
-            rl.setSpacing(4)
-            rl.addWidget(editor, 1)
-            if extra_widget is not None:
-                rl.addWidget(extra_widget)
-            brk = QPushButton('↵ 斷句')
-            brk.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
-            brk.setToolTip('於游標處插入換行斷句（亦可直接在輸入框按 Enter 斷句），畫布與 CAD 同步分行顯示')
-            brk.clicked.connect(editor.insert_break)
-            rl.addWidget(brk)
-            return row
-
+    def _build_text_rows(self, ann, form):
+        """維修位置、劣化類型、維修工法（含預設工法選單）文字框。"""
         self.loc_edit = _BreakableTextEdit(ann.location_text, height=40)
         self.loc_edit.setPlaceholderText(ann.component_code or '例 S1、S2橋面板-中間（可按 Enter 斷句）')
-        form.addRow('維修位置', _with_break_btn(self.loc_edit))
+        form.addRow('維修位置', self._with_break_btn(self.loc_edit))
         self.det_edit = _BreakableTextEdit(ann.deterioration, height=40)
         self.meth_edit = _BreakableTextEdit(ann.method, height=44)
         self.meth_preset_box = QComboBox()
         self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於左側輸入框自由修改或按 Enter 斷句')
         self.meth_preset_box.activated.connect(self._apply_method_preset)
-        form.addRow('劣化類型', _with_break_btn(self.det_edit))
-        form.addRow('維修工法', _with_break_btn(self.meth_edit, self.meth_preset_box))
+        form.addRow('劣化類型', self._with_break_btn(self.det_edit))
+        form.addRow('維修工法', self._with_break_btn(self.meth_edit, self.meth_preset_box))
 
+    def _build_wrap_row(self, ann, form, plan_model):
+        """90° 轉折（平面圖：主梁側面 H、懸臂端面 h），依標註位置決定可否啟用。"""
         # 90° 轉折（平面圖：主梁側面 H、懸臂端面 h）
         self.wrap_row = QWidget()
         wr = QHBoxLayout(self.wrap_row)
@@ -193,6 +206,8 @@ class AnnotationNoteDialog(QDialog):
         else:
             self.wrap_row.setEnabled(False)
 
+    def _build_leader_row(self, ann, form):
+        """引線位置調整（右側／左側／上方／下方／雙引線置中 ＋ X/Y 偏移微調）。"""
         # 引線位置調整（右側／左側／上方／下方／雙引線置中 ＋ X/Y 偏移微調）
         ldr_row = QWidget()
         lr = QHBoxLayout(ldr_row)
@@ -231,6 +246,8 @@ class AnnotationNoteDialog(QDialog):
         lr.addWidget(self.leader_dy_spin)
         form.addRow('引線位置', ldr_row)
 
+    def _build_dim_row(self, ann, form):
+        """水平／垂直尺寸線位置。"""
         dim_row = QWidget()
         dr = QHBoxLayout(dim_row)
         dr.setContentsMargins(0, 0, 0, 0)
@@ -247,10 +264,8 @@ class AnnotationNoteDialog(QDialog):
         dr.addStretch(1)
         form.addRow('尺寸線位置', dim_row)
 
-        self.note_edit = _BreakableTextEdit(ann.note, height=52)
-        form.addRow('備註', _with_break_btn(self.note_edit))
-        lay.addLayout(form)
-
+    def _build_preview_and_buttons(self, lay):
+        """同引線群組同步選項、引線說明預覽與確定／取消鈕。"""
         # 同引線群組同步選項（避免修改第 2 筆時不同步或被第 1 筆舊文字蓋掉）
         self.sync_group_cb = QCheckBox('同步「維修位置、劣化類型、維修工法、備註、輸出分組」至同引線群組的其他標註')
         self.sync_group_cb.setChecked(True)
@@ -267,6 +282,8 @@ class AnnotationNoteDialog(QDialog):
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
 
+    def _connect_signals(self):
+        """連接即時預覽與種類切換訊號，並以初始種類更新預設工法。"""
         for w in (self.no_edit, self.loc_edit, self.det_edit, self.meth_edit):
             w.textChanged.connect(self._refresh_preview)
         self.note_edit.textChanged.connect(self._refresh_preview)
@@ -276,6 +293,22 @@ class AnnotationNoteDialog(QDialog):
         self.unit_box.currentIndexChanged.connect(self._refresh_preview)
         self.group_box.currentTextChanged.connect(self._refresh_preview)
         self._on_kind_changed(init=True)
+
+    @staticmethod
+    def _with_break_btn(editor: _BreakableTextEdit, extra_widget=None) -> QWidget:
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(4)
+        rl.addWidget(editor, 1)
+        if extra_widget is not None:
+            rl.addWidget(extra_widget)
+        brk = QPushButton('↵ 斷句')
+        brk.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+        brk.setToolTip('於游標處插入換行斷句（亦可直接在輸入框按 Enter 斷句），畫布與 CAD 同步分行顯示')
+        brk.clicked.connect(editor.insert_break)
+        rl.addWidget(brk)
+        return row
 
     @staticmethod
     def _cm_spin(val_m: float) -> QDoubleSpinBox:

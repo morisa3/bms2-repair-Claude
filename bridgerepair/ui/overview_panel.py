@@ -559,6 +559,59 @@ class OverviewPanel(QWidget):
         outer.setSpacing(5)
 
         # ── 工作表切換列（左側附一鍵收合橋名清單鈕 Ctrl+B）──
+        self._build_sheet_row(outer)
+
+        # ── 左欄：可收合的純橋名清單 ＋ 狀態快篩膠囊 ──
+        self._build_left_pane()
+
+        # ── 右側大區（精簡 2 排共用標頭 ＋ 下方左右切分：中欄可折疊表單 ｜ 右欄即時製圖區）──
+        detail_area = QWidget()
+        da_lay = QVBoxLayout(detail_area)
+        da_lay.setContentsMargins(0, 0, 0, 0)
+        da_lay.setSpacing(5)
+
+        header_card = QFrame()
+        header_card.setObjectName('BasicBar')
+        hl = QVBoxLayout(header_card)
+        hl.setContentsMargins(8, 5, 8, 5)
+        hl.setSpacing(4)
+
+        # 標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換
+        title_row = self._build_title_row()
+
+        # 標頭第 2 排：高頻動作按鈕（低頻動作收進「⋯ 更多」選單，減少視覺雜訊）
+        actions_row = self._build_actions_row()
+
+        hl.addLayout(title_row)
+        hl.addLayout(actions_row)
+        da_lay.addWidget(header_card)
+
+        # 中欄：緊湊總表欄位編輯區
+        self._build_form_scroll()
+
+        # 右欄：專屬即時工程製圖區（橫斷面＋橋面板平面圖＋橋墩立面圖；預設 60% 寬度，支援放大與拆出獨立視窗）
+        self._build_section_diagram()
+
+        self.detail_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.detail_splitter.addWidget(self.scroll)
+        self.detail_splitter.addWidget(self.section_diagram)
+        self.detail_splitter.setStretchFactor(0, 4)
+        self.detail_splitter.setStretchFactor(1, 6)
+        self.detail_splitter.setSizes([400, 680])
+        da_lay.addWidget(self.detail_splitter, 1)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(self._left_pane)
+        self.splitter.addWidget(detail_area)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 6)
+        self.splitter.setSizes([185, 930])
+        outer.addWidget(self.splitter, 1)
+        self._apply_filter_pill_styles()
+        return page
+
+    def _build_sheet_row(self, outer):
+        """工作表切換列（左側附一鍵收合橋名清單鈕 Ctrl+B）與工作表摘要。"""
         sheet_row = QHBoxLayout()
         sheet_row.setSpacing(6)
         self.list_toggle_btn = QPushButton('☰ 清單')
@@ -582,7 +635,8 @@ class OverviewPanel(QWidget):
         sheet_row.addWidget(self.sheet_summary)
         outer.addLayout(sheet_row)
 
-        # ── 左欄：可收合的純橋名清單 ＋ 狀態快篩膠囊 ──
+    def _build_left_pane(self):
+        """左欄：可收合的純橋名清單、篩選框／新增鈕與狀態快篩膠囊（全部／已建檔／待建檔）。"""
         self._left_pane = QWidget()
         ll = QVBoxLayout(self._left_pane)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -629,19 +683,8 @@ class OverviewPanel(QWidget):
         ll.addWidget(self.bridge_list, 1)
         ll.addWidget(hint)
 
-        # ── 右側大區（精簡 2 排共用標頭 ＋ 下方左右切分：中欄可折疊表單 ｜ 右欄即時製圖區）──
-        detail_area = QWidget()
-        da_lay = QVBoxLayout(detail_area)
-        da_lay.setContentsMargins(0, 0, 0, 0)
-        da_lay.setSpacing(5)
-
-        header_card = QFrame()
-        header_card.setObjectName('BasicBar')
-        hl = QVBoxLayout(header_card)
-        hl.setContentsMargins(8, 5, 8, 5)
-        hl.setSpacing(4)
-
-        # 標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換
+    def _build_title_row(self):
+        """標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換。"""
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         self.detail_title = QLabel('請從左側點選橋梁名稱')
@@ -660,8 +703,10 @@ class OverviewPanel(QWidget):
         title_row.addWidget(self.detail_meta, 1)
         title_row.addWidget(self.dirty_badge)
         title_row.addWidget(self.diagram_toggle_btn)
+        return title_row
 
-        # 標頭第 2 排：高頻動作按鈕（低頻動作收進「⋯ 更多」選單，減少視覺雜訊）
+    def _build_actions_row(self):
+        """標頭第 2 排：儲存、位置圖、更新 cad.json、匯出 ZWCAD 與「⋯ 更多」選單。"""
         actions_row = QHBoxLayout()
         actions_row.setContentsMargins(0, 0, 0, 0)
         actions_row.setSpacing(5)
@@ -702,12 +747,10 @@ class OverviewPanel(QWidget):
         actions_row.addWidget(self.export_zwcad_btn)
         actions_row.addWidget(self.more_btn)
         actions_row.addStretch(1)
+        return actions_row
 
-        hl.addLayout(title_row)
-        hl.addLayout(actions_row)
-        da_lay.addWidget(header_card)
-
-        # 中欄：緊湊總表欄位編輯區
+    def _build_form_scroll(self):
+        """中欄：緊湊總表欄位編輯區（可捲動）。"""
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -720,7 +763,8 @@ class OverviewPanel(QWidget):
         self.scroll.viewport().installEventFilter(self)
         self.scroll.setMinimumWidth(300)
 
-        # 右欄：專屬即時工程製圖區（橫斷面＋橋面板平面圖＋橋墩立面圖；預設 60% 寬度，支援放大與拆出獨立視窗）
+    def _build_section_diagram(self):
+        """右欄：即時工程製圖區及其訊號連接、Ctrl+Shift+D 放大快捷鍵。"""
         self.section_diagram = SectionDiagramWidget()
         self.section_diagram.span_index_changed.connect(lambda _si: self._refresh_plan_and_pier_views())
         self.section_diagram.maximize_toggled.connect(self.toggle_diagram_maximized)
@@ -731,24 +775,6 @@ class OverviewPanel(QWidget):
         self.section_diagram.layout_export_requested.connect(self.export_layout_requested)
         self.section_diagram.layout_refresh_photos_requested.connect(self.refresh_sheet_layout_photos)
         QShortcut(QKeySequence('Ctrl+Shift+D'), self, self.toggle_diagram_maximized)
-
-        self.detail_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.detail_splitter.addWidget(self.scroll)
-        self.detail_splitter.addWidget(self.section_diagram)
-        self.detail_splitter.setStretchFactor(0, 4)
-        self.detail_splitter.setStretchFactor(1, 6)
-        self.detail_splitter.setSizes([400, 680])
-        da_lay.addWidget(self.detail_splitter, 1)
-
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(self._left_pane)
-        self.splitter.addWidget(detail_area)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 6)
-        self.splitter.setSizes([185, 930])
-        outer.addWidget(self.splitter, 1)
-        self._apply_filter_pill_styles()
-        return page
 
     # ------------------------------------------------------------ 側邊清單與製圖區顯示／放大／拆出
 
@@ -1112,6 +1138,45 @@ class OverviewPanel(QWidget):
                 b.setEnabled(False)
             return
 
+        self._update_detail_header(bridge, data)
+
+        headers = bridge.headers or [(idx + 1, k, k) for idx, k in enumerate(bridge.values.keys())]
+        by_key = {k: (col, lbl) for col, k, lbl in headers if k}
+        placed_cols: set[int] = set()
+
+        self._reset_form_state(data)
+
+        cad_dims = ((data.cad if data else None) or {}).get('dimensions') or {}
+        restored_from_cad: set[str] = set()
+
+        def _val_of(col: int, key: str) -> str:
+            if col > 0 and col in bridge.raw_values:
+                val = str(bridge.raw_values[col] or '')
+            else:
+                val = str(bridge.values.get(key, '') or '')
+            if not val.strip() and key in _CAD_FALLBACK_KEYS:
+                cad_v = str(cad_dims.get(key, '') or '').strip()
+                if cad_v:
+                    restored_from_cad.add(key)
+                    return cad_v
+            return val
+
+        # 保留 section_group、widened_section、diaphragm_data、pier_data 給專屬編輯區，不落入「其他總表欄位」
+        self._add_field_groups(_val_of, by_key, headers, placed_cols)
+
+        self.form_layout.addStretch(1)
+
+        # 若從 cad.json 還原了總表尚未保存的設計欄位，將原基準設回空值，方便一鍵 Ctrl+S 同步寫回 Excel
+        self._restore_cad_baseline(by_key, restored_from_cad)
+
+        # 補算虛擬「梁與梁間距」初始顯示值（計入初始基準，避免一開啟就誤判未儲存）
+        self._init_girder_spacing_display()
+
+        # 結束載入（含規則 1：實心板梁若總表尚未填主梁數量／大梁高度，自動補 0）
+        self._finalize_detail_form(data)
+
+    def _update_detail_header(self, bridge, data):
+        """標頭：橋名、工作表／列號／ID／建檔狀態摘要，以及各動作鈕可用狀態。"""
         self.detail_title.setText(f'{bridge.name}')
         inv = (data.inventory_id if data else '') or bridge.inventory_id or '—'
         status_parts = [f'{bridge.sheet}', f'第 {bridge.row} 列', f'ID：{inv}']
@@ -1130,10 +1195,8 @@ class OverviewPanel(QWidget):
         self.export_zwcad_btn.setEnabled(True)
         self.folder_btn.setEnabled(True)
 
-        headers = bridge.headers or [(idx + 1, k, k) for idx, k in enumerate(bridge.values.keys())]
-        by_key = {k: (col, lbl) for col, k, lbl in headers if k}
-        placed_cols: set[int] = set()
-
+    def _reset_form_state(self, data):
+        """清空所有欄位編輯器索引與專屬編輯區參照，並偵測擴建提示。"""
         self._loading_form = True
         self._editors.clear()
         self._virtual_editors.clear()
@@ -1172,22 +1235,8 @@ class OverviewPanel(QWidget):
             data.basic if data else None,
         )
 
-        cad_dims = ((data.cad if data else None) or {}).get('dimensions') or {}
-        restored_from_cad: set[str] = set()
-
-        def _val_of(col: int, key: str) -> str:
-            if col > 0 and col in bridge.raw_values:
-                val = str(bridge.raw_values[col] or '')
-            else:
-                val = str(bridge.values.get(key, '') or '')
-            if not val.strip() and key in _CAD_FALLBACK_KEYS:
-                cad_v = str(cad_dims.get(key, '') or '').strip()
-                if cad_v:
-                    restored_from_cad.add(key)
-                    return cad_v
-            return val
-
-        # 保留 section_group、widened_section、diaphragm_data、pier_data 給專屬編輯區，不落入「其他總表欄位」
+    def _add_field_groups(self, _val_of, by_key, headers, placed_cols):
+        """依 FIELD_GROUPS 建立各欄位群組（斷面群組附橫隔梁／橋墩／橋台編輯區），其餘欄位歸入「其他總表欄位」。"""
         special_section_cols = {}
         for sk in ('section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data'):
             if sk in by_key:
@@ -1225,9 +1274,8 @@ class OverviewPanel(QWidget):
         if extras:
             self._add_group('其他總表欄位', extras, _val_of, is_section_group=False)
 
-        self.form_layout.addStretch(1)
-
-        # 若從 cad.json 還原了總表尚未保存的設計欄位，將原基準設回空值，方便一鍵 Ctrl+S 同步寫回 Excel
+    def _restore_cad_baseline(self, by_key, restored_from_cad):
+        """若從 cad.json 還原了總表尚未保存的設計欄位，將原基準設回空值，方便一鍵 Ctrl+S 同步寫回 Excel。"""
         if restored_from_cad:
             for k in restored_from_cad:
                 if k in self._virtual_originals:
@@ -1236,7 +1284,8 @@ class OverviewPanel(QWidget):
                     self._original_values[by_key[k][0]] = ''
             self.detail_meta.setText(self.detail_meta.text() + '　｜　已由 cad.json 還原擴建／斷面設定（按 Ctrl+S 可回存總表）')
 
-        # 補算虛擬「梁與梁間距」初始顯示值（計入初始基準，避免一開啟就誤判未儲存）
+    def _init_girder_spacing_display(self):
+        """補算虛擬「梁與梁間距」初始顯示值（計入初始基準，避免一開啟就誤判未儲存）。"""
         if 'girder_spacing' in self._by_key and not self._text_of_key('girder_spacing'):
             gw = to_float(self._text_of_key('girder_width'))
             iw = to_float(self._text_of_key('inner_slab_width'))
@@ -1246,6 +1295,8 @@ class OverviewPanel(QWidget):
                 if 'girder_spacing' in self._virtual_editors:
                     self._virtual_originals['girder_spacing'] = init_sp
 
+    def _finalize_detail_form(self, data):
+        """結束載入：同步擴建編輯器、實心板規則、更新斷面圖與標註、出圖排版脈絡與未儲存狀態。"""
         # 規則 1：實心板梁若總表尚未填主梁數量／大梁高度，自動補 0（方便使用者一鍵儲存回總表）
         self._loading_form = False
         self._sync_widened_editor_from_fields(rebuild=True)

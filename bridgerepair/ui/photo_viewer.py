@@ -730,6 +730,35 @@ class ShortcutPhotoExplorer(QWidget):
 
     def __init__(self, parent=None, copy_label: str = '複製到 05.otherPic'):
         super().__init__(parent)
+        self._init_state()
+
+        # ── 上方導覽工具列 ──
+        bar = self._build_nav_toolbar(copy_label)
+
+        # ── 本橋列（同步鎖定）＋路徑與狀態列 ──
+        bridge_row, status_row = self._build_status_rows()
+
+        # ── 左：資料夾樹狀目錄；中：檔案總管格狀檢視 ──
+        self._build_tree_and_list()
+
+        # ── 右：照片大圖預覽 ──
+        right = self._build_preview_pane()
+
+        self._build_splitter(right)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 6)
+        layout.setSpacing(4)
+        layout.addLayout(bar)
+        layout.addLayout(bridge_row)
+        layout.addLayout(status_row)
+        layout.addWidget(self.splitter, 1)
+
+        self._install_shortcuts()
+        self._update_nav_buttons()
+
+    def _init_state(self):
+        """背景工作池與訊號、根目錄／本橋／導覽歷史等狀態，以及捲動延遲載入縮圖的計時器。"""
         self._pool = _shared_pool()
         self._signals = _WorkerSignals(self)
         self._signals.dir_ready.connect(self._on_dir_ready)
@@ -762,7 +791,8 @@ class ShortcutPhotoExplorer(QWidget):
         self._scroll_timer = QTimer(self, singleShot=True, interval=40)
         self._scroll_timer.timeout.connect(self._schedule_visible_thumbs)
 
-        # ── 上方導覽工具列 ──
+    def _build_nav_toolbar(self, copy_label):
+        """上方導覽工具列：捷徑資料夾、返回／上一層／根目錄／重新整理、定位本橋、縮圖大小、複製、開啟資料夾、拆到副螢幕。"""
         self.pick_root_btn = QPushButton('📁 捷徑資料夾（0）…')
         self.pick_root_btn.setToolTip('設定存放自行拍攝照片捷徑的資料夾（可加入多個，並標記本期／前期）')
         self.pick_root_btn.clicked.connect(self.edit_roots)
@@ -820,8 +850,10 @@ class ShortcutPhotoExplorer(QWidget):
         bar.addWidget(self.copy_button)
         bar.addWidget(self.open_folder_button)
         bar.addWidget(self.detach_btn)
+        return bar
 
-        # ── 本橋列（同步鎖定）＋路徑與狀態列 ──
+    def _build_status_rows(self):
+        """本橋列（同步鎖定）＋路徑與狀態列。"""
         bridge_row = QHBoxLayout()
         bridge_row.setSpacing(8)
         bridge_row.addWidget(self.bridge_label, 1)
@@ -835,8 +867,10 @@ class ShortcutPhotoExplorer(QWidget):
         status_row = QHBoxLayout()
         status_row.addWidget(self.path_label, 1)
         status_row.addWidget(self.info_label)
+        return bridge_row, status_row
 
-        # ── 左：資料夾樹狀目錄 ──
+    def _build_tree_and_list(self):
+        """左：資料夾樹狀目錄；中：檔案總管格狀檢視（資料夾＋捷徑＋照片）。"""
         self.tree = QTreeWidget()
         self.tree.setHeaderLabel('資料夾與捷徑')
         self.tree.setMinimumWidth(180)
@@ -858,7 +892,8 @@ class ShortcutPhotoExplorer(QWidget):
         self.list.customContextMenuRequested.connect(self._show_list_context_menu)
         self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._scroll_timer.start())
 
-        # ── 右：照片大圖預覽 ──
+    def _build_preview_pane(self):
+        """右：照片大圖預覽、說明與上一張／下一張／改名／統一格式／刪除／開啟鈕。"""
         self.preview = ImageLabel()
         self.preview.double_clicked.connect(self.open_current_file)
         self.caption = QLabel('')
@@ -903,7 +938,10 @@ class ShortcutPhotoExplorer(QWidget):
         rl.addWidget(self.preview, 1)
         rl.addWidget(self.caption)
         rl.addLayout(prev_nav)
+        return right
 
+    def _build_splitter(self, right):
+        """左中右三欄分隔器與初始比例。"""
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.tree)
         self.splitter.addWidget(self.list)
@@ -913,14 +951,8 @@ class ShortcutPhotoExplorer(QWidget):
         self.splitter.setStretchFactor(2, 4)
         self.splitter.setSizes([230, 440, 420])
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 4, 6, 6)
-        layout.setSpacing(4)
-        layout.addLayout(bar)
-        layout.addLayout(bridge_row)
-        layout.addLayout(status_row)
-        layout.addWidget(self.splitter, 1)
-
+    def _install_shortcuts(self):
+        """方向鍵／PageUp／PageDown 切換照片、F2 改名、Delete 刪除的快捷鍵。"""
         for key, step in ((Qt.Key.Key_Right, 1), (Qt.Key.Key_Left, -1), (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_PageUp, -1)):
             QShortcut(QKeySequence(key), self, lambda s=step: self.step_image(s),
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -928,7 +960,6 @@ class ShortcutPhotoExplorer(QWidget):
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self, self._delete_shortcut_triggered,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._update_nav_buttons()
 
     def set_detached_state(self, detached: bool):
         """更新「拆到副螢幕／收回主視窗」按鈕文字與提示。"""

@@ -36,6 +36,23 @@ class PierEditor(QWidget):
         root.setSpacing(6)
 
         # ── 第 1 列：橋墩型式下拉 ＋ 重設 ＋ 切換橋墩圖 ──
+        self._build_type_bar(root)
+
+        # ── 橋墩尺寸網格（依橋墩型式條件顯示欄位）──
+        self._build_dim_fields(root)
+
+        # ── 選項列（帽梁／基礎／橫繫梁）──
+        self._build_option_row(root)
+
+        # ── 截斷線（水平：墩身截斷、省略基礎；垂直：保留左側）──
+        self._build_break_lines(root)
+
+        # ── 防落設施區（剪力榫／止震塊）──
+        self._build_af_section(root)
+        install_wheel_guard(self)
+
+    def _build_type_bar(self, root):
+        """第 1 列：橋墩型式下拉 ＋ 依橋型重設 ＋ 切換橋墩圖，以及下方提示文字。"""
         bar = QHBoxLayout()
         bar.setSpacing(6)
         lbl_t = QLabel('橋墩型式：')
@@ -64,7 +81,8 @@ class PierEditor(QWidget):
         self.hint_lbl.setStyleSheet('color:#334155; font-size:9pt;')
         root.addWidget(self.hint_lbl)
 
-        # ── 橋墩尺寸網格（依橋墩型式條件顯示欄位）──
+    def _build_dim_fields(self, root):
+        """橋墩尺寸網格與欄位定義（實際顯示欄位依橋墩型式決定）。"""
         self.dim_grid = QGridLayout()
         self.dim_grid.setHorizontalSpacing(6)
         self.dim_grid.setVerticalSpacing(4)
@@ -104,7 +122,8 @@ class PierEditor(QWidget):
         self._last_vis_keys: tuple[str, ...] | None = None
         root.addLayout(self.dim_grid)
 
-        # ── 選項列（帽梁／基礎／橫繫梁）──
+    def _build_option_row(self, root):
+        """選項列：含帽梁、底部基礎／承台、含橫繫梁。"""
         opt_row = QHBoxLayout()
         opt_row.setSpacing(10)
         self.cap_cb = QCheckBox('含帽梁')
@@ -119,7 +138,8 @@ class PierEditor(QWidget):
         opt_row.addStretch(1)
         root.addLayout(opt_row)
 
-        # ── 截斷線（水平：墩身截斷、省略基礎；垂直：保留左側）──
+    def _build_break_lines(self, root):
+        """截斷線（水平：墩身截斷、省略基礎；垂直：保留左側）。"""
         brk_grid = QGridLayout()
         brk_grid.setHorizontalSpacing(6)
         brk_grid.setVerticalSpacing(3)
@@ -143,7 +163,8 @@ class PierEditor(QWidget):
         brk_grid.setColumnStretch(4, 1)
         root.addLayout(brk_grid)
 
-        # ── 防落設施區（剪力榫／止震塊）──
+    def _build_af_section(self, root):
+        """防落設施區：總開關、梁間防落與左右懸臂端防落的寬高。"""
         self.af_frame = QFrame()
         self.af_frame.setStyleSheet(
             'QFrame{background:#fffbeb; border:1px solid #f59e0b; border-radius:4px;}'
@@ -213,7 +234,6 @@ class PierEditor(QWidget):
 
         afl.addWidget(self.af_body)
         root.addWidget(self.af_frame)
-        install_wheel_guard(self)
 
     def _num_edit(self, default: str, tip: str) -> QLineEdit:
         ed = QLineEdit(default, self)
