@@ -115,6 +115,121 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     return '\n'.join(lines)
 
 
+def _draw_view_extension_lines(msp, anns, ext_lines, origin_x, origin_y, ref_width_m, ref_height_m, k):
+    """自動邊界延伸虛線 ＋ 手動延伸線段（圖層 '4'，手動線段可附說明文字）。"""
+    auto_segs = boundary_extension_lines(anns, ref_width_m, ref_height_m) if anns else []
+    for x1, y1, x2, y2 in auto_segs:
+        msp.add_line(
+            (origin_x + x1, origin_y + y1),
+            (origin_x + x2, origin_y + y2),
+            dxfattribs={'layer': '4', 'linetype': 'DASHED'},
+        )
+    for ln in (ext_lines or []):
+        attrs = {'layer': '4', 'linetype': 'DASHED'} if ln.dashed else {'layer': '4'}
+        p1 = (origin_x + ln.x1, origin_y + ln.y1)
+        p2 = (origin_x + ln.x2, origin_y + ln.y2)
+        msp.add_line(p1, p2, dxfattribs=attrs)
+        if ln.label:
+            _add_text(
+                msp, ln.label,
+                (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0 + 0.12 * k,
+                0.28 * k, layer='4', align=TextEntityAlignment.BOTTOM_CENTER,
+            )
+
+
+def _draw_crack_mark(msp, rx, ry, rw, rh, k):
+    """裂縫：沿長邊的鋸齒折線。"""
+    horiz = rw >= rh
+    length = rw if horiz else rh
+    n = max(4, int(length / max(0.15, 0.25 * k)))
+    amp = (rh if horiz else rw) * 0.35
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        off = (amp if i % 2 else -amp) if 0 < i < n else 0.0
+        pts.append((rx + t * rw, ry + rh / 2 + off) if horiz else (rx + rw / 2 + off, ry + t * rh))
+    msp.add_lwpolyline(pts, dxfattribs={'layer': '2'})
+
+
+def _draw_vegetation_mark(msp, rx, ry, rw, rh):
+    """木本植生：黃色外框＋圓形樹冠符號（圖層 '2'）。"""
+    _rect(msp, rx, ry, rw, rh, layer='2')
+    rr = max(0.05, min(rw, rh) * 0.3)
+    msp.add_circle((rx + rw / 2, ry + rh / 2 + rr * 0.3), rr, dxfattribs={'layer': '2'})
+    msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '2'})
+
+
+def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot):
+    """橋面清理（算座）：不框選面積，直接由左右兩側拉紅色雙引線並於中間顯示完整 No.x 與相關敘述說明。"""
+    cy = ry + rh / 2.0
+    left_x = origin_x
+    right_x = origin_x + ref_width_m * scale_x
+    mid_x = (left_x + right_x) / 2.0
+    lbl_txt = format_group_callout([ann], ref_width_m)
+    rot90 = int(round(abs(text_rot))) % 180 == 90
+    if rot90:
+        txt_w = max(8.5 * k, 11.0 * k)
+        gap_half = min(2.0 * k, max(0.4, ref_width_m * scale_x * 0.36))
+    else:
+        txt_w = max(3.0 * k, min(ref_width_m * scale_x * 0.72, 6.8 * k))
+        gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, ref_width_m * scale_x * 0.38))
+    if mid_x - gap_half > left_x + 0.15:
+        msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '1'})
+        _leader_dot(msp, left_x, cy, 0.06 * k, layer='1')
+    if mid_x + gap_half < right_x - 0.15:
+        msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '1'})
+        _leader_dot(msp, right_x, cy, 0.06 * k, layer='1')
+    rad = math.radians(float(text_rot or 0.0))
+    ins_x = mid_x - (txt_w / 2.0) * math.cos(rad)
+    ins_y = cy - (txt_w / 2.0) * math.sin(rad)
+    _add_mtext(msp, lbl_txt, ins_x, ins_y, CALLOUT_TEXT_H * k,
+               layer='2', width=txt_w, attachment_point=4, rotation=text_rot, wrap_cjk=True)
+    _state.ANN_DRAWN.add(ann.id)
+
+
+def _draw_patch_mark(msp, ann, rx, ry, rw, rh, k):
+    """鋼筋外露／剝落：黃色修補外框 + 填充（依圖面比例 k 縮放，避免 1:100 過疏成大叉叉）。"""
+    _rect(msp, rx, ry, rw, rh, layer='2')
+    hatch = msp.add_hatch(dxfattribs={'layer': '2'})
+    hatch.set_pattern_fill('ANSI37' if ann.view == VIEW_PLAN else 'ANSI31', scale=max(0.02, 0.05 * k))
+    hatch.paths.add_polyline_path(
+        [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
+        is_closed=True,
+    )
+
+
+def _annotation_needs_dims(ann, plan_model, ref_width_m) -> bool:
+    """劣化尺寸：僅在中間無緊貼構件參照物時標註 W/H；緊貼隔梁、主梁（寬＝梁寬）或橋緣者不重複標註。"""
+    need_dim = True
+    if plan_model is not None and ann.view in PLAN_VIEWS:
+        cx_a = ann.x + ann.width / 2.0
+        cy_a = ann.y + ann.height / 2.0
+        fw_p = float(plan_model.full_width_m or ref_width_m or 0.0)
+        on_diaph = any(
+            (d.x0 - 0.10 <= cx_a <= d.x1 + 0.10 and abs(cy_a - d.y_center_m) <= max(0.25, d.thickness_m / 2.0 + 0.15))
+            for d in (plan_model.diaphragms or [])
+        )
+        on_girder = any(
+            (g.x_left - 0.08 <= cx_a <= g.x_right + 0.08 and abs(ann.width - max(0.10, g.width)) <= 0.08)
+            for g in (plan_model.girders or [])
+        )
+        on_edge = fw_p > 0 and (ann.x <= 0.08 or (ann.x + ann.width) >= fw_p - 0.08)
+        if on_diaph or on_girder or on_edge:
+            need_dim = False
+    return need_dim
+
+
+def _draw_annotation_dims(msp, ann, rx, ry, rw, rh, k, text_rot):
+    """範圍寬／高尺寸（cm），依標註設定放上／下方與左／右側。"""
+    off = 0.45 * k
+    h_above = ann.dim_h_pos == 'above'
+    v_right = ann.dim_v_pos == 'right'
+    _draw_hdim(msp, rx, rx + rw, (ry + rh + off) if h_above else (ry - off), _cm(ann.width),
+               ext_y=(ry + rh) if h_above else ry, k=k, layer='DIM', above=h_above, text_rot=text_rot)
+    _draw_vdim(msp, (rx + rw + off) if v_right else (rx - off), ry, ry + rh, _cm(ann.height),
+               ext_x=(rx + rw) if v_right else rx, k=k, layer='DIM', right=v_right, text_rot=text_rot)
+
+
 def _draw_annotations_in_view(
     msp,
     anns: list[DefectAnnotation],
@@ -139,25 +254,7 @@ def _draw_annotations_in_view(
     範圍尺寸；標註移出橋梁本體邊界外時自動補上邊界延伸虛線；同一編號或同一引線群組的缺失共用一條引線，
     說明文字靠圖面右側、左對齊。
     """
-    # 1. 自動邊界延伸虛線 ＋ 手動延伸線段（圖層 '4'）
-    auto_segs = boundary_extension_lines(anns, ref_width_m, ref_height_m) if anns else []
-    for x1, y1, x2, y2 in auto_segs:
-        msp.add_line(
-            (origin_x + x1, origin_y + y1),
-            (origin_x + x2, origin_y + y2),
-            dxfattribs={'layer': '4', 'linetype': 'DASHED'},
-        )
-    for ln in (ext_lines or []):
-        attrs = {'layer': '4', 'linetype': 'DASHED'} if ln.dashed else {'layer': '4'}
-        p1 = (origin_x + ln.x1, origin_y + ln.y1)
-        p2 = (origin_x + ln.x2, origin_y + ln.y2)
-        msp.add_line(p1, p2, dxfattribs=attrs)
-        if ln.label:
-            _add_text(
-                msp, ln.label,
-                (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0 + 0.12 * k,
-                0.28 * k, layer='4', align=TextEntityAlignment.BOTTOM_CENTER,
-            )
+    _draw_view_extension_lines(msp, anns, ext_lines, origin_x, origin_y, ref_width_m, ref_height_m, k)
 
     if not anns:
         return
@@ -170,85 +267,17 @@ def _draw_annotations_in_view(
 
         rtype = normalize_repair_type(ann.repair_type)
         if rtype == REPAIR_TYPE_CRACK:
-            # 裂縫：沿長邊的鋸齒折線（圖層 '1'）
-            horiz = rw >= rh
-            length = rw if horiz else rh
-            n = max(4, int(length / max(0.15, 0.25 * k)))
-            amp = (rh if horiz else rw) * 0.35
-            pts = []
-            for i in range(n + 1):
-                t = i / n
-                off = (amp if i % 2 else -amp) if 0 < i < n else 0.0
-                pts.append((rx + t * rw, ry + rh / 2 + off) if horiz else (rx + rw / 2 + off, ry + t * rh))
-            msp.add_lwpolyline(pts, dxfattribs={'layer': '2'})
+            _draw_crack_mark(msp, rx, ry, rw, rh, k)
         elif rtype == REPAIR_TYPE_VEG:
-            # 木本植生：黃色外框＋圓形樹冠符號（圖層 '2'）
-            _rect(msp, rx, ry, rw, rh, layer='2')
-            rr = max(0.05, min(rw, rh) * 0.3)
-            msp.add_circle((rx + rw / 2, ry + rh / 2 + rr * 0.3), rr, dxfattribs={'layer': '2'})
-            msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '2'})
+            _draw_vegetation_mark(msp, rx, ry, rw, rh)
         elif rtype == REPAIR_TYPE_CLEAN:
-            # 橋面清理（算座）：不框選面積，直接由左右兩側拉紅色雙引線並於中間顯示完整 No.x 與相關敘述說明
-            cy = ry + rh / 2.0
-            left_x = origin_x
-            right_x = origin_x + ref_width_m * scale_x
-            mid_x = (left_x + right_x) / 2.0
-            lbl_txt = format_group_callout([ann], ref_width_m)
-            rot90 = int(round(abs(text_rot))) % 180 == 90
-            if rot90:
-                txt_w = max(8.5 * k, 11.0 * k)
-                gap_half = min(2.0 * k, max(0.4, ref_width_m * scale_x * 0.36))
-            else:
-                txt_w = max(3.0 * k, min(ref_width_m * scale_x * 0.72, 6.8 * k))
-                gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, ref_width_m * scale_x * 0.38))
-            if mid_x - gap_half > left_x + 0.15:
-                msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '1'})
-                _leader_dot(msp, left_x, cy, 0.06 * k, layer='1')
-            if mid_x + gap_half < right_x - 0.15:
-                msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '1'})
-                _leader_dot(msp, right_x, cy, 0.06 * k, layer='1')
-            rad = math.radians(float(text_rot or 0.0))
-            ins_x = mid_x - (txt_w / 2.0) * math.cos(rad)
-            ins_y = cy - (txt_w / 2.0) * math.sin(rad)
-            _add_mtext(msp, lbl_txt, ins_x, ins_y, CALLOUT_TEXT_H * k,
-                       layer='2', width=txt_w, attachment_point=4, rotation=text_rot, wrap_cjk=True)
-            _state.ANN_DRAWN.add(ann.id)
+            _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot)
             continue
         else:
-            # 鋼筋外露／剝落：黃色修補外框 + 填充（依圖面比例 k 縮放，避免 1:100 過疏成大叉叉）
-            _rect(msp, rx, ry, rw, rh, layer='2')
-            hatch = msp.add_hatch(dxfattribs={'layer': '2'})
-            hatch.set_pattern_fill('ANSI37' if ann.view == VIEW_PLAN else 'ANSI31', scale=max(0.02, 0.05 * k))
-            hatch.paths.add_polyline_path(
-                [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
-                is_closed=True,
-            )
+            _draw_patch_mark(msp, ann, rx, ry, rw, rh, k)
 
-        # 劣化尺寸：僅在中間無緊貼構件參照物時標註 W/H；緊貼隔梁、主梁（寬＝梁寬）或橋緣者不重複標註
-        need_dim = True
-        if plan_model is not None and ann.view in PLAN_VIEWS:
-            cx_a = ann.x + ann.width / 2.0
-            cy_a = ann.y + ann.height / 2.0
-            fw_p = float(plan_model.full_width_m or ref_width_m or 0.0)
-            on_diaph = any(
-                (d.x0 - 0.10 <= cx_a <= d.x1 + 0.10 and abs(cy_a - d.y_center_m) <= max(0.25, d.thickness_m / 2.0 + 0.15))
-                for d in (plan_model.diaphragms or [])
-            )
-            on_girder = any(
-                (g.x_left - 0.08 <= cx_a <= g.x_right + 0.08 and abs(ann.width - max(0.10, g.width)) <= 0.08)
-                for g in (plan_model.girders or [])
-            )
-            on_edge = fw_p > 0 and (ann.x <= 0.08 or (ann.x + ann.width) >= fw_p - 0.08)
-            if on_diaph or on_girder or on_edge:
-                need_dim = False
-        if need_dim:
-            off = 0.45 * k
-            h_above = ann.dim_h_pos == 'above'
-            v_right = ann.dim_v_pos == 'right'
-            _draw_hdim(msp, rx, rx + rw, (ry + rh + off) if h_above else (ry - off), _cm(ann.width),
-                       ext_y=(ry + rh) if h_above else ry, k=k, layer='DIM', above=h_above, text_rot=text_rot)
-            _draw_vdim(msp, (rx + rw + off) if v_right else (rx - off), ry, ry + rh, _cm(ann.height),
-                       ext_x=(rx + rw) if v_right else rx, k=k, layer='DIM', right=v_right, text_rot=text_rot)
+        if _annotation_needs_dims(ann, plan_model, ref_width_m):
+            _draw_annotation_dims(msp, ann, rx, ry, rw, rh, k, text_rot)
 
         groups.setdefault(_ann_key(ann), []).append(ann)
         _state.ANN_DRAWN.add(ann.id)
