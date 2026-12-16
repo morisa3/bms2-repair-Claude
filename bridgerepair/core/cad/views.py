@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+from types import SimpleNamespace
 from dataclasses import replace
 
 from ezdxf.enums import TextEntityAlignment
@@ -383,6 +384,24 @@ def _draw_deck_plan(
     text_rot: float = 0.0,
 ) -> tuple[float, float]:
     """繪製橋面板平面圖（左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
+    st = SimpleNamespace(
+        msp=msp, plan=plan, ox=ox, oy=oy, anns=anns, scale=scale, k=k, title=title, flow_direction=flow_direction,
+        flow_offset_rel=flow_offset_rel, crossover=crossover, ext_lines=ext_lines, draw_callouts=draw_callouts,
+        draw_title=draw_title, scale_x=scale_x, scale_y=scale_y, text_rot=text_rot,
+    )
+    _deck_plan_supports(st)
+    _deck_plan_members(st)
+    _deck_plan_length_dims(st)
+    _deck_plan_width_dims(st)
+    _deck_plan_annotations_and_title(st)
+    fw_d, sl_d = st.fw_d, st.sl_d
+    return fw_d, sl_d
+
+
+def _deck_plan_supports(st):
+    """比例與主梁範圍；兩端支承：橋台背牆（實線）／橋墩帽梁投影＋橋座或帽梁短邊投影（虛線）與名稱。"""
+    k, msp, ox, oy, plan, scale_x, scale_y = st.k, st.msp, st.ox, st.oy, st.plan, st.scale_x, st.scale_y
+    text_rot = st.text_rot
     full_w = max(2.0, float(plan.full_width_m or 8.5))
     span_l = max(3.0, float(plan.span_length_m or 15.0))
     sx = max(0.05, float(scale_x or 1.0))
@@ -420,7 +439,14 @@ def _draw_deck_plan(
             _rect(msp, ox, oy + cy0 * sy, fw_d, cap * sy, layer='4', linetype='DASHED')
             side_dims.append((oy + cy0 * sy, oy + (cy0 + cap) * sy, f'{int(round(cap * 100))}'))
         _add_text(msp, txt, ox + fw_d / 2.0, ty, 0.40 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+    st.full_w, st.fw_d, st.gy0, st.gy1, st.sl_d, st.span_l, st.sup_h = full_w, fw_d, gy0, gy1, sl_d, span_l, sup_h
+    st.sx, st.sy = sx, sy
 
+
+def _deck_plan_members(st):
+    """橋面板外框、護欄帶、擴建分離縫、主梁、橫隔梁與橋面板格位編碼。"""
+    fw_d, gy0, gy1, k, msp, ox, oy, plan, sl_d = st.fw_d, st.gy0, st.gy1, st.k, st.msp, st.ox, st.oy, st.plan, st.sl_d
+    sx, sy, text_rot = st.sx, st.sy, st.text_rot
     # 橋面板外框與護欄帶（主梁範圍內，基本線條一律藍色）
     _rect(msp, ox, oy + gy0 * sy, fw_d, (gy1 - gy0) * sy, layer=STRUCT_LAYER)
     if plan.railing_width_m > 0.05:
@@ -454,6 +480,11 @@ def _draw_deck_plan(
         _add_text(msp, sp.code, ox + (sp.x0 + sp.x1) * sx / 2.0, oy + (sp.y0_m + sp.y1_m) * sy / 2.0, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
+
+def _deck_plan_length_dims(st):
+    """縱向尺寸：背牆／橋座／中隔梁分段鏈＋跨長（270° 時放右側）。"""
+    fw_d, gy0, gy1, k, msp, ox, oy, plan, sl_d = st.fw_d, st.gy0, st.gy1, st.k, st.msp, st.ox, st.oy, st.plan, st.sl_d
+    span_l, sy, text_rot = st.span_l, st.sy, st.text_rot
     # 既有橋梁尺寸改放左側與下側（與結構保留距離；左側將背牆＋B2 合併，並標出背牆區→隔梁間距→隔梁厚度完整分段鏈）
     left_ys = [0.0, round(span_l, 4)]
     s_cap = float(plan.start_cap_m or 0.0)
@@ -499,7 +530,13 @@ def _draw_deck_plan(
                                ext_x=ox, k=k * 0.85, right=False, text_rot=text_rot, text_k=k)
         span_x_out = dim_x_in - (1.25 * k if has_left_in else 0.0)
         _draw_vdim(msp, span_x_out, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox, k=k, right=False, text_rot=text_rot)
+    st.rot90_lo = rot90_lo
 
+
+def _deck_plan_width_dims(st):
+    """寬度尺寸：構件寬＋全寬（0°/270° 置於下側，90° 置於上側）。"""
+    full_w, fw_d, k, msp, ox, oy, plan = st.full_w, st.fw_d, st.k, st.msp, st.ox, st.oy, st.plan
+    rot90_lo, sl_d, sup_h, sx, sy, text_rot = st.rot90_lo, st.sl_d, st.sup_h, st.sx, st.sy, st.text_rot
     # 寬度尺寸：0°/270° 置於下側（270° 轉後落左側）；90° 置於上側（90° 轉後落左側），保持「永遠下、左」
     comp_xs = [0.0]
     for g in sorted(plan.girders, key=lambda item: item.x_left):
@@ -526,7 +563,16 @@ def _draw_deck_plan(
                                ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot, text_k=k)
         y_bot_out = y_bot_in - (1.05 * k if has_inner_w else 0.0)
         _draw_hdim(msp, ox, ox + fw_d, y_bot_out, f'{int(round(full_w * 100))}', ext_y=oy, k=k, above=False, text_rot=text_rot)
+    st.y_bot_out = y_bot_out
 
+
+def _deck_plan_annotations_and_title(st):
+    """鋼筋外露等缺失標註、延伸線段、水流方向與圖名。"""
+    anns, crossover, draw_callouts, draw_title = st.anns, st.crossover, st.draw_callouts, st.draw_title
+    ext_lines, flow_direction, flow_offset_rel = st.ext_lines, st.flow_direction, st.flow_offset_rel
+    full_w, fw_d, k, msp, ox, oy, plan, scale = st.full_w, st.fw_d, st.k, st.msp, st.ox, st.oy, st.plan, st.scale
+    sl_d, span_l, sx, sy, text_rot, title = st.sl_d, st.span_l, st.sx, st.sy, st.text_rot, st.title
+    y_bot_out = st.y_bot_out
     # 鋼筋外露標註與延伸線段
     plan_anns = [a for a in anns if a.view == VIEW_PLAN and a.span_index == plan.span_index]
     plan_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_PLAN and ln.span_index == plan.span_index]
@@ -543,7 +589,6 @@ def _draw_deck_plan(
         _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover, flow_offset_rel=flow_offset_rel)
         sc_tag = 'N.T.S.' if abs(sx - sy) > 0.01 else f'1:{int(round(scale / sx))}'
         _draw_drawing_title(msp, title or f'橋面板平面圖 (第{plan.span_index}跨)', sc_tag, ox + fw_d / 2.0, title_y, k)
-    return fw_d, sl_d
 
 
 def _draw_pier_elevation(

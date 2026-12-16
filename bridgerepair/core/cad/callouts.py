@@ -267,37 +267,8 @@ def _draw_annotations_in_view(
     )
 
 
-def _draw_callout_groups(
-    msp,
-    groups: dict[str, list[DefectAnnotation]],
-    centers: dict[str, list[tuple[float, float]]],
-    tops: dict[str, float],
-    ref_width_m: float,
-    *,
-    k: float,
-    text_x: float,
-    top_y: float,
-):
-    """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。"""
-    if not groups:
-        return
-    if _state.ACTIVE_CENTERS_OUT is not None:
-        for gk, pts in centers.items():
-            _state.ACTIVE_CENTERS_OUT.setdefault(gk, []).extend(pts)
-    filtered = {gk: g for gk, g in groups.items() if gk not in _state.ACTIVE_SKIP_KEYS}
-    if not filtered:
-        return
-
-    th = CALLOUT_TEXT_H * k
-    base_tw = CALLOUT_W_M * k
-    tx = text_x
-    order = sorted(filtered, key=lambda key: -tops[key])
-    cur_top = top_y
-    gap = 0.15 * k
-    bounds = _state.ACTIVE_PAGE_BOUNDS
-    seal = _state.ACTIVE_SEAL_BOX
-
-    # 預先計算右側組別堆疊高度，若底部會切入黃框底線或右下技師圖記區，整體安全上移防切斷
+def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th, base_tw, bounds, seal) -> float:
+    """預先計算右側組別堆疊高度：若底部會切入黃框底線或右下技師圖記區，回傳整體安全上移量（防切斷）。"""
     right_shift_y = 0.0
     if bounds is not None:
         bx0, by0, bx1, by1 = bounds
@@ -331,6 +302,147 @@ def _draw_callout_groups(
             if worst_deficit > 0.05:
                 max_up = max(0.0, (by1 - 0.35 * k) - min(top_y, by1 - 0.35 * k))
                 right_shift_y = min(worst_deficit, max_up + worst_deficit * 0.85)
+    return right_shift_y
+
+
+def _place_callout_left(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal):
+    """引線說明放左側：文字在缺失左方，底托線向右延伸到最右缺失中心。回傳 (t_top, rail_y, tw)。"""
+    ltx = min(c[0] for c in pts) - tw - 2.0 * k + ldx
+    if bounds is not None:
+        bx0, _, bx1, _ = bounds
+        if ltx < bx0 + 0.35 * k:
+            ltx = bx0 + 0.35 * k
+            tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
+    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    x_max = max(c[0] for c in pts)
+    msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '1'})
+    return t_top, rail_y, tw
+
+
+def _place_callout_top(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal):
+    """引線說明放上方：文字在缺失上方，底托線水平橫越缺失。回傳 (t_top, rail_y, tw)。"""
+    ltx = min(c[0] for c in pts) + ldx
+    if bounds is not None:
+        bx0, _, bx1, by1 = bounds
+        ltx = max(bx0 + 0.35 * k, min(ltx, bx1 - 0.35 * k - min(tw, 7.5 * k)))
+        tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
+    bh = mtext_height(txt, th, tw)
+    t_top = top + bh + 1.2 * k + ldy
+    if bounds is not None:
+        t_top = min(t_top, bounds[3] - 0.35 * k)
+    rail_y = top + 0.7 * k + ldy
+    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    x_min = min(c[0] for c in pts)
+    x_max = max(c[0] for c in pts)
+    msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
+    return t_top, rail_y, tw
+
+
+def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal):
+    """引線說明放下方：文字在缺失下方（不低於黃框底線），底托線水平橫越缺失。回傳 (t_top, rail_y, tw)。"""
+    ltx = min(c[0] for c in pts) + ldx
+    if bounds is not None:
+        bx0, by0, bx1, _ = bounds
+        ltx = max(bx0 + 0.35 * k, min(ltx, bx1 - 0.35 * k - min(tw, 7.5 * k)))
+        tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
+    bot_y = min(c[1] for c in pts) - 1.2 * k + ldy
+    bh = mtext_height(txt, th, tw)
+    if bounds is not None:
+        min_top = bounds[1] + 0.35 * k + bh
+        bot_y = max(bot_y, min_top)
+    t_top = bot_y
+    rail_y = bot_y + 0.3 * k
+    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    x_min = min(c[0] for c in pts)
+    x_max = max(c[0] for c in pts)
+    msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
+    return t_top, rail_y, tw
+
+
+def _place_callout_right(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal):
+    """引線說明放右側（預設）：文字欄靠右，受黃框右緣與技師圖記限制，底托線向左接到缺失。回傳 (t_top, rail_y, tw)。"""
+    ltx = tx + ldx
+    if bounds is not None:
+        bx0, by0, bx1, by1 = bounds
+        if ltx + tw > bx1 - 0.35 * k:
+            tw = max(7.0 * k, (bx1 - 0.35 * k) - ltx)
+            if ltx + tw > bx1 - 0.35 * k:
+                ltx = max(bx0 + 0.35 * k, (bx1 - 0.35 * k) - tw)
+        bh = mtext_height(txt, th, tw)
+        min_bot = by0 + 0.35 * k
+        if seal is not None and (ltx + tw) > (seal[0] - 0.2 * k):
+            min_bot = max(min_bot, seal[3] + 0.35 * k)
+        if t_top - bh < min_bot:
+            t_top = min(by1 - 0.35 * k, min_bot + bh)
+        rail_y = t_top - th / 2.0
+    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    x_min = min(c[0] for c in pts)
+    msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
+    return t_top, rail_y, tw
+
+
+_CALLOUT_PLACERS = {'left': _place_callout_left, 'top': _place_callout_top, 'bottom': _place_callout_bottom}
+
+
+def _draw_callout_leaders(msp, pts, rail_y: float, lside: str, k: float):
+    """由各缺失中心畫引線到底托線（右側且多點時同 X 欄位共用垂直幹管）＋中心圓點。"""
+    if len(pts) >= 2 and lside == 'right':
+        # 同 X 欄位（例左右對稱或上下同排）共用單一垂直幹管減少重疊線，異 X 各自垂直落線至 rail_y
+        pts_sorted = sorted(pts, key=lambda p: p[0])
+        clusters: list[list[tuple[float, float]]] = []
+        for p_xy in pts_sorted:
+            if clusters and abs(p_xy[0] - clusters[-1][0][0]) <= 0.15 * k:
+                clusters[-1].append(p_xy)
+            else:
+                clusters.append([p_xy])
+        for cl in clusters:
+            tie_x = sum(p_xy[0] for p_xy in cl) / len(cl)
+            ys_cl = [p_xy[1] for p_xy in cl] + [rail_y]
+            for cx_p, cy_p in cl:
+                if abs(cx_p - tie_x) > 1e-4:
+                    msp.add_line((cx_p, cy_p), (tie_x, cy_p), dxfattribs={'layer': '1'})
+                _leader_dot(msp, cx_p, cy_p, 0.06 * k, layer='1')
+            if max(ys_cl) - min(ys_cl) > 1e-6:
+                msp.add_line((tie_x, min(ys_cl)), (tie_x, max(ys_cl)), dxfattribs={'layer': '1'})
+    else:
+        for cx, cy in pts:
+            if abs(cy - rail_y) > 1e-6:
+                msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '1'})
+            _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
+
+
+def _draw_callout_groups(
+    msp,
+    groups: dict[str, list[DefectAnnotation]],
+    centers: dict[str, list[tuple[float, float]]],
+    tops: dict[str, float],
+    ref_width_m: float,
+    *,
+    k: float,
+    text_x: float,
+    top_y: float,
+):
+    """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。"""
+    if not groups:
+        return
+    if _state.ACTIVE_CENTERS_OUT is not None:
+        for gk, pts in centers.items():
+            _state.ACTIVE_CENTERS_OUT.setdefault(gk, []).extend(pts)
+    filtered = {gk: g for gk, g in groups.items() if gk not in _state.ACTIVE_SKIP_KEYS}
+    if not filtered:
+        return
+
+    th = CALLOUT_TEXT_H * k
+    base_tw = CALLOUT_W_M * k
+    tx = text_x
+    order = sorted(filtered, key=lambda key: -tops[key])
+    cur_top = top_y
+    gap = 0.15 * k
+    bounds = _state.ACTIVE_PAGE_BOUNDS
+    seal = _state.ACTIVE_SEAL_BOX
+
+    right_shift_y = _callout_right_shift(filtered, order, tops, ref_width_m, k=k, tx=tx, top_y=top_y, th=th,
+                                         base_tw=base_tw, bounds=bounds, seal=seal)
 
     if bounds is not None:
         cur_top = min(top_y + right_shift_y, bounds[3] - 0.35 * k)
@@ -360,91 +472,10 @@ def _draw_callout_groups(
         # 引線對準「No.x」首行中央並止於文字左側（維持 v2.15 個人習慣與回歸相容）
         rail_y = t_top - th / 2.0
 
-        if lside == 'left':
-            ltx = min(c[0] for c in centers[key]) - tw - 2.0 * k + ldx
-            if bounds is not None:
-                bx0, _, bx1, _ = bounds
-                if ltx < bx0 + 0.35 * k:
-                    ltx = bx0 + 0.35 * k
-                    tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
-            _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
-            x_max = max(c[0] for c in centers[key])
-            msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '1'})
-        elif lside == 'top':
-            ltx = min(c[0] for c in centers[key]) + ldx
-            if bounds is not None:
-                bx0, _, bx1, by1 = bounds
-                ltx = max(bx0 + 0.35 * k, min(ltx, bx1 - 0.35 * k - min(tw, 7.5 * k)))
-                tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
-            bh = mtext_height(txt, th, tw)
-            t_top = tops[key] + bh + 1.2 * k + ldy
-            if bounds is not None:
-                t_top = min(t_top, bounds[3] - 0.35 * k)
-            rail_y = tops[key] + 0.7 * k + ldy
-            _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
-            x_min = min(c[0] for c in centers[key])
-            x_max = max(c[0] for c in centers[key])
-            msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
-        elif lside == 'bottom':
-            ltx = min(c[0] for c in centers[key]) + ldx
-            if bounds is not None:
-                bx0, by0, bx1, _ = bounds
-                ltx = max(bx0 + 0.35 * k, min(ltx, bx1 - 0.35 * k - min(tw, 7.5 * k)))
-                tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
-            bot_y = min(c[1] for c in centers[key]) - 1.2 * k + ldy
-            bh = mtext_height(txt, th, tw)
-            if bounds is not None:
-                min_top = bounds[1] + 0.35 * k + bh
-                bot_y = max(bot_y, min_top)
-            t_top = bot_y
-            rail_y = bot_y + 0.3 * k
-            _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
-            x_min = min(c[0] for c in centers[key])
-            x_max = max(c[0] for c in centers[key])
-            msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
-        else:
-            ltx = tx + ldx
-            if bounds is not None:
-                bx0, by0, bx1, by1 = bounds
-                if ltx + tw > bx1 - 0.35 * k:
-                    tw = max(7.0 * k, (bx1 - 0.35 * k) - ltx)
-                    if ltx + tw > bx1 - 0.35 * k:
-                        ltx = max(bx0 + 0.35 * k, (bx1 - 0.35 * k) - tw)
-                bh = mtext_height(txt, th, tw)
-                min_bot = by0 + 0.35 * k
-                if seal is not None and (ltx + tw) > (seal[0] - 0.2 * k):
-                    min_bot = max(min_bot, seal[3] + 0.35 * k)
-                if t_top - bh < min_bot:
-                    t_top = min(by1 - 0.35 * k, min_bot + bh)
-                rail_y = t_top - th / 2.0
-            _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
-            x_min = min(c[0] for c in centers[key])
-            msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
-
-        pts = centers[key]
-        if len(pts) >= 2 and lside == 'right':
-            # 同 X 欄位（例左右對稱或上下同排）共用單一垂直幹管減少重疊線，異 X 各自垂直落線至 rail_y
-            pts_sorted = sorted(pts, key=lambda p: p[0])
-            clusters: list[list[tuple[float, float]]] = []
-            for p_xy in pts_sorted:
-                if clusters and abs(p_xy[0] - clusters[-1][0][0]) <= 0.15 * k:
-                    clusters[-1].append(p_xy)
-                else:
-                    clusters.append([p_xy])
-            for cl in clusters:
-                tie_x = sum(p_xy[0] for p_xy in cl) / len(cl)
-                ys_cl = [p_xy[1] for p_xy in cl] + [rail_y]
-                for cx_p, cy_p in cl:
-                    if abs(cx_p - tie_x) > 1e-4:
-                        msp.add_line((cx_p, cy_p), (tie_x, cy_p), dxfattribs={'layer': '1'})
-                    _leader_dot(msp, cx_p, cy_p, 0.06 * k, layer='1')
-                if max(ys_cl) - min(ys_cl) > 1e-6:
-                    msp.add_line((tie_x, min(ys_cl)), (tie_x, max(ys_cl)), dxfattribs={'layer': '1'})
-        else:
-            for cx, cy in pts:
-                if abs(cy - rail_y) > 1e-6:
-                    msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '1'})
-                _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
+        place = _CALLOUT_PLACERS.get(lside, _place_callout_right)
+        t_top, rail_y, tw = place(msp, txt, centers[key], tops[key], t_top=t_top, rail_y=rail_y, tw=tw, ldx=ldx,
+                                  ldy=ldy, k=k, th=th, tx=tx, gap=gap, bounds=bounds, seal=seal)
+        _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
 
         if lside == 'right':
             cur_top = t_top - mtext_height(txt, th, tw) - 0.9 * k
