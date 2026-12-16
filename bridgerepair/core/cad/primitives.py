@@ -1,0 +1,437 @@
+"""DXF 基本圖元：文件設定（圖層、線型、字型）、矩形與截斷線、文字、尺寸、指北針、水流箭頭與各頁圖框。"""
+from __future__ import annotations
+
+
+import re
+from pathlib import Path
+
+from ezdxf.enums import TextEntityAlignment
+
+from ..annotations import (
+    FLOW_L2R,
+    FLOW_NONE,
+    FLOW_R2L,
+    FLOW_T2B,
+    normalize_flow_direction,
+)
+from ..sheet_layout import (
+    SheetLayoutPlan,
+    page_code,
+)
+
+from .constants import FRAME_COL_STEP, FRAME_LAYER, FRAME_S1_ORIGIN, NORTH_LAYER, PHOTO_LAYER, SHEET_NO_POS, STRUCT_LAYER, TEXT_STYLE, TITLE_POS, _CN_NUM, _DASH_LTSCALE
+from . import _state
+
+
+def default_sheet_no(folder: Path | str | None) -> int:
+    """依橋梁資料夾編號（例如 04.馬光二號橋 → 4）推定標準圖框欄位 S-n；無編號時為 1。"""
+    if folder is None:
+        return 1
+    m = re.match(r'\s*(\d{1,3})', Path(folder).name)
+    n = int(m.group(1)) if m else 1
+    return n if n >= 1 else 1
+
+
+def frame_insert_point(sheet_no: int) -> tuple[float, float]:
+    """本橋 DXF 插入標準圖框 dwg 時的插入點（對齊 S-n 欄第一頁）。"""
+    x0, y0 = FRAME_S1_ORIGIN
+    return round(x0 + FRAME_COL_STEP * (max(1, int(sheet_no)) - 1), 4), y0
+
+
+def cad_block_base(bridge_name: str) -> str:
+    """CAD 圖塊名稱前綴（移除圖塊名稱不允許或會被 .scr 當成 Enter 的字元）。"""
+    s = re.sub(r'[<>/\\":;?*|,=`\s]+', '_', str(bridge_name or '橋梁')).strip('_') or '橋梁'
+    return f'BMS-{s}'
+
+
+def _wc_escape(s: str) -> str:
+    """AutoLISP wcmatch 萬用字元跳脫（# @ . * ? ~ [ ] - ,）。"""
+    return re.sub(r'([#@.*?~\[\],\-])', r'`\1', s)
+
+
+def _lisp_str(s: str) -> str:
+    return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def _setup_doc(doc, k: float = 1.0):
+    """建立貴公司標準圖層、線型、線型比例（$LTSCALE=0.02*k）、單位設定與標楷體字型樣式。"""
+    _state.ACTIVE_LTSCALE = round(_DASH_LTSCALE * max(0.1, float(k or 1.0)), 4)
+    doc.header['$INSUNITS'] = 5      # 公分：與 乾淨圖框.dwg 相同，插入時 1:1 不換算（無單位會被當英吋放大 2.54 倍）
+    doc.header['$MEASUREMENT'] = 1   # Metric
+    doc.header['$LTSCALE'] = _state.ACTIVE_LTSCALE
+    if 'DASHED' not in doc.linetypes:
+        doc.linetypes.add('DASHED', pattern=[0.6, 0.4, -0.2], description='Dashed')
+    if 'CENTER' not in doc.linetypes:
+        doc.linetypes.add('CENTER', pattern=[1.2, 0.8, -0.15, 0.1, -0.15], description='Center')
+
+    layer_defs = (
+        ('0', 7, 'CONTINUOUS'),          # 位置圖標題、比例、經緯度、參考地標
+        ('1', 1, 'CONTINUOUS'),          # 紅色：缺失引線與端點
+        ('2', 2, 'CONTINUOUS'),          # 黃色：缺失位置框、缺失說明 MTEXT、圖面標題、照片標題
+        ('3', 4, 'CONTINUOUS'),          # 青藍色（ACI 4）：主梁／防落基本結構線條
+        ('4', 4, 'CONTINUOUS'),          # 青藍色（ACI 4）：基本圖面主要結構／支承／虛線線條
+        ('5', 4, 'CONTINUOUS'),          # 青藍色（ACI 4）：相容舊版圖層
+        ('TEXT', 1, 'CONTINUOUS'),       # 紅色：圖面構件說明文字（A1橋台、1G1 等）與通則
+        ('DIM', 1, 'CONTINUOUS'),        # 紅色：尺寸標註線與文字（統一 0.30）
+        ('STEEL', 4, 'CONTINUOUS'),
+        ('TXT', 7, 'CONTINUOUS'),
+        (FRAME_LAYER, 7, 'CONTINUOUS'),
+        (PHOTO_LAYER, 7, 'CONTINUOUS'),
+        (NORTH_LAYER, 7, 'CONTINUOUS'),
+    )
+    for name, color, lt in layer_defs:
+        if name in doc.layers:
+            ly = doc.layers.get(name)
+            ly.color = color
+            ly.dxf.linetype = lt
+        else:
+            doc.layers.add(name, color=color, linetype=lt)
+
+    # 文字一律標楷體（kaiu.ttf，Windows 內建；與 乾淨圖框.dwg 的「標楷體」樣式同名同字型）
+    if 'STANDARD' in doc.styles:
+        st = doc.styles.get('STANDARD')
+        st.dxf.font = 'kaiu.ttf'
+        st.dxf.bigfont = ''
+    if TEXT_STYLE not in doc.styles:
+        doc.styles.add(TEXT_STYLE, font='kaiu.ttf')
+    doc.set_raster_variables(frame=0, quality=1, units='cm')
+
+
+def _layer_explicit_color(layer: str) -> int | None:
+    """回傳圖層對應的明確 ACI 顏色，避免插入已存在同名圖層的宿主範本 dwg 時顏色被舊圖層蓋掉。"""
+    if layer in (STRUCT_LAYER, '3', '4', '5', 'STEEL'):
+        return 4   # 青藍色（ACI 4，對應 ZWCAD 圖層 4）：基本圖面線條
+    if layer == '2':
+        return 2   # 黃色：缺失框、缺失說明、圖面標題、照片標題
+    if layer in ('1', 'DIM', 'TEXT'):
+        return 1   # 紅色：尺寸、引線、構件說明文字
+    return None
+
+
+def _rect(msp, x: float, y: float, w: float, h: float, *, layer: str = STRUCT_LAYER, linetype: str | None = None):
+    pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+    attribs = {'layer': layer}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    if linetype:
+        attribs['linetype'] = linetype
+        attribs['ltscale'] = _state.ACTIVE_LTSCALE
+    return msp.add_lwpolyline(pts, close=True, dxfattribs=attribs)
+
+
+def _hbreak(msp, x1: float, x2: float, y: float, amp: float, *, layer: str = STRUCT_LAYER):
+    """水平折斷線（中段 Z 字）。"""
+    if x2 < x1:
+        x1, x2 = x2, x1
+    mid = (x1 + x2) / 2.0
+    w = min(amp * 1.6, (x2 - x1) * 0.25)
+    pts = [(x1, y), (mid - w, y), (mid - w / 3.0, y + amp), (mid + w / 3.0, y - amp), (mid + w, y), (x2, y)]
+    attribs = {'layer': layer}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    msp.add_lwpolyline(pts, dxfattribs=attribs)
+
+
+def _vbreak(msp, x: float, y1: float, y2: float, amp: float, *, layer: str = STRUCT_LAYER):
+    """垂直折斷線（中段 Z 字）。"""
+    if y2 < y1:
+        y1, y2 = y2, y1
+    mid = (y1 + y2) / 2.0
+    h = min(amp * 1.6, (y2 - y1) * 0.25)
+    pts = [(x, y1), (x, mid - h), (x + amp, mid - h / 3.0), (x - amp, mid + h / 3.0), (x, mid + h), (x, y2)]
+    attribs = {'layer': layer}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    msp.add_lwpolyline(pts, dxfattribs=attribs)
+
+
+def _rect_cut(msp, x: float, y: float, w: float, h: float, *, x_max: float | None = None,
+              open_bottom: bool = False, layer: str = STRUCT_LAYER):
+    """矩形（可截掉 x＞x_max 的部分，截斷側與 open_bottom 底邊不畫，由折斷線收邊）。"""
+    x1 = x + w
+    cut_r = x_max is not None and x1 > x_max
+    if x_max is not None and x >= x_max:
+        return
+    if cut_r:
+        x1 = x_max
+    segs = [((x, y + h), (x1, y + h)), ((x, y), (x, y + h))]
+    if not cut_r:
+        segs.append(((x1, y), (x1, y + h)))
+    if not open_bottom:
+        segs.append(((x, y), (x1, y)))
+    if not cut_r and not open_bottom:
+        _rect(msp, x, y, x1 - x, h, layer=layer)
+        return
+    for a, b in segs:
+        msp.add_line(a, b, dxfattribs={'layer': layer})
+
+
+def _add_text(msp, text: str, x: float, y: float, height: float, *, layer: str = 'TEXT',
+              align: TextEntityAlignment = TextEntityAlignment.LEFT, rotation: float = 0.0):
+    attribs = {'layer': layer, 'style': TEXT_STYLE}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    if abs(rotation) > 1e-6:
+        attribs['rotation'] = float(rotation)
+    ent = msp.add_text(text, height=max(0.08, height), dxfattribs=attribs)
+    ent.set_placement((x, y), align=align)
+    return ent
+
+
+def _wrap_cjk_text(text: str, char_h: float, max_w: float) -> str:
+    """依標楷體全形/半形字寬將中文長句預先斷行至 max_w 內（解決 ezdxf 預覽僅依空白換行導致通則超出框的問題）。"""
+    if max_w <= 0.1 or char_h <= 0.01 or not text:
+        return text
+    out_lines: list[str] = []
+    for raw_ln in text.split('\n'):
+        if not raw_ln:
+            out_lines.append('')
+            continue
+        # 保留開頭縮排（如 "  1."）的續行對齊
+        cur = ''
+        cur_w = 0.0
+        for ch in raw_ln:
+            cw = (1.10 if (ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef') else 0.58) * char_h
+            if cur and cur_w + cw > max_w + 1e-6:
+                out_lines.append(cur)
+                cur = ch
+                cur_w = cw
+            else:
+                cur += ch
+                cur_w += cw
+        if cur:
+            out_lines.append(cur)
+    return '\n'.join(out_lines)
+
+
+def _add_mtext(msp, text: str, x: float, y: float, height: float, *, layer: str = '2', width: float = 0.0,
+               attachment_point: int | None = None, rotation: float = 0.0, wrap_cjk: bool = False):
+    ch = max(0.08, height)
+    w = max(0.0, width)
+    body = _wrap_cjk_text(text, ch, w) if (wrap_cjk and w > 0.1) else text
+    attribs = {
+        'layer': layer,
+        'style': TEXT_STYLE,
+        'char_height': ch,
+        'width': w,
+    }
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    if attachment_point is not None:
+        attribs['attachment_point'] = int(attachment_point)
+    if abs(rotation) > 1e-6:
+        attribs['rotation'] = float(rotation)
+    mt = msp.add_mtext(
+        _mtext_underline(body).replace('\n', '\\P'),
+        dxfattribs=attribs,
+    )
+    mt.set_location((x, y))
+    return mt
+
+
+def _mtext_underline(text: str) -> str:
+    """MTEXT 不認得 TEXT 的 %%U 底線碼（會原樣顯示），逐行改成 MTEXT 的 \\L…\\l。"""
+    if '%%U' not in text and '%%u' not in text:
+        return text
+    lines = []
+    for line in text.split('\n'):
+        if '%%U' in line or '%%u' in line:
+            line = line.replace('%%U', '\\L').replace('%%u', '\\L') + '\\l'
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def _draw_drawing_title(msp, title_text: str, scale_tag: str, cx: float, y: float, k: float):
+    """繪製兩行置中圖面標題（黃色）：第一行底線圖名 0.60*k，第二行比例（1:100／N.T.S.）0.40*k 置於正下方。"""
+    _add_text(msp, f'%%U{title_text}', cx, y, 0.60 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)
+    if scale_tag:
+        _add_text(msp, scale_tag, cx, y - 0.82 * k, 0.40 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)
+
+
+def _draw_hdim(msp, x1: float, x2: float, y: float, label: str, *, ext_y: float | None = None,
+               k: float = 1.0, layer: str = 'DIM', above: bool = True, text_rot: float = 0.0,
+               text_k: float | None = None):
+    if abs(x2 - x1) < 0.01:
+        return
+    lo, hi = (x1, x2) if x1 < x2 else (x2, x1)
+    tick = 0.14 * k
+    if ext_y is not None:
+        gap = 0.20 * k
+        dist = abs(y - ext_y)
+        if dist > gap * 1.2:
+            sign = 1.0 if ext_y > y else -1.0
+            ey0 = y + sign * min(dist - gap, 0.48 * k)
+        else:
+            ey0 = ext_y
+        msp.add_line((lo, ey0), (lo, y + (tick if above else -tick)), dxfattribs={'layer': layer})
+        msp.add_line((hi, ey0), (hi, y + (tick if above else -tick)), dxfattribs={'layer': layer})
+    msp.add_line((lo, y), (hi, y), dxfattribs={'layer': layer})
+    msp.add_line((lo - tick * 0.5, y - tick * 0.5), (lo + tick * 0.5, y + tick * 0.5), dxfattribs={'layer': layer})
+    msp.add_line((hi - tick * 0.5, y - tick * 0.5), (hi + tick * 0.5, y + tick * 0.5), dxfattribs={'layer': layer})
+    th = 0.30 * (text_k if text_k is not None else k)
+    ty = y + 0.12 * k if above else y - th - 0.12 * k
+    _add_text(msp, label, (lo + hi) / 2.0, ty, th, layer=layer, align=TextEntityAlignment.BOTTOM_CENTER, rotation=text_rot)
+
+
+def _draw_vdim(msp, x: float, y1: float, y2: float, label: str, *, ext_x: float | None = None,
+               k: float = 1.0, layer: str = 'DIM', right: bool = True, text_rot: float = 0.0,
+               text_k: float | None = None):
+    if abs(y2 - y1) < 0.01:
+        return
+    lo, hi = (y1, y2) if y1 < y2 else (y2, y1)
+    tick = 0.14 * k
+    if ext_x is not None:
+        gap = 0.20 * k
+        dist = abs(x - ext_x)
+        if dist > gap * 1.2:
+            sign = 1.0 if ext_x > x else -1.0
+            ex0 = x + sign * min(dist - gap, 0.48 * k)
+        else:
+            ex0 = ext_x
+        msp.add_line((ex0, lo), (x + (tick if right else -tick), lo), dxfattribs={'layer': layer})
+        msp.add_line((ex0, hi), (x + (tick if right else -tick), hi), dxfattribs={'layer': layer})
+    msp.add_line((x, lo), (x, hi), dxfattribs={'layer': layer})
+    msp.add_line((x - tick * 0.5, lo - tick * 0.5), (x + tick * 0.5, lo + tick * 0.5), dxfattribs={'layer': layer})
+    msp.add_line((x - tick * 0.5, hi - tick * 0.5), (x + tick * 0.5, hi + tick * 0.5), dxfattribs={'layer': layer})
+    th = 0.30 * (text_k if text_k is not None else k)
+    tx = x + 0.18 * k if right else x - 0.18 * k
+    align = TextEntityAlignment.MIDDLE_LEFT if right else TextEntityAlignment.MIDDLE_RIGHT
+    _add_text(msp, label, tx, (lo + hi) / 2.0, th, layer=layer, align=align, rotation=text_rot)
+
+
+def _draw_north_arrow(msp, cx: float, cy: float, r: float, *, layer: str = NORTH_LAYER):
+    """在位置圖右上角繪製工程指北針符號（獨立最上層圖層 BMS-指北針）。"""
+    msp.add_circle((cx, cy), r, dxfattribs={'layer': layer})
+    msp.add_line((cx, cy - r * 1.15), (cx, cy + r * 1.25), dxfattribs={'layer': layer})
+    msp.add_line((cx - r * 1.1, cy), (cx + r * 1.1, cy), dxfattribs={'layer': layer})
+    arrow = [(cx, cy + r * 1.25), (cx - r * 0.35, cy + r * 0.15), (cx, cy + r * 0.35), (cx + r * 0.35, cy + r * 0.15)]
+    msp.add_lwpolyline(arrow, close=True, dxfattribs={'layer': layer})
+    _add_text(msp, 'N', cx, cy + r * 1.4, r * 0.9, layer=layer, align=TextEntityAlignment.BOTTOM_CENTER)
+
+
+def _cm(v: float) -> str:
+    return f'{int(round(abs(v) * 100))}'
+
+
+def _fmt_m(v: float) -> str:
+    return f'{v:.2f}'.rstrip('0').rstrip('.') + 'm'
+
+
+def _leader_dot(msp, x: float, y: float, r: float, layer: str = '1'):
+    h = msp.add_hatch(color=256, dxfattribs={'layer': layer})
+    h.paths.add_edge_path().add_arc((x, y), r, 0, 360)
+
+
+def _draw_flow_arrow_dxf(
+    msp,
+    flow_dir: str,
+    ox: float,
+    oy: float,
+    ref_w: float,
+    ref_h: float,
+    *,
+    k: float,
+    mode: str = 'plan',
+    y_override: float | None = None,
+    crossover: str = '',
+    flow_offset_rel: tuple[float, float] = (0.0, 0.0),
+):
+    """在 DXF 圖面繪製水流方向箭頭與「跨越物體」文字（不標上下游側；水平在箭頭下方、垂直在箭頭左右；圖層 '4'）。"""
+    fd = normalize_flow_direction(flow_dir)
+    if fd == FLOW_NONE:
+        return
+    if mode == 'elevation' and fd not in (FLOW_L2R, FLOW_R2L):
+        return
+    th = 0.34 * k
+    ah = 0.28 * k
+    aw = 0.14 * k
+    cross_lbl = str(crossover or '').strip()
+    dx_off = float(flow_offset_rel[0] or 0.0) * ref_w if flow_offset_rel else 0.0
+    dy_off = -float(flow_offset_rel[1] or 0.0) * ref_h if flow_offset_rel else 0.0
+    has_off = bool(flow_offset_rel and (abs(float(flow_offset_rel[0] or 0.0)) > 1e-4 or abs(float(flow_offset_rel[1] or 0.0)) > 1e-4))
+    if fd in (FLOW_L2R, FLOW_R2L):
+        cx = ox + ref_w / 2.0 + dx_off
+        half = min(max(1.2 * k, ref_w * 0.28), 2.4 * k)
+        x1, x2 = cx - half, cx + half
+        if has_off and mode == 'plan':
+            # 製圖區 0° 平面圖水平水流預設在橋面上方（A2 外緣），拖曳 dy_rel 向下為正 → CAD Y 向下扣減，與畫布 1:1 對應
+            yf = oy + ref_h + 0.85 * k + dy_off
+        elif y_override is not None:
+            yf = y_override + dy_off
+        elif mode == 'elevation':
+            yf = oy + ref_h + 1.55 * k + dy_off
+        else:
+            yf = oy - 1.25 * k + dy_off
+        msp.add_line((x1, yf), (x2, yf), dxfattribs={'layer': '4'})
+        if fd == FLOW_L2R:
+            msp.add_lwpolyline([(x2, yf), (x2 - ah, yf + aw), (x2 - ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
+        else:
+            msp.add_lwpolyline([(x1, yf), (x1 + ah, yf + aw), (x1 + ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
+        _add_text(msp, '水流方向', cx, yf + 0.16 * k, th * 0.9, layer='4', align=TextEntityAlignment.BOTTOM_CENTER)
+        if cross_lbl:
+            _add_text(msp, cross_lbl, cx, yf - 0.18 * k, th, layer='4', align=TextEntityAlignment.TOP_CENTER)
+        return
+
+    # 縱向水流（90° 旋轉平面：未拖曳時預設放橋面上方中央避開左側尺寸線；有拖曳偏移時以橋面中心為基準，與製圖區 1:1 對應）
+    half = min(max(1.2 * k, ref_h * 0.22), 2.2 * k)
+    if mode == 'plan_rot90':
+        if has_off:
+            xf = ox + ref_w / 2.0 + dx_off
+            cy = oy + ref_h / 2.0 + dy_off
+        else:
+            xf = ox + ref_w / 2.0
+            cy = oy + ref_h + half + 1.15 * k
+    else:
+        xf = ox - 1.55 * k + dx_off
+        cy = oy + ref_h * 0.58 + dy_off
+    y1, y2 = cy - half, cy + half
+    msp.add_line((xf, y1), (xf, y2), dxfattribs={'layer': '4'})
+    if fd == FLOW_T2B:
+        msp.add_lwpolyline([(xf, y1), (xf - aw, y1 + ah), (xf + aw, y1 + ah)], close=True, dxfattribs={'layer': '4'})
+    else:
+        msp.add_lwpolyline([(xf, y2), (xf - aw, y2 - ah), (xf + aw, y2 - ah)], close=True, dxfattribs={'layer': '4'})
+    _add_text(msp, '水流方向', xf - 0.22 * k, cy, th * 0.9, layer='4', align=TextEntityAlignment.MIDDLE_RIGHT)
+    if cross_lbl:
+        _add_text(msp, cross_lbl, xf + 0.22 * k, cy, th, layer='4', align=TextEntityAlignment.MIDDLE_LEFT)
+
+
+def _clip_seg_x(a, b, x_max: float):
+    """線段裁到 x ≤ x_max；全在右側回傳 None。"""
+    (x1, y1), (x2, y2) = a, b
+    if x1 > x_max and x2 > x_max:
+        return None
+    if x1 <= x_max and x2 <= x_max:
+        return a, b
+    t = (x_max - x1) / (x2 - x1)
+    yc = y1 + t * (y2 - y1)
+    return ((x1, y1), (x_max, yc)) if x1 <= x_max else ((x_max, yc), (x2, y2))
+
+
+def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str, sheet_no: int = 1):
+    """繪製各頁外框（圖層 BMS-圖框，插入標準圖框 dwg 時會被凍結）與標題欄文字（圖層 TXT，位置同 乾淨圖框.dwg）。"""
+    k = layout_plan.k
+    sw = layout_plan.sheet_width_m
+    sh = layout_plan.sheet_height_m
+    tbh = layout_plan.title_bar_h_m
+    for p in range(max(1, layout_plan.page_count)):
+        ox, oy = layout_plan.model_origin_of_page(p)
+        _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
+        _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer=FRAME_LAYER)
+        msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': FRAME_LAYER})
+        num = _CN_NUM[p] if p < len(_CN_NUM) else str(p + 1)
+        tx, ty, th = TITLE_POS
+        title_txt = (
+            f'{bridge_name} 修復示意圖'
+            if layout_plan.page_count <= 1
+            else f'{bridge_name} 修復示意圖({num})'
+        )
+        _add_text(msp, title_txt, ox + tx * k, oy + ty * k, th * k, layer='TXT')
+        nx, ny, nh = SHEET_NO_POS
+        _add_text(msp, page_code(p, sheet_no), ox + nx * k, oy + ny * k, nh * k, layer='TXT')
+        _add_text(msp, f'比例 1:{layout_plan.scale}', ox + 1.5 * k, oy + tbh * 0.42, 0.45 * k,
+                  layer=FRAME_LAYER, align=TextEntityAlignment.MIDDLE_LEFT)
