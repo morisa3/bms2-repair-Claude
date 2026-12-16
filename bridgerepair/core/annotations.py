@@ -726,8 +726,7 @@ def merge_annotations_leader(
                 a.method = lead_meth
             if lead_note and not a.note.strip():
                 a.note = lead_note
-            if merged_photos:
-                a.photo_refs = list(merged_photos)
+            # 各自保留編號時，照片關聯也各自保留（否則所有照片都會標成群組內第一個 No.x）
     return len(picked)
 
 

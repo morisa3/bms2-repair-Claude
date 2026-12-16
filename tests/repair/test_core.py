@@ -2205,3 +2205,40 @@ def test_v217_preview_dxf_and_bbox_overflow_audit():
 
 
 
+
+
+def test_cad_photo_caption_manual_link_and_leader_merge():
+    """備註彈窗手動帶入的照片關聯：檔名含底線／排序編號／舊 No.x 仍正確對應；引線群組合併不混用各編號照片。"""
+    from bridgerepair.core.annotations import DefectAnnotation, merge_annotations_leader
+    from bridgerepair.core.cad.sheet import format_cad_photo_caption
+
+    def cap(fn, anns):
+        caption = fn.rsplit('.', 1)[0].replace('_', ' ').strip()   # 同 collect_other_photos
+        return format_cad_photo_caption(f'%%U{caption}', anns, fn)
+
+    for fn, body in (('S1G1剝落.jpg', 'S1G1剝落'), ('01.S1G1剝落.jpg', 'S1G1剝落'), ('01_S1G1剝落.jpg', 'S1G1剝落'),
+                     ('S1G1_剝落.jpg', 'S1G1 剝落'), ('No.1 S1G1剝落.jpg', 'S1G1剝落')):
+        anns = [DefectAnnotation(id='a', target_no='No.1', location_text='S2橋面板'),
+                DefectAnnotation(id='b', target_no='No.2', location_text='S3橋面板', photo_refs=[fn])]
+        assert cap(fn, anns) == f'%%UNo.2 {body}', fn
+    # 未手動關聯：依維修位置比對（舊行為）
+    anns = [DefectAnnotation(id='a', target_no='No.1', location_text='S2橋面板'),
+            DefectAnnotation(id='b', target_no='No.2', location_text='S3橋面板')]
+    assert cap('02_S3橋面板剝落.jpg', anns) == '%%UNo.2 S3橋面板剝落'
+    # 同一照片關聯兩個編號
+    anns = [DefectAnnotation(id='a', target_no='No.1', photo_refs=['X.jpg']),
+            DefectAnnotation(id='b', target_no='No.2', photo_refs=['X.jpg'])]
+    assert cap('X.jpg', anns) == '%%UNo.1、No.2 X'
+
+    # 引線群組合併（保留各自編號）：照片關聯各自保留
+    a1 = DefectAnnotation(id='a', target_no='No.1', photo_refs=['P1.jpg'])
+    a2 = DefectAnnotation(id='b', target_no='No.2', photo_refs=['P2.jpg'])
+    assert merge_annotations_leader([a1, a2], ['a', 'b'], unify_no=False) == 2
+    assert a1.leader_group and a1.leader_group == a2.leader_group
+    assert a1.photo_refs == ['P1.jpg'] and a2.photo_refs == ['P2.jpg']
+    assert cap('P2.jpg', [a1, a2]) == '%%UNo.2 P2' and cap('P1.jpg', [a1, a2]) == '%%UNo.1 P1'
+    # 統一編號合併：同一編號共用全部照片
+    b1 = DefectAnnotation(id='a', target_no='No.1', photo_refs=['P1.jpg'])
+    b2 = DefectAnnotation(id='b', target_no='No.2', photo_refs=['P2.jpg'])
+    merge_annotations_leader([b1, b2], ['a', 'b'], unify_no=True)
+    assert b2.target_no == 'No.1' and b1.photo_refs == b2.photo_refs == ['P1.jpg', 'P2.jpg']

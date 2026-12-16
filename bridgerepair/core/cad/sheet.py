@@ -70,13 +70,41 @@ from .views import _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper, 
 from . import _state
 
 
-def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation]) -> str:
-    """格式化 CAD 照片標題：去除檔名前端排序編號（01. 02.…），多缺失時依對應缺失冠上 No.1／No.2（基本照與單一缺失不標 No.x）。"""
+def _photo_ref_key(val: str) -> str:
+    """照片關聯比對鍵：去 %%U 與副檔名，底線／連續空白視為一個空白（照片標題由檔名底線轉空白而來），忽略大小寫。"""
+    t = str(val or '').strip()
+    if t.upper().startswith('%%U'):
+        t = t[3:].strip()
+    t = re.sub(r'\.(jpg|jpeg|png|bmp|webp|tif|tiff|mpo)$', '', t, flags=re.IGNORECASE)
+    return re.sub(r'[_\s]+', ' ', t).strip().lower()
+
+
+def _linked_photo_nos(nos_order: list[str], by_no: dict[str, list[DefectAnnotation]],
+                      keys: set[str], filename: str) -> list[str]:
+    """備註彈窗「帶入」手動關聯此照片的缺失編號（依編號順序；同一照片可關聯多個編號）。"""
+    fn_l = str(filename or '').strip().lower()
+    linked: list[str] = []
+    for no in nos_order:
+        for a in by_no[no]:
+            refs = getattr(a, 'photo_refs', None) or ()
+            if any((fn_l and ref.strip().lower() == fn_l) or _photo_ref_key(ref) in keys for ref in refs):
+                linked.append(no)
+                break
+    return linked
+
+
+def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation], filename: str = '') -> str:
+    """格式化 CAD 照片標題：去除檔名前端排序編號（01. 02.…），多缺失時依對應缺失冠上 No.1／No.2（基本照與單一缺失不標 No.x）。
+
+    filename：照片檔名（05.otherPic 內），用於比對備註彈窗手動帶入的照片關聯（最優先）。
+    """
     s = str(raw_caption or '').strip()
     if s.upper().startswith('%%U'):
         s = s[3:].strip()
-    # 移除檔名開頭的排序編號（如 01. / 02_ / 03- / 04、）
+    # 移除檔名開頭的排序編號（如 01. / 02_ / 03- / 04、）；標題由檔名底線轉空白而來時，「01_」會變成「01 」
     clean = re.sub(r'^\s*\d{1,3}\s*[.\-_、)）]\s*', '', s).strip() or s
+    if clean == s and re.match(r'^\d{1,3}_', str(filename or '').strip()):
+        clean = re.sub(r'^\d{1,3}\s+', '', s).strip() or s
     if not clean:
         return ''
     # 統計本橋獨立缺失編號數
@@ -94,25 +122,15 @@ def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation]) -> 
     if len(nos_order) <= 1:
         clean_no_prefix = re.sub(r'^\s*No\.\s*\d+\s*', '', clean, flags=re.IGNORECASE).strip()
         return f'%%U{clean_no_prefix or clean}'
+    # 最優先：備註彈窗「帶入」已明確關聯之照片（檔名或標題；隨缺失編號 No.x 即時變動，蓋過檔名內的舊 No.x）
+    keys = {k for k in (_photo_ref_key(s), _photo_ref_key(clean), _photo_ref_key(filename)) if k}
+    linked = _linked_photo_nos(nos_order, by_no, keys, filename)
+    if linked:
+        body = re.sub(r'^\s*No\.\s*\d+\s*', '', clean, flags=re.IGNORECASE).strip() or clean
+        return f'%%U{"、".join(linked)} {body}'
     # 若標題本身已含 No.x，直接保留
     if re.match(r'^\s*No\.\s*\d+', clean, flags=re.IGNORECASE):
         return f'%%U{clean}'
-    # 優先比對：備註彈窗「帶入」已明確關聯之照片檔名／標題（隨缺失編號 No.x 即時變動）
-    def _norm_ref(val: str) -> str:
-        t = str(val or '').strip()
-        if t.upper().startswith('%%U'):
-            t = t[3:].strip()
-        t = re.sub(r'\.(jpg|jpeg|png|bmp|webp)$', '', t, flags=re.IGNORECASE).strip()
-        t = re.sub(r'^\s*\d{1,3}\s*[.\-_、)）]\s*', '', t).strip() or t
-        return t.lower()
-    raw_norm = _norm_ref(s)
-    clean_norm = _norm_ref(clean)
-    for no in nos_order:
-        for a in by_no[no]:
-            for ref in (getattr(a, 'photo_refs', None) or ()):
-                rn = _norm_ref(ref)
-                if rn and (rn == raw_norm or rn == clean_norm or ref.strip().lower() == s.lower()):
-                    return f'%%U{no} {clean}'
     # 橋梁基本現況照（不含任何劣化關鍵字）不加 No.x
     if any(k in clean for k in _BASIC_PHOTO_KW) and not any(k in clean for k in _DEFECT_PHOTO_KW):
         return f'%%U{clean}'
@@ -651,7 +669,7 @@ class _SheetBuilder:
                 py = by + max(0.0, blk_ph.height - ph_h)
                 _rect(msp, px, py, pw, ph_h, layer='1')
                 raw_cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
-                cap = format_cad_photo_caption(raw_cap, anns)
+                cap = format_cad_photo_caption(raw_cap, anns, str(ph.get('filename') or ''))
                 # 依照片框寬度 pw 靠左對齊（attachment_point=1）自動斷行，黃色字高 0.60*k
                 _add_mtext(msp, cap, px, py - 0.25 * k, 0.60 * k, layer='2',
                            width=max(4.0 * k, pw), attachment_point=1, wrap_cjk=True)

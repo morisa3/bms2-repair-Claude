@@ -125,9 +125,27 @@ class AnnotationNoteDialog(QDialog):
             self.src_box.addItem(f'📋 {t.get("label") or t.get("deterioration")}', ('target', t))
         self.src_btn = QPushButton('帶入')
         self.src_btn.clicked.connect(self._apply_source)
+        self.photo_clear_btn = QPushButton('清除照片關聯')
+        self.photo_clear_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+        self.photo_clear_btn.clicked.connect(self._clear_photo_refs)
         src_row.addWidget(self.src_box, 1)
         src_row.addWidget(self.src_btn)
+        src_row.addWidget(self.photo_clear_btn)
         lay.addLayout(src_row)
+        self._update_photo_refs_ui()
+
+    def _update_photo_refs_ui(self):
+        """顯示目前已關聯的照片（CAD 照片標題依此冠上本缺失 No.x）；無關聯時停用清除鈕。"""
+        refs = list(self._photo_refs)
+        self.photo_clear_btn.setEnabled(bool(refs))
+        self.photo_clear_btn.setText(f'清除照片關聯 ({len(refs)})' if refs else '清除照片關聯')
+        self.photo_clear_btn.setToolTip(
+            '已關聯照片（出圖時照片標題冠上本缺失編號）：\n' + '\n'.join(f'・{r}' for r in refs)
+            if refs else '尚未關聯照片：從左側下拉選擇 📷 照片後按「帶入」即可關聯')
+
+    def _clear_photo_refs(self):
+        self._photo_refs.clear()
+        self._update_photo_refs_ui()
 
     def _build_kind_rows(self, ann, form, groups):
         """編號、種類＋計價單位、輸出分組。"""
@@ -363,6 +381,7 @@ class AnnotationNoteDialog(QDialog):
             ref_key = str(fn or val).strip()
             if ref_key and ref_key not in self._photo_refs:
                 self._photo_refs.append(ref_key)
+                self._update_photo_refs_ui()
             info = parse_photo_caption(val)
             if info['target_no'] and not self.no_edit.text().strip():
                 self.no_edit.setText(info['target_no'])

@@ -757,6 +757,7 @@ class AnnotationActionsMixin:
         new = dlg.result_annotation()
         sync_peers = dlg.sync_to_group()
         new_key = callout_group_key(new)
+        removed_refs = set(ann.photo_refs or ()) - set(new.photo_refs or ())
         updated: list[DefectAnnotation] = []
         for a in self._annotations:
             if a.id == ann_id:
@@ -772,7 +773,10 @@ class AnnotationActionsMixin:
                     leader_side=new.leader_side,
                     leader_dx=new.leader_dx,
                     leader_dy=new.leader_dy,
-                    photo_refs=list(dict.fromkeys(list(a.photo_refs or ()) + list(new.photo_refs or ()))),
+                    # 照片關聯只同步給同編號者（新增者加入、清除者移除）；引線群組內編號不同的缺失各自保留照片
+                    photo_refs=([r for r in dict.fromkeys(list(a.photo_refs or ()) + list(new.photo_refs or ()))
+                                 if r not in removed_refs]
+                                if a.target_no.strip() == new.target_no.strip() else list(a.photo_refs or ())),
                 ))
             else:
                 updated.append(a)

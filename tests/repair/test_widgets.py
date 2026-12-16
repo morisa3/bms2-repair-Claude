@@ -1604,3 +1604,21 @@ def test_v217_live_cad_preview_rendering_and_overflow_ui():
 
 
 
+
+
+def test_annotation_note_dialog_photo_link_and_clear():
+    """備註彈窗：帶入照片建立關聯、可清除關聯（修正誤選或舊版合併殘留）。"""
+    from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation
+    from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
+
+    QApplication.instance() or QApplication([])
+    ann = DefectAnnotation(id='a', view=VIEW_PLAN, target_no='No.2', photo_refs=['old.jpg'])
+    dlg = AnnotationNoteDialog(ann, photos=[{'filename': '01_S1G1剝落.jpg', 'caption': '01 S1G1剝落'}])
+    assert dlg.photo_clear_btn.isEnabled() and 'old.jpg' in dlg.photo_clear_btn.toolTip()
+    dlg.photo_clear_btn.click()
+    assert dlg.result_annotation().photo_refs == [] and not dlg.photo_clear_btn.isEnabled()
+    dlg.src_box.setCurrentIndex(1)
+    dlg.src_btn.click()
+    assert dlg.result_annotation().photo_refs == ['01_S1G1剝落.jpg']
+    assert dlg.photo_clear_btn.text() == '清除照片關聯 (1)'
+    dlg.deleteLater()
