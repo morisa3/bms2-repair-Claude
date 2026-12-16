@@ -739,6 +739,27 @@ class AnnotationActionsMixin:
                 menu.addAction('↶ 復原 (Ctrl+Z)', self.undo_annotations)
         menu.exec(global_pos)
 
+    def rename_photo_refs(self, old_name: str, new_name: str) -> int:
+        """05.otherPic 照片更名後，同步更新各缺失的照片關聯（否則出圖時手動對應的 No.x 會失效）。回傳更新筆數。"""
+        old_l = str(old_name or '').strip().lower()
+        new_name = str(new_name or '').strip()
+        if not old_l or not new_name or old_l == new_name.lower():
+            return 0
+        changed = 0
+        updated: list[DefectAnnotation] = []
+        for a in self._annotations:
+            refs = list(a.photo_refs or ())
+            new_refs = list(dict.fromkeys(new_name if r.strip().lower() == old_l else r for r in refs))
+            if new_refs != refs:
+                a = replace(a, photo_refs=new_refs)
+                changed += 1
+            updated.append(a)
+        if changed:
+            self._annotations = updated
+            self._sync_overlays()
+            self.annotations_changed.emit(list(self._annotations))
+        return changed
+
     def open_note_dialog(self, ann_id: str):
         """連點兩下標註：開啟獨立備註視窗（可由劣化照片標題／最新期劣化帶入），完成後更新引線說明。"""
         ann = next((a for a in self._annotations if a.id == ann_id), None)

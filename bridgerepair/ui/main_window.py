@@ -53,6 +53,11 @@ MIN_SITE_WIDTH = 420        # 內嵌 BMS2 網站最小寬度（確保登入頁�
 DEFAULT_SITE_WIDTH = 480    # 內嵌 BMS2 網站預設寬度
 
 
+def _same_dir(a: Path, b: Path) -> bool:
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
 
 
 class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
@@ -514,6 +519,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
 
     def _on_other_photo_renamed(self, old_p: str, new_p: str):
         self.log(f'照片更名：{Path(old_p).name} → {Path(new_p).name}')
+        if self.data is not None and _same_dir(Path(new_p).parent, self.data.other_photos):
+            n = self.overview_panel.rename_photo_refs(Path(old_p).name, Path(new_p).name)
+            if n:
+                self.log(f'已同步更新 {n} 筆缺失的照片關聯')
         self.overview_panel.refresh_sheet_layout_photos()
 
     def _on_other_photo_deleted(self, p: str):

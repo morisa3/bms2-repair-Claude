@@ -1355,6 +1355,10 @@ class OverviewPanel(QWidget):
             extension_lines=self.section_diagram.extension_lines(),
         )
 
+    def rename_photo_refs(self, old_name: str, new_name: str) -> int:
+        """照片更名 → 同步更新本橋缺失標註的照片關聯。"""
+        return self.section_diagram.rename_photo_refs(old_name, new_name)
+
     def refresh_sheet_layout_photos(self):
         """重新掃描 05.otherPic，立即更新出圖排版預覽中的獨立照片框與更名標題。"""
         if self._current_data is None:

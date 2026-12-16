@@ -1622,3 +1622,23 @@ def test_annotation_note_dialog_photo_link_and_clear():
     assert dlg.result_annotation().photo_refs == ['01_S1G1剝落.jpg']
     assert dlg.photo_clear_btn.text() == '清除照片關聯 (1)'
     dlg.deleteLater()
+
+
+def test_photo_rename_updates_annotation_photo_links(tmp_path):
+    """05.otherPic 照片更名後，缺失標註的照片關聯同步改為新檔名並送出 annotations_changed（存檔）。"""
+    from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation
+
+    QApplication.instance() or QApplication([])
+    panel = OverviewPanel()
+    sd = panel.section_diagram
+    sd.set_annotations([
+        DefectAnnotation(id='a', view=VIEW_PLAN, target_no='No.1', photo_refs=['IMG_01.jpg', 'x.jpg']),
+        DefectAnnotation(id='b', view=VIEW_PLAN, target_no='No.2', photo_refs=['y.jpg']),
+    ])
+    emitted = []
+    panel.annotations_changed.connect(lambda anns: emitted.append(anns))
+    assert panel.rename_photo_refs('img_01.JPG', '03_S1G1剝落.jpg') == 1
+    refs = {a.id: a.photo_refs for a in emitted[-1]}
+    assert refs == {'a': ['03_S1G1剝落.jpg', 'x.jpg'], 'b': ['y.jpg']}
+    assert panel.rename_photo_refs('nothing.jpg', 'z.jpg') == 0 and len(emitted) == 1
+    panel.deleteLater()
