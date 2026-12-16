@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 
+from types import SimpleNamespace
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
@@ -529,7 +531,19 @@ class _BridgeCrossSectionCanvas(QWidget):
             draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
             self.overlay.paint(p)
             return
+        st = SimpleNamespace(m=m)
+        self._xs_layout(p, rect, st)
+        self._xs_draw_deck(p, rect, st)
+        self._xs_draw_girders(p, rect, st)
+        self._xs_draw_abutment_front(p, rect, st)
+        self._xs_draw_top_side_dims(p, rect, st)
+        self._xs_draw_bottom_dims(p, rect, st)
+        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
+        self.overlay.paint(p)
 
+    def _xs_layout(self, p, rect, st):
+        """單一斷面：幾何尺寸（護欄、板厚、主梁）、留白與比例，並設定標註座標轉換。"""
+        m = st.m
         # 幾何尺寸（m）
         full_w = m.full_width
         deck_t = m.deck_thickness if m.deck_thickness > 0 else 0.20
@@ -564,7 +578,14 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         deck_bot_y = deck_top_y + deck_t * scale
         self.overlay.set_transform(WorldTransform(origin_x, deck_bot_y + g_h * scale, scale, scale, full_w, max(0.5, total_h)))
+        st.abut, st.deck_bot_y, st.deck_t, st.deck_top_y, st.full_w = abut, deck_bot_y, deck_t, deck_top_y, full_w
+        st.g_cnt, st.g_h, st.g_w, st.origin_x, st.rail_h, st.rail_w = g_cnt, g_h, g_w, origin_x, rail_h, rail_w
+        st.scale = scale
 
+    def _xs_draw_deck(self, p, rect, st):
+        """橋台背側（顯示橋台時）、左右護欄與橋面板。"""
+        abut, deck_bot_y, deck_t, deck_top_y, full_w = st.abut, st.deck_bot_y, st.deck_t, st.deck_top_y, st.full_w
+        g_h, m, origin_x, rail_h, rail_w, scale = st.g_h, st.m, st.origin_x, st.rail_h, st.rail_w, st.scale
         if abut is not None:
             draw_abutment_in_section(p, abut, origin_x=origin_x, full_w=full_w,
                                      girder_bot_y=deck_bot_y + g_h * scale, deck_bot_y=deck_bot_y,
@@ -580,6 +601,10 @@ class _BridgeCrossSectionCanvas(QWidget):
         deck_rect = QRectF(origin_x, deck_top_y, full_w * scale, deck_t * scale)
         p.drawRect(deck_rect)
 
+    def _xs_draw_girders(self, p, rect, st):
+        """3. 下構大梁（含橋台端橫隔梁、主梁編號與超出全寬警示帶）。"""
+        abut, deck_bot_y, deck_t, deck_top_y, full_w = st.abut, st.deck_bot_y, st.deck_t, st.deck_top_y, st.full_w
+        g_cnt, g_h, g_w, m, origin_x, scale = st.g_cnt, st.g_h, st.g_w, st.m, st.origin_x, st.scale
         # 3. 下構大梁
         girder_centers_x: list[float] = []
         if m.kind != KIND_SOLID_SLAB and g_cnt > 0 and g_h > 0:
@@ -629,7 +654,12 @@ class _BridgeCrossSectionCanvas(QWidget):
                 p.restore()
                 _draw_hdim(p, over_x1, over_x2, deck_bot_y + g_h * scale + 48,
                            f'超出 +{m.width_diff:.2f}m', color=_WARN_LINE, above=False)
+        st.girder_centers_x = girder_centers_x
 
+    def _xs_draw_abutment_front(self, p, rect, st):
+        """顯示橋台時：橋台正面（支承、防落、主梁編號）。"""
+        abut, deck_bot_y, full_w, g_h, g_w = st.abut, st.deck_bot_y, st.full_w, st.g_h, st.g_w
+        girder_centers_x, m, origin_x, scale = st.girder_centers_x, st.m, st.origin_x, st.scale
         if abut is not None:
             gw_half = g_w * scale / 2.0
             bot_spans = None
@@ -645,6 +675,10 @@ class _BridgeCrossSectionCanvas(QWidget):
                 bottom_spans_px=bot_spans,
             )
 
+    def _xs_draw_top_side_dims(self, p, rect, st):
+        """4.～5. 上方全寬／淨寬、主梁起點標籤與左右側高度標註。"""
+        deck_bot_y, deck_t, deck_top_y, full_w, g_cnt = st.deck_bot_y, st.deck_t, st.deck_top_y, st.full_w, st.g_cnt
+        g_h, m, origin_x, rail_h, rail_w, scale = st.g_h, st.m, st.origin_x, st.rail_h, st.rail_w, st.scale
         # 4. 上方尺寸標註（全寬、淨寬）與右上角主梁起點標註（不與左上標題重疊）
         top_y_rail = deck_top_y - rail_h * scale
         _draw_hdim(p, origin_x, origin_x + full_w * scale, top_y_rail - 24,
@@ -668,6 +702,10 @@ class _BridgeCrossSectionCanvas(QWidget):
             _draw_vdim(p, origin_x + full_w * scale + 14, deck_bot_y, deck_bot_y + g_h * scale,
                        f'梁高 {fmt_num(g_h, 2)}m', ext_from_x=origin_x + full_w * scale, right_side=True)
 
+    def _xs_draw_bottom_dims(self, p, rect, st):
+        """6. 下方寬度分配標註（顯示橋台時移到折斷線下方）。"""
+        abut, deck_bot_y, full_w, g_cnt, g_h, g_w = st.abut, st.deck_bot_y, st.full_w, st.g_cnt, st.g_h, st.g_w
+        girder_centers_x, m, origin_x, scale = st.girder_centers_x, st.m, st.origin_x, st.scale
         # 6. 下方寬度分配標註（錯開配置避免窄段文字重疊；顯示橋台時移到折斷線下方）
         bot_y = deck_bot_y + g_h * scale
         if abut is not None:
@@ -706,8 +744,6 @@ class _BridgeCrossSectionCanvas(QWidget):
                 gx1 = target_cx - gw_px / 2.0
                 _draw_hdim(p, gx1, gx1 + gw_px, target_y,
                            f'梁寬 {fmt_num(g_w, 2)}', ext_from_y=bot_y, above=False, color=_DIM_SEC)
-        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
-        self.overlay.paint(p)
 
     def _draw_one_girder(
         self, p: QPainter, kind: str, cx_px: float, deck_bot_y: float,
@@ -770,6 +806,16 @@ class _BridgeCrossSectionCanvas(QWidget):
 
     def _render_widened(self, p: QPainter, rect, m: SectionModel):
         """繪製多段擴建／併聯橫斷面（含獨立橋面板、接縫虛線標註、各段不同橋型與主梁起點編號）。"""
+        ws = SimpleNamespace()
+        self._wide_layout(p, rect, m, ws)
+        self._wide_draw_railings_and_back(p, rect, m, ws)
+        self._wide_draw_segments(p, rect, m, ws)
+        self._wide_draw_abutment_front(p, rect, m, ws)
+        self._wide_draw_joints_and_overflow(p, rect, m, ws)
+        self._wide_draw_dims(p, rect, m, ws)
+
+    def _wide_layout(self, p, rect, m, ws):
+        """擴建斷面：各段板厚／梁高、總高（含共用橋台）、留白與比例。"""
         full_w = m.full_width
         deck_t_default = m.deck_thickness if m.deck_thickness > 0 else 0.20
         rail_h = m.railing_height if m.railing_height > 0 else 0.85
@@ -806,7 +852,14 @@ class _BridgeCrossSectionCanvas(QWidget):
         origin_x = rect.left() + pad_l + (avail_w - total_w * scale) / 2.0
         deck_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0 + rail_h * scale
         top_y_rail = deck_top_y - rail_h * scale
+        ws.abut, ws.deck_top_y, ws.full_w, ws.max_deck, ws.max_gh = abut, deck_top_y, full_w, max_deck, max_gh
+        ws.origin_x, ws.rail_h, ws.rail_w, ws.scale, ws.seg_decks = origin_x, rail_h, rail_w, scale, seg_decks
+        ws.seg_heights, ws.top_y_rail, ws.total_h = seg_heights, top_y_rail, total_h
 
+    def _wide_draw_railings_and_back(self, p, rect, m, ws):
+        """1. 最左／最右側護欄、標註座標轉換、橋台背側，並準備各段主梁收集清單。"""
+        abut, deck_top_y, full_w, max_deck, max_gh = ws.abut, ws.deck_top_y, ws.full_w, ws.max_deck, ws.max_gh
+        origin_x, rail_h, rail_w, scale, total_h = ws.origin_x, ws.rail_h, ws.rail_w, ws.scale, ws.total_h
         # 1. 最左／最右側護欄（依 9 種工程標準欄杆型式繪製）
         _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
         _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
@@ -827,6 +880,14 @@ class _BridgeCrossSectionCanvas(QWidget):
         dim_base = max_bot_y
         if abut is not None:
             dim_base = max_bot_y + section_abutment_extra_height(abut) * scale
+        ws.all_bot_spans, ws.all_bots, ws.all_labels, ws.all_pci = all_bot_spans, all_bots, all_labels, all_pci
+        ws.all_spans, ws.cant_px, ws.dim_base, ws.max_bot_y = all_spans, cant_px, dim_base, max_bot_y
+
+    def _wide_draw_segments(self, p, rect, m, ws):
+        """2. 逐段繪製獨立橋面板、大梁、主梁編號與段寬／中心距／懸臂標註。"""
+        abut, all_bot_spans, all_bots, all_labels = ws.abut, ws.all_bot_spans, ws.all_bots, ws.all_labels
+        all_pci, all_spans, cant_px, deck_top_y = ws.all_pci, ws.all_spans, ws.cant_px, ws.deck_top_y
+        full_w, origin_x, scale, seg_decks, seg_heights = ws.full_w, ws.origin_x, ws.scale, ws.seg_decks, ws.seg_heights
         for idx, seg in enumerate(m.segments):
             sx = origin_x + seg.x_offset * scale
             sw_px = max(0.0, seg.width * scale)
@@ -892,31 +953,43 @@ class _BridgeCrossSectionCanvas(QWidget):
                 p.restore()
 
             # 上方段寬與段起點座標標註
-            if sw_px > 8:
-                seg_tag = f'{seg.label}({seg.girder_count}支) {fmt_num(seg.width, 2)}m' if seg.kind != KIND_SOLID_SLAB else f'{seg.label}(板) {fmt_num(seg.width, 2)}m'
-                _draw_hdim(p, sx, sx + sw_px, top_y_rail - 6, seg_tag, ext_from_y=deck_top_y, color=_DIM_SEC)
-                # 段下方：標註中心距或懸臂資訊
-                if seg.kind != KIND_SOLID_SLAB and seg.girder_count >= 2 and seg.girder_spacing > 0:
-                    _draw_hdim(
-                        p, origin_x + seg.girder_centers_x[0] * scale,
-                        origin_x + seg.girder_centers_x[1] * scale,
-                        dim_base + 24,
-                        f'距 {fmt_num(seg.girder_spacing, 2)}',
-                        ext_from_y=deck_bot_y + gh * scale, above=False,
-                    )
-                if seg.left_cantilever > 0 and sw_px > 30:
-                    _draw_hdim(
-                        p, sx, sx + seg.left_cantilever * scale, dim_base + 42,
-                        f'左{fmt_num(seg.left_cantilever, 2)}', color=_DIM_SEC, above=False,
-                        align='left' if idx > 0 else 'center',
-                    )
-                if seg.right_cantilever > 0 and sw_px > 30:
-                    _draw_hdim(
-                        p, sx + sw_px - seg.right_cantilever * scale, sx + sw_px, dim_base + 42,
-                        f'右{fmt_num(seg.right_cantilever, 2)}', color=_DIM_SEC, above=False,
-                        align='right' if idx < len(m.segments) - 1 else 'center',
-                    )
+            self._wide_draw_segment_dims(p, ws, m, idx, seg, sx, sw_px, deck_bot_y, gh)
+        ws.all_bot_spans, ws.all_bots, ws.all_labels, ws.all_pci = all_bot_spans, all_bots, all_labels, all_pci
+        ws.all_spans = all_spans
 
+    def _wide_draw_segment_dims(self, p, ws, m, idx, seg, sx, sw_px, deck_bot_y, gh):
+        """擴建斷面單段：上方段寬（段起點座標）與下方中心距／左右懸臂標註。"""
+        deck_top_y, dim_base, origin_x, scale, top_y_rail = ws.deck_top_y, ws.dim_base, ws.origin_x, ws.scale, ws.top_y_rail
+        if sw_px > 8:
+            seg_tag = f'{seg.label}({seg.girder_count}支) {fmt_num(seg.width, 2)}m' if seg.kind != KIND_SOLID_SLAB else f'{seg.label}(板) {fmt_num(seg.width, 2)}m'
+            _draw_hdim(p, sx, sx + sw_px, top_y_rail - 6, seg_tag, ext_from_y=deck_top_y, color=_DIM_SEC)
+            # 段下方：標註中心距或懸臂資訊
+            if seg.kind != KIND_SOLID_SLAB and seg.girder_count >= 2 and seg.girder_spacing > 0:
+                _draw_hdim(
+                    p, origin_x + seg.girder_centers_x[0] * scale,
+                    origin_x + seg.girder_centers_x[1] * scale,
+                    dim_base + 24,
+                    f'距 {fmt_num(seg.girder_spacing, 2)}',
+                    ext_from_y=deck_bot_y + gh * scale, above=False,
+                )
+            if seg.left_cantilever > 0 and sw_px > 30:
+                _draw_hdim(
+                    p, sx, sx + seg.left_cantilever * scale, dim_base + 42,
+                    f'左{fmt_num(seg.left_cantilever, 2)}', color=_DIM_SEC, above=False,
+                    align='left' if idx > 0 else 'center',
+                )
+            if seg.right_cantilever > 0 and sw_px > 30:
+                _draw_hdim(
+                    p, sx + sw_px - seg.right_cantilever * scale, sx + sw_px, dim_base + 42,
+                    f'右{fmt_num(seg.right_cantilever, 2)}', color=_DIM_SEC, above=False,
+                    align='right' if idx < len(m.segments) - 1 else 'center',
+                )
+
+    def _wide_draw_abutment_front(self, p, rect, m, ws):
+        """顯示橋台時：共用橋台正面（全部主梁的支承、防落）與淨高。"""
+        abut, all_bot_spans, all_bots, all_labels = ws.abut, ws.all_bot_spans, ws.all_bots, ws.all_labels
+        all_pci, all_spans, deck_top_y, full_w = ws.all_pci, ws.all_spans, ws.deck_top_y, ws.full_w
+        max_bot_y, max_deck, origin_x, scale = ws.max_bot_y, ws.max_deck, ws.origin_x, ws.scale
         if abut is not None:
             draw_abutment_in_section(
                 p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=max_bot_y,
@@ -929,6 +1002,10 @@ class _BridgeCrossSectionCanvas(QWidget):
             _draw_vdim(p, origin_x - 16, seat_px, seat_px + abut.clearance * scale,
                        f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)
 
+    def _wide_draw_joints_and_overflow(self, p, rect, m, ws):
+        """3.～4. 擴建分離接縫標註與總寬超標紅帶。"""
+        deck_top_y, dim_base, full_w, max_deck, max_gh = ws.deck_top_y, ws.dim_base, ws.full_w, ws.max_deck, ws.max_gh
+        origin_x, scale = ws.origin_x, ws.scale
         # 3. 擴建分離接縫標註（虛線＋橘黃強調帶）
         for ji, jw in enumerate(m.joints[: max(0, len(m.segments) - 1)]):
             left_seg = m.segments[ji]
@@ -958,6 +1035,10 @@ class _BridgeCrossSectionCanvas(QWidget):
             _draw_hdim(p, over_x1, over_x2, dim_base + 52,
                        f'超出 +{m.width_diff:.2f}m', color=_WARN_LINE, above=False)
 
+    def _wide_draw_dims(self, p, rect, m, ws):
+        """5. 全寬、右上角主梁起點標籤與左右側高度標註。"""
+        deck_top_y, full_w, max_bot_y, max_deck = ws.deck_top_y, ws.full_w, ws.max_bot_y, ws.max_deck
+        max_gh, origin_x, scale, top_y_rail = ws.max_gh, ws.origin_x, ws.scale, ws.top_y_rail
         # 5. 全寬、右上角起點標註與高度標註
         _draw_hdim(p, origin_x, origin_x + full_w * scale, top_y_rail - 26,
                    f'全寬 {fmt_num(full_w, 2)} m', ext_from_y=top_y_rail)

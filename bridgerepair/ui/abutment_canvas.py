@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -241,6 +243,17 @@ class AbutmentElevationCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
+        st = SimpleNamespace()
+        self._abut_draw_frame(p, rect, st)
+        self._abut_layout(p, rect, st)
+        self._abut_draw_body(p, rect, st)
+        self._abut_draw_girder(p, rect, st)
+        self._abut_draw_bearing_diaphragm_af(p, rect, st)
+        self._abut_draw_dims(p, rect, st)
+        self._abut_draw_notes(p, rect, st)
+
+    def _abut_draw_frame(self, p, rect, st):
+        """底色、外框、標題與圖例。"""
         a = self._abut
         p.fillRect(rect, BG)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -252,7 +265,11 @@ class AbutmentElevationCanvas(QWidget):
         p.drawText(QPointF(rect.left() + 10, rect.top() + 19),
                    f'橋台立面圖（{self._support_label}・{a.abut_type}{af_t}）')
         self._draw_legend(p, rect)
+        st.a = a
 
+    def _abut_layout(self, p, rect, st):
+        """依剖面外框決定顯示範圍（跨徑側主梁＋背填土側）、比例與座標轉換 X／Y／P。"""
+        a = st.a
         prof = a.profile()
         span_ext = max(1.4, a.seat_w * 2.2)            # 跨徑側顯示一段主梁
         fill_ext = 0.8                                  # 背填土側
@@ -277,7 +294,11 @@ class AbutmentElevationCanvas(QWidget):
 
         def P(x: float, y: float) -> QPointF:
             return QPointF(X(x), Y(y))
+        st.P, st.X, st.Y, st.max_x, st.min_x, st.prof = P, X, Y, max_x, min_x, prof
 
+    def _abut_draw_body(self, p, rect, st):
+        """地面線、背填土與橋台本體剖面。"""
+        P, X, Y, a, max_x, min_x, prof = st.P, st.X, st.Y, st.a, st.max_x, st.min_x, st.prof
         # 地面線（跨徑側＋背填土側）
         front_x = min(x for x, y in prof if abs(y - a.break_y) < 1e-6)
         back_x = max(x for x, y in prof if abs(y - a.break_y) < 1e-6)
@@ -294,7 +315,11 @@ class AbutmentElevationCanvas(QWidget):
 
         # 橋台本體
         draw_profile_mapped(p, a, P)
+        st.front_x = front_x
 
+    def _abut_draw_girder(self, p, rect, st):
+        """主梁／板側面（梁端切齊背牆前緣，留 2cm 伸縮縫）與跨徑側截斷線。"""
+        P, X, Y, a, min_x = st.P, st.X, st.Y, st.a, st.min_x
         # 主梁／板（側面）：梁端切齊背牆前緣（留 2cm 伸縮縫）
         gap = 0.02
         g_end = a.seat_w - gap
@@ -327,7 +352,11 @@ class AbutmentElevationCanvas(QWidget):
                                   QPointF(zx - 5, Y((top_ss + gb) / 2)), QPointF(zx + 5, Y((top_ss + gb) / 2) + 3),
                                   QPointF(zx, Y((top_ss + gb) / 2) + 8), QPointF(zx, Y(gb) + 4)]))
         p.restore()
+        st.g_end, st.gb = g_end, gb
 
+    def _abut_draw_bearing_diaphragm_af(self, p, rect, st):
+        """支承、頭尾橫隔梁與防落設施。"""
+        P, X, Y, a, g_end, gb = st.P, st.X, st.Y, st.a, st.g_end, st.gb
         # 支承
         br = a.bearing_rect()
         if br is not None:
@@ -373,6 +402,9 @@ class AbutmentElevationCanvas(QWidget):
                                Y(a.seat_y + af_h / 2) + 4), '防落')
             p.restore()
 
+    def _abut_draw_dims(self, p, rect, st):
+        """尺寸標註：橋座／背牆寬、外緣突出、背牆高、淨高分配。"""
+        X, Y, a, front_x = st.X, st.Y, st.a, st.front_x
         # ── 尺寸標註 ──
         lp = a.ledge_proj if a.ledge_on else 0.0
         y_top_dim = Y(a.superstructure_top_y) - 18
@@ -401,6 +433,9 @@ class AbutmentElevationCanvas(QWidget):
         _dim_v(p, x_l2, Y(a.seat_y), Y(0.0), f'梁下淨高 {fmt_num(a.clearance, 2)}m',
                right=False, color=DIM, ext_to=X(min(front_x, 0.0)))
 
+    def _abut_draw_notes(self, p, rect, st):
+        """下方註記與第一則警示。"""
+        a = st.a
         # 註記
         p.setPen(MUTED)
         p.setFont(QFont('Microsoft JhengHei', 8.0))
