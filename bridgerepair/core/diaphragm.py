@@ -653,14 +653,7 @@ def compute_deck_plan_model(
     """
     sc = max(1, int(span_count or 1))
     si = max(1, min(sc, int(span_index or 1)))
-    if span_lengths and len(span_lengths) >= si and span_lengths[si - 1] > 0:
-        span_len = float(span_lengths[si - 1])
-    elif span_lengths and span_lengths[0] > 0:
-        span_len = float(span_lengths[0])
-    elif sec.span_m and sec.span_m > 0:
-        span_len = float(sec.span_m)
-    else:
-        span_len = 15.0
+    span_len = _deck_plan_span_length(sec, si, span_lengths)
 
     full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
     net_w = sec.net_width if sec.net_width > 0 else max(0.0, full_w - 2.0 * sec.railing_width)
@@ -693,6 +686,67 @@ def compute_deck_plan_model(
     row_count = int(spec.get('row_count') or 0)
     enabled = bool(spec.get('enabled')) and bool(girders) and row_count > 0
 
+    active_rows, diaphragms, row_y_list = _plan_diaphragm_rows(
+        spec, bays, bay_map, girders, enabled=enabled, row_count=row_count, si=si, span_len=span_len,
+        gy0=gy0, gy1=gy1, glen=glen, end_w=end_w, mid_w=mid_w, dh=dh, cant_tip=cant_tip)
+
+    # ── 橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...）──
+    slab_panels = _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si)
+
+    joints_x: list[tuple[float, float]] = []
+    if sec.is_widened:
+        for jp in sec.joint_positions_cad():
+            joints_x.append((float(jp['x_start_m']), float(jp['width_m'])))
+
+    note = _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab_panels, span_len,
+                           start_sup)
+
+    return DeckPlanModel(
+        span_index=si,
+        span_count=sc,
+        span_length_m=span_len,
+        full_width_m=full_w,
+        net_width_m=net_w,
+        railing_width_m=sec.railing_width,
+        start_support=start_sup,
+        end_support=end_sup,
+        bridge_kind=sec.kind,
+        bridge_kind_label=sec.kind_label,
+        enabled=enabled,
+        row_count=len(active_rows) if enabled else 0,
+        end_width_m=end_w,
+        mid_width_m=mid_w,
+        height_m=dh,
+        cant_tip_m=cant_tip,
+        height_auto=bool(pci_dh),
+        girder_y0_m=gy0,
+        girder_y1_m=gy1,
+        start_cap_m=start_cap,
+        end_cap_m=end_cap,
+        bays=bays,
+        girders=girders,
+        active_row_keys=active_rows,
+        diaphragms=diaphragms,
+        slab_panels=slab_panels,
+        joints_x=joints_x,
+        note=note,
+    )
+
+def _deck_plan_span_length(sec, si, span_lengths):
+    """本跨跨長：依各跨長清單（第 si 跨或第 1 跨）、斷面跨徑，否則預設 15 m。"""
+    if span_lengths and len(span_lengths) >= si and span_lengths[si - 1] > 0:
+        span_len = float(span_lengths[si - 1])
+    elif span_lengths and span_lengths[0] > 0:
+        span_len = float(span_lengths[0])
+    elif sec.span_m and sec.span_m > 0:
+        span_len = float(sec.span_m)
+    else:
+        span_len = 15.0
+    return span_len
+
+def _plan_diaphragm_rows(spec, bays, bay_map, girders, *, enabled, row_count, si, span_len, gy0, gy1, glen,
+                         end_w, mid_w, dh, cant_tip):
+    """依啟用排與各排勾選的梁間格位，產出各排橫隔梁位置與編碼（例 1D1-1）；頭尾排切齊主梁端。"""
     active_rows: list[str] = []
     diaphragms: list[PlanDiaphragm] = []
     row_y_list: list[float] = []
@@ -740,8 +794,10 @@ def compute_deck_plan_model(
                     tip_m=cant_tip if b.is_cantilever else 0.0,
                     tip_at_left=b.is_cantilever and _tip_is_left(b, girders),
                 ))
+    return active_rows, diaphragms, row_y_list
 
-    # ── 橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...）──
+def _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si):
+    """橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...），以橫隔梁排位置切分。"""
     slab_panels: list[PlanSlabPanel] = []
     interior_bays = [b for b in bays if not b.is_cantilever and not b.is_joint_gap]
     if not girders or not interior_bays:
@@ -772,12 +828,10 @@ def compute_deck_plan_model(
                     y0_m=y0,
                     y1_m=y1,
                 ))
+    return slab_panels
 
-    joints_x: list[tuple[float, float]] = []
-    if sec.is_widened:
-        for jp in sec.joint_positions_cad():
-            joints_x.append((float(jp['x_start_m']), float(jp['width_m'])))
-
+def _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab_panels, span_len, start_sup):
+    """平面圖說明文字（板橋／停用／各排數量與間距、橋面板區數）。"""
     if not girders:
         note = '實心板梁（板橋）無橫隔梁，僅繪製橋面板平面配置'
     elif not enabled:
@@ -792,34 +846,4 @@ def compute_deck_plan_model(
             + (f' ＋ 懸臂 {cant_cnt} 處' if cant_cnt else '')
             + f'｜橋面板 {len(slab_panels)} 區'
         )
-
-    return DeckPlanModel(
-        span_index=si,
-        span_count=sc,
-        span_length_m=span_len,
-        full_width_m=full_w,
-        net_width_m=net_w,
-        railing_width_m=sec.railing_width,
-        start_support=start_sup,
-        end_support=end_sup,
-        bridge_kind=sec.kind,
-        bridge_kind_label=sec.kind_label,
-        enabled=enabled,
-        row_count=len(active_rows) if enabled else 0,
-        end_width_m=end_w,
-        mid_width_m=mid_w,
-        height_m=dh,
-        cant_tip_m=cant_tip,
-        height_auto=bool(pci_dh),
-        girder_y0_m=gy0,
-        girder_y1_m=gy1,
-        start_cap_m=start_cap,
-        end_cap_m=end_cap,
-        bays=bays,
-        girders=girders,
-        active_row_keys=active_rows,
-        diaphragms=diaphragms,
-        slab_panels=slab_panels,
-        joints_x=joints_x,
-        note=note,
-    )
+    return note

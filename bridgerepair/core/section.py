@@ -1113,87 +1113,110 @@ def compute_section_model(values: dict) -> SectionModel:
     raw_cnt = to_float(values.get('girder_count'))
     g_cnt = int(round(raw_cnt)) if (raw_cnt is not None and raw_cnt >= 0) else 0
 
+    common = dict(
+        kind=kind,
+        girder_type=gt,
+        girder_material=gm,
+        span_m=span_m,
+        full_width=full_w,
+        net_width=net_w,
+        railing_type=rail_type,
+        railing_width=rail_w,
+        railing_height=rail_h,
+        railing_spacing=rail_spacing,
+        deck_thickness=deck_t,
+    )
+
     # ── 擴建／分組斷面模式（斷面分組如 '2+3' 或已填擴建斷面資料）──
     sec_group = str(values.get('section_group') or '').strip().replace('＋', '+').replace(' ', '')
     group_counts = parse_section_group(sec_group)
     widened_raw = parse_widened_spec(str(values.get('widened_section') or ''))
     if len(group_counts) >= 2 or (widened_raw is not None and len(widened_raw.get('segments') or []) >= 2):
-        if widened_raw is None or (len(group_counts) >= 2 and len(widened_raw.get('segments') or []) != len(group_counts)):
-            use_counts = group_counts if len(group_counts) >= 2 else [
-                int(round(to_float(s.get('girder_count')) or 0)) for s in widened_raw['segments']
-            ]
-            widened_raw = build_default_widened_spec(use_counts, full_w, values)
-        origin = str(widened_raw.get('girder_origin') or ORIGIN_LEFT)
-        if origin not in (ORIGIN_LEFT, ORIGIN_RIGHT, ORIGIN_CUSTOM):
-            origin = ORIGIN_LEFT
-        widened_raw = apply_girder_numbering(widened_raw, origin)
-        raw_segs = widened_raw.get('segments') or []
-        raw_joints = [max(0.0, to_float(j) or 0.0) for j in (widened_raw.get('joints') or [])]
-        while len(raw_joints) < len(raw_segs) - 1:
-            raw_joints.append(0.05)
-        raw_joints = raw_joints[: max(0, len(raw_segs) - 1)]
-
-        segs: list[SegmentModel] = []
-        cursor_x = 0.0
-        warnings: list[str] = []
-        info_notes: list[str] = []
-        any_exceeds = False
-        all_labels: list[str] = []
-        all_centers: list[float] = []
-
-        for idx, rs in enumerate(raw_segs):
-            seg = _compute_segment_model(
-                rs, index=idx + 1, x_offset=cursor_x, span_m=span_m,
-                default_deck=deck_t, default_gt=gt, default_gm=gm,
-            )
-            segs.append(seg)
-            all_labels.extend(seg.girder_labels)
-            all_centers.extend(seg.girder_centers_x)
-            if seg.exceeds_segment_width:
-                any_exceeds = True
-            warnings.extend(seg.warnings)
-            cursor_x += seg.width
-            if idx < len(raw_joints):
-                cursor_x += raw_joints[idx]
-
-        total_alloc = round(sum(s.width for s in segs) + sum(raw_joints), 4)
-        total_diff = round(total_alloc - full_w, 4) if full_w > 0 else 0.0
-        if full_w > 0 and total_diff > 0.001:
-            any_exceeds = True
-            warnings.insert(0, f'各段寬度＋接縫總計 {total_alloc:.2f} m 超出全寬 {full_w:.2f} m（超出 +{total_diff:.2f} m）')
-
-        seg_sum_cnt = sum(s.girder_count for s in segs)
-        if g_cnt > 0 and seg_sum_cnt != g_cnt:
-            info_notes.append(f'分段梁數合計 ({seg_sum_cnt}) 與系統主梁總數 ({g_cnt}) 不同，請確認')
-
-        eff_group = sec_group if len(group_counts) >= 2 else '+'.join(str(s.girder_count) for s in segs)
-        return SectionModel(
-            kind=kind,
-            girder_type=gt,
-            girder_material=gm,
-            span_m=span_m,
-            full_width=full_w,
-            net_width=net_w,
-            railing_type=rail_type,
-            railing_width=rail_w,
-            railing_height=rail_h,
-            railing_spacing=rail_spacing,
-            deck_thickness=deck_t,
-            girder_count=seg_sum_cnt,
-            section_group=eff_group,
-            girder_origin=origin,
-            segments=segs,
-            joints=raw_joints,
-            girder_labels=all_labels,
-            girder_centers_x=all_centers,
-            allocated_width=total_alloc,
-            width_diff=total_diff,
-            exceeds_full_width=any_exceeds,
-            warnings=warnings,
-            info_notes=info_notes,
-        )
+        return _compute_widened_section_model(values, common, sec_group, group_counts, widened_raw, g_cnt)
 
     # ── 一般單一斷面模式 ──
+    return _compute_single_section_model(values, common, g_cnt)
+
+
+def _compute_widened_section_model(values: dict, common: dict, sec_group: str, group_counts: list[int],
+                                   widened_raw: dict | None, g_cnt: int) -> SectionModel:
+    """擴建／分組斷面模式：依斷面分組或已填擴建斷面資料逐段計算，並檢核各段＋接縫總寬與主梁數。"""
+    full_w = common['full_width']
+    span_m = common['span_m']
+    deck_t = common['deck_thickness']
+    gt = common['girder_type']
+    gm = common['girder_material']
+    if widened_raw is None or (len(group_counts) >= 2 and len(widened_raw.get('segments') or []) != len(group_counts)):
+        use_counts = group_counts if len(group_counts) >= 2 else [
+            int(round(to_float(s.get('girder_count')) or 0)) for s in widened_raw['segments']
+        ]
+        widened_raw = build_default_widened_spec(use_counts, full_w, values)
+    origin = str(widened_raw.get('girder_origin') or ORIGIN_LEFT)
+    if origin not in (ORIGIN_LEFT, ORIGIN_RIGHT, ORIGIN_CUSTOM):
+        origin = ORIGIN_LEFT
+    widened_raw = apply_girder_numbering(widened_raw, origin)
+    raw_segs = widened_raw.get('segments') or []
+    raw_joints = [max(0.0, to_float(j) or 0.0) for j in (widened_raw.get('joints') or [])]
+    while len(raw_joints) < len(raw_segs) - 1:
+        raw_joints.append(0.05)
+    raw_joints = raw_joints[: max(0, len(raw_segs) - 1)]
+
+    segs: list[SegmentModel] = []
+    cursor_x = 0.0
+    warnings: list[str] = []
+    info_notes: list[str] = []
+    any_exceeds = False
+    all_labels: list[str] = []
+    all_centers: list[float] = []
+
+    for idx, rs in enumerate(raw_segs):
+        seg = _compute_segment_model(
+            rs, index=idx + 1, x_offset=cursor_x, span_m=span_m,
+            default_deck=deck_t, default_gt=gt, default_gm=gm,
+        )
+        segs.append(seg)
+        all_labels.extend(seg.girder_labels)
+        all_centers.extend(seg.girder_centers_x)
+        if seg.exceeds_segment_width:
+            any_exceeds = True
+        warnings.extend(seg.warnings)
+        cursor_x += seg.width
+        if idx < len(raw_joints):
+            cursor_x += raw_joints[idx]
+
+    total_alloc = round(sum(s.width for s in segs) + sum(raw_joints), 4)
+    total_diff = round(total_alloc - full_w, 4) if full_w > 0 else 0.0
+    if full_w > 0 and total_diff > 0.001:
+        any_exceeds = True
+        warnings.insert(0, f'各段寬度＋接縫總計 {total_alloc:.2f} m 超出全寬 {full_w:.2f} m（超出 +{total_diff:.2f} m）')
+
+    seg_sum_cnt = sum(s.girder_count for s in segs)
+    if g_cnt > 0 and seg_sum_cnt != g_cnt:
+        info_notes.append(f'分段梁數合計 ({seg_sum_cnt}) 與系統主梁總數 ({g_cnt}) 不同，請確認')
+
+    eff_group = sec_group if len(group_counts) >= 2 else '+'.join(str(s.girder_count) for s in segs)
+    return SectionModel(
+        **common,
+        girder_count=seg_sum_cnt,
+        section_group=eff_group,
+        girder_origin=origin,
+        segments=segs,
+        joints=raw_joints,
+        girder_labels=all_labels,
+        girder_centers_x=all_centers,
+        allocated_width=total_alloc,
+        width_diff=total_diff,
+        exceeds_full_width=any_exceeds,
+        warnings=warnings,
+        info_notes=info_notes,
+    )
+
+
+def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> SectionModel:
+    """一般單一斷面模式：主梁尺寸（含 PCI 規格與梁距／板寬互算）、主梁中心位置與寬度分配檢核。"""
+    kind = common['kind']
+    span_m = common['span_m']
+    full_w = common['full_width']
     g_h = to_float(values.get('girder_height')) or 0.0
     g_w = to_float(values.get('girder_width')) or 0.0
     cant_w = to_float(values.get('cantilever_width')) or 0.0
@@ -1229,6 +1252,30 @@ def compute_section_model(values: dict) -> SectionModel:
     elif g_w > 0 and g_cnt > 1:
         spacing = round(g_w + inner_w, 3)
 
+    allocated, centers_x, exceeds, g_labels, warnings, width_diff = _single_section_layout(
+        cant_w, full_w, g_cnt, g_h, g_w, inner_w, kind, origin, pci_spec, t_haunch)
+
+    return SectionModel(
+        **common,
+        girder_count=g_cnt,
+        girder_height=g_h,
+        girder_width=g_w,
+        cantilever_width=cant_w,
+        inner_slab_width=inner_w,
+        girder_spacing=spacing,
+        t_haunch_height=t_haunch,
+        pci_spec=pci_spec,
+        girder_origin=origin,
+        girder_labels=g_labels,
+        girder_centers_x=centers_x,
+        allocated_width=allocated,
+        width_diff=width_diff,
+        exceeds_full_width=exceeds,
+        warnings=warnings,
+    )
+
+def _single_section_layout(cant_w, full_w, g_cnt, g_h, g_w, inner_w, kind, origin, pci_spec, t_haunch):
+    """單一斷面主梁編號、中心位置（未填寬度時依全寬推估）、寬度分配與 T 梁斜板／PCI 尺寸檢核。"""
     warnings: list[str] = []
     allocated = 0.0
     width_diff = 0.0
@@ -1271,35 +1318,7 @@ def compute_section_model(values: dict) -> SectionModel:
                            float(pci_spec.get('BFT', 0)))
             if ght > 0 and ght <= flanges_sum:
                 warnings.append(f'PCI 大梁高度 GHT ({ght:.0f} cm) 小於上下翼板與斜坡總高 ({flanges_sum:.0f} cm)')
-
-    return SectionModel(
-        kind=kind,
-        girder_type=gt,
-        girder_material=gm,
-        span_m=span_m,
-        full_width=full_w,
-        net_width=net_w,
-        railing_type=rail_type,
-        railing_width=rail_w,
-        railing_height=rail_h,
-        railing_spacing=rail_spacing,
-        deck_thickness=deck_t,
-        girder_count=g_cnt,
-        girder_height=g_h,
-        girder_width=g_w,
-        cantilever_width=cant_w,
-        inner_slab_width=inner_w,
-        girder_spacing=spacing,
-        t_haunch_height=t_haunch,
-        pci_spec=pci_spec,
-        girder_origin=origin,
-        girder_labels=g_labels,
-        girder_centers_x=centers_x,
-        allocated_width=allocated,
-        width_diff=width_diff,
-        exceeds_full_width=exceeds,
-        warnings=warnings,
-    )
+    return allocated, centers_x, exceeds, g_labels, warnings, width_diff
 
 
 def pci_outline_points(cx: float, deck_bot_y: float, spec: dict, g_h: float) -> list[tuple[float, float]]:
