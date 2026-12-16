@@ -84,7 +84,30 @@ class SectionDiagramWidget(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(5)
 
-        # ── 頂部工具條 ──
+        self._build_top_bar(root)
+
+        # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖(防落) ──
+        self.diagram_tabs = QTabWidget()
+        self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
+        self._build_section_tab()
+        self._build_plan_tab()
+        self._build_pier_tab()
+        self._build_side_tab()
+        self._build_abut_tab()
+        self._build_layout_tab()
+        root.addWidget(self.diagram_tabs, 1)
+
+        self._build_annotation_panel(root)
+        self._connect_overlays()
+
+        # 快捷鍵：Ctrl+M 左右鏡像（沿橋中心線）
+        QShortcut(QKeySequence('Ctrl+M'), self, lambda: self.mirror_selected('vertical', keep_source=True))
+
+        self._apply_status_style('neutral')
+        self._on_tab_changed(0)
+
+    def _build_top_bar(self, root: QVBoxLayout):
+        """頂部工具條：檢視模式、分段、跨號、橋台、水流方向、缺失標註、縮放、匯出 PNG、放大與獨立視窗。"""
         bar = QHBoxLayout()
         bar.setSpacing(5)
         self.title_lbl = QLabel('📐 即時工程製圖區')
@@ -148,18 +171,16 @@ class SectionDiagramWidget(QWidget):
         bar.addWidget(self.detach_btn)
         root.addLayout(bar)
 
-        # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖(防落) ──
-        self.diagram_tabs = QTabWidget()
-        self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
+    def _make_save_btn(self) -> QPushButton:
+        """各分頁狀態列的「💾 儲存當前」按鈕。"""
+        b = QPushButton('💾 儲存當前')
+        b.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.5pt;}')
+        b.setToolTip('儲存本橋目前的製圖區顯示狀態（橫向90°、圖層、跨號、水流位置）、標註與排版設定，重開與切換橋梁皆獨立保留')
+        b.clicked.connect(self.save_state_requested)
+        return b
 
-        def _make_save_btn() -> QPushButton:
-            b = QPushButton('💾 儲存當前')
-            b.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.5pt;}')
-            b.setToolTip('儲存本橋目前的製圖區顯示狀態（橫向90°、圖層、跨號、水流位置）、標註與排版設定，重開與切換橋梁皆獨立保留')
-            b.clicked.connect(self.save_state_requested)
-            return b
-
-        # Tab 0: 橫斷面圖
+    def _build_section_tab(self):
+        """Tab 0：全橋橫斷面圖＋單支大梁詳圖。"""
         sec_page = QWidget()
         sec_lay = QVBoxLayout(sec_page)
         sec_lay.setContentsMargins(0, 4, 0, 0)
@@ -170,7 +191,7 @@ class SectionDiagramWidget(QWidget):
         self.status_lbl = QLabel('請選擇橋梁檢視斷面圖')
         self.status_lbl.setWordWrap(True)
         sf_lay.addWidget(self.status_lbl, 1)
-        sf_lay.addWidget(_make_save_btn())
+        sf_lay.addWidget(self._make_save_btn())
         sec_lay.addWidget(self.status_frame)
 
         self.bridge_canvas = _BridgeCrossSectionCanvas()
@@ -183,7 +204,8 @@ class SectionDiagramWidget(QWidget):
         sec_lay.addWidget(self.canvas_split, 1)
         self.diagram_tabs.addTab(sec_page, '📐 橫斷面圖')
 
-        # Tab 1: 橋面板平面圖（下構：主梁＋橫隔梁 ／ 上構：路面＋橋護欄）
+    def _build_plan_tab(self):
+        """Tab 1：橋面板平面圖（下構：主梁＋橫隔梁／上構：路面＋護欄），下方可同步顯示左／右側視圖。"""
         plan_page = QWidget()
         plan_lay = QVBoxLayout(plan_page)
         plan_lay.setContentsMargins(0, 4, 0, 0)
@@ -209,7 +231,7 @@ class SectionDiagramWidget(QWidget):
         pl_lay.addWidget(self.plan_status_lbl, 1)
         pl_lay.addWidget(self.plan_rot_box)
         pl_lay.addWidget(self.plan_layer_box)
-        pl_lay.addWidget(_make_save_btn())
+        pl_lay.addWidget(self._make_save_btn())
         plan_lay.addWidget(self.plan_status_frame)
         self.plan_canvas = DeckPlanCanvas()
         self.plan_zoom = ZoomArea(self.plan_canvas)
@@ -261,7 +283,8 @@ class SectionDiagramWidget(QWidget):
         plan_lay.addWidget(self.plan_split, 1)
         self.diagram_tabs.addTab(plan_page, '🗺 橋面板平面圖(橫隔梁)')
 
-        # Tab 2: 橋墩立面圖（防落設施）
+    def _build_pier_tab(self):
+        """Tab 2：橋墩立面圖（防落設施）。"""
         pier_page = QWidget()
         pier_lay = QVBoxLayout(pier_page)
         pier_lay.setContentsMargins(0, 4, 0, 0)
@@ -274,14 +297,15 @@ class SectionDiagramWidget(QWidget):
         self.pier_status_lbl.setWordWrap(True)
         self.pier_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
         pr_lay.addWidget(self.pier_status_lbl, 1)
-        pr_lay.addWidget(_make_save_btn())
+        pr_lay.addWidget(self._make_save_btn())
         pier_lay.addWidget(self.pier_status_frame)
         self.pier_canvas = PierElevationCanvas()
         self.pier_zoom = ZoomArea(self.pier_canvas)
         pier_lay.addWidget(self.pier_zoom, 1)
         self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖(防落)')
 
-        # Tab 3: 左側視圖／右側視圖（上構護欄＋橋面板側面、下構主梁＋支承）
+    def _build_side_tab(self):
+        """Tab 3：左側視圖／右側視圖（上構護欄＋橋面板側面、下構主梁＋支承）。"""
         side_page = QWidget()
         side_lay = QVBoxLayout(side_page)
         side_lay.setContentsMargins(0, 4, 0, 0)
@@ -316,7 +340,7 @@ class SectionDiagramWidget(QWidget):
         sb_lay.addWidget(QLabel('對象:'))
         sb_lay.addWidget(self.side_girder_box)
         sb_lay.addWidget(self.side_view_box)
-        sb_lay.addWidget(_make_save_btn())
+        sb_lay.addWidget(self._make_save_btn())
         side_lay.addWidget(side_bar)
         self._active_side_pane = 'left'
         self.side_canvas = SideElevationCanvas()
@@ -332,7 +356,8 @@ class SectionDiagramWidget(QWidget):
         side_lay.addWidget(self.side_split, 1)
         self.diagram_tabs.addTab(side_page, '📏 側視圖(左/右)')
 
-        # Tab 4: 橋台立面圖（重力式／短塊式／懸臂式，含頭尾橫隔梁與防落）
+    def _build_abut_tab(self):
+        """Tab 4：橋台立面圖（重力式／短塊式／懸臂式，含頭尾橫隔梁與防落）。"""
         abut_page = QWidget()
         ab_lay = QVBoxLayout(abut_page)
         ab_lay.setContentsMargins(0, 4, 0, 0)
@@ -351,22 +376,22 @@ class SectionDiagramWidget(QWidget):
         self.abut_end_box.currentIndexChanged.connect(self._refresh_abut_canvas)
         abb_lay.addWidget(self.abut_status_lbl, 1)
         abb_lay.addWidget(self.abut_end_box)
-        abb_lay.addWidget(_make_save_btn())
+        abb_lay.addWidget(self._make_save_btn())
         ab_lay.addWidget(ab_bar)
         self.abut_canvas = AbutmentElevationCanvas()
         ab_lay.addWidget(self.abut_canvas, 1)
         self.diagram_tabs.addTab(abut_page, '🏗 橋台立面圖')
 
-        # Tab 5: 出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）
+    def _build_layout_tab(self):
+        """Tab 5：出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）。"""
         self.layout_composer = SheetLayoutComposer()
         self.layout_composer.layout_changed.connect(self.layout_changed)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
 
-        root.addWidget(self.diagram_tabs, 1)
-
-        # ── 缺失標註工具與即時微調條（CAD 鏡像／相同劣化引線合併／復原／多選／快切）──
+    def _build_annotation_panel(self, root: QVBoxLayout):
+        """缺失標註工具與即時微調條（CAD 鏡像／相同劣化引線合併／復原／多選／快切）。"""
         self.ann_panel = QFrame()
         self.ann_panel.setStyleSheet(
             'QFrame{background:#fff7f7; border:1px solid #fca5a5; border-radius:5px;}'
@@ -375,6 +400,30 @@ class SectionDiagramWidget(QWidget):
         ap_lay.setContentsMargins(7, 5, 7, 5)
         ap_lay.setSpacing(4)
 
+        self._build_annotation_toolbar(ap_lay)
+
+        # Row 2：本圖標註快切 ＋ 單筆數值微調 ／ 多選快捷動作條
+        self.ann_inspector = QWidget()
+        ai_lay = QHBoxLayout(self.ann_inspector)
+        ai_lay.setContentsMargins(0, 0, 0, 0)
+        ai_lay.setSpacing(4)
+
+        self.ann_pick_box = WheelSafeCombo()
+        self.ann_pick_box.setMinimumWidth(92)
+        self.ann_pick_box.setMaximumWidth(155)
+        self.ann_pick_box.setToolTip('快速切換選取本圖面上的任意標註（標註重疊時特別好用）')
+        self.ann_pick_box.currentIndexChanged.connect(self._on_pick_box_changed)
+        ai_lay.addWidget(self.ann_pick_box)
+
+        self._build_multi_select_bar(ai_lay)
+        self._build_single_edit_row(ai_lay)
+        self.ann_inspector.hide()
+        ap_lay.addWidget(self.ann_inspector)
+        self.ann_panel.hide()
+        root.addWidget(self.ann_panel)
+
+    def _build_annotation_toolbar(self, ap_lay: QVBoxLayout):
+        """標註工具第一列：種類、新增、帶入、鏡像、合併引線、延伸線、復原／重做、引線說明、合計與說明。"""
         ap_row1 = QHBoxLayout()
         ap_row1.setSpacing(4)
         self.ann_type_box = WheelSafeCombo()
@@ -470,20 +519,8 @@ class SectionDiagramWidget(QWidget):
         ap_row1.addWidget(self.ann_help_btn)
         ap_lay.addLayout(ap_row1)
 
-        # Row 2：本圖標註快切 ＋ 單筆數值微調 ／ 多選快捷動作條
-        self.ann_inspector = QWidget()
-        ai_lay = QHBoxLayout(self.ann_inspector)
-        ai_lay.setContentsMargins(0, 0, 0, 0)
-        ai_lay.setSpacing(4)
-
-        self.ann_pick_box = WheelSafeCombo()
-        self.ann_pick_box.setMinimumWidth(92)
-        self.ann_pick_box.setMaximumWidth(155)
-        self.ann_pick_box.setToolTip('快速切換選取本圖面上的任意標註（標註重疊時特別好用）')
-        self.ann_pick_box.currentIndexChanged.connect(self._on_pick_box_changed)
-        ai_lay.addWidget(self.ann_pick_box)
-
-        # 多選時顯示的批次動作條
+    def _build_multi_select_bar(self, ai_lay: QHBoxLayout):
+        """多選時顯示的批次動作條（合併引線、左右鏡像、刪除）。"""
         self.ann_multi_wrap = QWidget()
         mw_lay = QHBoxLayout(self.ann_multi_wrap)
         mw_lay.setContentsMargins(0, 0, 0, 0)
@@ -507,7 +544,8 @@ class SectionDiagramWidget(QWidget):
         self.ann_multi_wrap.hide()
         ai_lay.addWidget(self.ann_multi_wrap, 1)
 
-        # 單筆選取時的即時數值微調列
+    def _build_single_edit_row(self, ai_lay: QHBoxLayout):
+        """單筆選取時的即時數值微調列（編號、種類、側別、X/Y/W/H、面積、備註、複製、備註視窗、刪除）。"""
         self.ann_single_wrap = QWidget()
         sw_lay = QHBoxLayout(self.ann_single_wrap)
         sw_lay.setContentsMargins(0, 0, 0, 0)
@@ -587,12 +625,9 @@ class SectionDiagramWidget(QWidget):
         ):
             sw_lay.addWidget(w)
         ai_lay.addWidget(self.ann_single_wrap, 1)
-        self.ann_inspector.hide()
-        ap_lay.addWidget(self.ann_inspector)
-        self.ann_panel.hide()
-        root.addWidget(self.ann_panel)
 
-        # 綁定四個畫布的互動標註控制器（橫斷面、平面、橋墩、側視）
+    def _connect_overlays(self):
+        """綁定各畫布的互動標註控制器（橫斷面、平面、橋墩、左右側視）與縮放倍率同步。"""
         for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay,
                    self.side_canvas.overlay, self.side_canvas_right.overlay):
             ov.selection_changed.connect(self._on_overlay_selection_changed)
@@ -613,12 +648,6 @@ class SectionDiagramWidget(QWidget):
         # Ctrl+滾輪縮放時即時同步上方倍率顯示（雙側視圖並覽同步縮放）
         for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right):
             _za.zoom_changed.connect(self._on_zoom_area_changed)
-
-        # 快捷鍵：Ctrl+M 左右鏡像（沿橋中心線）
-        QShortcut(QKeySequence('Ctrl+M'), self, lambda: self.mirror_selected('vertical', keep_source=True))
-
-        self._apply_status_style('neutral')
-        self._on_tab_changed(0)
 
     @staticmethod
     def _make_meter_spin(lo: float, hi: float) -> QDoubleSpinBox:
