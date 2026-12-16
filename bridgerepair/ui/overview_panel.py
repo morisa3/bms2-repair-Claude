@@ -1256,6 +1256,8 @@ class OverviewPanel(QWidget):
             data.annotations if data else [],
             latest_scan=data.latest if data else None,
             flow_direction=data.flow_direction if data else '',
+            flow_direction_upper=getattr(data, 'flow_direction_upper', data.flow_direction if data else '') if data else '',
+            flow_direction_lower=getattr(data, 'flow_direction_lower', data.flow_direction if data else '') if data else '',
             flow_offset_rel=data.flow_offset_rel if data else (0.0, 0.0),
             extension_lines=data.extension_lines if data else [],
             diagram_state=data.diagram_state if data else {},
@@ -1296,6 +1298,8 @@ class OverviewPanel(QWidget):
             excel_values=merged_vals,
             annotations=anns,
             flow_direction=self.section_diagram.flow_direction(),
+            flow_direction_upper=self.section_diagram.flow_direction_upper(),
+            flow_direction_lower=self.section_diagram.flow_direction_lower(),
             flow_offset_rel=self.section_diagram.flow_offset_rel(),
             extension_lines=self.section_diagram.extension_lines(),
         )

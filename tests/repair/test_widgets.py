@@ -1414,12 +1414,15 @@ def test_v28_out_of_bounds_extension_lines_and_flow_ui(tmp_path):
     assert len(added) == 2 and len(sd.extension_lines()) == 3
     assert sd.clear_view_extension_lines() == 3 and len(sd.extension_lines()) == 0
 
-    # 3. 水流方向切換（L2R / R2L / T2B）同步至四張畫布並無異常渲染
+    # 3. 水流方向切換（v2.18.005：各圖面獨立設定；於平面圖設定僅影響目前平面圖層，不自動污染斷面圖）
     idx_l2r = sd.flow_dir_box.findData(FLOW_L2R)
     assert idx_l2r > 0
     sd.flow_dir_box.setCurrentIndex(idx_l2r)
-    assert sd.flow_direction() == FLOW_L2R
     assert sd.plan_canvas._flow_dir == FLOW_L2R
+    assert sd.flow_direction_lower() == FLOW_L2R
+    assert sd.bridge_canvas._flow_dir == ''
+    sd.set_flow_direction(FLOW_L2R, emit=False, scope='all')
+    assert sd.flow_direction() == FLOW_L2R
     assert sd.bridge_canvas._flow_dir == FLOW_L2R
     assert sd.pier_canvas._flow_dir == FLOW_L2R
     assert sd.side_canvas._flow_dir == FLOW_L2R
@@ -1461,12 +1464,18 @@ def test_v29_rotated_plan_and_girder_dual_side_views():
     pm = compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[15.0])
     sd.set_model(sec)
     sd.set_plan_model(pm)
-    sd.plan_rotate_btn.setChecked(True)
+    sd.plan_rot_box.setCurrentIndex(sd.plan_rot_box.findData(90))
     assert sd.plan_canvas.rotation() == 90
     im = QImage(820, 520, QImage.Format.Format_ARGB32)
     qp = QPainter(im)
     sd.plan_canvas.render_to(qp, im.rect())
     qp.end()
+    # 2b. 平面圖 270° (A1在左) 旋轉切換與渲染
+    sd.plan_rot_box.setCurrentIndex(sd.plan_rot_box.findData(270))
+    assert sd.plan_canvas.rotation() == 270
+    qp2 = QPainter(im)
+    sd.plan_canvas.render_to(qp2, im.rect())
+    qp2.end()
 
     # 3. 側視圖選取單根主梁 1G1 → 自動開啟左＋右側並覽，並於新增標註時自動帶入 output_group='1G1'
     idx_g1 = sd.side_girder_box.findData('1G1')

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .diaphragm import DeckPlanModel
@@ -208,6 +208,7 @@ class DefectAnnotation:
     leader_side: str = ''                 # 引線文字方向：''/right | left | top | bottom | center（橋面清理預設 center）
     leader_dx: float = 0.0                # 引線文字額外水平偏移 (m)
     leader_dy: float = 0.0                # 引線文字額外垂直偏移 (m)
+    photo_refs: list[str] = field(default_factory=list)  # 備註彈窗明確帶入之照片檔名／標題（優先對應照片 No.x）
 
     def __post_init__(self) -> None:
         if self.unit not in VALID_UNITS:
@@ -319,6 +320,7 @@ class DefectAnnotation:
             'leader_side': self.leader_side,
             'leader_dx': _round2(self.leader_dx),
             'leader_dy': _round2(self.leader_dy),
+            'photo_refs': list(self.photo_refs or ()),
         }
 
     @classmethod
@@ -357,6 +359,7 @@ class DefectAnnotation:
             leader_side=str(raw.get('leader_side') or '').strip(),
             leader_dx=_round2(_float(raw.get('leader_dx'))),
             leader_dy=_round2(_float(raw.get('leader_dy'))),
+            photo_refs=[str(x).strip() for x in (raw.get('photo_refs') or ()) if str(x).strip()],
         )
 
 
@@ -691,25 +694,40 @@ def merge_annotations_leader(
     if len(picked) < 2:
         return 0
     lead = picked[0]
+    lead_loc = next((a.location_text.strip() for a in picked if a.location_text.strip()), '')
     lead_det = next((a.deterioration.strip() for a in picked if a.deterioration.strip()), '')
     lead_meth = next((a.method.strip() for a in picked if a.method.strip()), '')
+    lead_note = next((a.note.strip() for a in picked if a.note.strip()), '')
+    merged_photos = list(dict.fromkeys(p for a in picked for p in (a.photo_refs or ()) if p))
     if unify_no:
         no = lead.target_no.strip() or next_target_no(items)
         for a in picked:
             a.target_no = no
             a.leader_group = ''
+            if lead_loc and not a.location_text.strip():
+                a.location_text = lead_loc
             if lead_det and not a.deterioration.strip():
                 a.deterioration = lead_det
             if lead_meth and not a.method.strip():
                 a.method = lead_meth
+            if lead_note and not a.note.strip():
+                a.note = lead_note
+            if merged_photos:
+                a.photo_refs = list(merged_photos)
     else:
         grp = next((a.leader_group.strip() for a in picked if a.leader_group.strip()), '') or next_leader_group_id(items)
         for a in picked:
             a.leader_group = grp
+            if lead_loc and not a.location_text.strip():
+                a.location_text = lead_loc
             if lead_det and not a.deterioration.strip():
                 a.deterioration = lead_det
             if lead_meth and not a.method.strip():
                 a.method = lead_meth
+            if lead_note and not a.note.strip():
+                a.note = lead_note
+            if merged_photos:
+                a.photo_refs = list(merged_photos)
     return len(picked)
 
 
@@ -1098,8 +1116,15 @@ def load_annotations(folder: Path | str | None) -> list[DefectAnnotation]:
 
 
 def load_annotations_extras(folder: Path | str | None) -> dict:
-    """讀取 annotations.json 中的輔助設定：水流方向、水流偏移、延伸線段與各橋獨立製圖區狀態。"""
-    empty = {'flow_direction': FLOW_NONE, 'flow_offset_rel': (0.0, 0.0), 'extension_lines': [], 'diagram_state': {}}
+    """讀取 annotations.json 中的輔助設定：水流方向（含上構/下構獨立）、水流偏移、延伸線段與各橋獨立製圖區狀態。"""
+    empty = {
+        'flow_direction': FLOW_NONE,
+        'flow_direction_upper': FLOW_NONE,
+        'flow_direction_lower': FLOW_NONE,
+        'flow_offset_rel': (0.0, 0.0),
+        'extension_lines': [],
+        'diagram_state': {},
+    }
     if not folder:
         return empty
     path = Path(folder) / BASIC / ANNOTATIONS_FILE
@@ -1110,6 +1135,9 @@ def load_annotations_extras(folder: Path | str | None) -> dict:
     if not isinstance(raw, dict):
         return empty
     fd = normalize_flow_direction(raw.get('flow_direction'))
+    # 舊檔無獨立上/下構水流欄位時，兩者皆沿用舊版 flow_direction
+    fd_up = normalize_flow_direction(raw['flow_direction_upper']) if 'flow_direction_upper' in raw else fd
+    fd_lo = normalize_flow_direction(raw['flow_direction_lower']) if 'flow_direction_lower' in raw else fd
     raw_off = raw.get('flow_offset_rel')
     if isinstance(raw_off, (list, tuple)) and len(raw_off) >= 2:
         try:
@@ -1121,7 +1149,14 @@ def load_annotations_extras(folder: Path | str | None) -> dict:
     raw_lines = raw.get('extension_lines') or []
     lines = [ExtensionLine.from_dict(x) for x in raw_lines if isinstance(x, dict)]
     dstate = dict(raw.get('diagram_state')) if isinstance(raw.get('diagram_state'), dict) else {}
-    return {'flow_direction': fd, 'flow_offset_rel': foff, 'extension_lines': lines, 'diagram_state': dstate}
+    return {
+        'flow_direction': fd,
+        'flow_direction_upper': fd_up,
+        'flow_direction_lower': fd_lo,
+        'flow_offset_rel': foff,
+        'extension_lines': lines,
+        'diagram_state': dstate,
+    }
 
 
 def save_annotations(
@@ -1130,6 +1165,8 @@ def save_annotations(
     *,
     ref_width_m: float = 0.0,
     flow_direction: str = FLOW_NONE,
+    flow_direction_upper: str | None = None,
+    flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] = (0.0, 0.0),
     extension_lines: list[ExtensionLine] | None = None,
     diagram_state: dict | None = None,
@@ -1137,10 +1174,15 @@ def save_annotations(
     path = Path(folder) / BASIC / ANNOTATIONS_FILE
     dx_r = round(float(flow_offset_rel[0]), 4) if flow_offset_rel else 0.0
     dy_r = round(float(flow_offset_rel[1]), 4) if flow_offset_rel else 0.0
+    fd = normalize_flow_direction(flow_direction)
+    fd_up = normalize_flow_direction(flow_direction_upper) if flow_direction_upper is not None else fd
+    fd_lo = normalize_flow_direction(flow_direction_lower) if flow_direction_lower is not None else fd
     payload = {
         'schema': 'bridgerepair.annotations/1',
         'summary': summarize_annotations(items),
-        'flow_direction': normalize_flow_direction(flow_direction),
+        'flow_direction': fd or fd_up or fd_lo,
+        'flow_direction_upper': fd_up,
+        'flow_direction_lower': fd_lo,
         'flow_offset_rel': [dx_r, dy_r],
         'diagram_state': dict(diagram_state) if isinstance(diagram_state, dict) else {},
         'extension_lines': [ln.to_dict() for ln in (extension_lines or [])],

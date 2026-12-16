@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 
 from ..core.annotations import (
@@ -115,17 +115,30 @@ class WorldTransform:
     sy: float              # px per meter (world Y/Z 軸縮放)
     max_x_m: float         # 世界 X 上限 (m，通常為全寬 full_width_m)
     max_y_m: float         # 世界 Y/Z 上限 (m，平面為跨長、立面為總高)
-    rotation_deg: int = 0  # 0 或 90
+    rotation_deg: int = 0  # 0、90 (A1在右) 或 270 (A1在左)
+    flip_x: bool = False   # 側視圖 A1 在右側時水平鏡像 X 軸
 
     def to_px(self, xm: float, ym: float) -> QPointF:
         if self.rotation_deg == 90:
             return QPointF(self.origin_x_px - ym * self.sy, self.origin_y_px - xm * self.sx)
+        if self.rotation_deg == 270:
+            return QPointF(self.origin_x_px + ym * self.sy, self.origin_y_px + xm * self.sx)
+        if self.flip_x:
+            return QPointF(self.origin_x_px - xm * self.sx, self.origin_y_px - ym * self.sy)
         return QPointF(self.origin_x_px + xm * self.sx, self.origin_y_px - ym * self.sy)
 
     def to_world(self, px: float, py: float) -> tuple[float, float]:
         if self.rotation_deg == 90:
             xm = (self.origin_y_px - py) / max(self.sx, 1e-6)
             ym = (self.origin_x_px - px) / max(self.sy, 1e-6)
+            return xm, ym
+        if self.rotation_deg == 270:
+            xm = (py - self.origin_y_px) / max(self.sx, 1e-6)
+            ym = (px - self.origin_x_px) / max(self.sy, 1e-6)
+            return xm, ym
+        if self.flip_x:
+            xm = (self.origin_x_px - px) / max(self.sx, 1e-6)
+            ym = (self.origin_y_px - py) / max(self.sy, 1e-6)
             return xm, ym
         xm = (px - self.origin_x_px) / max(self.sx, 1e-6)
         ym = (self.origin_y_px - py) / max(self.sy, 1e-6)
@@ -448,20 +461,21 @@ class InteractiveAnnotationOverlay(QObject):
                 _tree(p, r)
                 badge_bg = _VEG_BADGE
             elif rtype == REPAIR_TYPE_CLEAN or ann.leader_side == 'center':
-                # 橋面清理（算座）或指定「雙引線置中」：0° 左右拉雙引線、90° 橫向則上下拉雙引線，文字置中完整顯示
-                _det, meth = ann.texts()
-                lbl_txt = meth or '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理'
-                p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
+                # 橋面清理（算座）或指定「雙引線置中」：0° 左右拉雙引線、90° 橫向則上下拉雙引線，完整顯示 No.x 與敘述說明
+                from ..core.cad_export import format_group_callout
+                lbl_txt = format_group_callout([ann], tf.max_x_m)
+                p.setFont(QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold))
                 fm_c = QFontMetrics(p.font())
-                if tf.rotation_deg == 90:
+                if tf.rotation_deg in (90, 270):
                     p_bot = tf.to_px(0.0, ay + ann.height / 2.0)
                     p_top = tf.to_px(tf.max_x_m, ay + ann.height / 2.0)
                     cx_l = p_bot.x()
                     ty_l = min(p_bot.y(), p_top.y())
                     by_l = max(p_bot.y(), p_top.y())
                     my_l = (ty_l + by_l) / 2.0
-                    tw_c = min(220.0, max(120.0, fm_c.horizontalAdvance(lbl_txt) * 0.62 + 18.0))
-                    th_c = fm_c.height() * 2.0 + 8.0
+                    tw_c = 220.0
+                    br_c = fm_c.boundingRect(QRect(0, 0, int(tw_c - 10), 400), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, lbl_txt)
+                    th_c = max(fm_c.height() * 2.0 + 8.0, br_c.height() + 10.0)
                     t_rect = QRectF(cx_l - tw_c / 2.0, my_l - th_c / 2.0, tw_c, th_c)
                     p.setPen(QPen(QColor('#0369a1'), 2.0 if is_sel else 1.4))
                     if t_rect.top() > ty_l + 4.0:
@@ -479,8 +493,10 @@ class InteractiveAnnotationOverlay(QObject):
                     lx = min(p_left.x(), p_right.x())
                     rx = max(p_left.x(), p_right.x())
                     mx = (lx + rx) / 2.0
-                    tw_c = min(max(80.0, (rx - lx) * 0.68), fm_c.horizontalAdvance(lbl_txt) + 12.0)
-                    t_rect = QRectF(mx - tw_c / 2.0, cy - fm_c.height() - 2.0, tw_c, fm_c.height() * 2.0 + 4.0)
+                    tw_c = max(120.0, min(220.0, (rx - lx) * 0.72))
+                    br_c = fm_c.boundingRect(QRect(0, 0, int(tw_c - 10), 400), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, lbl_txt)
+                    th_c = max(fm_c.height() * 2.0 + 6.0, br_c.height() + 10.0)
+                    t_rect = QRectF(mx - tw_c / 2.0, cy - th_c / 2.0, tw_c, th_c)
                     p.setPen(QPen(QColor('#0369a1'), 2.0 if is_sel else 1.4))
                     if t_rect.left() > lx + 4.0:
                         p.drawLine(QPointF(lx, cy), QPointF(t_rect.left() - 2.0, cy))
@@ -494,7 +510,7 @@ class InteractiveAnnotationOverlay(QObject):
                 p.setPen(QPen(QColor('#0369a1'), 1.0 if is_sel else 0.6, Qt.PenStyle.DashLine if is_sel else Qt.PenStyle.SolidLine))
                 p.drawRoundedRect(t_rect, 3, 3)
                 p.setPen(QColor('#0c4a6e'))
-                p.drawText(t_rect.adjusted(4, 1, -4, -1), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, lbl_txt)
+                p.drawText(t_rect.adjusted(5, 2, -5, -2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap, lbl_txt)
                 badge_bg = QColor(3, 105, 161, 225)
             else:
                 p.setBrush(QBrush(_ANN_FILL_SEL if is_sel else _ANN_FILL, Qt.BrushStyle.BDiagPattern))
@@ -713,7 +729,7 @@ class InteractiveAnnotationOverlay(QObject):
         off = 13.0
         # 缺失本體尺寸標註（cm；緊貼橫隔梁／主梁寬＝梁寬／橋緣者不重複標註，僅中間無參照物時標註）
         p.setPen(dim_pen)
-        rot90 = tf.rotation_deg == 90
+        rot90 = tf.rotation_deg in (90, 270)
         pm = self._plan_model
         for a in vis:
             if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN:
@@ -769,8 +785,8 @@ class InteractiveAnnotationOverlay(QObject):
             block_h = len(lines) * lh
             lead = g[0]
             lside = lead.leader_side or 'right'
-            px_per_x = tf.sy if tf.rotation_deg == 90 else tf.sx
-            px_per_y = tf.sx if tf.rotation_deg == 90 else tf.sy
+            px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
+            px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
             dx_px = float(lead.leader_dx or 0.0) * px_per_x
             dy_px = -float(lead.leader_dy or 0.0) * px_per_y
             if lside == 'left':
@@ -1089,7 +1105,7 @@ class InteractiveAnnotationOverlay(QObject):
                     orig_dy = max(-12.0, min(12.0, float(cgroup[0].leader_dy or 0.0)))
                     if abs(float(cgroup[0].leader_dy or 0.0)) > 12.0 and self._transform is not None:
                         tf_c = self._transform
-                        px_y = tf_c.sx if tf_c.rotation_deg == 90 else tf_c.sy
+                        px_y = tf_c.sx if tf_c.rotation_deg in (90, 270) else tf_c.sy
                         top_ref = min(tf_c.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in cgroup)
                         orig_dy = snap_val((top_ref - crect.top()) / max(px_y, 1e-6), 0.1)
                     self._drag_callout_orig_dxy = (orig_dx, orig_dy)
@@ -1115,8 +1131,8 @@ class InteractiveAnnotationOverlay(QObject):
                 step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.1
                 dpx = pos.x() - self._drag_callout_start_px.x()
                 dpy = pos.y() - self._drag_callout_start_px.y()
-                px_per_x = self._transform.sy if self._transform.rotation_deg == 90 else self._transform.sx
-                px_per_y = self._transform.sx if self._transform.rotation_deg == 90 else self._transform.sy
+                px_per_x = self._transform.sy if self._transform.rotation_deg in (90, 270) else self._transform.sx
+                px_per_y = self._transform.sx if self._transform.rotation_deg in (90, 270) else self._transform.sy
                 ndx = max(-15.0, min(15.0, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
                 ndy = max(-12.0, min(12.0, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
                 for a in self._drag_callout:

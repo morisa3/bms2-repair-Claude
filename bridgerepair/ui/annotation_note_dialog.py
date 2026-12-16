@@ -46,6 +46,27 @@ from ..core.annotations import (
 PRESET_GROUPS = ('橋面板', '主梁', '橫隔梁', '護欄', '橋墩', '橋台', '支承', '伸縮縫')
 
 
+class _BreakableTextEdit(QPlainTextEdit):
+    """支援按 Enter 或點「↵ 斷句」手動換行的精簡多行輸入框，同時相容 QLineEdit 的 text/setText 介面。"""
+
+    def __init__(self, text: str = '', *, height: int = 44, parent=None):
+        super().__init__(text or '', parent)
+        self.setFixedHeight(height)
+        self.setTabChangesFocus(True)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str):
+        self.setPlainText(text or '')
+
+    def insert_break(self):
+        cur = self.textCursor()
+        cur.insertText('\n')
+        self.setTextCursor(cur)
+        self.setFocus()
+
+
 class AnnotationNoteDialog(QDialog):
     """編輯單筆缺失標註的引線說明；accept 後以 result_annotation() 取回修改後的標註。"""
 
@@ -60,6 +81,7 @@ class AnnotationNoteDialog(QDialog):
         self._ref_w = float(ref_width_m or 8.5)
         self._photos = list(photos or [])
         self._targets = list(targets or [])
+        self._photo_refs: list[str] = list(getattr(ann, 'photo_refs', None) or ())
 
         lay = QVBoxLayout(self)
         tip = QLabel('連點兩下標註即可開啟；同編號或已合併引線群組的缺失會共用一則引線說明。')
@@ -73,8 +95,9 @@ class AnnotationNoteDialog(QDialog):
         self.src_box.addItem('（從劣化照片或最新期劣化帶入維修位置與劣化類型）', None)
         for ph in self._photos:
             cap = str(ph.get('caption') or ph.get('filename') or '').replace('%%U', '')
+            fn = str(ph.get('filename') or cap)
             if cap:
-                self.src_box.addItem(f'📷 {cap}', ('photo', cap))
+                self.src_box.addItem(f'📷 {cap}', ('photo', cap, fn))
         for t in self._targets:
             self.src_box.addItem(f'📋 {t.get("label") or t.get("deterioration")}', ('target', t))
         self.src_btn = QPushButton('帶入')
@@ -117,22 +140,31 @@ class AnnotationNoteDialog(QDialog):
                                   '「橋面板修復平面示意圖」等可另外插入的同一張圖，只畫該分組的缺失。相同名稱＝合併輸出，不同名稱＝分開輸出')
         form.addRow('輸出分組', self.group_box)
 
-        self.loc_edit = QLineEdit(ann.location_text)
-        self.loc_edit.setPlaceholderText(ann.component_code or '例 S1、S2橋面板-中間')
-        form.addRow('維修位置', self.loc_edit)
-        self.det_edit = QLineEdit(ann.deterioration)
-        self.meth_edit = QLineEdit(ann.method)
+        def _with_break_btn(editor: _BreakableTextEdit, extra_widget=None) -> QWidget:
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(4)
+            rl.addWidget(editor, 1)
+            if extra_widget is not None:
+                rl.addWidget(extra_widget)
+            brk = QPushButton('↵ 斷句')
+            brk.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+            brk.setToolTip('於游標處插入換行斷句（亦可直接在輸入框按 Enter 斷句），畫布與 CAD 同步分行顯示')
+            brk.clicked.connect(editor.insert_break)
+            rl.addWidget(brk)
+            return row
+
+        self.loc_edit = _BreakableTextEdit(ann.location_text, height=40)
+        self.loc_edit.setPlaceholderText(ann.component_code or '例 S1、S2橋面板-中間（可按 Enter 斷句）')
+        form.addRow('維修位置', _with_break_btn(self.loc_edit))
+        self.det_edit = _BreakableTextEdit(ann.deterioration, height=40)
+        self.meth_edit = _BreakableTextEdit(ann.method, height=44)
         self.meth_preset_box = QComboBox()
-        self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於左側輸入框自由修改')
+        self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於左側輸入框自由修改或按 Enter 斷句')
         self.meth_preset_box.activated.connect(self._apply_method_preset)
-        meth_row = QWidget()
-        mr = QHBoxLayout(meth_row)
-        mr.setContentsMargins(0, 0, 0, 0)
-        mr.setSpacing(4)
-        mr.addWidget(self.meth_edit, 1)
-        mr.addWidget(self.meth_preset_box)
-        form.addRow('劣化類型', self.det_edit)
-        form.addRow('維修工法', meth_row)
+        form.addRow('劣化類型', _with_break_btn(self.det_edit))
+        form.addRow('維修工法', _with_break_btn(self.meth_edit, self.meth_preset_box))
 
         # 90° 轉折（平面圖：主梁側面 H、懸臂端面 h）
         self.wrap_row = QWidget()
@@ -215,13 +247,12 @@ class AnnotationNoteDialog(QDialog):
         dr.addStretch(1)
         form.addRow('尺寸線位置', dim_row)
 
-        self.note_edit = QPlainTextEdit(ann.note)
-        self.note_edit.setFixedHeight(52)
-        form.addRow('備註', self.note_edit)
+        self.note_edit = _BreakableTextEdit(ann.note, height=52)
+        form.addRow('備註', _with_break_btn(self.note_edit))
         lay.addLayout(form)
 
-        # 同引線群組同步選項（避免修改第 2 筆時被第 1 筆的舊劣化／工法蓋掉）
-        self.sync_group_cb = QCheckBox('同步「劣化類型、維修工法、輸出分組」至同引線群組的其他標註')
+        # 同引線群組同步選項（避免修改第 2 筆時不同步或被第 1 筆舊文字蓋掉）
+        self.sync_group_cb = QCheckBox('同步「維修位置、劣化類型、維修工法、備註、輸出分組」至同引線群組的其他標註')
         self.sync_group_cb.setChecked(True)
         lay.addWidget(self.sync_group_cb)
 
@@ -292,8 +323,13 @@ class AnnotationNoteDialog(QDialog):
         data = self.src_box.currentData()
         if not data:
             return
-        kind, val = data
+        kind = data[0]
+        val = data[1]
         if kind == 'photo':
+            fn = data[2] if len(data) > 2 else val
+            ref_key = str(fn or val).strip()
+            if ref_key and ref_key not in self._photo_refs:
+                self._photo_refs.append(ref_key)
             info = parse_photo_caption(val)
             if info['target_no'] and not self.no_edit.text().strip():
                 self.no_edit.setText(info['target_no'])
@@ -337,6 +373,7 @@ class AnnotationNoteDialog(QDialog):
             leader_dx=round(float(self.leader_dx_spin.value() or 0.0), 2),
             leader_dy=round(float(self.leader_dy_spin.value() or 0.0), 2),
             note=self.note_edit.toPlainText().strip(),
+            photo_refs=list(self._photo_refs),
         )
 
     def _refresh_preview(self, *_):
@@ -349,7 +386,7 @@ class AnnotationNoteDialog(QDialog):
         ]
         self.sync_group_cb.setVisible(bool(peers))
         if peers:
-            self.sync_group_cb.setText(f'同步「劣化類型、維修工法、輸出分組」至同引線群組（共 {len(peers) + 1} 筆）')
+            self.sync_group_cb.setText(f'同步「維修位置、劣化類型、維修工法、備註、輸出分組」至同引線群組（共 {len(peers) + 1} 筆）')
         group = [ann] + peers
         self.preview.setPlainText(format_group_callout(group, self._ref_w))
 

@@ -183,24 +183,33 @@ def _lisp_str(s: str) -> str:
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def _setup_doc(doc):
-    """建立貴公司標準圖層、線型、無單位設定（防止 AutoCAD/ZWCAD -INSERT 自動縮放）與中文字型樣式。"""
+STRUCT_LAYER = '4'        # 基本圖面結構線條圖層（ACI 4 青藍色，對應 ZWCAD 圖層 4）
+_DASH_LTSCALE = 0.02      # 1:100 虛線線型比例（0.02 方可於 ZWCAD 清晰顯示虛線）
+_ACTIVE_LTSCALE: float = _DASH_LTSCALE
+
+
+def _setup_doc(doc, k: float = 1.0):
+    """建立貴公司標準圖層、線型、線型比例（$LTSCALE=0.02*k）、單位設定與標楷體字型樣式。"""
+    global _ACTIVE_LTSCALE
+    _ACTIVE_LTSCALE = round(_DASH_LTSCALE * max(0.1, float(k or 1.0)), 4)
     doc.header['$INSUNITS'] = 5      # 公分：與 乾淨圖框.dwg 相同，插入時 1:1 不換算（無單位會被當英吋放大 2.54 倍）
     doc.header['$MEASUREMENT'] = 1   # Metric
+    doc.header['$LTSCALE'] = _ACTIVE_LTSCALE
     if 'DASHED' not in doc.linetypes:
         doc.linetypes.add('DASHED', pattern=[0.6, 0.4, -0.2], description='Dashed')
     if 'CENTER' not in doc.linetypes:
         doc.linetypes.add('CENTER', pattern=[1.2, 0.8, -0.15, 0.1, -0.15], description='Center')
 
     layer_defs = (
-        ('0', 7, 'CONTINUOUS'),
-        ('1', 1, 'CONTINUOUS'),
-        ('2', 2, 'CONTINUOUS'),
-        ('3', 3, 'CONTINUOUS'),
-        ('4', 4, 'CONTINUOUS'),
-        ('TEXT', 1, 'CONTINUOUS'),
-        ('DIM', 1, 'CONTINUOUS'),
-        ('STEEL', 3, 'CONTINUOUS'),
+        ('0', 7, 'CONTINUOUS'),          # 位置圖標題、比例、經緯度、參考地標
+        ('1', 1, 'CONTINUOUS'),          # 紅色：缺失引線與端點
+        ('2', 2, 'CONTINUOUS'),          # 黃色：缺失位置框、缺失說明 MTEXT、圖面標題、照片標題
+        ('3', 4, 'CONTINUOUS'),          # 青藍色（ACI 4）：主梁／防落基本結構線條
+        ('4', 4, 'CONTINUOUS'),          # 青藍色（ACI 4）：基本圖面主要結構／支承／虛線線條
+        ('5', 4, 'CONTINUOUS'),          # 青藍色（ACI 4）：相容舊版圖層
+        ('TEXT', 1, 'CONTINUOUS'),       # 紅色：圖面構件說明文字（A1橋台、1G1 等）與通則
+        ('DIM', 1, 'CONTINUOUS'),        # 紅色：尺寸標註線與文字（統一 0.30）
+        ('STEEL', 4, 'CONTINUOUS'),
         ('TXT', 7, 'CONTINUOUS'),
         (FRAME_LAYER, 7, 'CONTINUOUS'),
         (PHOTO_LAYER, 7, 'CONTINUOUS'),
@@ -224,36 +233,59 @@ def _setup_doc(doc):
     doc.set_raster_variables(frame=0, quality=1, units='cm')
 
 
-def _rect(msp, x: float, y: float, w: float, h: float, *, layer: str = '2', linetype: str | None = None):
+def _layer_explicit_color(layer: str) -> int | None:
+    """回傳圖層對應的明確 ACI 顏色，避免插入已存在同名圖層的宿主範本 dwg 時顏色被舊圖層蓋掉。"""
+    if layer in (STRUCT_LAYER, '3', '4', '5', 'STEEL'):
+        return 4   # 青藍色（ACI 4，對應 ZWCAD 圖層 4）：基本圖面線條
+    if layer == '2':
+        return 2   # 黃色：缺失框、缺失說明、圖面標題、照片標題
+    if layer in ('1', 'DIM', 'TEXT'):
+        return 1   # 紅色：尺寸、引線、構件說明文字
+    return None
+
+
+def _rect(msp, x: float, y: float, w: float, h: float, *, layer: str = STRUCT_LAYER, linetype: str | None = None):
     pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
     attribs = {'layer': layer}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
     if linetype:
         attribs['linetype'] = linetype
+        attribs['ltscale'] = _ACTIVE_LTSCALE
     return msp.add_lwpolyline(pts, close=True, dxfattribs=attribs)
 
 
-def _hbreak(msp, x1: float, x2: float, y: float, amp: float, *, layer: str = '2'):
+def _hbreak(msp, x1: float, x2: float, y: float, amp: float, *, layer: str = STRUCT_LAYER):
     """水平折斷線（中段 Z 字）。"""
     if x2 < x1:
         x1, x2 = x2, x1
     mid = (x1 + x2) / 2.0
     w = min(amp * 1.6, (x2 - x1) * 0.25)
     pts = [(x1, y), (mid - w, y), (mid - w / 3.0, y + amp), (mid + w / 3.0, y - amp), (mid + w, y), (x2, y)]
-    msp.add_lwpolyline(pts, dxfattribs={'layer': layer})
+    attribs = {'layer': layer}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    msp.add_lwpolyline(pts, dxfattribs=attribs)
 
 
-def _vbreak(msp, x: float, y1: float, y2: float, amp: float, *, layer: str = '2'):
+def _vbreak(msp, x: float, y1: float, y2: float, amp: float, *, layer: str = STRUCT_LAYER):
     """垂直折斷線（中段 Z 字）。"""
     if y2 < y1:
         y1, y2 = y2, y1
     mid = (y1 + y2) / 2.0
     h = min(amp * 1.6, (y2 - y1) * 0.25)
     pts = [(x, y1), (x, mid - h), (x + amp, mid - h / 3.0), (x - amp, mid + h / 3.0), (x, mid + h), (x, y2)]
-    msp.add_lwpolyline(pts, dxfattribs={'layer': layer})
+    attribs = {'layer': layer}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
+    msp.add_lwpolyline(pts, dxfattribs=attribs)
 
 
 def _rect_cut(msp, x: float, y: float, w: float, h: float, *, x_max: float | None = None,
-              open_bottom: bool = False, layer: str = '2'):
+              open_bottom: bool = False, layer: str = STRUCT_LAYER):
     """矩形（可截掉 x＞x_max 的部分，截斷側與 open_bottom 底邊不畫，由折斷線收邊）。"""
     x1 = x + w
     cut_r = x_max is not None and x1 > x_max
@@ -273,9 +305,100 @@ def _rect_cut(msp, x: float, y: float, w: float, h: float, *, x_max: float | Non
         msp.add_line(a, b, dxfattribs={'layer': layer})
 
 
+_BASIC_PHOTO_KW = ('橋頭', '橋尾', '橋梁現況', '現況', '全景', '外觀', '名牌', '牌誌', '側照', '遠景', '近照', '引道')
+_DEFECT_PHOTO_KW = (
+    '剝落', '鋼筋', '裂縫', '龜裂', '植生', '植物', '積土', '伸縮縫', '排水孔', '洩水孔', '清理',
+    '護欄', '欄杆', '損傷', '變形', '斷裂', '阻塞', '鏽蝕', '銹蝕', '破損', '滲水', '修補',
+    '橋面板', '橫隔梁', '隔梁', '主梁', '橋墩', '橋台', '帽梁', '支承', '防落',
+)
+
+
+def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation]) -> str:
+    """格式化 CAD 照片標題：去除檔名前端排序編號（01. 02.…），多缺失時依對應缺失冠上 No.1／No.2（基本照與單一缺失不標 No.x）。"""
+    s = str(raw_caption or '').strip()
+    if s.upper().startswith('%%U'):
+        s = s[3:].strip()
+    # 移除檔名開頭的排序編號（如 01. / 02_ / 03- / 04、）
+    clean = re.sub(r'^\s*\d{1,3}\s*[.\-_、)）]\s*', '', s).strip() or s
+    if not clean:
+        return ''
+    # 統計本橋獨立缺失編號數
+    nos_order: list[str] = []
+    by_no: dict[str, list[DefectAnnotation]] = {}
+    for a in (anns or []):
+        no = (a.target_no or '').strip()
+        if not no:
+            continue
+        if no not in by_no:
+            nos_order.append(no)
+            by_no[no] = []
+        by_no[no].append(a)
+    # 僅單一缺失（或無缺失）不標註 No.1／No.2
+    if len(nos_order) <= 1:
+        clean_no_prefix = re.sub(r'^\s*No\.\s*\d+\s*', '', clean, flags=re.IGNORECASE).strip()
+        return f'%%U{clean_no_prefix or clean}'
+    # 若標題本身已含 No.x，直接保留
+    if re.match(r'^\s*No\.\s*\d+', clean, flags=re.IGNORECASE):
+        return f'%%U{clean}'
+    # 優先比對：備註彈窗「帶入」已明確關聯之照片檔名／標題（隨缺失編號 No.x 即時變動）
+    def _norm_ref(val: str) -> str:
+        t = str(val or '').strip()
+        if t.upper().startswith('%%U'):
+            t = t[3:].strip()
+        t = re.sub(r'\.(jpg|jpeg|png|bmp|webp)$', '', t, flags=re.IGNORECASE).strip()
+        t = re.sub(r'^\s*\d{1,3}\s*[.\-_、)）]\s*', '', t).strip() or t
+        return t.lower()
+    raw_norm = _norm_ref(s)
+    clean_norm = _norm_ref(clean)
+    for no in nos_order:
+        for a in by_no[no]:
+            for ref in (getattr(a, 'photo_refs', None) or ()):
+                rn = _norm_ref(ref)
+                if rn and (rn == raw_norm or rn == clean_norm or ref.strip().lower() == s.lower()):
+                    return f'%%U{no} {clean}'
+    # 橋梁基本現況照（不含任何劣化關鍵字）不加 No.x
+    if any(k in clean for k in _BASIC_PHOTO_KW) and not any(k in clean for k in _DEFECT_PHOTO_KW):
+        return f'%%U{clean}'
+    # 依各缺失群組的維修位置／構件編號（如 1G1、1D1、1S1）／劣化類型比對最佳 No.x（以群組為單位不重複計分）
+    clean_codes = set(re.findall(r'\d+[GDSgdspP]\d+', clean.upper()))
+    best_no = ''
+    best_score = 0
+    for no in nos_order:
+        score = 0
+        locs = list(dict.fromkeys((a.location_text or '').strip() for a in by_no[no] if (a.location_text or '').strip()))
+        comps = list(dict.fromkeys((a.component_code or '').strip() for a in by_no[no] if (a.component_code or '').strip()))
+        pool_parts = list(locs) + list(comps)
+        for a in by_no[no]:
+            det, meth = a.texts()
+            pool_parts.extend([det, meth, a.repair_type])
+        pool = ' '.join(pool_parts)
+        group_codes = set(re.findall(r'\d+[GDSgdspP]\d+', pool.upper()))
+        for loc in locs:
+            if len(loc) >= 2 and loc in clean:
+                score += 120
+        for comp in comps:
+            if len(comp) >= 2 and comp in clean:
+                score += 80
+        shared_codes = clean_codes & group_codes
+        if shared_codes:
+            score += 90 * len(shared_codes)
+        for kw in _DEFECT_PHOTO_KW:
+            if kw in clean and kw in pool:
+                score += 10
+        if score > best_score:
+            best_score = score
+            best_no = no
+    if best_no and best_score > 0:
+        return f'%%U{best_no} {clean}'
+    return f'%%U{clean}'
+
+
 def _add_text(msp, text: str, x: float, y: float, height: float, *, layer: str = 'TEXT',
               align: TextEntityAlignment = TextEntityAlignment.LEFT, rotation: float = 0.0):
     attribs = {'layer': layer, 'style': TEXT_STYLE}
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
     if abs(rotation) > 1e-6:
         attribs['rotation'] = float(rotation)
     ent = msp.add_text(text, height=max(0.08, height), dxfattribs=attribs)
@@ -283,20 +406,52 @@ def _add_text(msp, text: str, x: float, y: float, height: float, *, layer: str =
     return ent
 
 
+def _wrap_cjk_text(text: str, char_h: float, max_w: float) -> str:
+    """依標楷體全形/半形字寬將中文長句預先斷行至 max_w 內（解決 ezdxf 預覽僅依空白換行導致通則超出框的問題）。"""
+    if max_w <= 0.1 or char_h <= 0.01 or not text:
+        return text
+    out_lines: list[str] = []
+    for raw_ln in text.split('\n'):
+        if not raw_ln:
+            out_lines.append('')
+            continue
+        # 保留開頭縮排（如 "  1."）的續行對齊
+        cur = ''
+        cur_w = 0.0
+        for ch in raw_ln:
+            cw = (1.10 if (ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef') else 0.58) * char_h
+            if cur and cur_w + cw > max_w + 1e-6:
+                out_lines.append(cur)
+                cur = ch
+                cur_w = cw
+            else:
+                cur += ch
+                cur_w += cw
+        if cur:
+            out_lines.append(cur)
+    return '\n'.join(out_lines)
+
+
 def _add_mtext(msp, text: str, x: float, y: float, height: float, *, layer: str = '2', width: float = 0.0,
-               attachment_point: int | None = None, rotation: float = 0.0):
+               attachment_point: int | None = None, rotation: float = 0.0, wrap_cjk: bool = False):
+    ch = max(0.08, height)
+    w = max(0.0, width)
+    body = _wrap_cjk_text(text, ch, w) if (wrap_cjk and w > 0.1) else text
     attribs = {
         'layer': layer,
         'style': TEXT_STYLE,
-        'char_height': max(0.08, height),
-        'width': max(0.0, width),
+        'char_height': ch,
+        'width': w,
     }
+    c = _layer_explicit_color(layer)
+    if c is not None:
+        attribs['color'] = c
     if attachment_point is not None:
         attribs['attachment_point'] = int(attachment_point)
     if abs(rotation) > 1e-6:
         attribs['rotation'] = float(rotation)
     mt = msp.add_mtext(
-        _mtext_underline(text).replace('\n', '\\P'),
+        _mtext_underline(body).replace('\n', '\\P'),
         dxfattribs=attribs,
     )
     mt.set_location((x, y))
@@ -316,46 +471,58 @@ def _mtext_underline(text: str) -> str:
 
 
 def _draw_drawing_title(msp, title_text: str, scale_tag: str, cx: float, y: float, k: float):
-    """繪製兩行置中圖面標題：第一行底線圖名，第二行比例（如 1:100 或 N.T.S.）置於正下方。"""
-    _add_text(msp, f'%%U{title_text}', cx, y, 0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    """繪製兩行置中圖面標題（黃色）：第一行底線圖名 0.60*k，第二行比例（1:100／N.T.S.）0.40*k 置於正下方。"""
+    _add_text(msp, f'%%U{title_text}', cx, y, 0.60 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)
     if scale_tag:
-        _add_text(msp, scale_tag, cx, y - 0.72 * k, 0.34 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+        _add_text(msp, scale_tag, cx, y - 0.82 * k, 0.40 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)
 
 
 def _draw_hdim(msp, x1: float, x2: float, y: float, label: str, *, ext_y: float | None = None,
-               k: float = 1.0, layer: str = 'DIM', above: bool = True, text_rot: float = 0.0):
+               k: float = 1.0, layer: str = 'DIM', above: bool = True, text_rot: float = 0.0,
+               text_k: float | None = None):
     if abs(x2 - x1) < 0.01:
         return
     lo, hi = (x1, x2) if x1 < x2 else (x2, x1)
     tick = 0.14 * k
     if ext_y is not None:
-        gap = 0.18 * k
-        ey0 = ext_y + (gap if y > ext_y else -gap) if abs(y - ext_y) > gap * 1.4 else ext_y
+        gap = 0.20 * k
+        dist = abs(y - ext_y)
+        if dist > gap * 1.2:
+            sign = 1.0 if ext_y > y else -1.0
+            ey0 = y + sign * min(dist - gap, 0.48 * k)
+        else:
+            ey0 = ext_y
         msp.add_line((lo, ey0), (lo, y + (tick if above else -tick)), dxfattribs={'layer': layer})
         msp.add_line((hi, ey0), (hi, y + (tick if above else -tick)), dxfattribs={'layer': layer})
     msp.add_line((lo, y), (hi, y), dxfattribs={'layer': layer})
     msp.add_line((lo - tick * 0.5, y - tick * 0.5), (lo + tick * 0.5, y + tick * 0.5), dxfattribs={'layer': layer})
     msp.add_line((hi - tick * 0.5, y - tick * 0.5), (hi + tick * 0.5, y + tick * 0.5), dxfattribs={'layer': layer})
-    th = 0.28 * k
+    th = 0.30 * (text_k if text_k is not None else k)
     ty = y + 0.12 * k if above else y - th - 0.12 * k
     _add_text(msp, label, (lo + hi) / 2.0, ty, th, layer=layer, align=TextEntityAlignment.BOTTOM_CENTER, rotation=text_rot)
 
 
 def _draw_vdim(msp, x: float, y1: float, y2: float, label: str, *, ext_x: float | None = None,
-               k: float = 1.0, layer: str = 'DIM', right: bool = True, text_rot: float = 0.0):
+               k: float = 1.0, layer: str = 'DIM', right: bool = True, text_rot: float = 0.0,
+               text_k: float | None = None):
     if abs(y2 - y1) < 0.01:
         return
     lo, hi = (y1, y2) if y1 < y2 else (y2, y1)
     tick = 0.14 * k
     if ext_x is not None:
-        gap = 0.18 * k
-        ex0 = ext_x + (gap if x > ext_x else -gap) if abs(x - ext_x) > gap * 1.4 else ext_x
+        gap = 0.20 * k
+        dist = abs(x - ext_x)
+        if dist > gap * 1.2:
+            sign = 1.0 if ext_x > x else -1.0
+            ex0 = x + sign * min(dist - gap, 0.48 * k)
+        else:
+            ex0 = ext_x
         msp.add_line((ex0, lo), (x + (tick if right else -tick), lo), dxfattribs={'layer': layer})
         msp.add_line((ex0, hi), (x + (tick if right else -tick), hi), dxfattribs={'layer': layer})
     msp.add_line((x, lo), (x, hi), dxfattribs={'layer': layer})
     msp.add_line((x - tick * 0.5, lo - tick * 0.5), (x + tick * 0.5, lo + tick * 0.5), dxfattribs={'layer': layer})
     msp.add_line((x - tick * 0.5, hi - tick * 0.5), (x + tick * 0.5, hi + tick * 0.5), dxfattribs={'layer': layer})
-    th = 0.28 * k
+    th = 0.30 * (text_k if text_k is not None else k)
     tx = x + 0.18 * k if right else x - 0.18 * k
     align = TextEntityAlignment.MIDDLE_LEFT if right else TextEntityAlignment.MIDDLE_RIGHT
     _add_text(msp, label, tx, (lo + hi) / 2.0, th, layer=layer, align=align, rotation=text_rot)
@@ -465,7 +632,7 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     return '\n'.join(lines)
 
 
-def _leader_dot(msp, x: float, y: float, r: float, layer: str = '2'):
+def _leader_dot(msp, x: float, y: float, r: float, layer: str = '1'):
     h = msp.add_hatch(color=256, dxfattribs={'layer': layer})
     h.paths.add_edge_path().add_arc((x, y), r, 0, 360)
 
@@ -496,11 +663,15 @@ def _draw_flow_arrow_dxf(
     cross_lbl = str(crossover or '').strip()
     dx_off = float(flow_offset_rel[0] or 0.0) * ref_w if flow_offset_rel else 0.0
     dy_off = -float(flow_offset_rel[1] or 0.0) * ref_h if flow_offset_rel else 0.0
+    has_off = bool(flow_offset_rel and (abs(float(flow_offset_rel[0] or 0.0)) > 1e-4 or abs(float(flow_offset_rel[1] or 0.0)) > 1e-4))
     if fd in (FLOW_L2R, FLOW_R2L):
         cx = ox + ref_w / 2.0 + dx_off
         half = min(max(1.2 * k, ref_w * 0.28), 2.4 * k)
         x1, x2 = cx - half, cx + half
-        if y_override is not None:
+        if has_off and mode == 'plan':
+            # 製圖區 0° 平面圖水平水流預設在橋面上方（A2 外緣），拖曳 dy_rel 向下為正 → CAD Y 向下扣減，與畫布 1:1 對應
+            yf = oy + ref_h + 0.85 * k + dy_off
+        elif y_override is not None:
             yf = y_override + dy_off
         elif mode == 'elevation':
             yf = oy + ref_h + 1.55 * k + dy_off
@@ -519,7 +690,6 @@ def _draw_flow_arrow_dxf(
     # 縱向水流（90° 旋轉平面：未拖曳時預設放橋面上方中央避開左側尺寸線；有拖曳偏移時以橋面中心為基準，與製圖區 1:1 對應）
     half = min(max(1.2 * k, ref_h * 0.22), 2.2 * k)
     if mode == 'plan_rot90':
-        has_off = bool(flow_offset_rel and (abs(float(flow_offset_rel[0] or 0.0)) > 1e-4 or abs(float(flow_offset_rel[1] or 0.0)) > 1e-4))
         if has_off:
             xf = ox + ref_w / 2.0 + dx_off
             cy = oy + ref_h / 2.0 + dy_off
@@ -605,43 +775,44 @@ def _draw_annotations_in_view(
                 t = i / n
                 off = (amp if i % 2 else -amp) if 0 < i < n else 0.0
                 pts.append((rx + t * rw, ry + rh / 2 + off) if horiz else (rx + rw / 2 + off, ry + t * rh))
-            msp.add_lwpolyline(pts, dxfattribs={'layer': '1'})
+            msp.add_lwpolyline(pts, dxfattribs={'layer': '2'})
         elif rtype == REPAIR_TYPE_VEG:
-            # 木本植生：外框＋圓形樹冠符號（圖層 '1'）
-            _rect(msp, rx, ry, rw, rh, layer='1')
+            # 木本植生：黃色外框＋圓形樹冠符號（圖層 '2'）
+            _rect(msp, rx, ry, rw, rh, layer='2')
             rr = max(0.05, min(rw, rh) * 0.3)
-            msp.add_circle((rx + rw / 2, ry + rh / 2 + rr * 0.3), rr, dxfattribs={'layer': '1'})
-            msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '1'})
+            msp.add_circle((rx + rw / 2, ry + rh / 2 + rr * 0.3), rr, dxfattribs={'layer': '2'})
+            msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '2'})
         elif rtype == REPAIR_TYPE_CLEAN:
-            # 橋面清理（算座）：不框選面積，直接由左右兩側拉兩條引線並將文字置中（同口湖N5／水林N13）
+            # 橋面清理（算座）：不框選面積，直接由左右兩側拉紅色雙引線並於中間顯示完整 No.x 與相關敘述說明
             cy = ry + rh / 2.0
             left_x = origin_x
             right_x = origin_x + ref_width_m * scale_x
             mid_x = (left_x + right_x) / 2.0
-            _det, meth = ann.texts()
-            lbl_txt = meth or '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理'
+            lbl_txt = format_group_callout([ann], ref_width_m)
             rot90 = int(round(abs(text_rot))) % 180 == 90
             if rot90:
-                # 旋轉 90° 時文字水平沿橋長展開，寬度放寬至 2 行完整顯示，雙引線於上下僅留文字高度間隙
                 txt_w = max(8.5 * k, 11.0 * k)
-                gap_half = min(1.05 * k, max(0.3, ref_width_m * scale_x * 0.28))
+                gap_half = min(2.0 * k, max(0.4, ref_width_m * scale_x * 0.36))
             else:
-                txt_w = max(2.2 * k, min(ref_width_m * scale_x * 0.65, 6.2 * k))
-                gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, ref_width_m * scale_x * 0.35))
+                txt_w = max(3.0 * k, min(ref_width_m * scale_x * 0.72, 6.8 * k))
+                gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, ref_width_m * scale_x * 0.38))
             if mid_x - gap_half > left_x + 0.15:
-                msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '2'})
-                _leader_dot(msp, left_x, cy, 0.06 * k)
+                msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '1'})
+                _leader_dot(msp, left_x, cy, 0.06 * k, layer='1')
             if mid_x + gap_half < right_x - 0.15:
-                msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '2'})
-                _leader_dot(msp, right_x, cy, 0.06 * k)
-            _add_mtext(msp, lbl_txt, mid_x, cy if rot90 else (cy + 0.35 * k), CALLOUT_TEXT_H * k * 0.85,
-                       layer='2', width=txt_w, attachment_point=5 if rot90 else 2, rotation=text_rot)
+                msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '1'})
+                _leader_dot(msp, right_x, cy, 0.06 * k, layer='1')
+            rad = math.radians(float(text_rot or 0.0))
+            ins_x = mid_x - (txt_w / 2.0) * math.cos(rad)
+            ins_y = cy - (txt_w / 2.0) * math.sin(rad)
+            _add_mtext(msp, lbl_txt, ins_x, ins_y, CALLOUT_TEXT_H * k,
+                       layer='2', width=txt_w, attachment_point=4, rotation=text_rot, wrap_cjk=True)
             _ANN_DRAWN.add(ann.id)
             continue
         else:
-            # 鋼筋外露／剝落：修補外框 + 填充（依圖面比例 k 縮放，避免 1:100 過疏成大叉叉）（圖層 '1'）
-            _rect(msp, rx, ry, rw, rh, layer='1')
-            hatch = msp.add_hatch(dxfattribs={'layer': '1'})
+            # 鋼筋外露／剝落：黃色修補外框 + 填充（依圖面比例 k 縮放，避免 1:100 過疏成大叉叉）
+            _rect(msp, rx, ry, rw, rh, layer='2')
+            hatch = msp.add_hatch(dxfattribs={'layer': '2'})
             hatch.set_pattern_fill('ANSI37' if ann.view == VIEW_PLAN else 'ANSI31', scale=max(0.02, 0.05 * k))
             hatch.paths.add_polyline_path(
                 [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
@@ -666,14 +837,13 @@ def _draw_annotations_in_view(
             if on_diaph or on_girder or on_edge:
                 need_dim = False
         if need_dim:
-            dk = k * 0.8
             off = 0.45 * k
             h_above = ann.dim_h_pos == 'above'
             v_right = ann.dim_v_pos == 'right'
             _draw_hdim(msp, rx, rx + rw, (ry + rh + off) if h_above else (ry - off), _cm(ann.width),
-                       ext_y=(ry + rh) if h_above else ry, k=dk, layer='DIM', above=h_above, text_rot=text_rot)
+                       ext_y=(ry + rh) if h_above else ry, k=k, layer='DIM', above=h_above, text_rot=text_rot)
             _draw_vdim(msp, (rx + rw + off) if v_right else (rx - off), ry, ry + rh, _cm(ann.height),
-                       ext_x=(rx + rw) if v_right else rx, k=dk, layer='DIM', right=v_right, text_rot=text_rot)
+                       ext_x=(rx + rw) if v_right else rx, k=k, layer='DIM', right=v_right, text_rot=text_rot)
 
         groups.setdefault(_ann_key(ann), []).append(ann)
         _ANN_DRAWN.add(ann.id)
@@ -794,7 +964,7 @@ def _draw_callout_groups(
                     tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
             _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
             x_max = max(c[0] for c in centers[key])
-            msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '2'})
+            msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '1'})
         elif lside == 'top':
             ltx = min(c[0] for c in centers[key]) + ldx
             if bounds is not None:
@@ -809,7 +979,7 @@ def _draw_callout_groups(
             _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
             x_min = min(c[0] for c in centers[key])
             x_max = max(c[0] for c in centers[key])
-            msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '2'})
+            msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
         elif lside == 'bottom':
             ltx = min(c[0] for c in centers[key]) + ldx
             if bounds is not None:
@@ -826,7 +996,7 @@ def _draw_callout_groups(
             _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
             x_min = min(c[0] for c in centers[key])
             x_max = max(c[0] for c in centers[key])
-            msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '2'})
+            msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
         else:
             ltx = tx + ldx
             if bounds is not None:
@@ -844,7 +1014,7 @@ def _draw_callout_groups(
                 rail_y = t_top - th / 2.0
             _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
             x_min = min(c[0] for c in centers[key])
-            msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '2'})
+            msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
 
         pts = centers[key]
         if len(pts) >= 2 and lside == 'right':
@@ -861,15 +1031,15 @@ def _draw_callout_groups(
                 ys_cl = [p_xy[1] for p_xy in cl] + [rail_y]
                 for cx_p, cy_p in cl:
                     if abs(cx_p - tie_x) > 1e-4:
-                        msp.add_line((cx_p, cy_p), (tie_x, cy_p), dxfattribs={'layer': '2'})
-                    _leader_dot(msp, cx_p, cy_p, 0.06 * k)
+                        msp.add_line((cx_p, cy_p), (tie_x, cy_p), dxfattribs={'layer': '1'})
+                    _leader_dot(msp, cx_p, cy_p, 0.06 * k, layer='1')
                 if max(ys_cl) - min(ys_cl) > 1e-6:
-                    msp.add_line((tie_x, min(ys_cl)), (tie_x, max(ys_cl)), dxfattribs={'layer': '2'})
+                    msp.add_line((tie_x, min(ys_cl)), (tie_x, max(ys_cl)), dxfattribs={'layer': '1'})
         else:
             for cx, cy in pts:
                 if abs(cy - rail_y) > 1e-6:
-                    msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '2'})
-                _leader_dot(msp, cx, cy, 0.06 * k)
+                    msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '1'})
+                _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
 
         if lside == 'right':
             cur_top = t_top - mtext_height(txt, th, tw) - 0.9 * k
@@ -1032,7 +1202,7 @@ def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: floa
         ]
         msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '2'})
     else:
-        _rect(msp, cx - g_w / 2.0, deck_bot_y - g_h, g_w, g_h, layer='2')
+        _rect(msp, cx - g_w / 2.0, deck_bot_y - g_h, g_w, g_h, layer=STRUCT_LAYER)
 
 
 def _draw_cross_section(
@@ -1073,15 +1243,15 @@ def _draw_cross_section(
     top_y = deck_top_y + rail_h
 
     # 護欄
-    _rect(msp, ox, deck_top_y, rail_w, rail_h, layer='2')
-    _rect(msp, ox + full_w - rail_w, deck_top_y, rail_w, rail_h, layer='2')
+    _rect(msp, ox, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
+    _rect(msp, ox + full_w - rail_w, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
 
     # 橋面板與主梁
     if sec.is_widened and sec.segments:
         for seg in sec.segments:
             st = seg.deck_thickness if seg.deck_thickness > 0 else deck_t
             sx = ox + seg.x_offset
-            _rect(msp, sx, deck_top_y - st, seg.width, st, layer='2')
+            _rect(msp, sx, deck_top_y - st, seg.width, st, layer=STRUCT_LAYER)
             if seg.kind != KIND_SOLID_SLAB and seg.girder_count > 0:
                 sgh = seg.girder_height if seg.girder_height > 0 else g_h
                 sgw = seg.girder_width if seg.girder_width > 0 else 0.35
@@ -1092,7 +1262,7 @@ def _draw_cross_section(
             jx = ox + float(j.get('x_m', 0.0))
             msp.add_line((jx, oy - 0.3), (jx, top_y + 0.3), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
     else:
-        _rect(msp, ox, deck_bot_y, full_w, deck_t, layer='2')
+        _rect(msp, ox, deck_bot_y, full_w, deck_t, layer=STRUCT_LAYER)
         if sec.kind != KIND_SOLID_SLAB and sec.girder_count > 0:
             gw = sec.girder_width if sec.girder_width > 0 else 0.35
             for g in sec.flat_girders_cad():
@@ -1111,7 +1281,7 @@ def _draw_cross_section(
         cx = ox + float(g.get('center_x_m', 0.0))
         lbl = str(g.get('label') or '')
         if lbl:
-            _add_text(msp, lbl, cx, lbl_y, 0.30 * k, layer='3', align=TextEntityAlignment.TOP_CENTER)
+            _add_text(msp, lbl, cx, lbl_y, 0.40 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
 
     # 尺寸標註（依貴公司規範顯示公分 cm）
     _draw_hdim(msp, ox, ox + full_w, top_y + 0.9 * k, f'{int(round(full_w * 100))}', ext_y=top_y, k=k)
@@ -1215,6 +1385,7 @@ def _draw_deck_plan(
     k: float,
     title: str = '',
     flow_direction: str = FLOW_NONE,
+    flow_offset_rel: tuple[float, float] = (0.0, 0.0),
     crossover: str = '',
     ext_lines: list[ExtensionLine] | None = None,
     draw_callouts: bool = True,
@@ -1260,10 +1431,10 @@ def _draw_deck_plan(
             cy0 = gy0 if at_start else gy1 - cap
             _rect(msp, ox, oy + cy0 * sy, fw_d, cap * sy, layer='4', linetype='DASHED')
             side_dims.append((oy + cy0 * sy, oy + (cy0 + cap) * sy, f'{int(round(cap * 100))}'))
-        _add_text(msp, txt, ox + fw_d / 2.0, ty, 0.34 * k, layer='4', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+        _add_text(msp, txt, ox + fw_d / 2.0, ty, 0.40 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
-    # 橋面板外框與護欄帶（主梁範圍內）
-    _rect(msp, ox, oy + gy0 * sy, fw_d, (gy1 - gy0) * sy, layer='2')
+    # 橋面板外框與護欄帶（主梁範圍內，基本線條一律藍色）
+    _rect(msp, ox, oy + gy0 * sy, fw_d, (gy1 - gy0) * sy, layer=STRUCT_LAYER)
     if plan.railing_width_m > 0.05:
         rw = plan.railing_width_m * sx
         _rect(msp, ox, oy + gy0 * sy, rw, (gy1 - gy0) * sy, layer='4', linetype='DASHED')
@@ -1271,29 +1442,29 @@ def _draw_deck_plan(
 
     # 擴建分離縫
     for jx, jw in plan.joints_x:
-        msp.add_line((ox + jx * sx, oy), (ox + jx * sx, oy + sl_d), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
+        msp.add_line((ox + jx * sx, oy), (ox + jx * sx, oy + sl_d), dxfattribs={'layer': '4', 'linetype': 'DASHED', 'ltscale': _ACTIVE_LTSCALE})
         if jw > 0.01:
-            msp.add_line((ox + (jx + jw) * sx, oy), (ox + (jx + jw) * sx, oy + sl_d), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
+            msp.add_line((ox + (jx + jw) * sx, oy), (ox + (jx + jw) * sx, oy + sl_d), dxfattribs={'layer': '4', 'linetype': 'DASHED', 'ltscale': _ACTIVE_LTSCALE})
 
     # 主梁
     for g in plan.girders:
         _rect(msp, ox + g.x_left * sx, oy + gy0 * sy, max(0.10, g.width * sx), (gy1 - gy0) * sy, layer='3')
-        _add_text(msp, g.code, ox + g.center_x * sx, oy + sl_d * 0.52, 0.28 * k,
-                  layer='3', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+        _add_text(msp, g.code, ox + g.center_x * sx, oy + sl_d * 0.52, 0.40 * k,
+                  layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
     # 橫隔梁
     for d in plan.diaphragms:
         t = max(0.15, d.thickness_m) * sy
         y0 = max(oy + gy0 * sy, oy + d.y_center_m * sy - t / 2.0)
         y1 = min(oy + gy1 * sy, oy + d.y_center_m * sy + t / 2.0)
-        _rect(msp, ox + d.x0 * sx, y0, max(0.05, (d.x1 - d.x0) * sx), max(0.10, y1 - y0), layer='2')
-        _add_text(msp, d.code, ox + (d.x0 + d.x1) * sx / 2.0, (y0 + y1) / 2.0, 0.24 * k,
-                  layer='2', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+        _rect(msp, ox + d.x0 * sx, y0, max(0.05, (d.x1 - d.x0) * sx), max(0.10, y1 - y0), layer=STRUCT_LAYER)
+        _add_text(msp, d.code, ox + (d.x0 + d.x1) * sx / 2.0, (y0 + y1) / 2.0, 0.40 * k,
+                  layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
     # 橋面板格位編碼
     for sp in plan.slab_panels:
-        _add_text(msp, sp.code, ox + (sp.x0 + sp.x1) * sx / 2.0, oy + (sp.y0_m + sp.y1_m) * sy / 2.0, 0.24 * k,
-                  layer='4', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+        _add_text(msp, sp.code, ox + (sp.x0 + sp.x1) * sx / 2.0, oy + (sp.y0_m + sp.y1_m) * sy / 2.0, 0.40 * k,
+                  layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
     # 既有橋梁尺寸改放左側與下側（與結構保留距離；左側將背牆＋B2 合併，並標出背牆區→隔梁間距→隔梁厚度完整分段鏈）
     left_ys = [0.0, round(span_l, 4)]
@@ -1317,23 +1488,36 @@ def _draw_deck_plan(
         if yb_d - ya_d > 0.02:
             left_ys.extend([ya_d, yb_d])
     left_ys = sorted({y for y in left_ys if 0.0 <= y <= span_l + 1e-4})
-    dim_x_in = ox - 1.05 * k
+    rot_lo = int(round(-text_rot)) % 360
+    rot90_lo = (rot_lo == 90)
+    rot270_lo = (rot_lo == 270)
     has_left_in = len(left_ys) > 2
-    if has_left_in:
-        for ya, yb in zip(left_ys, left_ys[1:]):
-            if yb - ya > 0.02:
-                _draw_vdim(msp, dim_x_in, oy + ya * sy, oy + yb * sy, f'{int(round((yb - ya) * 100))}',
-                           ext_x=ox, k=k * 0.85, right=False, text_rot=text_rot)
-    span_x_out = dim_x_in - (1.25 * k if has_left_in else 0.0)
-    _draw_vdim(msp, span_x_out, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox, k=k, right=False, text_rot=text_rot)
+    if rot270_lo:
+        # 旋轉 270° (A1在左) 時：跨長置於圖塊右側（轉 270° 後落於下側）
+        dim_x_in = ox + fw_d + 1.05 * k
+        if has_left_in:
+            for ya, yb in zip(left_ys, left_ys[1:]):
+                if yb - ya > 0.02:
+                    _draw_vdim(msp, dim_x_in, oy + ya * sy, oy + yb * sy, f'{int(round((yb - ya) * 100))}',
+                               ext_x=ox + fw_d, k=k * 0.85, right=True, text_rot=text_rot, text_k=k)
+        span_x_out = dim_x_in + (1.25 * k if has_left_in else 0.0)
+        _draw_vdim(msp, span_x_out, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox + fw_d, k=k, right=True, text_rot=text_rot)
+    else:
+        dim_x_in = ox - 1.05 * k
+        if has_left_in:
+            for ya, yb in zip(left_ys, left_ys[1:]):
+                if yb - ya > 0.02:
+                    _draw_vdim(msp, dim_x_in, oy + ya * sy, oy + yb * sy, f'{int(round((yb - ya) * 100))}',
+                               ext_x=ox, k=k * 0.85, right=False, text_rot=text_rot, text_k=k)
+        span_x_out = dim_x_in - (1.25 * k if has_left_in else 0.0)
+        _draw_vdim(msp, span_x_out, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox, k=k, right=False, text_rot=text_rot)
 
-    # 寬度尺寸：0° 置於下側；旋轉 90° 時置於圖塊上側（逆時針轉 90° 後恆落於左側），保持「永遠下、左」
+    # 寬度尺寸：0°/270° 置於下側（270° 轉後落左側）；90° 置於上側（90° 轉後落左側），保持「永遠下、左」
     comp_xs = [0.0]
     for g in sorted(plan.girders, key=lambda item: item.x_left):
         comp_xs.extend([round(g.x_left, 4), round(g.x_right, 4)])
     comp_xs.append(round(full_w, 4))
     comp_xs = sorted({x for x in comp_xs if 0.0 <= x <= full_w + 1e-4})
-    rot90_lo = int(round(abs(text_rot))) % 180 == 90
     has_inner_w = len(comp_xs) > 2
     if rot90_lo:
         y_w_in = oy + sl_d + sup_h * sy + 0.95 * k
@@ -1341,7 +1525,7 @@ def _draw_deck_plan(
             for xa, xb in zip(comp_xs, comp_xs[1:]):
                 if xb - xa > 0.02:
                     _draw_hdim(msp, ox + xa * sx, ox + xb * sx, y_w_in, f'{int(round((xb - xa) * 100))}',
-                               ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot)
+                               ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot, text_k=k)
         y_w_out = y_w_in + (1.05 * k if has_inner_w else 0.0)
         _draw_hdim(msp, ox, ox + fw_d, y_w_out, f'{int(round(full_w * 100))}', ext_y=oy + sl_d, k=k, above=True, text_rot=text_rot)
         y_bot_out = oy - sup_h * sy - 0.95 * k
@@ -1351,7 +1535,7 @@ def _draw_deck_plan(
             for xa, xb in zip(comp_xs, comp_xs[1:]):
                 if xb - xa > 0.02:
                     _draw_hdim(msp, ox + xa * sx, ox + xb * sx, y_bot_in, f'{int(round((xb - xa) * 100))}',
-                               ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot)
+                               ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot, text_k=k)
         y_bot_out = y_bot_in - (1.05 * k if has_inner_w else 0.0)
         _draw_hdim(msp, ox, ox + fw_d, y_bot_out, f'{int(round(full_w * 100))}', ext_y=oy, k=k, above=False, text_rot=text_rot)
 
@@ -1368,7 +1552,7 @@ def _draw_deck_plan(
         fd = normalize_flow_direction(flow_direction)
         base_title_y = y_bot_out - 0.90 * k
         title_y = base_title_y - (1.0 * k if fd in (FLOW_L2R, FLOW_R2L) else 0.25 * k)
-        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover)
+        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover, flow_offset_rel=flow_offset_rel)
         sc_tag = 'N.T.S.' if abs(sx - sy) > 0.01 else f'1:{int(round(scale / sx))}'
         _draw_drawing_title(msp, title or f'橋面板平面圖 (第{plan.span_index}跨)', sc_tag, ox + fw_d / 2.0, title_y, k)
     return fw_d, sl_d
@@ -1466,6 +1650,7 @@ def _draw_deck_plan_upper(
     bridge_name: str = '',
     title: str = '',
     flow_direction: str = FLOW_NONE,
+    flow_offset_rel: tuple[float, float] = (0.0, 0.0),
     crossover: str = '',
     ext_lines: list[ExtensionLine] | None = None,
     draw_callouts: bool = True,
@@ -1484,41 +1669,48 @@ def _draw_deck_plan_upper(
     sl_d = span_l * sy
     rw_d = rw * sx
 
-    # 起終端支承線與文字
-    sup_h = 0.65 * sy
-    _rect(msp, ox, oy - sup_h, fw_d, sup_h, layer='4')
-    _rect(msp, ox, oy + sl_d, fw_d, sup_h, layer='4')
-    _add_text(msp, plan.start_support, ox + fw_d / 2.0, oy - sup_h / 2.0, 0.34 * k,
-              layer='4', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
-    _add_text(msp, plan.end_support, ox + fw_d / 2.0, oy + sl_d + sup_h / 2.0, 0.34 * k,
-              layer='4', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+    # 上構隱藏橋台框（僅以兩側背牆外緣為起終點，總長 span_l 與下構完全一致），只在上下顯示 A1橋台／A2橋台 文字（紅色 0.40）
+    def _fmt_sup_lbl(raw: str) -> str:
+        s = str(raw or '').strip()
+        if s.startswith('橋台'):
+            tail = s.replace('橋台', '').strip()
+            return f'{tail}橋台' if tail else s
+        return s
 
-    # 路面外框 + 左右橋護欄帶
-    _rect(msp, ox, oy, fw_d, sl_d, layer='2')
-    _rect(msp, ox, oy, rw_d, sl_d, layer='2')
-    _rect(msp, ox + fw_d - rw_d, oy, rw_d, sl_d, layer='2')
-    msp.add_line((ox + fw_d / 2.0, oy), (ox + fw_d / 2.0, oy + sl_d),
-                 dxfattribs={'layer': '4', 'linetype': 'CENTER'})
+    _add_text(msp, _fmt_sup_lbl(plan.start_support), ox + fw_d / 2.0, oy - 0.35 * k, 0.40 * k,
+              layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
+    _add_text(msp, _fmt_sup_lbl(plan.end_support), ox + fw_d / 2.0, oy + sl_d + 0.35 * k, 0.40 * k,
+              layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
-    # 既有橋梁尺寸恆放「左側＋下側」：0° 時跨長在左、寬度在下；90° 時跨長在圖塊左(轉後在下)、寬度在圖塊上(轉後在左)
-    _draw_vdim(msp, ox - 1.05 * k, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox, k=k, right=False, text_rot=text_rot)
-    rot90_up = int(round(abs(text_rot))) % 180 == 90
+    # 路面外框 + 左右橋護欄帶（長度 oy～oy+sl_d 與下構兩側背牆總長一致；基本線條一律青藍色）
+    _rect(msp, ox, oy, fw_d, sl_d, layer=STRUCT_LAYER)
+    _rect(msp, ox, oy, rw_d, sl_d, layer=STRUCT_LAYER)
+    _rect(msp, ox + fw_d - rw_d, oy, rw_d, sl_d, layer=STRUCT_LAYER)
+
+    # 既有橋梁尺寸恆放「左側＋下側」：0° 跨長在左、寬度在下；90° 跨長在左(轉後在下)、寬度在上(轉後在左)；270° 跨長在右(轉後在下)、寬度在下(轉後在左)
+    rot_up = int(round(-text_rot)) % 360
+    rot90_up = (rot_up == 90)
+    rot270_up = (rot_up == 270)
+    if rot270_up:
+        _draw_vdim(msp, ox + fw_d + 1.05 * k, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox + fw_d, k=k, right=True, text_rot=text_rot)
+    else:
+        _draw_vdim(msp, ox - 1.05 * k, oy, oy + sl_d, f'{int(round(span_l * 100))}', ext_x=ox, k=k, right=False, text_rot=text_rot)
     net_w = max(0.0, full_w - 2.0 * rw)
     if rot90_up:
-        y_w_in = oy + sl_d + sup_h + 0.95 * k
-        _draw_hdim(msp, ox, ox + rw_d, y_w_in, f'{int(round(rw * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot)
+        y_w_in = oy + sl_d + 1.15 * k
+        _draw_hdim(msp, ox, ox + rw_d, y_w_in, f'{int(round(rw * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot, text_k=k)
         if net_w > 0.05:
-            _draw_hdim(msp, ox + rw_d, ox + fw_d - rw_d, y_w_in, f'{int(round(net_w * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot)
-        _draw_hdim(msp, ox + fw_d - rw_d, ox + fw_d, y_w_in, f'{int(round(rw * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot)
+            _draw_hdim(msp, ox + rw_d, ox + fw_d - rw_d, y_w_in, f'{int(round(net_w * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot, text_k=k)
+        _draw_hdim(msp, ox + fw_d - rw_d, ox + fw_d, y_w_in, f'{int(round(rw * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=text_rot, text_k=k)
         y_w_out = y_w_in + 1.05 * k
         _draw_hdim(msp, ox, ox + fw_d, y_w_out, f'{int(round(full_w * 100))}', ext_y=oy + sl_d, k=k, above=True, text_rot=text_rot)
-        y_bot_out = oy - sup_h - 0.95 * k
+        y_bot_out = oy - 1.15 * k
     else:
-        y_bot_in = oy - sup_h - 0.95 * k
-        _draw_hdim(msp, ox, ox + rw_d, y_bot_in, f'{int(round(rw * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot)
+        y_bot_in = oy - 1.15 * k
+        _draw_hdim(msp, ox, ox + rw_d, y_bot_in, f'{int(round(rw * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot, text_k=k)
         if net_w > 0.05:
-            _draw_hdim(msp, ox + rw_d, ox + fw_d - rw_d, y_bot_in, f'{int(round(net_w * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot)
-        _draw_hdim(msp, ox + fw_d - rw_d, ox + fw_d, y_bot_in, f'{int(round(rw * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot)
+            _draw_hdim(msp, ox + rw_d, ox + fw_d - rw_d, y_bot_in, f'{int(round(net_w * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot, text_k=k)
+        _draw_hdim(msp, ox + fw_d - rw_d, ox + fw_d, y_bot_in, f'{int(round(rw * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=text_rot, text_k=k)
         y_bot_out = y_bot_in - 1.05 * k
         _draw_hdim(msp, ox, ox + fw_d, y_bot_out, f'{int(round(full_w * 100))}', ext_y=oy, k=k, above=False, text_rot=text_rot)
 
@@ -1535,7 +1727,7 @@ def _draw_deck_plan_upper(
         fd = normalize_flow_direction(flow_direction)
         base_title_y = y_bot_out - 0.90 * k
         title_y = base_title_y - (1.0 * k if fd in (FLOW_L2R, FLOW_R2L) else 0.25 * k)
-        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover)
+        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover, flow_offset_rel=flow_offset_rel)
         sc_tag = 'N.T.S.' if abs(sx - sy) > 0.01 else f'1:{int(round(scale / sx))}'
         title_prefix = f'{bridge_name}' if bridge_name else f'第{plan.span_index}跨'
         _draw_drawing_title(msp, title or f'{title_prefix}橋面平面圖(上構：路面＋護欄)', sc_tag, ox + fw_d / 2.0, title_y, k)
@@ -1559,6 +1751,7 @@ def _draw_side_elevation(
     ext_lines: list[ExtensionLine] | None = None,
     show_railing: bool = True,
     girder_code: str = '',
+    a1_on_right: bool = False,
 ) -> tuple[float, float]:
     """繪製縱向左側視圖或右側視圖（上構：護欄＋橋面板側面；下構：外緣主梁＋兩端支承；可隱藏護欄）。"""
     span_l = max(3.0, float(plan.span_length_m or 15.0))
@@ -1578,21 +1771,22 @@ def _draw_side_elevation(
     y_dtop = y_dbot + deck_t
     y_rtop = y_dtop + rail_h
 
-    # 兩端支承（文字放於支承底緣外，避免與輪廓線及尺寸擠壓）
-    l_lbl = plan.start_support if side == 'left' else plan.end_support
-    r_lbl = plan.end_support if side == 'left' else plan.start_support
+    # 兩端支承（文字放於支承底緣外，避免與輪廓線及尺寸擠壓；a1_on_right=True 時水平鏡像）
+    left_is_start = (side == 'left') ^ bool(a1_on_right)
+    l_lbl = plan.start_support if left_is_start else plan.end_support
+    r_lbl = plan.end_support if left_is_start else plan.start_support
     _rect(msp, ox - sup_w * 0.3, oy, sup_w, sup_h, layer='4')
     _rect(msp, ox + span_l - sup_w * 0.7, oy, sup_w, sup_h, layer='4')
-    _add_text(msp, l_lbl, ox + sup_w * 0.2, oy - 0.32 * k, 0.32 * k, layer='4', align=TextEntityAlignment.TOP_CENTER)
-    _add_text(msp, r_lbl, ox + span_l - sup_w * 0.2, oy - 0.32 * k, 0.32 * k, layer='4', align=TextEntityAlignment.TOP_CENTER)
+    _add_text(msp, l_lbl, ox + sup_w * 0.2, oy - 0.32 * k, 0.40 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    _add_text(msp, r_lbl, ox + span_l - sup_w * 0.2, oy - 0.32 * k, 0.40 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
 
-    # 下構：外緣主梁側面
+    # 下構：外緣主梁側面（基本線條藍色）
     if g_h > 0.02:
         _rect(msp, ox, y_gbot, span_l, g_h, layer='3')
     # 上構：橋面板側面 + 護欄立面（可依 show_railing 隱藏橋護欄）
-    _rect(msp, ox, y_dbot, span_l, deck_t, layer='2')
+    _rect(msp, ox, y_dbot, span_l, deck_t, layer=STRUCT_LAYER)
     if show_railing and rail_h > 0.01:
-        _rect(msp, ox, y_dtop, span_l, rail_h, layer='2')
+        _rect(msp, ox, y_dtop, span_l, rail_h, layer=STRUCT_LAYER)
 
     # 既有尺寸改放左側（上構／主梁高）與下側（跨長），右側淨空給引線說明
     _draw_hdim(msp, ox, ox + span_l, oy - 0.95 * k, f'{int(round(span_l * 100))}', ext_y=oy, k=k, above=False)
@@ -1600,10 +1794,14 @@ def _draw_side_elevation(
     if g_h > 0.02:
         _draw_vdim(msp, ox - 0.95 * k, y_gbot, y_dbot, f'{int(round(g_h * 100))}', ext_x=ox, k=k, right=False)
 
-    # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)）
+    # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)；a1_on_right=True 時水平鏡像 X）
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
     side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
+    if a1_on_right:
+        side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3))) for a in side_anns]
     side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index]
+    if a1_on_right:
+        side_exts = [replace(ln, x1=round(span_l - ln.x1, 3), x2=round(span_l - ln.x2, 3)) for ln in side_exts]
     _draw_annotations_in_view(
         msp, side_anns, ox, y_gbot, span_l, k=k, ref_height_m=g_h + deck_t + rail_h,
         ext_lines=side_exts, text_x=ox + span_l + 1.8 * k,
@@ -1612,13 +1810,14 @@ def _draw_side_elevation(
     for ann_w, sx, sz, sw, sh in side_wrap_strips(anns if wrap_anns is None else wrap_anns, side, plan.span_index, full_width_m=sec.full_width,
                                                   girder_height_m=g_h, cantilever_m=sec.cantilever_width,
                                                   span_length_m=span_l, girder_code=girder_code):
-        rx, ry = ox + sx, y_gbot + sz
-        _rect(msp, rx, ry, sw, sh, layer='1')
-        hatch = msp.add_hatch(dxfattribs={'layer': '1'})
+        rx = ox + ((span_l - sx - sw) if a1_on_right else sx)
+        ry = y_gbot + sz
+        _rect(msp, rx, ry, sw, sh, layer='2')
+        hatch = msp.add_hatch(dxfattribs={'layer': '2'})
         hatch.set_pattern_fill('ANSI31', scale=max(0.02, 0.05 * k))
         hatch.paths.add_polyline_path([(rx, ry), (rx + sw, ry), (rx + sw, ry + sh), (rx, ry + sh)], is_closed=True)
-        _draw_vdim(msp, rx - 0.35 * k, ry, ry + sh, _cm(sh), ext_x=rx, k=k * 0.8, right=False)
-        _add_text(msp, ann_w.target_no or ann_w.id, rx + sw / 2.0, ry + sh + 0.1 * k, 0.28 * k, layer='1',
+        _draw_vdim(msp, rx - 0.35 * k, ry, ry + sh, _cm(sh), ext_x=rx, k=k * 0.8, right=False, text_k=k)
+        _add_text(msp, ann_w.target_no or ann_w.id, rx + sw / 2.0, ry + sh + 0.1 * k, 0.40 * k, layer='TEXT',
                   align=TextEntityAlignment.BOTTOM_CENTER)
 
     side_name = '右側視圖' if side == 'right' else '左側視圖'
@@ -1762,6 +1961,8 @@ def _build_dxf_document(
     scale: int = 100,
     annotations: list[DefectAnnotation] | None = None,
     flow_direction: str | None = None,
+    flow_direction_upper: str | None = None,
+    flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] | None = None,
     extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
@@ -1848,6 +2049,16 @@ def _build_dxf_document(
     flow_dir = normalize_flow_direction(
         flow_direction if flow_direction is not None else (data.flow_direction if data else FLOW_NONE)
     )
+    flow_dir_up = normalize_flow_direction(
+        flow_direction_upper if flow_direction_upper is not None else (
+            getattr(data, 'flow_direction_upper', flow_dir) if data else flow_dir
+        )
+    )
+    flow_dir_lo = normalize_flow_direction(
+        flow_direction_lower if flow_direction_lower is not None else (
+            getattr(data, 'flow_direction_lower', flow_dir) if data else flow_dir
+        )
+    )
     flow_off = tuple(flow_offset_rel) if flow_offset_rel is not None else (
         tuple(getattr(data, 'flow_offset_rel', (0.0, 0.0))) if data else (0.0, 0.0)
     )
@@ -1871,7 +2082,7 @@ def _build_dxf_document(
     fit_notes_block(active_plan, len(anns))   # 說明框高度依文字長度調整，文字不超出框
 
     doc = ezdxf.new('R2010')
-    _setup_doc(doc)
+    _setup_doc(doc, k=k)
     msp = doc.modelspace()
 
     # ── 繪製各頁標準圖框（S-1、S-1a…，對齊 乾淨圖框.dxf 79.4×55.4）──
@@ -1906,18 +2117,19 @@ def _build_dxf_document(
             _place_image(loc_img, (loc_x, loc_y, loc_w, loc_h))
         # 指北針繪於圖片之後且置於左上角（北港風格），獨立最上層圖層 BMS-指北針（SCR 並執行 DRAWORDER 置頂）
         _draw_north_arrow(msp, loc_x + 1.5 * k, loc_y + loc_h - 1.8 * k, 0.75 * k, layer=NORTH_LAYER)
-        # 對齊空白標準配置圖：置中底線「橋梁位置圖」＋獨立小字「N.T.S.」，下方靠左依序列「橋梁經緯度」與「參考地標」
-        _add_text(msp, '%%U橋梁位置圖', loc_x + loc_w / 2.0, loc_y - 0.35 * k, 0.50 * k,
+        # 對齊空白標準配置圖：橋梁位置圖標題(0.60)、N.T.S.(0.40)、經緯度(0.50，下移0.7)、參考地標(0.50，依經緯度下移0.7)，一律 0 圖層
+        _add_text(msp, '%%U橋梁位置圖', loc_x + loc_w / 2.0, loc_y - 0.35 * k, 0.60 * k,
                   layer='0', align=TextEntityAlignment.TOP_CENTER)
-        _add_text(msp, 'N.T.S.', loc_x + loc_w / 2.0, loc_y - 1.05 * k, 0.28 * k,
+        _add_text(msp, 'N.T.S.', loc_x + loc_w / 2.0, loc_y - 1.15 * k, 0.40 * k,
                   layer='0', align=TextEntityAlignment.TOP_CENTER)
         lat = str(excel_values.get('lat') or '').strip()
         lon = str(excel_values.get('lon') or '').strip()
         landmark = str(excel_values.get('landmark') or '').strip()
+        lat_y = loc_y - 2.45 * k
         if lat or lon:
-            _add_text(msp, f'橋梁經緯度：N {lat or "—"} , E {lon or "—"}', loc_x, loc_y - 1.75 * k, 0.38 * k, layer='TEXT')
+            _add_text(msp, f'橋梁經緯度：N {lat or "—"} , E {lon or "—"}', loc_x, lat_y, 0.50 * k, layer='0')
         if landmark:
-            _add_text(msp, f'參考地標：{landmark}', loc_x, loc_y - 2.35 * k, 0.38 * k, layer='TEXT')
+            _add_text(msp, f'參考地標：{landmark}', loc_x, lat_y - 0.70 * k, 0.50 * k, layer='0')
 
     # ── Zone 2: 05.otherPic 獨立逐張照片紅框（15.00×11.25 @ 1:100）＋ 自動換行 %%U 標題 ──
     photo_blocks = active_plan.blocks_of(BLOCK_PHOTO)
@@ -1940,10 +2152,11 @@ def _build_dxf_document(
             px = bx
             py = by + max(0.0, blk_ph.height - ph_h)
             _rect(msp, px, py, pw, ph_h, layer='1')
-            cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
-            # 以 MTEXT 置中（attachment_point=2）限寬自動換行，對齊空白範本且避免撞到隔壁照片框
-            _add_mtext(msp, cap, px + pw / 2.0, py - 0.25 * k, 0.50 * k, layer='TEXT',
-                       width=max(4.0 * k, pw - 0.4 * k), attachment_point=2)
+            raw_cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
+            cap = format_cad_photo_caption(raw_cap, anns)
+            # 依照片框寬度 pw 靠左對齊（attachment_point=1）自動斷行，黃色字高 0.60*k
+            _add_mtext(msp, cap, px, py - 0.25 * k, 0.60 * k, layer='2',
+                       width=max(4.0 * k, pw), attachment_point=1, wrap_cjk=True)
             p_file = Path(ph['path'])
             if p_file.is_file():
                 _place_image(p_file, (px, py, pw, ph_h))
@@ -2067,7 +2280,13 @@ def _build_dxf_document(
                     text_x=cx + body_w / 2.0 + 2.4 * k,
                     top_y=cy + body_h / 2.0 + 1.8 * k,
                 )
-            rot_fd = {FLOW_L2R: FLOW_B2T, FLOW_R2L: FLOW_T2B, FLOW_T2B: FLOW_L2R, FLOW_B2T: FLOW_R2L}.get(flow_dir, flow_dir) if rot % 180 == 90 else flow_dir
+            cur_fd = flow_dir_up if view_kind == VIEW_PLAN_UPPER else flow_dir_lo
+            if rot == 90:
+                rot_fd = {FLOW_L2R: FLOW_B2T, FLOW_R2L: FLOW_T2B, FLOW_T2B: FLOW_L2R, FLOW_B2T: FLOW_R2L}.get(cur_fd, cur_fd)
+            elif rot == 270:
+                rot_fd = {FLOW_L2R: FLOW_T2B, FLOW_R2L: FLOW_B2T, FLOW_T2B: FLOW_R2L, FLOW_B2T: FLOW_L2R}.get(cur_fd, cur_fd)
+            else:
+                rot_fd = cur_fd
             _draw_flow_arrow_dxf(msp, rot_fd, cx - body_w / 2.0, cy - body_h / 2.0, body_w, body_h,
                                  k=k, mode='plan_rot90' if rot % 180 == 90 else 'plan',
                                  crossover=str(excel_values.get('crossover') or '').strip(),
@@ -2122,7 +2341,7 @@ def _build_dxf_document(
             blk_up,
             lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_up, _b=blk_up: _draw_deck_plan_upper(
                 target, _pm, ox, oy, _anns_for(_b), scale=scale, k=k, bridge_name=bridge_name, title=_title_for(_b),
-                flow_direction=flow_dir, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
+                flow_direction=flow_dir_up, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
                 scale_x=sxb, scale_y=syb, text_rot=trot,
             ),
             view_anns=up_anns_b, title_text=t_up, pm=pm_up, view_kind=VIEW_PLAN_UPPER,
@@ -2131,7 +2350,7 @@ def _build_dxf_document(
     # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉與非等比縮放）──
     if not active_plan.blocks_of(BLOCK_PLAN_LOWER):
         _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k,
-                        flow_direction=flow_dir, crossover=crossover_txt, ext_lines=ext_lines)
+                        flow_direction=flow_dir_lo, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines)
     for blk_lo in _visible_blocks(BLOCK_PLAN_LOWER):
         pm_lo = _plan_of(blk_lo.ref_no)
         lo_anns_b = [a for a in _anns_for(blk_lo) if a.view == VIEW_PLAN and a.span_index == pm_lo.span_index]
@@ -2141,7 +2360,7 @@ def _build_dxf_document(
             blk_lo,
             lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_lo, _b=blk_lo: _draw_deck_plan(
                 target, _pm, ox, oy, _anns_for(_b), scale=scale, k=k, title=_title_for(_b),
-                flow_direction=flow_dir, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
+                flow_direction=flow_dir_lo, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
                 scale_x=sxb, scale_y=syb, text_rot=trot,
             ),
             view_anns=lo_anns_b, title_text=t_lo, pm=pm_lo, view_kind=VIEW_PLAN,
@@ -2160,45 +2379,54 @@ def _build_dxf_document(
             sl_d = tot_sl * syb
             rw_m = float(plan.railing_width_m) if float(plan.railing_width_m or 0.0) > 0.01 else 0.40
             rw = rw_m * sxb
-            rot90_f = int(round(abs(trot))) % 180 == 90
-            _rect(target, ox, oy, fw_d, sl_d, layer='2')
-            _rect(target, ox, oy, rw, sl_d, layer='2')
-            _rect(target, ox + fw_d - rw, oy, rw, sl_d, layer='2')
-            target.add_line((ox + fw_d / 2.0, oy), (ox + fw_d / 2.0, oy + sl_d),
-                            dxfattribs={'layer': '4', 'linetype': 'CENTER'})
-            # 0° 時 A1/P1..Pn-1/A2 置於左側；90° 時置於圖塊右側（逆時針轉 90° 後落於上方，不與下方尺寸重疊）
-            lbl_x = (ox + fw_d + 0.55 * k) if rot90_f else (ox - 0.35 * k)
+            rot_f = int(round(-trot)) % 360
+            rot90_f = (rot_f == 90)
+            rot270_f = (rot_f == 270)
+            # 上構不加中心線；基本線條一律藍色，橋墩虛線套用 0.02*k 線型比例，A1/P1..Pn-1/A2 文字紅色 0.40
+            _rect(target, ox, oy, fw_d, sl_d, layer=STRUCT_LAYER)
+            _rect(target, ox, oy, rw, sl_d, layer=STRUCT_LAYER)
+            _rect(target, ox + fw_d - rw, oy, rw, sl_d, layer=STRUCT_LAYER)
+            # 0° 在左；90° 在圖塊右(轉後在上)；270° 在圖塊左(轉後在上)，均不與下側尺寸重疊
+            lbl_x = (ox + fw_d + 0.55 * k) if rot90_f else (ox - (0.55 if rot270_f else 0.35) * k)
             lbl_align = TextEntityAlignment.MIDDLE_LEFT if rot90_f else TextEntityAlignment.MIDDLE_RIGHT
-            _add_text(target, 'A1橋台', lbl_x, oy, 0.36 * k, layer='4', align=lbl_align, rotation=trot)
-            _add_text(target, 'A2橋台', lbl_x, oy + sl_d, 0.36 * k, layer='4', align=lbl_align, rotation=trot)
+            _add_text(target, 'A1橋台', lbl_x, oy, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
+            _add_text(target, 'A2橋台', lbl_x, oy + sl_d, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
             acc_y = oy
             for pi, sl_i in enumerate(span_lens, 1):
                 seg_h = sl_i * syb
-                _draw_vdim(target, ox - 1.25 * k, acc_y, acc_y + seg_h, f'{int(round(sl_i * 100))}',
-                           ext_x=ox, k=k * 0.85, right=False, text_rot=trot)
+                if rot270_f:
+                    _draw_vdim(target, ox + fw_d + 1.25 * k, acc_y, acc_y + seg_h, f'{int(round(sl_i * 100))}',
+                               ext_x=ox + fw_d, k=k * 0.85, right=True, text_rot=trot, text_k=k)
+                else:
+                    _draw_vdim(target, ox - 1.25 * k, acc_y, acc_y + seg_h, f'{int(round(sl_i * 100))}',
+                               ext_x=ox, k=k * 0.85, right=False, text_rot=trot, text_k=k)
                 if pi < span_count:
                     yp = acc_y + seg_h
-                    target.add_line((ox, yp), (ox + fw_d, yp), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
-                    _add_text(target, f'P{pi}', lbl_x, yp, 0.36 * k, layer='4', align=lbl_align, rotation=trot)
+                    target.add_line((ox, yp), (ox + fw_d, yp), dxfattribs={'layer': '4', 'color': 4, 'linetype': 'DASHED', 'ltscale': _ACTIVE_LTSCALE})
+                    _add_text(target, f'P{pi}', lbl_x, yp, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
                 acc_y += seg_h
-            # 外層全橋總長尺寸（0° 在左、90° 轉後在下，與各跨內層尺寸成雙層標註）
-            _draw_vdim(target, ox - 2.35 * k, oy, oy + sl_d, f'{int(round(tot_sl * 100))}',
-                       ext_x=ox, k=k, right=False, text_rot=trot)
-            # 寬度尺寸：0° 在下、90° 在圖塊上側（逆時針轉 90° 後恆在左側）
+            # 外層全橋總長尺寸（0° 在左；90° 在左→轉後在下；270° 在右→轉後在下）
+            if rot270_f:
+                _draw_vdim(target, ox + fw_d + 2.35 * k, oy, oy + sl_d, f'{int(round(tot_sl * 100))}',
+                           ext_x=ox + fw_d, k=k, right=True, text_rot=trot)
+            else:
+                _draw_vdim(target, ox - 2.35 * k, oy, oy + sl_d, f'{int(round(tot_sl * 100))}',
+                           ext_x=ox, k=k, right=False, text_rot=trot)
+            # 寬度尺寸：0°/270° 在下、90° 在圖塊上側（轉後恆在左側）
             net_w_m = max(0.0, full_w - 2.0 * rw_m)
             if rot90_f:
                 y_w_in = oy + sl_d + 0.95 * k
-                _draw_hdim(target, ox, ox + rw, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=trot)
+                _draw_hdim(target, ox, ox + rw, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=trot, text_k=k)
                 if net_w_m > 0.05:
-                    _draw_hdim(target, ox + rw, ox + fw_d - rw, y_w_in, f'{int(round(net_w_m * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=trot)
-                _draw_hdim(target, ox + fw_d - rw, ox + fw_d, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=trot)
+                    _draw_hdim(target, ox + rw, ox + fw_d - rw, y_w_in, f'{int(round(net_w_m * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=trot, text_k=k)
+                _draw_hdim(target, ox + fw_d - rw, ox + fw_d, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy + sl_d, k=k * 0.85, above=True, text_rot=trot, text_k=k)
                 _draw_hdim(target, ox, ox + fw_d, y_w_in + 1.05 * k, f'{int(round(full_w * 100))}', ext_y=oy + sl_d, k=k, above=True, text_rot=trot)
             else:
                 y_w_in = oy - 0.95 * k
-                _draw_hdim(target, ox, ox + rw, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=trot)
+                _draw_hdim(target, ox, ox + rw, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=trot, text_k=k)
                 if net_w_m > 0.05:
-                    _draw_hdim(target, ox + rw, ox + fw_d - rw, y_w_in, f'{int(round(net_w_m * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=trot)
-                _draw_hdim(target, ox + fw_d - rw, ox + fw_d, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=trot)
+                    _draw_hdim(target, ox + rw, ox + fw_d - rw, y_w_in, f'{int(round(net_w_m * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=trot, text_k=k)
+                _draw_hdim(target, ox + fw_d - rw, ox + fw_d, y_w_in, f'{int(round(rw_m * 100))}', ext_y=oy, k=k * 0.85, above=False, text_rot=trot, text_k=k)
                 _draw_hdim(target, ox, ox + fw_d, y_w_in - 1.05 * k, f'{int(round(full_w * 100))}', ext_y=oy, k=k, above=False, text_rot=trot)
             # 繪製各跨上構缺失標註（橋面清理為全橋 1 座，強制置中於全橋中央而非擠在 S1；傳入 plan_model 避免緊貼橋緣重複標註）
             clean_anns = [a for a in all_anns if a.view == VIEW_PLAN_UPPER and normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN]
@@ -2234,7 +2462,7 @@ def _build_dxf_document(
                 cur_y += sl_i * syb
                 tot_sl += sl_i
         if dt:
-            _draw_flow_arrow_dxf(target, flow_dir, ox, oy, fw_d, tot_sl * syb, k=k, mode='plan',
+            _draw_flow_arrow_dxf(target, flow_dir_up if upper else flow_dir_lo, ox, oy, fw_d, tot_sl * syb, k=k, mode='plan',
                                  y_override=oy - 1.95 * k, crossover=crossover_txt)
             sc_tag = 'N.T.S.' if abs(sxb - syb) > 0.01 else f'1:{int(round(scale / sxb))}'
             lbl = _title_for(blk_ref) if blk_ref is not None and _title_for(blk_ref) else (
@@ -2364,6 +2592,7 @@ def _build_dxf_document(
                         wrap_anns=None if blk_sd.group else anns, flow_direction=flow_dir, ext_lines=ext_lines,
                         show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                         girder_code=blk_sd.group,
+                        a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
                     )
                     drawn_sides.append((blk_sd.page, sx, sy, sw_s, sh_s, blk_sd.ref_no, sv_key))
                     for sk in skip_s:
@@ -2378,6 +2607,7 @@ def _build_dxf_document(
                             wrap_anns=None if _b.group else anns, flow_direction=flow_dir, ext_lines=ext_lines,
                             show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                             girder_code=_b.group,
+                            a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
                         ),
                     )
             finally:
@@ -2390,10 +2620,10 @@ def _build_dxf_document(
                 y_bot = sd_oy + sd_sh + 0.5 * k
                 y_top = hp_oy - 0.35 * k
                 if y_top > y_bot + 0.25:
-                    msp.add_line((hp_ox, y_bot), (hp_ox, y_top), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
+                    msp.add_line((hp_ox, y_bot), (hp_ox, y_top), dxfattribs={'layer': '4', 'linetype': 'DASHED', 'ltscale': _ACTIVE_LTSCALE})
                     msp.add_line(
                         (hp_ox + hp_bw, y_bot), (hp_ox + hp_bw, y_top),
-                        dxfattribs={'layer': '4', 'linetype': 'DASHED'},
+                        dxfattribs={'layer': '4', 'linetype': 'DASHED', 'ltscale': _ACTIVE_LTSCALE},
                     )
 
     # ── 跨視圖合併正交拉線（平面＋側視共用同編號 No.x → 單一幹管＋底托線，面積僅計主視圖不重複加總）──
@@ -2437,7 +2667,8 @@ def _build_dxf_document(
             bx, by = active_plan.sheet_width_m - 24.0 * k, active_plan.title_bar_h_m + 2.2 * k
             notes_w = 22.0 * k
         note_top_y = by + (blk_notes.height if blk_notes else 10.0 * k) - 0.5 * k
-        _add_mtext(msp, active_plan.general_note, bx, note_top_y, NOTE_TEXT_H * k, layer='TEXT', width=notes_w)
+        _add_mtext(msp, active_plan.general_note, bx, note_top_y, NOTE_TEXT_H * k, layer='TEXT',
+                   width=notes_w, wrap_cjk=True)
 
     return {
         'doc': doc,
@@ -2461,6 +2692,8 @@ def build_preview_dxf_doc(
     scale: int = 100,
     annotations: list[DefectAnnotation] | None = None,
     flow_direction: str | None = None,
+    flow_direction_upper: str | None = None,
+    flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] | None = None,
     extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
@@ -2472,6 +2705,7 @@ def build_preview_dxf_doc(
     st = _build_dxf_document(
         data, bridge_name, excel_values,
         scale=scale, annotations=annotations, flow_direction=flow_direction,
+        flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
         flow_offset_rel=flow_offset_rel, extension_lines=extension_lines,
         include_location=include_location, include_photos=include_photos,
         layout_plan=layout_plan, sheet_no=sheet_no, img_dir=None, stamp='preview',
@@ -2617,6 +2851,8 @@ def export_zwcad_package(
     scale: int = 100,
     annotations: list[DefectAnnotation] | None = None,
     flow_direction: str | None = None,
+    flow_direction_upper: str | None = None,
+    flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] | None = None,
     extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
@@ -2646,6 +2882,7 @@ def export_zwcad_package(
     st = _build_dxf_document(
         data, bridge_name, excel_values,
         scale=scale, annotations=annotations, flow_direction=flow_direction,
+        flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
         flow_offset_rel=flow_offset_rel, extension_lines=extension_lines,
         include_location=include_location, include_photos=include_photos,
         layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,

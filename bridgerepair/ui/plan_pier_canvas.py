@@ -72,9 +72,10 @@ def draw_flow_direction(
     crossover: str = '',
     offset: tuple[float, float] = (0.0, 0.0),
     rotated_90: bool = False,
+    rot_deg: int = 0,
     bounds: QRect | QRectF | None = None,
 ) -> QRectF | None:
-    """繪製工程「水流方向」箭頭與「跨越物體」標示（不標上下游側；轉 90° 時改為左右顯示；回傳外框供滑鼠拖曳）。"""
+    """繪製工程「水流方向」箭頭與「跨越物體」標示（不標上下游側；轉 90°/270° 時改為左右顯示；回傳外框供滑鼠拖曳）。"""
     fd = normalize_flow_direction(flow_dir)
     if fd == FLOW_NONE:
         return None
@@ -82,12 +83,20 @@ def draw_flow_direction(
         return None
 
     eff_fd = fd
-    if rotated_90:
+    rdeg = int(rot_deg or (90 if rotated_90 else 0)) % 360
+    if rdeg == 90:
         eff_fd = {
             FLOW_L2R: FLOW_B2T,
             FLOW_R2L: FLOW_T2B,
             FLOW_T2B: FLOW_L2R,
             FLOW_B2T: FLOW_R2L,
+        }.get(fd, fd)
+    elif rdeg == 270:
+        eff_fd = {
+            FLOW_L2R: FLOW_T2B,
+            FLOW_R2L: FLOW_B2T,
+            FLOW_T2B: FLOW_R2L,
+            FLOW_B2T: FLOW_L2R,
         }.get(fd, fd)
 
     dx, dy = float(offset[0] or 0.0), float(offset[1] or 0.0)
@@ -328,7 +337,8 @@ class DeckPlanCanvas(QWidget):
         return self._layer_mode
 
     def set_rotation(self, deg: int):
-        self._rotation_deg = 90 if int(deg or 0) % 180 == 90 else 0
+        d = int(deg or 0) % 360
+        self._rotation_deg = d if d in (0, 90, 270) else (90 if d % 180 == 90 else 0)
         self.overlay.callout_gap_px = 42.0
         self.update()
 
@@ -342,7 +352,7 @@ class DeckPlanCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
-        if self._rotation_deg == 90:
+        if self._rotation_deg in (90, 270):
             self._render_rotated_90(p, rect)
             return
         m = self._model
@@ -399,64 +409,77 @@ class DeckPlanCanvas(QWidget):
 
         sx = draw_w / full_w
         sy = draw_h / span_l
-        self.overlay.set_transform(WorldTransform(deck_l, deck_b, sx, sy, full_w, span_l))
+        span_t, span_b = deck_t, deck_b
+        self.overlay.set_transform(WorldTransform(deck_l, span_b, sx, sy, full_w, span_l))
 
         def wx(xm: float) -> float:
             return deck_l + xm * sx
 
         def wy(ym: float) -> float:
-            # Y 軸里程增加方向：由下（0）往上（span_l），對應圖 3.2-2！
-            return deck_b - ym * sy
+            # Y 軸里程增加方向：由下（0）往上（span_l），對應圖 3.2-2（固定以 span_b 為基準，避免隨 deck_b 偏移）
+            return span_b - ym * sy
 
-        # 跨長含背牆／橋墩端短邊投影一半：主梁（橋面板）範圍 gy0～gy1，跨長範圍 0～span_l
-        span_t, span_b = deck_t, deck_b
-        gy0 = 0.0 if is_full_all else float(getattr(m, 'girder_y0_m', 0.0) or 0.0)
-        gy1 = span_l if is_full_all else float(getattr(m, 'girder_y1_m', 0.0) or 0.0)
+        # 跨長含背牆／橋墩端短邊投影一半：上構以兩側背牆外緣為起終點（0～span_l），下構主梁範圍 gy0～gy1
+        gy0 = 0.0 if (is_full_all or self._layer_mode == 'upper') else float(getattr(m, 'girder_y0_m', 0.0) or 0.0)
+        gy1 = span_l if (is_full_all or self._layer_mode == 'upper') else float(getattr(m, 'girder_y1_m', 0.0) or 0.0)
         if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
             gy0, gy1 = 0.0, span_l
         deck_t, deck_b = wy(gy1), wy(gy0)
         draw_h = deck_b - deck_t
 
-        # 1. 兩端支承：橋台＝背牆（位於跨長內、主梁端外側）；橋墩＝帽梁另一半投影（跨長外）
-        sup_h = 22.0
+        # 1. 兩端支承：上構隱藏橋台框、僅於上下顯示 A1橋台／A2橋台 文字；下構顯示背牆／帽梁投影
+        sup_h = 18.0 if self._layer_mode == 'upper' else 22.0
         sup_ext = min(18.0, draw_w * 0.06)
         abut = getattr(self, '_abut', None)
         side_dims: list[tuple[float, float, str]] = []      # 圖面外側（右）尺寸：背牆、橋座 B2、帽梁投影
         sup_start_lbl = '橋台 A1' if is_full_all else m.start_support
         sup_end_lbl = '橋台 A2' if is_full_all else m.end_support
         p.save()
-        for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
-            is_abut = str(lbl).startswith('橋台')
-            if is_abut:
-                real_m = gy0 if at_start else span_l - gy1
-                bh = max(real_m * sy, 18.0)
-                y_edge = deck_b if at_start else deck_t
-                band = QRectF(deck_l, y_edge if at_start else y_edge - bh, draw_w, bh)   # 橋台寬＝全寬（不外凸）
-                txt = f'{lbl}（背牆）'
-                if real_m > 0:
-                    side_dims.append((band.top(), band.bottom(), f'背牆 {fmt_num(real_m * 100, 1)}'))
-            else:
-                # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
-                cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
-                bh = max(cap * sy, 26.0) if cap > 0 else 18.0
-                band = QRectF(deck_l, span_b if at_start else span_t - bh, draw_w, bh)   # 帽梁投影寬＝全寬（不外凸）
-                code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
-                txt = f'{code}帽梁投影'
-                if cap > 0:
-                    side_dims.append((band.top(), band.bottom(), f'帽梁/2 {fmt_num(cap * 100, 1)}'))
-                sup_h = max(sup_h, bh)
-            p.setBrush(_SUPPORT_FILL)
-            p.setPen(QPen(_SUPPORT_EDGE, 1.3))
-            p.drawRect(band)
-            fsz = 8.8
-            p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
-            while fsz > 6.0 and QFontMetrics(p.font()).height() > band.height() + 1:
-                fsz -= 0.5
-                p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
+        if self._layer_mode == 'upper':
+            p.setFont(QFont('Microsoft JhengHei', 8.6, QFont.Weight.Bold))
             p.setPen(QColor('#1e3a8a'))
-            p.drawText(band, Qt.AlignmentFlag.AlignCenter, txt)
-            if is_abut:
-                sup_h = max(sup_h, bh)
+            for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
+                s_lbl = str(lbl or '').strip()
+                if s_lbl.startswith('橋台'):
+                    tail = s_lbl.replace('橋台', '').strip()
+                    txt = f'{tail}橋台' if tail else s_lbl
+                else:
+                    txt = s_lbl
+                band = QRectF(deck_l, deck_b + 2.0 if at_start else deck_t - 18.0, draw_w, 16.0)
+                p.drawText(band, Qt.AlignmentFlag.AlignCenter, txt)
+        else:
+            for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
+                is_abut = str(lbl).startswith('橋台')
+                if is_abut:
+                    real_m = gy0 if at_start else span_l - gy1
+                    bh = max(real_m * sy, 18.0)
+                    y_edge = deck_b if at_start else deck_t
+                    band = QRectF(deck_l, y_edge if at_start else y_edge - bh, draw_w, bh)   # 橋台寬＝全寬（不外凸）
+                    txt = f'{lbl}（背牆）'
+                    if real_m > 0:
+                        side_dims.append((band.top(), band.bottom(), f'背牆 {fmt_num(real_m * 100, 1)}'))
+                else:
+                    # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
+                    cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
+                    bh = max(cap * sy, 26.0) if cap > 0 else 18.0
+                    band = QRectF(deck_l, span_b if at_start else span_t - bh, draw_w, bh)   # 帽梁投影寬＝全寬（不外凸）
+                    code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
+                    txt = f'{code}帽梁投影'
+                    if cap > 0:
+                        side_dims.append((band.top(), band.bottom(), f'帽梁/2 {fmt_num(cap * 100, 1)}'))
+                    sup_h = max(sup_h, bh)
+                p.setBrush(_SUPPORT_FILL)
+                p.setPen(QPen(_SUPPORT_EDGE, 1.3))
+                p.drawRect(band)
+                fsz = 8.8
+                p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
+                while fsz > 6.0 and QFontMetrics(p.font()).height() > band.height() + 1:
+                    fsz -= 0.5
+                    p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
+                p.setPen(QColor('#1e3a8a'))
+                p.drawText(band, Qt.AlignmentFlag.AlignCenter, txt)
+                if is_abut:
+                    sup_h = max(sup_h, bh)
         p.restore()
 
         # 2. 橋面板外框與左右護欄帶
@@ -726,8 +749,10 @@ class DeckPlanCanvas(QWidget):
         self.overlay.paint(p)
 
     def _render_rotated_90(self, p: QPainter, rect: QRect):
-        """橫向 90° 平面圖繪製（逆時針轉 90°，與 CAD rotation=90 一致：A1 在右、A2 在左、X 軸由下往上），文字維持水平可讀。"""
+        """橫向平面圖繪製（90°＝A1在右／A2在左；270°＝A1在左／A2在右，皆與 CAD 旋轉一致，文字水平可讀）。"""
         m = self._model
+        rot270 = (self._rotation_deg == 270)
+        rot_tag = '橫向 270° (A1在左)' if rot270 else '橫向 90° (A1在右)'
         p.fillRect(rect, _BG)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(_BORDER, 1.0))
@@ -739,10 +764,10 @@ class DeckPlanCanvas(QWidget):
         layer_tag = '上構：路面＋護欄' if self._layer_mode == 'upper' else m.bridge_kind_label
         if is_full_all:
             p.drawText(QPointF(rect.left() + 10, rect.top() + 18),
-                       f'全橋簡單平面圖（S1～S{len(self._full_bridge_spans)}・全橋長 {fmt_num(sum(self._full_bridge_spans), 1)}m・橫向 90°）')
+                       f'全橋簡單平面圖（S1～S{len(self._full_bridge_spans)}・全橋長 {fmt_num(sum(self._full_bridge_spans), 1)}m・{rot_tag}）')
         else:
             p.drawText(QPointF(rect.left() + 10, rect.top() + 18),
-                       f'橋面板平面圖（第 {m.span_index} 跨・{layer_tag}・橫向 90°）')
+                       f'橋面板平面圖（第 {m.span_index} 跨・{layer_tag}・{rot_tag}）')
         self._draw_legend(p, rect)
 
         vis_anns = self.overlay.visible_items()
@@ -772,53 +797,72 @@ class DeckPlanCanvas(QWidget):
 
         sy = draw_w / span_l
         sx = draw_h / full_w
-        self.overlay.set_transform(WorldTransform(span_r_px, span_b_px, sx, sy, full_w, span_l, rotation_deg=90))
+        if rot270:
+            self.overlay.set_transform(WorldTransform(span_l_px, span_t_px, sx, sy, full_w, span_l, rotation_deg=270))
+        else:
+            self.overlay.set_transform(WorldTransform(span_r_px, span_b_px, sx, sy, full_w, span_l, rotation_deg=90))
 
         def px_of_y(ym: float) -> float:
-            return span_r_px - ym * sy
+            return (span_l_px + ym * sy) if rot270 else (span_r_px - ym * sy)
 
         def py_of_x(xm: float) -> float:
-            return span_b_px - xm * sx
+            return (span_t_px + xm * sx) if rot270 else (span_b_px - xm * sx)
 
-        gy0 = 0.0 if is_full_all else float(getattr(m, 'girder_y0_m', 0.0) or 0.0)
-        gy1 = span_l if is_full_all else float(getattr(m, 'girder_y1_m', 0.0) or 0.0)
+        gy0 = 0.0 if (is_full_all or self._layer_mode == 'upper') else float(getattr(m, 'girder_y0_m', 0.0) or 0.0)
+        gy1 = span_l if (is_full_all or self._layer_mode == 'upper') else float(getattr(m, 'girder_y1_m', 0.0) or 0.0)
         if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
             gy0, gy1 = 0.0, span_l
-        deck_l = px_of_y(gy1)
-        deck_r = px_of_y(gy0)
+        deck_l = min(px_of_y(gy0), px_of_y(gy1))
+        deck_r = max(px_of_y(gy0), px_of_y(gy1))
         deck_t = span_t_px
         deck_b = span_b_px
         deck_w = deck_r - deck_l
 
-        sup_w = 22.0
+        sup_w = 18.0 if self._layer_mode == 'upper' else 22.0
         sup_start_lbl = '橋台 A1' if is_full_all else m.start_support
         sup_end_lbl = '橋台 A2' if is_full_all else m.end_support
         p.save()
-        for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
-            is_abut = str(lbl).startswith('橋台')
-            if is_abut:
-                real_m = gy0 if at_start else span_l - gy1
-                bw = max(real_m * sy, 20.0)
-                band = QRectF(deck_r if at_start else deck_l - bw, deck_t, bw, draw_h)
-                txt = f'{lbl}'
-            else:
-                cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
-                bw = max(cap * sy, 22.0) if cap > 0 else 20.0
-                band = QRectF(span_r_px if at_start else span_l_px - bw, deck_t, bw, draw_h)
-                code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
-                txt = f'{code}'
-            sup_w = max(sup_w, band.width())
-            p.setBrush(_SUPPORT_FILL)
-            p.setPen(QPen(_SUPPORT_EDGE, 1.3))
-            p.drawRect(band)
+        if self._layer_mode == 'upper':
             p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
             p.setPen(QColor('#1e3a8a'))
-            p.save()
-            p.translate(band.center())
-            p.rotate(-90)
-            p.drawText(QRectF(-draw_h / 2.0, -band.width() / 2.0, draw_h, band.width()),
-                       Qt.AlignmentFlag.AlignCenter, txt)
-            p.restore()
+            for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
+                on_right = (not at_start) if rot270 else at_start
+                s_lbl = str(lbl or '').strip()
+                if s_lbl.startswith('橋台'):
+                    tail = s_lbl.replace('橋台', '').strip()
+                    txt = f'{tail}橋台' if tail else s_lbl
+                else:
+                    txt = s_lbl
+                tx_pos = deck_r + 2.0 if on_right else deck_l - 44.0
+                p.drawText(QRectF(tx_pos, deck_t - 18.0, 42.0, 16.0),
+                           Qt.AlignmentFlag.AlignLeft if on_right else Qt.AlignmentFlag.AlignRight, txt)
+        else:
+            for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
+                is_abut = str(lbl).startswith('橋台')
+                on_right = (not at_start) if rot270 else at_start
+                if is_abut:
+                    real_m = gy0 if at_start else span_l - gy1
+                    bw = max(real_m * sy, 20.0)
+                    band = QRectF(deck_r if on_right else deck_l - bw, deck_t, bw, draw_h)
+                    txt = f'{lbl}'
+                else:
+                    cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
+                    bw = max(cap * sy, 22.0) if cap > 0 else 20.0
+                    band = QRectF(span_r_px if on_right else span_l_px - bw, deck_t, bw, draw_h)
+                    code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
+                    txt = f'{code}'
+                sup_w = max(sup_w, band.width())
+                p.setBrush(_SUPPORT_FILL)
+                p.setPen(QPen(_SUPPORT_EDGE, 1.3))
+                p.drawRect(band)
+                p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
+                p.setPen(QColor('#1e3a8a'))
+                p.save()
+                p.translate(band.center())
+                p.rotate(-90)
+                p.drawText(QRectF(-draw_h / 2.0, -band.width() / 2.0, draw_h, band.width()),
+                           Qt.AlignmentFlag.AlignCenter, txt)
+                p.restore()
         p.restore()
 
         deck_rect = QRectF(deck_l, deck_t, deck_w, draw_h)
@@ -841,7 +885,7 @@ class DeckPlanCanvas(QWidget):
                 p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
                 for pi, sl_i in enumerate(self._full_bridge_spans[:-1], 1):
                     acc += sl_i
-                    xp = deck_r - (acc / max(tot_s, 1e-6)) * deck_w
+                    xp = (deck_l + (acc / max(tot_s, 1e-6)) * deck_w) if rot270 else (deck_r - (acc / max(tot_s, 1e-6)) * deck_w)
                     p.setPen(QPen(QColor('#475569'), 1.2, Qt.PenStyle.DashLine))
                     p.drawLine(QPointF(xp, deck_t), QPointF(xp, deck_b))
                     p.setPen(QColor('#1e3a8a'))
@@ -854,19 +898,21 @@ class DeckPlanCanvas(QWidget):
                 p.drawRect(QRectF(deck_l, deck_t, deck_w, rh_px))
                 p.drawRect(QRectF(deck_l, deck_b - rh_px, deck_w, rh_px))
             for jx, jw in m.joints_x:
-                y1 = py_of_x(jx)
-                y0 = py_of_x(jx + jw)
+                ya_j = py_of_x(jx)
+                yb_j = py_of_x(jx + jw)
+                y0_j, y1_j = min(ya_j, yb_j), max(ya_j, yb_j)
                 p.setBrush(QColor(245, 158, 11, 45))
                 p.setPen(QPen(_JOINT_LINE, 1.2, Qt.PenStyle.DashLine))
-                p.drawRect(QRectF(deck_l, y0, deck_w, max(2.0, y1 - y0)))
+                p.drawRect(QRectF(deck_l, y0_j, deck_w, max(2.0, y1_j - y0_j)))
             for d in m.diaphragms:
-                y_bot = py_of_x(d.x0)
-                y_top = py_of_x(d.x1)
+                ya_d = py_of_x(d.x0)
+                yb_d = py_of_x(d.x1)
+                y_top, y_bot = min(ya_d, yb_d), max(ya_d, yb_d)
                 dw_px = max(4.0, min(18.0, d.thickness_m * sy))
                 if d.y_ratio <= 1e-6:
-                    x_left = deck_r - dw_px
+                    x_left = deck_l if rot270 else (deck_r - dw_px)
                 elif d.y_ratio >= 1.0 - 1e-6:
-                    x_left = deck_l
+                    x_left = (deck_r - dw_px) if rot270 else deck_l
                 else:
                     x_left = px_of_y(d.y_center_m) - dw_px / 2.0
                 d_rect = QRectF(x_left, y_top, dw_px, max(4.0, y_bot - y_top))
@@ -883,9 +929,10 @@ class DeckPlanCanvas(QWidget):
                 p.setPen(QColor('#14532d'))
                 p.drawText(QRectF(deck_l + deck_w * 0.45 - 24, cy_px - 9, 48, 18), Qt.AlignmentFlag.AlignCenter, g.code)
             for sp in m.slab_panels:
-                s_rect = QRectF(px_of_y(sp.y1_m), py_of_x(sp.x1),
-                                max(8.0, px_of_y(sp.y0_m) - px_of_y(sp.y1_m)),
-                                max(10.0, py_of_x(sp.x0) - py_of_x(sp.x1)))
+                xa_s, xb_s = px_of_y(sp.y0_m), px_of_y(sp.y1_m)
+                ya_s, yb_s = py_of_x(sp.x0), py_of_x(sp.x1)
+                s_rect = QRectF(min(xa_s, xb_s), min(ya_s, yb_s),
+                                max(8.0, abs(xb_s - xa_s)), max(10.0, abs(yb_s - ya_s)))
                 p.setFont(QFont('Microsoft JhengHei', 7.2, QFont.Weight.Bold))
                 p.setPen(QColor('#1e293b'))
                 if s_rect.width() >= 22 and s_rect.height() >= 14:
@@ -897,9 +944,14 @@ class DeckPlanCanvas(QWidget):
             tot_all = sum(self._full_bridge_spans)
             acc = 0.0
             for sl_i in self._full_bridge_spans:
-                x_r = deck_r - (acc / max(tot_all, 1e-6)) * deck_w
-                acc += sl_i
-                x_l = deck_r - (acc / max(tot_all, 1e-6)) * deck_w
+                if rot270:
+                    x_l = deck_l + (acc / max(tot_all, 1e-6)) * deck_w
+                    acc += sl_i
+                    x_r = deck_l + (acc / max(tot_all, 1e-6)) * deck_w
+                else:
+                    x_r = deck_r - (acc / max(tot_all, 1e-6)) * deck_w
+                    acc += sl_i
+                    x_l = deck_r - (acc / max(tot_all, 1e-6)) * deck_w
                 _arrow_h(p, x_l, x_r, bot_y_in, f'{int(round(sl_i * 100))}', _DIM, above=False,
                          font_size=7.4, ext_from=deck_b + 2)
             _arrow_h(p, span_l_px, span_r_px, bot_y_in + 18.0, f'全橋長 {fmt_num(tot_all, 1)} m', _DIM, above=False,
@@ -959,7 +1011,8 @@ class DeckPlanCanvas(QWidget):
         p.save()
         p.setPen(QPen(_AXIS_RED, 1.5))
         p.setFont(QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold))
-        p.drawText(QPointF(span_l_px, deck_b + 54), '← Y 軸(里程 A1→A2)　|　↑ X 軸(全寬)')
+        axis_hint = '→ Y 軸(里程 A1→A2)　|　↓ X 軸(全寬)' if rot270 else '← Y 軸(里程 A1→A2)　|　↑ X 軸(全寬)'
+        p.drawText(QPointF(span_l_px, deck_b + 54), axis_hint)
         p.restore()
         self._flow_ref_sz = (max(40.0, draw_w), max(40.0, draw_h))
         f_off = (self._flow_rel[0] * self._flow_ref_sz[0], self._flow_rel[1] * self._flow_ref_sz[1])
@@ -967,7 +1020,7 @@ class DeckPlanCanvas(QWidget):
             p, self._flow_dir,
             span_l_px + draw_w / 2.0, span_r_px,
             deck_t, deck_b,
-            mode='plan', crossover=self._crossover, offset=f_off, rotated_90=True, bounds=rect,
+            mode='plan', crossover=self._crossover, offset=f_off, rot_deg=self._rotation_deg, bounds=rect,
         )
         self.overlay.paint(p)
 
@@ -1403,6 +1456,7 @@ class SideElevationCanvas(QWidget):
         self._side = 'left'  # 'left' (左側視圖) | 'right' (右側視圖)
         self._girder_code = ''  # '' (全橋外側) | '1G1' / '1G2' ... (指定主梁側視圖)
         self._show_railing = True
+        self._a1_on_right = False
         self._flow_dir = FLOW_NONE
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SIDE_LEFT, self)
         self.overlay.callout_gap_px = 42.0   # 既有尺寸改放左側與下側，右側淨空給引線說明
@@ -1453,6 +1507,13 @@ class SideElevationCanvas(QWidget):
 
     def show_railing(self) -> bool:
         return self._show_railing
+
+    def set_a1_on_right(self, flag: bool):
+        self._a1_on_right = bool(flag)
+        self.update()
+
+    def a1_on_right(self) -> bool:
+        return self._a1_on_right
 
     def paintEvent(self, _event):
         p = QPainter(self)
@@ -1505,8 +1566,10 @@ class SideElevationCanvas(QWidget):
             ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
             g_h = max(ghs) if ghs else 0.90
 
-        left_sup_lbl = plan.start_support if self._side == 'left' else plan.end_support
-        right_sup_lbl = plan.end_support if self._side == 'left' else plan.start_support
+        flip_a1 = bool(getattr(self, '_a1_on_right', False))
+        left_is_start = (self._side == 'left') ^ flip_a1
+        left_sup_lbl = plan.start_support if left_is_start else plan.end_support
+        right_sup_lbl = plan.end_support if left_is_start else plan.start_support
         l_abut = str(left_sup_lbl).startswith('橋台')
         r_abut = str(right_sup_lbl).startswith('橋台')
         # 主梁範圍（跨長含背牆；橋墩端主梁伸至墩中心）
@@ -1514,10 +1577,10 @@ class SideElevationCanvas(QWidget):
         gy1 = float(plan.girder_y1_m or span_l)
         if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
             gy0, gy1 = 0.0, span_l
-        off_l = gy0 if self._side == 'left' else span_l - gy1
-        off_r = span_l - gy1 if self._side == 'left' else gy0
-        cap_l = float((plan.start_cap_m if self._side == 'left' else plan.end_cap_m) or 0.0)
-        cap_r = float((plan.end_cap_m if self._side == 'left' else plan.start_cap_m) or 0.0)
+        off_l = gy0 if left_is_start else span_l - gy1
+        off_r = span_l - gy1 if left_is_start else gy0
+        cap_l = float((plan.start_cap_m if left_is_start else plan.end_cap_m) or 0.0)
+        cap_r = float((plan.end_cap_m if left_is_start else plan.start_cap_m) or 0.0)
 
         bear_pier = pier.bearing_height_m if pier is not None else 0.15
         cap_h_pier = (pier.cap_height_m if (pier is not None and pier.has_cap_beam) else 0.80)
@@ -1562,8 +1625,11 @@ class SideElevationCanvas(QWidget):
         gx0 = ox + off_l * sx                 # 主梁左端
         gx1 = ox + draw_w - off_r * sx        # 主梁右端
 
-        # 座標原點為左下角跨長起點之主梁底 (0, 0)
-        self.overlay.set_transform(WorldTransform(ox, y_girder_bot, sx, sy, span_l, max(1.0, g_h + deck_t + rail_h)))
+        # 座標原點為左下角跨長起點之主梁底 (0, 0)；勾選「A1在右側」時水平鏡像 X 軸
+        self.overlay.set_transform(
+            WorldTransform(ox + draw_w if flip_a1 else ox, y_girder_bot, sx, sy, span_l,
+                           max(1.0, g_h + deck_t + rail_h), flip_x=flip_a1)
+        )
 
         # 地面線
         if abut is not None and (l_abut or r_abut):

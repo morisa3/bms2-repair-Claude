@@ -49,6 +49,8 @@ class BridgeData:
     cad: dict = field(default_factory=dict)            # 01.brigdeFEdata\\cad.json（斷面／擴建／橫隔梁／橋墩備份來源）
     annotations: list[DefectAnnotation] = field(default_factory=list)  # 01.brigdeFEdata\\annotations.json
     flow_direction: str = ''                           # 水流方向（'' | 'L2R' | 'R2L' | 'T2B' | 'B2T'）
+    flow_direction_upper: str = ''                     # 平面圖「上構」獨立水流方向
+    flow_direction_lower: str = ''                     # 平面圖「下構」獨立水流方向
     flow_offset_rel: tuple[float, float] = (0.0, 0.0)  # 水流方向圖示於平面圖的相對偏移 (dx_rel, dy_rel)
     diagram_state: dict = field(default_factory=dict)  # 各橋獨立製圖區按鈕狀態（橫向90°、圖層、跨號等）
     extension_lines: list[ExtensionLine] = field(default_factory=list)  # 手動延伸線段
@@ -180,6 +182,8 @@ def load(folder) -> BridgeData:
     data.annotations = anns
     extras = load_annotations_extras(folder)
     data.flow_direction = extras['flow_direction']
+    data.flow_direction_upper = extras.get('flow_direction_upper', data.flow_direction)
+    data.flow_direction_lower = extras.get('flow_direction_lower', data.flow_direction)
     data.flow_offset_rel = extras.get('flow_offset_rel', (0.0, 0.0))
     data.diagram_state = dict(extras.get('diagram_state') or {})
     data.extension_lines = extras['extension_lines']
@@ -305,13 +309,18 @@ def save_bridge_annotations(
     *,
     ref_width_m: float = 0.0,
     flow_direction: str = '',
+    flow_direction_upper: str | None = None,
+    flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] = (0.0, 0.0),
     extension_lines: list[ExtensionLine] | None = None,
     diagram_state: dict | None = None,
 ) -> Path:
     return save_annotations(
         folder, items, ref_width_m=ref_width_m,
-        flow_direction=flow_direction, flow_offset_rel=flow_offset_rel,
+        flow_direction=flow_direction,
+        flow_direction_upper=flow_direction_upper,
+        flow_direction_lower=flow_direction_lower,
+        flow_offset_rel=flow_offset_rel,
         extension_lines=extension_lines, diagram_state=diagram_state,
     )
 

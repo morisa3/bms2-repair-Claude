@@ -35,9 +35,27 @@ def _darken_for_white_paper(hex_color: str) -> str:
     # 亮青（圖層 '4'：輔助線／投影虛線）→ 深海藍
     if r <= 80 and g >= 200 and b >= 200:
         return f'#0369a1{alpha}'
-    # 亮綠（圖層 '3'：主梁）→ 深翠綠
+    # 亮綠（圖層 '3'：舊版主梁）→ 深翠綠
     if r <= 80 and g >= 200 and b <= 80:
         return f'#15803d{alpha}'
+    # 純藍（圖層 '5'/'4'/'3'：基本圖面線條）→ 白紙上深工程藍
+    if r <= 40 and g <= 40 and b >= 200:
+        return f'#1d4ed8{alpha}'
+    return hex_color
+
+
+def _lighten_for_dark_bg(hex_color: str) -> str:
+    """黑底 CAD 模式下將純藍 #0000ff 提亮為清晰工程藍 #3b82f6。"""
+    s = str(hex_color or '').strip()
+    if len(s) not in (7, 9) or not s.startswith('#'):
+        return hex_color
+    try:
+        r, g, b = int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16)
+    except ValueError:
+        return hex_color
+    alpha = s[7:9] if len(s) == 9 else ''
+    if r <= 40 and g <= 40 and b >= 200:
+        return f'#3b82f6{alpha}'
     return hex_color
 
 
@@ -64,7 +82,17 @@ def render_dxf_page_image(
         class _PreviewContext(RenderContext):
             def resolve_color(self, entity, *, resolved_layer=None):
                 c = super().resolve_color(entity, resolved_layer=resolved_layer)
-                return c if dark else _darken_for_white_paper(c)
+                return _lighten_for_dark_bg(c) if dark else _darken_for_white_paper(c)
+
+            def resolve_all(self, entity):
+                props = super().resolve_all(entity)
+                if getattr(props, 'color', None):
+                    props.color = _lighten_for_dark_bg(props.color) if dark else _darken_for_white_paper(props.color)
+                return props
+
+            def resolve_aci_color(self, aci, resolved_layer):
+                c = super().resolve_aci_color(aci, resolved_layer)
+                return _lighten_for_dark_bg(c) if dark else _darken_for_white_paper(c)
 
         ctx = _PreviewContext(doc)
         bg_hex = '#111827' if dark else '#ffffff'

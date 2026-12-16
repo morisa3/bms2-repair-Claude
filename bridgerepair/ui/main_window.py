@@ -1851,17 +1851,24 @@ class RepairWindow(QMainWindow):
             return
         ref_w = float(self.overview_panel._section_model.full_width or 0.0)
         flow_dir = self.overview_panel.section_diagram.flow_direction()
+        flow_dir_up = self.overview_panel.section_diagram.flow_direction_upper()
+        flow_dir_lo = self.overview_panel.section_diagram.flow_direction_lower()
         flow_off = self.overview_panel.section_diagram.flow_offset_rel()
         ext_lines = self.overview_panel.section_diagram.extension_lines()
         dstate = self.overview_panel.section_diagram.diagram_state()
         workspace.save_bridge_annotations(
             folder, items, ref_width_m=ref_w,
-            flow_direction=flow_dir, flow_offset_rel=flow_off,
+            flow_direction=flow_dir,
+            flow_direction_upper=flow_dir_up,
+            flow_direction_lower=flow_dir_lo,
+            flow_offset_rel=flow_off,
             extension_lines=ext_lines, diagram_state=dstate,
         )
         if self.data is not None:
             self.data.annotations = list(items)
             self.data.flow_direction = flow_dir
+            self.data.flow_direction_upper = flow_dir_up
+            self.data.flow_direction_lower = flow_dir_lo
             self.data.flow_offset_rel = flow_off
             self.data.diagram_state = dict(dstate)
             self.data.extension_lines = list(ext_lines)
@@ -1937,6 +1944,8 @@ class RepairWindow(QMainWindow):
                 merged_vals[k] = v
         anns = self.overview_panel.section_diagram.annotations()
         flow_dir = self.overview_panel.section_diagram.flow_direction()
+        flow_dir_up = self.overview_panel.section_diagram.flow_direction_upper()
+        flow_dir_lo = self.overview_panel.section_diagram.flow_direction_lower()
         flow_off = self.overview_panel.section_diagram.flow_offset_rel()
         ext_lines = self.overview_panel.section_diagram.extension_lines()
         # 有設定維修資料夾時匯出到 {維修資料夾}\cad_export（DXF 圖片連結隨成果一起保存）
@@ -1951,6 +1960,8 @@ class RepairWindow(QMainWindow):
                 scale=scale,
                 annotations=anns,
                 flow_direction=flow_dir,
+                flow_direction_upper=flow_dir_up,
+                flow_direction_lower=flow_dir_lo,
                 flow_offset_rel=flow_off,
                 extension_lines=ext_lines,
                 include_location=include_location,

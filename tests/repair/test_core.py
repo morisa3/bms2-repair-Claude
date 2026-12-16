@@ -763,14 +763,14 @@ def test_leader_callouts_group_same_number(tmp_path):
     assert sum(1 for e in msp if e.dxftype() == 'HATCH' and e.dxf.solid_fill) == 5
     # 引線：每處一條垂直落線到同一條水平線
     x_txt = mt[0].dxf.insert[0]
-    rails = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '2'
+    rails = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '1'
              and abs(e.dxf.start[1] - e.dxf.end[1]) < 1e-9 and abs(e.dxf.end[0] - x_txt) < 0.3]
     assert len(rails) == 1
     rail_y = rails[0].dxf.start[1]
     # 引線止於文字左側，高度在「No.4」那一行的中間
     th = cad_export.CALLOUT_TEXT_H
     assert rails[0].dxf.end[0] < x_txt and abs(mt[0].dxf.insert[1] - th / 2 - rail_y) < 1e-6
-    drops = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '2'
+    drops = [e for e in msp if e.dxftype() == 'LINE' and e.dxf.layer == '1'
              and abs(e.dxf.start[0] - e.dxf.end[0]) < 1e-9 and abs(e.dxf.end[1] - rail_y) < 1e-9]
     assert len(drops) == 5
     # 有引線說明的圖面，預設排版右側預留文字寬度
@@ -780,7 +780,7 @@ def test_leader_callouts_group_same_number(tmp_path):
     plain = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12)
     wide = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12, callout_kinds=kinds)
     lo = sheet_layout.BLOCK_PLAN_LOWER
-    assert wide.block_of(lo).width - plain.block_of(lo).width == sheet_layout.CALLOUT_RESERVE_W_M
+    assert abs((wide.block_of(lo).width - plain.block_of(lo).width) - sheet_layout.CALLOUT_RESERVE_W_M) < 1e-6
     sec = sheet_layout.BLOCK_SECTION
     assert wide.block_of(sec).width == plain.block_of(sec).width
 
@@ -841,7 +841,7 @@ def test_plan_support_bands_flush_with_full_width():
         doc = ezdxf.new('R2010', setup=True)
         msp = doc.modelspace()
         fn(msp, pm, 0.0, 0.0, [], scale=100, k=1.0)
-        xs = [x for e in msp.query('LWPOLYLINE') if e.dxf.layer in ('2', '4') for x, _y in e.get_points('xy')]
+        xs = [x for e in msp.query('LWPOLYLINE') if e.dxf.layer in ('5', '4') for x, _y in e.get_points('xy')]
         assert xs and min(xs) >= -1e-6 and max(xs) <= 8.0 + 1e-6, fn.__name__
 
 
@@ -1401,7 +1401,7 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
     msp = doc.modelspace()
     cad_export._draw_cross_section(msp, sec, 0.0, 0.0, [], scale=100, k=1.0, abut=abut, abut_label='A1',
                                    diaphragm_h=0.5, cant_diaphs=cants)
-    xs = [x for e in msp.query('LINE') for x in (e.dxf.start.x, e.dxf.end.x) if e.dxf.layer == '2']
+    xs = [x for e in msp.query('LWPOLYLINE') if e.dxf.layer in ('4', '5', '2') for x, _y in e.get_points('xy')]
     assert min(xs) >= -1e-6 and max(xs) <= 11.9 + 1e-6
     traps = [e for e in msp.query('LWPOLYLINE') if e.dxf.layer == '3' and len(e) == 4 and e.closed
              and abs(sorted(p[1] for p in e.get_points('xy'))[1] - (1.0 + 0.25 - 0.5)) > 1e-6]
@@ -2054,9 +2054,9 @@ def test_v214002_full_bridge_preview_callouts_clean_and_90deg_dims(tmp_path):
     assert any(e.get_placement()[1].x > bx0 + 10.0 and e.get_placement()[1].y > by0 + 5.0 for e in flow_txts)
     # 2. 圖塊內：橋面清理置中於全橋中央（y≈0）、寬度尺寸(20/750/790)在圖塊上側、各跨實際跨長(3550/3500)與總長(24650)在左側
     all_blk = next(b for b in doc.blocks if 'PLAN_UPPER_ALL' in b.name)
-    clean_mts = [e for e in all_blk if e.dxftype() == 'MTEXT' and '伸縮縫清理' in e.plain_text()]
+    clean_mts = [e for e in all_blk if e.dxftype() == 'MTEXT' and '伸縮縫清理' in e.plain_text().replace('\n', '')]
     assert len(clean_mts) == 1
-    assert abs(clean_mts[0].dxf.insert.y) < 1.5      # 置中於全橋中央（oy=-sl_d/2 → 中點 y=0）
+    assert abs(clean_mts[0].dxf.insert.y - clean_mts[0].dxf.width / 2.0) < 1.5      # 置中於全橋中央（左對齊起點位於 +width/2）
     assert clean_mts[0].dxf.width >= 8.0             # 90° 水平文字寬度充足，不擠成窄條
     dim_txts = [e for e in all_blk if e.dxftype() == 'TEXT' and e.dxf.layer == 'DIM']
     dim_vals = {e.dxf.text for e in dim_txts}

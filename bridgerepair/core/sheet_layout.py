@@ -83,9 +83,15 @@ _VIEW_TO_BLOCK = {
 
 
 def callout_block_kinds(annotations) -> tuple[str, ...]:
-    """有缺失標註的圖面種類（這些圖面右側需預留引線說明文字的寬度）。"""
-    kinds = {_VIEW_TO_BLOCK.get(getattr(a, 'view', '')) for a in (annotations or [])}
-    return tuple(sorted(k for k in kinds if k))
+    """有右側引線說明的圖面種類（橋面清理／雙引線置中置於橋面中央，不佔右側說明寬度）。"""
+    kinds: set[str] = set()
+    for a in (annotations or []):
+        if str(getattr(a, 'repair_type', '') or '') == '橋面清理' or str(getattr(a, 'leader_side', '') or '') == 'center':
+            continue
+        bk = _VIEW_TO_BLOCK.get(getattr(a, 'view', ''))
+        if bk:
+            kinds.add(bk)
+    return tuple(sorted(kinds))
 
 
 def page_code(page_index: int, sheet_no: int = 1) -> str:
@@ -208,6 +214,7 @@ class SheetLayoutPlan:
     detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
+    side_a1_right: bool = False                          # 側視圖是否將 A1 置於右側（水平鏡像）
 
     @property
     def general_note(self) -> str:
@@ -322,6 +329,7 @@ class SheetLayoutPlan:
             'detail_h_girder_cm': int(self.detail_h_girder_cm),
             'detail_h_slab_cm': int(self.detail_h_slab_cm),
             'side_show_railing': bool(self.side_show_railing),
+            'side_a1_right': bool(self.side_a1_right),
         }
 
     @classmethod
@@ -343,7 +351,8 @@ class SheetLayoutPlan:
                    confirmed_pages=sorted(set(conf)),
                    detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
                    detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM),
-                   side_show_railing=bool(raw.get('side_show_railing', True)))
+                   side_show_railing=bool(raw.get('side_show_railing', True)),
+                   side_a1_right=bool(raw.get('side_a1_right', False)))
 
 
 def _int_cm(v, default: int) -> int:
@@ -516,13 +525,10 @@ def build_default_layout(
     gh = max(0.0, float(girder_height_m or 0.0))
     total_elev_h = max(2.2, gh + 1.6)
 
-    sec_w = round(fw + 3.0 * k, 2)
-    sec_h = round(total_elev_h + 2.4 * k, 2)
-    plan_w = round(fw + 3.0 * k, 2)
-    plan_h = round(sl + 3.0 * k, 2)
-    pier_w = round(fw + 3.0 * k, 2)
-    pier_h = round(max(3.5, pier_height_m + 2.2) + 2.2 * k, 2)
-    side_w = round(sl + 3.0 * k, 2)
+    sec_w, sec_h = _block_size(BLOCK_SECTION, k=k, full_width_m=fw, span_length_m=sl, girder_height_m=gh, pier_height_m=pier_height_m)
+    plan_w, plan_h = _block_size(BLOCK_PLAN_LOWER, k=k, full_width_m=fw, span_length_m=sl, girder_height_m=gh, pier_height_m=pier_height_m)
+    pier_w, pier_h = _block_size(BLOCK_PIER, k=k, full_width_m=fw, span_length_m=sl, girder_height_m=gh, pier_height_m=pier_height_m)
+    side_w, side_h = _block_size(BLOCK_SIDE_LEFT, k=k, full_width_m=fw, span_length_m=sl, girder_height_m=gh, pier_height_m=pier_height_m)
     co = round(CALLOUT_RESERVE_W_M * k, 2)
     ck = set(callout_kinds or ())
     lo_plan_w = round(plan_w + (co if BLOCK_PLAN_LOWER in ck else 0.0), 2)
@@ -533,7 +539,6 @@ def build_default_layout(
         pier_w = round(pier_w + co, 2)
     side_l_w = round(side_w + (co if BLOCK_SIDE_LEFT in ck else 0.0), 2)
     side_r_w = round(side_w + (co if BLOCK_SIDE_RIGHT in ck else 0.0), 2)
-    side_h = round(max(3.2, total_elev_h + 1.2) + 2.4 * k, 2)
 
     # 1. Zone A：位置圖（左上角，21.17 × 15.88 + 底部標題／經緯度／參考地標 3.0）
     loc_w = round(BASE_LOC_W_M * k, 2)

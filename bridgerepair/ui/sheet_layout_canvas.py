@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QSpinBox,
@@ -72,6 +72,7 @@ from ..core.sheet_layout import (
 )
 from bridgefill.ui import theme
 from .wheel_guard import WheelSafeCombo
+from .zoom_area import ZoomArea
 
 _KIND_STYLES: dict[str, tuple[str, str]] = {
     BLOCK_LOCATION: ('#0f766e', '#ccfbf1'),
@@ -98,6 +99,7 @@ class SheetLayoutCanvas(QWidget):
         super().__init__(parent)
         self.setMinimumHeight(320)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._plan = SheetLayoutPlan()
         self._page = 0
         self._bridge_name = ''
@@ -396,6 +398,7 @@ class SheetLayoutCanvas(QWidget):
     def mousePressEvent(self, event: QMouseEvent):
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
         pos = event.position()
         hit = self._hit_test(pos)
         if hit is not None:
@@ -440,6 +443,25 @@ class SheetLayoutCanvas(QWidget):
             self._dragging_id = ''
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._hit_test(event.position()) else Qt.CursorShape.ArrowCursor)
         super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        """支援以 ↑↓←→ 方向鍵微調已選取圖塊位置（預設 0.5m，按住 Alt/Shift 精調 0.1m）。"""
+        key = event.key()
+        if self._selected_id and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            blk = next((b for b in self._plan.blocks if b.id == self._selected_id and b.visible and b.page == self._page), None)
+            if blk is not None:
+                fine = bool(event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier))
+                step = max(0.05, (0.1 if fine else 0.5) * self._plan.k)
+                dx = -step if key == Qt.Key.Key_Left else (step if key == Qt.Key.Key_Right else 0.0)
+                dy = step if key == Qt.Key.Key_Up else (-step if key == Qt.Key.Key_Down else 0.0)
+                nx, ny = self._plan.clamp_into_frame(blk, round(blk.x + dx, 2), round(blk.y + dy, 2))
+                if abs(nx - blk.x) > 1e-6 or abs(ny - blk.y) > 1e-6:
+                    blk.x, blk.y = nx, ny
+                    self.update()
+                    self.layout_changed.emit()
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
 
 class SheetLayoutComposer(QWidget):
@@ -520,6 +542,16 @@ class SheetLayoutComposer(QWidget):
         self.refresh_cad_btn.clicked.connect(self.refresh_cad_preview)
         top.addWidget(self.refresh_cad_btn)
 
+        self.zoom_out_btn = QPushButton('－')
+        self.zoom_lbl = QPushButton('100%')
+        self.zoom_in_btn = QPushButton('＋')
+        for _zb, _ztip in ((self.zoom_out_btn, '縮小排版預覽（Ctrl＋滾輪）'),
+                           (self.zoom_lbl, '恢復 100% 檢視'),
+                           (self.zoom_in_btn, '放大排版預覽（Ctrl＋滾輪；中鍵拖曳平移）')):
+            _zb.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+            _zb.setToolTip(_ztip)
+            top.addWidget(_zb)
+
         top.addStretch(1)
 
         self.export_btn = QPushButton('🚀 依此排版匯出 ZWCAD')
@@ -580,7 +612,7 @@ class SheetLayoutComposer(QWidget):
         sl.addWidget(self.drawing_list, 1)
 
         sl.addWidget(_head('③ 圖面排版'))
-        hint3 = QLabel('在右側圖框拖曳區塊，或一鍵排列本頁。')
+        hint3 = QLabel('在右側圖框拖曳區塊（點選後可用 ↑↓←→ 方向鍵微調、Alt 精調、Ctrl＋滾輪縮放），或一鍵排列本頁。')
         hint3.setWordWrap(True)
         hint3.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
         sl.addWidget(hint3)
@@ -625,11 +657,16 @@ class SheetLayoutComposer(QWidget):
         sf_lay.addWidget(self.status_lbl)
         right.addWidget(self.status_frame)
 
-        # ── 互動畫布 ──
+        # ── 互動畫布（支援 Ctrl＋滾輪縮放 50%～800%、中鍵平移、方向鍵微調圖塊）──
         self.canvas = SheetLayoutCanvas()
         self.canvas.block_selected.connect(self._on_canvas_block_selected)
         self.canvas.layout_changed.connect(self._on_canvas_layout_changed)
-        right.addWidget(self.canvas, 1)
+        self.canvas_zoom = ZoomArea(self.canvas)
+        self.canvas_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
+        self.zoom_out_btn.clicked.connect(self.canvas_zoom.zoom_out)
+        self.zoom_in_btn.clicked.connect(self.canvas_zoom.zoom_in)
+        self.zoom_lbl.clicked.connect(self.canvas_zoom.reset_zoom)
+        right.addWidget(self.canvas_zoom, 1)
 
         # ── 底部區塊屬性微調條（含旋轉 90°）──
         bot = QFrame()
@@ -750,6 +787,8 @@ class SheetLayoutComposer(QWidget):
         excel_values: dict | None = None,
         annotations: list | None = None,
         flow_direction: str | None = None,
+        flow_direction_upper: str | None = None,
+        flow_direction_lower: str | None = None,
         flow_offset_rel: tuple[float, float] | None = None,
         extension_lines: list | None = None,
         callout_kinds=None,
@@ -762,6 +801,8 @@ class SheetLayoutComposer(QWidget):
                 'excel_values': dict(excel_values),
                 'annotations': list(annotations) if annotations is not None else [],
                 'flow_direction': flow_direction,
+                'flow_direction_upper': flow_direction_upper,
+                'flow_direction_lower': flow_direction_lower,
                 'flow_offset_rel': flow_offset_rel,
                 'extension_lines': list(extension_lines) if extension_lines is not None else [],
             }
@@ -770,6 +811,10 @@ class SheetLayoutComposer(QWidget):
                 self._cad_source['annotations'] = list(annotations)
             if flow_direction is not None:
                 self._cad_source['flow_direction'] = flow_direction
+            if flow_direction_upper is not None:
+                self._cad_source['flow_direction_upper'] = flow_direction_upper
+            if flow_direction_lower is not None:
+                self._cad_source['flow_direction_lower'] = flow_direction_lower
             if flow_offset_rel is not None:
                 self._cad_source['flow_offset_rel'] = flow_offset_rel
             if extension_lines is not None:
@@ -821,6 +866,8 @@ class SheetLayoutComposer(QWidget):
                 scale=int(self._plan.scale or 100),
                 annotations=src.get('annotations'),
                 flow_direction=src.get('flow_direction'),
+                flow_direction_upper=src.get('flow_direction_upper'),
+                flow_direction_lower=src.get('flow_direction_lower'),
                 flow_offset_rel=src.get('flow_offset_rel'),
                 extension_lines=src.get('extension_lines'),
                 include_location=True,
@@ -877,21 +924,24 @@ class SheetLayoutComposer(QWidget):
                 if not (b.kind == BLOCK_PIER and (sc < 2 or b.ref_no >= sc))
                 and not (b.kind in SPAN_KINDS and b.ref_no > sc)
             ]
-            # 修正舊版排版檔未帶入跨數的全橋平面圖區塊尺寸，確保預覽與 CAD 比例 1:1 一致
-            if sc >= 2:
-                for b in plan.blocks:
-                    if b.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL):
-                        exp_w, exp_h = block_size_for(
-                            b.kind, k=plan.k,
-                            full_width_m=self._context['full_width_m'],
-                            span_length_m=self._context['span_length_m'],
-                            span_count=sc,
-                            callout_kinds=self._context.get('callout_kinds') or (),
-                        )
+            # 修正舊版排版檔未帶入完整預留高度／跨數的平面圖區塊尺寸，確保預覽虛線框與 CAD 實圖 1:1 密合
+            for b in plan.blocks:
+                if b.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL):
+                    exp_w, exp_h = block_size_for(
+                        b.kind, k=plan.k,
+                        full_width_m=self._context['full_width_m'],
+                        span_length_m=self._context['span_length_m'],
+                        span_count=sc,
+                        callout_kinds=self._context.get('callout_kinds') or (),
+                    )
+                    if b.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL) and sc >= 2:
                         if abs(b.height - exp_h) > 1.0 or abs(b.width - exp_w) > 1.0:
                             b.width, b.height = exp_w, exp_h
                             if b.scale_y >= 0.99 and exp_h > 45.0 * plan.k:
                                 b.scale_y = round(max(0.05, min(1.0, (42.0 * plan.k) / max(1.0, exp_h))), 2)
+                    elif b.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
+                        if b.height < exp_h - 1.5 or abs(b.width - exp_w) > 1.5:
+                            b.width, b.height = exp_w, exp_h
             # 確保舊版 sheet_layout.json 自動升級補齊新區塊（上構平面、左/右側視、獨立照片框）
             sync_photo_blocks(plan, photo_list)
             defaults = build_default_layout(**self._context, scale=plan.scale)
