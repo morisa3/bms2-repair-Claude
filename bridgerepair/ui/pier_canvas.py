@@ -1,6 +1,8 @@
 """橋墩立面圖畫布（樁排架式／單柱式／多柱式／牆壁式，含梁間與懸臂端防落設施）。"""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -78,6 +80,21 @@ class PierElevationCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
+        st = SimpleNamespace()
+        self._pier_draw_frame(p, rect, st)
+        self._pier_layout(p, rect, st)
+        self._pier_draw_superstructure(p, rect, st)
+        self._pier_draw_bearings_and_shafts(p, rect, st)
+        self._pier_draw_cap(p, rect, st)
+        self._pier_draw_footing_and_ground(p, rect, st)
+        self._pier_draw_anti_fall(p, rect, st)
+        self._pier_draw_cut_line(p, rect, st)
+        self._pier_draw_dims(p, rect, st)
+        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation')
+        self.overlay.paint(p)
+
+    def _pier_draw_frame(self, p, rect, st):
+        """底色、外框、標題與圖例。"""
         sec = self._sec
         pm = self._pier
         p.fillRect(rect, _BG)
@@ -91,7 +108,11 @@ class PierElevationCanvas(QWidget):
         af_title = '＋防落設施' if pm.has_anti_fall else ''
         p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'橋墩立面圖（{pm.pier_type}{af_title}）')
         self._draw_legend(p, rect, pm.has_anti_fall)
+        st.pm, st.sec = pm, sec
 
+    def _pier_layout(self, p, rect, st):
+        """計算水平／垂直總範圍、縮放比例、座標轉換 px() 與各關鍵標高，並設定標註座標轉換。"""
+        pm, sec = st.pm, st.sec
         # 計算垂直與水平總範圍（公尺）
         full_w = max(2.0, pm.full_width_m, pm.cap_width_m)
         min_x = min(0.0, pm.cap_x_left)
@@ -144,7 +165,16 @@ class PierElevationCanvas(QWidget):
         y_pier_bot = y_cap_bot + pier_h * scale
         y_foot_bot = y_pier_bot + foot_h * scale
         self.overlay.set_transform(WorldTransform(ox, y_foot_bot, scale, scale, full_w, max(1.0, total_h_m)))
+        st.bear_h, st.cap_h, st.deck_h, st.foot_h, st.full_w = bear_h, cap_h, deck_h, foot_h, full_w
+        st.girder_h, st.max_x, st.min_x, st.px, st.scale, st.y_cap_bot = girder_h, max_x, min_x, px, scale, y_cap_bot
+        st.y_cap_top, st.y_deck_bot, st.y_deck_top, st.y_foot_bot = y_cap_top, y_deck_bot, y_deck_top, y_foot_bot
+        st.y_girder_bot, st.y_pier_bot = y_girder_bot, y_pier_bot
 
+    def _pier_draw_superstructure(self, p, rect, st):
+        """開始垂直截斷裁切（p.save；由 _pier_draw_cut_line 的 p.restore 結束），再畫 1. 上構參考：橋面板、頭尾橫隔梁與主梁。"""
+        bear_h, deck_h, full_w, girder_h, pm, px = st.bear_h, st.deck_h, st.full_w, st.girder_h, st.pm, st.px
+        scale, sec, y_deck_bot, y_deck_top = st.scale, st.sec, st.y_deck_bot, st.y_deck_top
+        y_girder_bot = st.y_girder_bot
         cut_px = px(pm.break_v_m) if pm.break_v_on else None
         p.save()
         if cut_px is not None:
@@ -203,7 +233,12 @@ class PierElevationCanvas(QWidget):
             p.setPen(QColor('#1e40af'))
             p.drawText(QRectF(gx0 - 10, g_top, gw_px + 20, max(12.0, gh * scale)),
                        Qt.AlignmentFlag.AlignCenter, str(g.get('label') or ''))
+        st.af_cap_h, st.cut_px = af_cap_h, cut_px
 
+    def _pier_draw_bearings_and_shafts(self, p, rect, st):
+        """2.～3. 支承墊、墩身與樁排架式橫繫梁。"""
+        bear_h, pm, px, scale, y_cap_bot, y_cap_top = st.bear_h, st.pm, st.px, st.scale, st.y_cap_bot, st.y_cap_top
+        y_pier_bot = st.y_pier_bot
         # 2. 支承墊
         if bear_h > 0.01:
             bh_px = max(3.5, bear_h * scale)
@@ -240,6 +275,9 @@ class PierElevationCanvas(QWidget):
             p.setPen(QPen(_OUTLINE, 1.2))
             p.drawRect(QRectF(tx0, tie_y, tx1 - tx0, tie_h))
 
+    def _pier_draw_cap(self, p, rect, st):
+        """4. 帽梁（單柱式支援 T 型斜肩，其餘為矩形）。"""
+        cap_h, pm, px, scale, y_cap_bot, y_cap_top = st.cap_h, st.pm, st.px, st.scale, st.y_cap_bot, st.y_cap_top
         # 4. 帽梁（(單)柱式支援 T 型斜肩，其餘為矩形）
         if pm.has_cap_beam and cap_h > 0:
             cx0 = px(pm.cap_x_left)
@@ -263,6 +301,10 @@ class PierElevationCanvas(QWidget):
             else:
                 p.drawRect(QRectF(cx0, y_cap_top, cx1 - cx0, y_cap_bot - y_cap_top))
 
+    def _pier_draw_footing_and_ground(self, p, rect, st):
+        """5. 底部基礎／承台與地面線（水平截斷時改畫墩身折斷線）。"""
+        foot_h, max_x, min_x, pm, px, scale = st.foot_h, st.max_x, st.min_x, st.pm, st.px, st.scale
+        y_foot_bot, y_pier_bot = st.y_foot_bot, st.y_pier_bot
         # 5. 底部基礎／承台 ＋ 地面線
         if pm.has_footing and pm.shafts and foot_h > 0 and not pm.break_h_on:
             p.setBrush(_FOOTING_FILL)
@@ -304,7 +346,11 @@ class PierElevationCanvas(QWidget):
             while hx < g_r - 4.0:
                 p.drawLine(QPointF(hx, y_ground), QPointF(hx - 6.0, y_ground + 7.0))
                 hx += 12.0
+        st.y_ground = y_ground
 
+    def _pier_draw_anti_fall(self, p, rect, st):
+        """6. 防落設施（坐落於帽梁頂面，標註寬×高）。"""
+        af_cap_h, pm, px, scale, y_cap_top = st.af_cap_h, st.pm, st.px, st.scale, st.y_cap_top
         # 6. 防落設施（坐落於帽梁頂面，明確繪製與標註寬高）
         if pm.has_anti_fall and pm.anti_fall_blocks:
             inner_annotated = False
@@ -343,6 +389,10 @@ class PierElevationCanvas(QWidget):
                     else:
                         p.drawText(QPointF(cx - tw / 2.0, y_cap_top + 12.0), tag)
 
+    def _pier_draw_cut_line(self, p, rect, st):
+        """結束垂直截斷裁切，畫垂直截斷線（只畫過被截到的構件）。"""
+        cap_h, cut_px, pm, px, scale, y_cap_bot = st.cap_h, st.cut_px, st.pm, st.px, st.scale, st.y_cap_bot
+        y_cap_top, y_deck_top, y_pier_bot = st.y_cap_top, st.y_deck_top, st.y_pier_bot
         p.restore()   # 結束垂直截斷的裁切
         if cut_px is not None:
             # 垂直截斷線只畫過被截到的構件：上構＋帽梁（截到墩柱時延伸到墩底）
@@ -360,6 +410,10 @@ class PierElevationCanvas(QWidget):
                 y_cut_bot = y_pier_bot
             draw_vbreak_line(p, cut_px, y_deck_top - 4, y_cut_bot + 4, 6.0, _OUTLINE)
 
+    def _pier_draw_dims(self, p, rect, st):
+        """7. 工程尺寸標註：帽梁寬、帽梁高／墩高、防落高、柱寬與柱距。"""
+        cap_h, cut_px, pm, px, scale, y_cap_bot = st.cap_h, st.cut_px, st.pm, st.px, st.scale, st.y_cap_bot
+        y_cap_top, y_deck_top, y_ground, y_pier_bot = st.y_cap_top, st.y_deck_top, st.y_ground, st.y_pier_bot
         # 7. 工程尺寸標註
         cap_l_px = px(pm.cap_x_left)
         cap_r_px = px(pm.cap_x_left + pm.cap_width_m)
@@ -408,8 +462,6 @@ class PierElevationCanvas(QWidget):
                 _arrow_h(p, px(s0.center_x), px(s1.center_x), dim_y_bot + 21.0,
                          f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（共{pm.col_count}支）', _DIM, above=False, font_size=7.8,
                          ext_from=y_ground)
-        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation')
-        self.overlay.paint(p)
 
     def _draw_legend(self, p: QPainter, rect: QRect, has_af: bool):
         items = [

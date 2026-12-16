@@ -1,6 +1,8 @@
 """左／右側視圖畫布（上構護欄＋橋面板側面、下構主梁＋支承，含 90° 轉折側面範圍）。"""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -111,6 +113,18 @@ class SideElevationCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
+        st = SimpleNamespace()
+        self._side_draw_frame(p, rect, st)
+        self._side_layout(p, rect, st)
+        self._side_draw_supports(p, rect, st)
+        self._side_draw_girder(p, rect, st)
+        self._side_draw_deck(p, rect, st)
+        self._side_draw_dims(p, rect, st)
+        self._side_draw_wrap_strips(p, rect, st)
+        self.overlay.paint(p)
+
+    def _side_draw_frame(self, p, rect, st):
+        """底色、外框、標題與水流方向小標籤。"""
         sec = self._sec
         plan = self._plan
         abut = getattr(self, '_abut', None)
@@ -144,7 +158,11 @@ class SideElevationCanvas(QWidget):
                 p.setPen(_FLOW_TEXT)
                 p.drawText(badge, Qt.AlignmentFlag.AlignCenter, bt)
             p.restore()
+        st.abut, st.pier, st.plan, st.sec = abut, pier, plan, sec
 
+    def _side_layout(self, p, rect, st):
+        """決定左右支承、主梁範圍、高度組成與左右外擴，算出比例、各標高並設定標註座標轉換。"""
+        abut, pier, plan, sec = st.abut, st.pier, st.plan, st.sec
         span_l = max(3.0, float(plan.span_length_m or 15.0))
         rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if self._show_railing else 0.0
         deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
@@ -219,7 +237,19 @@ class SideElevationCanvas(QWidget):
             WorldTransform(ox + draw_w if flip_a1 else ox, y_girder_bot, sx, sy, span_l,
                            max(1.0, g_h + deck_t + rail_h), flip_x=flip_a1)
         )
+        st.bear_pier, st.cap_h_pier, st.cap_l, st.cap_r, st.clear = bear_pier, cap_h_pier, cap_l, cap_r, clear
+        st.compact, st.deck_t, st.draw_w, st.ext_l, st.ext_r, st.g_h = compact, deck_t, draw_w, ext_l, ext_r, g_h
+        st.gx0, st.gx1, st.l_abut, st.left_sup_lbl, st.ox, st.r_abut = gx0, gx1, l_abut, left_sup_lbl, ox, r_abut
+        st.rail_h, st.right_sup_lbl, st.span_l, st.sx, st.sy, st.y_bot = rail_h, right_sup_lbl, span_l, sx, sy, y_bot
+        st.y_deck_bot, st.y_deck_top, st.y_girder_bot = y_deck_bot, y_deck_top, y_girder_bot
+        st.y_rail_top = y_rail_top
 
+    def _side_draw_supports(self, p, rect, st):
+        """地面線與左右支承（橋台側面輪廓，或橋墩帽梁＋墩柱＋支承墊），並收集標籤位置。"""
+        abut, bear_pier, cap_h_pier, cap_l, cap_r = st.abut, st.bear_pier, st.cap_h_pier, st.cap_l, st.cap_r
+        clear, draw_w, ext_l, ext_r, gx0, gx1 = st.clear, st.draw_w, st.ext_l, st.ext_r, st.gx0, st.gx1
+        l_abut, left_sup_lbl, ox, r_abut = st.l_abut, st.left_sup_lbl, st.ox, st.r_abut
+        right_sup_lbl, sx, sy, y_girder_bot = st.right_sup_lbl, st.sx, st.sy, st.y_girder_bot
         # 地面線
         if abut is not None and (l_abut or r_abut):
             y_ground = y_girder_bot + (abut.bearing_h + abut.clearance) * sy
@@ -263,7 +293,12 @@ class SideElevationCanvas(QWidget):
                     p.drawRect(QRectF(bx, y_girder_bot, bwp, bear_pier * sy))
                 labels.append((col_rect, str(lbl)))
             diaph_x.append((end_x, at_left))
+        st.diaph_x, st.labels, st.y_ground = diaph_x, labels, y_ground
 
+    def _side_draw_girder(self, p, rect, st):
+        """下構：外緣主梁側面與頭尾橫隔梁（虛線）。"""
+        diaph_x, g_h, gx0, gx1, plan, sx, sy = st.diaph_x, st.g_h, st.gx0, st.gx1, st.plan, st.sx, st.sy
+        y_deck_bot = st.y_deck_bot
         # 下構：外緣主梁側面（主梁端切齊背牆／伸至墩中心）
         if g_h > 0.02:
             p.setBrush(_GIRDER_PLAN_FILL)
@@ -285,6 +320,10 @@ class SideElevationCanvas(QWidget):
                     p.drawRect(xr)
                     p.restore()
 
+    def _side_draw_deck(self, p, rect, st):
+        """上構：橋面板側面與護欄立面，最後寫上支承標籤。"""
+        compact, gx0, gx1, labels, rail_h = st.compact, st.gx0, st.gx1, st.labels, st.rail_h
+        y_deck_bot, y_deck_top, y_rail_top = st.y_deck_bot, st.y_deck_top, st.y_rail_top
         # 上構：橋面板側面 + 護欄立面（可依 show_railing 隱藏護欄）
         deck_h_px = max(1.5, y_deck_bot - y_deck_top)
         p.setBrush(QColor('#e2e8f0'))
@@ -303,6 +342,11 @@ class SideElevationCanvas(QWidget):
         for r_lab, txt in labels:
             draw_label_in_block(p, r_lab, txt)
 
+    def _side_draw_dims(self, p, rect, st):
+        """既有橋梁尺寸：左側上構／主梁高，下側跨長。"""
+        compact, deck_t, draw_w, ext_l, g_h, gx0 = st.compact, st.deck_t, st.draw_w, st.ext_l, st.g_h, st.gx0
+        ox, rail_h, span_l, sx, y_bot, y_deck_bot = st.ox, st.rail_h, st.span_l, st.sx, st.y_bot, st.y_deck_bot
+        y_deck_top, y_girder_bot, y_ground, y_rail_top = st.y_deck_top, st.y_girder_bot, st.y_ground, st.y_rail_top
         # 既有橋梁尺寸改放左側（上構／主梁高）與下側（跨長），右側淨空給引線說明
         dim_x = ox - max(ext_l * sx, 0.0) - 14
         top_y_ref = y_rail_top if (self._show_railing and rail_h > 0.01) else y_deck_top
@@ -314,6 +358,8 @@ class SideElevationCanvas(QWidget):
         _arrow_h(p, ox, ox + draw_w, y_bot + (10 if compact else 14), f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=False,
                  font_size=7.8 if compact else 8.2, ext_from=y_ground)
 
+    def _side_draw_wrap_strips(self, p, rect, st):
+        """平面圖缺失 90° 轉折到側面的範圍（主梁側面 H／懸臂端面 h）。"""
         # 平面圖缺失 90° 轉折到側面的範圍（主梁側面 H／懸臂端面 h）
         tf = self.overlay.transform()
         strips = getattr(self, '_wrap_strips', [])
@@ -345,5 +391,3 @@ class SideElevationCanvas(QWidget):
                 p.setPen(QColor('#991b1b'))
                 p.drawText(pill, Qt.AlignmentFlag.AlignCenter, lbl_txt)
             p.restore()
-
-        self.overlay.paint(p)

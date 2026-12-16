@@ -1,6 +1,8 @@
 """橋面板平面圖畫布（下構：主梁＋橫隔梁分配與圖 3.2-2 編碼；上構：路面＋護欄），支援 90°/270° 旋轉與互動標註。"""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -149,6 +151,21 @@ class DeckPlanCanvas(QWidget):
         if self._rotation_deg in (90, 270):
             self._render_rotated_90(p, rect)
             return
+        st = SimpleNamespace()
+        self._plan_draw_frame(p, rect, st)
+        self._plan_layout(p, rect, st)
+        self._plan_draw_supports(p, rect, st)
+        self._plan_draw_deck(p, rect, st)
+        self._plan_draw_lower_members(p, rect, st)
+        self._plan_draw_support_projections(p, rect, st)
+        self._plan_draw_span_dims(p, rect, st)
+        self._plan_draw_width_dims(p, rect, st)
+        self._plan_draw_axis(p, rect, st)
+        self._plan_draw_flow(p, rect, st)
+        self.overlay.paint(p)
+
+    def _plan_draw_frame(self, p, rect, st):
+        """底色、外框、標題與右上角圖例。"""
         m = self._model
         p.fillRect(rect, _BG)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -167,7 +184,11 @@ class DeckPlanCanvas(QWidget):
 
         # 右上角簡要圖例
         self._draw_legend(p, rect)
+        st.is_full_all, st.m = is_full_all, m
 
+    def _plan_layout(self, p, rect, st):
+        """依標註外擴量決定留白與比例，算出橋面板繪圖框並設定標註座標轉換（wx／wy）。"""
+        is_full_all, m = st.is_full_all, st.m
         # 繪圖區域（左留座標軸與左側外側標註空間、右留跨長標註與引線說明、上下留標題＋橋台/橋墩與全寬標註）
         vis_anns = self.overlay.visible_items()
         vis_exts = self.overlay.visible_extension_lines()
@@ -220,7 +241,14 @@ class DeckPlanCanvas(QWidget):
             gy0, gy1 = 0.0, span_l
         deck_t, deck_b = wy(gy1), wy(gy0)
         draw_h = deck_b - deck_t
+        st.deck_b, st.deck_l, st.deck_r, st.deck_t, st.draw_h = deck_b, deck_l, deck_r, deck_t, draw_h
+        st.draw_w, st.full_w, st.gy0, st.gy1, st.span_b, st.span_l = draw_w, full_w, gy0, gy1, span_b, span_l
+        st.span_t, st.sx, st.sy, st.wx, st.wy = span_t, sx, sy, wx, wy
 
+    def _plan_draw_supports(self, p, rect, st):
+        """1. 兩端支承：上構只寫橋台名稱；下構畫背牆／帽梁投影並記錄右側尺寸。"""
+        deck_b, deck_l, deck_t, draw_w, gy0, gy1 = st.deck_b, st.deck_l, st.deck_t, st.draw_w, st.gy0, st.gy1
+        is_full_all, m, span_b, span_l, span_t, sy = st.is_full_all, st.m, st.span_b, st.span_l, st.span_t, st.sy
         # 1. 兩端支承：上構隱藏橋台框、僅於上下顯示 A1橋台／A2橋台 文字；下構顯示背牆／帽梁投影
         sup_h = 18.0 if self._layer_mode == 'upper' else 22.0
         sup_ext = min(18.0, draw_w * 0.06)
@@ -275,7 +303,12 @@ class DeckPlanCanvas(QWidget):
                 if is_abut:
                     sup_h = max(sup_h, bh)
         p.restore()
+        st.abut, st.side_dims, st.sup_h = abut, side_dims, sup_h
 
+    def _plan_draw_deck(self, p, rect, st):
+        """2.～3. 橋面板外框、護欄帶、車道中心線、全橋橋墩虛線與擴建接縫。"""
+        deck_b, deck_l, deck_r, deck_t, draw_h = st.deck_b, st.deck_l, st.deck_r, st.deck_t, st.draw_h
+        draw_w, m, sx, wx = st.draw_w, st.m, st.sx, st.wx
         # 2. 橋面板外框與左右護欄帶
         deck_rect = QRectF(deck_l, deck_t, draw_w, draw_h)
         p.setBrush(_SLAB_FILL)
@@ -323,6 +356,9 @@ class DeckPlanCanvas(QWidget):
                 p.setPen(QPen(_JOINT_LINE, 1.2, Qt.PenStyle.DashLine))
                 p.drawRect(QRectF(x0, deck_t, w_px, draw_h))
 
+    def _plan_draw_lower_members(self, p, rect, st):
+        """4.～6. 下構：橫隔梁、主梁與橋面板格位編碼。"""
+        deck_b, deck_t, draw_h, m, sx, sy, wx, wy = st.deck_b, st.deck_t, st.draw_h, st.m, st.sx, st.sy, st.wx, st.wy
         # 4. 橫隔梁、主梁與橋面板格位（僅下構模式繪製）
         if self._layer_mode != 'upper':
             n_girders = max(1, len(m.girders))
@@ -410,6 +446,10 @@ class DeckPlanCanvas(QWidget):
                         line_w = max(fm.horizontalAdvance(ln) for ln in txt.splitlines())
                     p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, txt)
 
+    def _plan_draw_support_projections(self, p, rect, st):
+        """6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）。"""
+        abut, deck_b, deck_l, deck_t, draw_w, m = st.abut, st.deck_b, st.deck_l, st.deck_t, st.draw_w, st.m
+        side_dims, sy = st.side_dims, st.sy
         # 6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）：頭尾橫隔梁位於投影內，切齊主梁端
         p.save()
         for lbl, at_start in ((m.start_support, True), (m.end_support, False)):
@@ -428,6 +468,10 @@ class DeckPlanCanvas(QWidget):
             side_dims.append((y0, y0 + cap_px, tag))
         p.restore()
 
+    def _plan_draw_span_dims(self, p, rect, st):
+        """7. 左側縱向尺寸：全橋各跨長＋全橋長，或單跨背牆／橋座／中隔梁分段鏈＋跨長。"""
+        deck_b, deck_l, draw_h, gy0, gy1 = st.deck_b, st.deck_l, st.draw_h, st.gy0, st.gy1
+        is_full_all, m, span_b, span_l, span_t, wy = st.is_full_all, st.m, st.span_b, st.span_l, st.span_t, st.wy
         # 7. 既有橋梁尺寸標註（全橋簡單版標各跨長＋全橋長；單跨則左側合併背牆＋B2 與中隔梁分段鏈）
         dim_x = deck_l - 14
         if is_full_all:
@@ -474,6 +518,10 @@ class DeckPlanCanvas(QWidget):
             _arrow_v(p, span_x, span_t, span_b, f'跨長 {fmt_num(span_l, 2)}m', _DIM, right=False, font_size=8.0,
                      ext_from=deck_l - 2)
 
+    def _plan_draw_width_dims(self, p, rect, st):
+        """下側橫向尺寸：內層構件寬度，外層全寬。"""
+        deck_l, deck_r, full_w, m, span_b, sup_h = st.deck_l, st.deck_r, st.full_w, st.m, st.span_b, st.sup_h
+        wx = st.wx
         # 下側：內層為各構件寬度（懸臂／主梁／板間距），外層為全寬
         bot_y_in = span_b + sup_h + 10
         comp_xs = [0.0]
@@ -494,6 +542,9 @@ class DeckPlanCanvas(QWidget):
         _arrow_h(p, deck_l, deck_r, bot_y_out, f'全寬 {fmt_num(full_w, 2)} m', _DIM, above=False,
                  font_size=8.2, ext_from=span_b + 2)
 
+    def _plan_draw_axis(self, p, rect, st):
+        """8. 左下角座標軸（紅點＋Y 軸里程增加方向↑＋X 軸由左至右→）。"""
+        deck_l, deck_t, span_b, sup_h = st.deck_l, st.deck_t, st.span_b, st.sup_h
         # 8. 左下角座標軸（完全比照圖 3.2-2：紅點＋Y軸里程增加方向↑＋X軸由左至右→）
         ax_x = rect.left() + 26.0
         ax_y = span_b + sup_h + 6.0
@@ -522,6 +573,12 @@ class DeckPlanCanvas(QWidget):
         # 垂直直書 Y 軸標籤（簡潔兩行避免超出左邊界）
         p.drawText(QPointF(rect.left() + 4, y_top_ax - 6), 'Y 軸(里程↑)')
         p.restore()
+        st.y_top_ax = y_top_ax
+
+    def _plan_draw_flow(self, p, rect, st):
+        """9. 水流方向箭頭（相對比例定位，可拖曳）。"""
+        deck_l, deck_r, deck_t, draw_h, draw_w = st.deck_l, st.deck_r, st.deck_t, st.draw_h, st.draw_w
+        span_t, sup_h, y_top_ax = st.span_t, st.sup_h, st.y_top_ax
         # 9. 水流方向（以相對比例儲存位置，縮放畫布不跑版；可滑鼠直接拖曳）
         self._flow_ref_sz = (max(40.0, draw_w), max(40.0, draw_h))
         f_off = (self._flow_rel[0] * self._flow_ref_sz[0], self._flow_rel[1] * self._flow_ref_sz[1])
@@ -540,10 +597,21 @@ class DeckPlanCanvas(QWidget):
                 deck_t + 12.0, max(deck_t + 84.0, y_top_ax - 22.0),
                 mode='plan', crossover=self._crossover, offset=f_off, bounds=rect,
             )
-        self.overlay.paint(p)
 
     def _render_rotated_90(self, p: QPainter, rect: QRect):
         """橫向平面圖繪製（90°＝A1在右／A2在左；270°＝A1在左／A2在右，皆與 CAD 旋轉一致，文字水平可讀）。"""
+        st = SimpleNamespace()
+        self._rot_draw_frame(p, rect, st)
+        self._rot_layout(p, rect, st)
+        self._rot_draw_supports(p, rect, st)
+        self._rot_draw_deck(p, rect, st)
+        self._rot_draw_length_dims(p, rect, st)
+        self._rot_draw_width_dims(p, rect, st)
+        self._rot_draw_axis_and_flow(p, rect, st)
+        self.overlay.paint(p)
+
+    def _rot_draw_frame(self, p, rect, st):
+        """橫向平面圖：底色、外框、標題（含旋轉角度）與圖例。"""
         m = self._model
         rot270 = (self._rotation_deg == 270)
         rot_tag = '橫向 270° (A1在左)' if rot270 else '橫向 90° (A1在右)'
@@ -563,7 +631,11 @@ class DeckPlanCanvas(QWidget):
             p.drawText(QPointF(rect.left() + 10, rect.top() + 18),
                        f'橋面板平面圖（第 {m.span_index} 跨・{layer_tag}・{rot_tag}）')
         self._draw_legend(p, rect)
+        st.is_full_all, st.m, st.rot270 = is_full_all, m, rot270
 
+    def _rot_layout(self, p, rect, st):
+        """橫向平面圖：留白與比例、繪圖框、標註座標轉換（px_of_y／py_of_x）與主梁範圍。"""
+        is_full_all, m, rot270 = st.is_full_all, st.m, st.rot270
         vis_anns = self.overlay.visible_items()
         has_callouts = self.overlay.show_callouts and bool(vis_anns)
         pad_l = 128.0
@@ -611,7 +683,16 @@ class DeckPlanCanvas(QWidget):
         deck_t = span_t_px
         deck_b = span_b_px
         deck_w = deck_r - deck_l
+        st.deck_b, st.deck_l, st.deck_r, st.deck_t, st.deck_w = deck_b, deck_l, deck_r, deck_t, deck_w
+        st.draw_h, st.draw_w, st.full_w, st.gy0, st.gy1, st.px_of_y = draw_h, draw_w, full_w, gy0, gy1, px_of_y
+        st.py_of_x, st.span_l, st.span_l_px, st.span_r_px, st.sx = py_of_x, span_l, span_l_px, span_r_px, sx
+        st.sy = sy
 
+    def _rot_draw_supports(self, p, rect, st):
+        """橫向平面圖：兩端支承（上構只寫橋台名稱；下構畫背牆／帽梁投影帶，文字直書）。"""
+        deck_l, deck_r, deck_t, draw_h, gy0, gy1 = st.deck_l, st.deck_r, st.deck_t, st.draw_h, st.gy0, st.gy1
+        is_full_all, m, rot270, span_l, span_l_px = st.is_full_all, st.m, st.rot270, st.span_l, st.span_l_px
+        span_r_px, sy = st.span_r_px, st.sy
         sup_w = 18.0 if self._layer_mode == 'upper' else 22.0
         sup_start_lbl = '橋台 A1' if is_full_all else m.start_support
         sup_end_lbl = '橋台 A2' if is_full_all else m.end_support
@@ -658,7 +739,13 @@ class DeckPlanCanvas(QWidget):
                            Qt.AlignmentFlag.AlignCenter, txt)
                 p.restore()
         p.restore()
+        st.sup_w = sup_w
 
+    def _rot_draw_deck(self, p, rect, st):
+        """橫向平面圖：橋面板、護欄帶、全橋橋墩虛線；下構另畫接縫、橫隔梁、主梁與橋面板編碼。"""
+        deck_b, deck_l, deck_r, deck_t, deck_w = st.deck_b, st.deck_l, st.deck_r, st.deck_t, st.deck_w
+        draw_h, is_full_all, m, px_of_y, py_of_x = st.draw_h, st.is_full_all, st.m, st.px_of_y, st.py_of_x
+        rot270, sx, sy = st.rot270, st.sx, st.sy
         deck_rect = QRectF(deck_l, deck_t, deck_w, draw_h)
         p.setBrush(QColor('#f1f5f9') if self._layer_mode == 'upper' else _SLAB_FILL)
         p.setPen(QPen(_OUTLINE, 1.4))
@@ -732,6 +819,11 @@ class DeckPlanCanvas(QWidget):
                 if s_rect.width() >= 22 and s_rect.height() >= 14:
                     p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, sp.code)
 
+    def _rot_draw_length_dims(self, p, rect, st):
+        """橫向平面圖下側尺寸：各跨長＋全橋長，或單跨分段鏈＋跨長。"""
+        deck_b, deck_l, deck_r, deck_w, gy0, gy1 = st.deck_b, st.deck_l, st.deck_r, st.deck_w, st.gy0, st.gy1
+        is_full_all, m, px_of_y, rot270, span_l = st.is_full_all, st.m, st.px_of_y, st.rot270, st.span_l
+        span_l_px, span_r_px = st.span_l_px, st.span_r_px
         # 尺寸標註恆放「下側＋左側」：下側標註各跨長／背牆隔梁分段（內）＋全橋長／跨長（外）；左側標註構件寬（內）＋全寬（外）
         bot_y_in = deck_b + 12.0
         if is_full_all:
@@ -782,6 +874,10 @@ class DeckPlanCanvas(QWidget):
             _arrow_h(p, span_l_px, span_r_px, bot_y_in + (18.0 if has_bot_in else 0.0),
                      f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=False, font_size=8.2, ext_from=deck_b + 2)
 
+    def _rot_draw_width_dims(self, p, rect, st):
+        """橫向平面圖左側尺寸：內層構件寬，外層全寬。"""
+        deck_b, deck_t, full_w, m, py_of_x = st.deck_b, st.deck_t, st.full_w, st.m, st.py_of_x
+        span_l_px, sup_w = st.span_l_px, st.sup_w
         # 左側：內層構件寬（護欄／淨寬 或 懸臂／主梁／板間距）＋外層全寬
         left_x_in = span_l_px - sup_w - 12.0
         comp_xs = [0.0]
@@ -802,6 +898,10 @@ class DeckPlanCanvas(QWidget):
         _arrow_v(p, left_x_out, deck_t, deck_b, f'全寬 {fmt_num(full_w, 2)} m', _DIM, right=False,
                  font_size=8.2, ext_from=span_l_px - 2)
 
+    def _rot_draw_axis_and_flow(self, p, rect, st):
+        """橫向平面圖：座標軸說明文字與水流方向箭頭。"""
+        deck_b, deck_t, draw_h, draw_w, rot270 = st.deck_b, st.deck_t, st.draw_h, st.draw_w, st.rot270
+        span_l_px, span_r_px = st.span_l_px, st.span_r_px
         p.save()
         p.setPen(QPen(_AXIS_RED, 1.5))
         p.setFont(QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold))
@@ -816,7 +916,6 @@ class DeckPlanCanvas(QWidget):
             deck_t, deck_b,
             mode='plan', crossover=self._crossover, offset=f_off, rot_deg=self._rotation_deg, bounds=rect,
         )
-        self.overlay.paint(p)
 
     def _draw_legend(self, p: QPainter, rect: QRect):
         items = [
