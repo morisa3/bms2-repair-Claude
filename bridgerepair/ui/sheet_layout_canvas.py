@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -188,6 +190,15 @@ class SheetLayoutCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
+        st = SimpleNamespace()
+        self._paint_sheet(p, rect, st)
+        self._paint_frames(p, rect, st)
+        self._paint_blocks(p, rect, st)
+        self._paint_cad_overflows(p, rect, st)
+        self._paint_hint(p, rect, st)
+
+    def _paint_sheet(self, p, rect, st):
+        """配色（日間／夜間）、圖紙底色或真 CAD 實圖、格線、底部標題欄與圖紙外框。"""
         rf = QRectF(rect)
         dark = theme.is_dark()
         bg = QColor('#0f172a') if dark else QColor('#f1f5f9')
@@ -244,7 +255,11 @@ class SheetLayoutCanvas(QWidget):
         p.setPen(QPen(border_c, 1.6))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(sheet_rect)
+        st.dark, st.has_live_cad, st.px_per_m, st.rf, st.sheet_rect = dark, has_live_cad, px_per_m, rf, sheet_rect
 
+    def _paint_frames(self, p, rect, st):
+        """黃色內框（可繪圖範圍）與右下角技師圖記避讓區。"""
+        dark, px_per_m, sheet_rect = st.dark, st.px_per_m, st.sheet_rect
         # 黃色內框＝標準圖框可繪圖範圍（區塊拖曳鎖定在此框內）
         dx0, dy0, dx1, dy1 = self._plan.draw_rect
         d_tl = self._model_to_screen(dx0, dy1, sheet_rect, px_per_m)
@@ -265,6 +280,9 @@ class SheetLayoutCanvas(QWidget):
             p.setFont(QFont('Microsoft JhengHei', 6.8))
             p.drawText(seal_r, Qt.AlignmentFlag.AlignCenter, '技師圖記\n(避讓區)')
 
+    def _paint_blocks(self, p, rect, st):
+        """本頁各排版區塊（越界／重疊紅框、選取控制點、引線說明區與標籤）。"""
+        dark, has_live_cad, px_per_m, sheet_rect = st.dark, st.has_live_cad, st.px_per_m, st.sheet_rect
         bad_ids = self._bad_block_ids()
         for b in self._plan.blocks_on_page(self._page):
             br = self._block_screen_rect(b, sheet_rect, px_per_m)
@@ -274,89 +292,99 @@ class SheetLayoutCanvas(QWidget):
             stroke = QColor('#dc2626') if is_bad else QColor(stroke_hex)
             fill = QColor(254, 226, 226, 200) if is_bad else QColor(fill_hex)
             if has_live_cad:
-                # 真 CAD 實圖模式下，區塊框改為輕量半透明拖曳導引框，讓底層標楷體文字、引線與尺寸清晰可見
-                fill = QColor(220, 38, 38, 48) if is_bad else QColor(stroke)
-                if not is_bad:
-                    fill.setAlpha(46 if is_sel else 16)
-                p.setBrush(QBrush(fill))
-                pen_style = Qt.PenStyle.SolidLine if (is_sel or is_bad) else Qt.PenStyle.DashLine
-                p.setPen(QPen(stroke, 2.2 if is_sel else (1.8 if is_bad else 0.9), pen_style))
-                p.drawRoundedRect(br, 3.0, 3.0)
-                if is_sel:
-                    p.setBrush(QBrush(stroke))
-                    p.setPen(Qt.PenStyle.NoPen)
-                    for corner in (br.topLeft(), br.topRight(), br.bottomLeft(), br.bottomRight()):
-                        p.drawEllipse(corner, 3.2, 3.2)
-                if br.width() >= 34 and br.height() >= 18:
-                    tag_font = QFont('Microsoft JhengHei', 6.8, QFont.Weight.Bold)
-                    tag_fm = QFontMetricsF(tag_font)
-                    rot_tag = f' ↻{b.rotation}°' if b.rotation else ''
-                    short_lbl = tag_fm.elidedText(f'{b.label}{rot_tag}', Qt.TextElideMode.ElideRight, min(br.width() - 6, 150.0))
-                    pill = QRectF(br.left() + 2, br.top() + 2, tag_fm.horizontalAdvance(short_lbl) + 8, tag_fm.height() + 2)
-                    p.fillRect(pill, QColor(15, 23, 42, 185) if dark else QColor(255, 255, 255, 215))
-                    p.setPen(stroke)
-                    p.setFont(tag_font)
-                    p.drawText(pill, Qt.AlignmentFlag.AlignCenter, short_lbl)
+                self._paint_block_live(p, b, br, stroke, is_bad, is_sel, dark)
                 continue
+            self._paint_block_normal(p, b, br, stroke, fill, is_bad, is_sel, dark, px_per_m)
 
-            if dark and not is_bad:
-                fill = QColor(stroke)
-                fill.setAlpha(60)
-            else:
-                fill.setAlpha(205)
-
-            p.setBrush(QBrush(fill))
-            p.setPen(QPen(stroke, 2.4 if is_sel else (1.8 if is_bad else 1.2)))
-            p.drawRoundedRect(br, 4.0, 4.0)
-
-            # 若該圖面含引線文字預留帶，於區塊右側以淡色虛線切出實際「引線說明區」佔比
-            callout_kinds = getattr(self, '_callout_kinds', ())
-            if b.kind in callout_kinds and b.kind not in (BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_NOTES):
-                res_w_px = CALLOUT_RESERVE_W_M * self._plan.k * px_per_m
-                if br.width() > res_w_px + 18:
-                    cor_r = QRectF(br.right() - res_w_px, br.top() + 2, res_w_px - 2, br.height() - 4)
-                    p.fillRect(cor_r, QColor(236, 72, 153, 30 if dark else 26))
-                    p.setPen(QPen(QColor('#db2777'), 0.9, Qt.PenStyle.DashLine))
-                    p.drawLine(cor_r.topLeft(), cor_r.bottomLeft())
-                    if cor_r.width() >= 26 and cor_r.height() >= 18:
-                        p.setPen(QColor('#f472b6') if dark else QColor('#be185d'))
-                        p.setFont(QFont('Microsoft JhengHei', 6.5))
-                        p.drawText(cor_r, Qt.AlignmentFlag.AlignCenter, '引線\n說明區')
-
-            if is_sel:
-                p.setBrush(QBrush(stroke))
-                p.setPen(Qt.PenStyle.NoPen)
-                for corner in (br.topLeft(), br.topRight(), br.bottomLeft(), br.bottomRight()):
-                    p.drawEllipse(corner, 3.2, 3.2)
-
-            bw, bh = b.effective_size()
+    def _paint_block_live(self, p, b, br, stroke, is_bad, is_sel, dark):
+        """真 CAD 實圖模式下的單一區塊（半透明導引框＋選取控制點＋名稱標籤）。"""
+        # 真 CAD 實圖模式下，區塊框改為輕量半透明拖曳導引框，讓底層標楷體文字、引線與尺寸清晰可見
+        fill = QColor(220, 38, 38, 48) if is_bad else QColor(stroke)
+        if not is_bad:
+            fill.setAlpha(46 if is_sel else 16)
+        p.setBrush(QBrush(fill))
+        pen_style = Qt.PenStyle.SolidLine if (is_sel or is_bad) else Qt.PenStyle.DashLine
+        p.setPen(QPen(stroke, 2.2 if is_sel else (1.8 if is_bad else 0.9), pen_style))
+        p.drawRoundedRect(br, 3.0, 3.0)
+        if is_sel:
+            p.setBrush(QBrush(stroke))
+            p.setPen(Qt.PenStyle.NoPen)
+            for corner in (br.topLeft(), br.topRight(), br.bottomLeft(), br.bottomRight()):
+                p.drawEllipse(corner, 3.2, 3.2)
+        if br.width() >= 34 and br.height() >= 18:
+            tag_font = QFont('Microsoft JhengHei', 6.8, QFont.Weight.Bold)
+            tag_fm = QFontMetricsF(tag_font)
             rot_tag = f' ↻{b.rotation}°' if b.rotation else ''
-            text_c = QColor('#f8fafc') if dark else QColor('#0f172a')
-            sub_c = QColor('#cbd5e1') if dark else QColor('#475569')
-            if is_bad and not dark:
-                text_c = QColor('#991b1b')
-            inner = br.adjusted(4, 3, -4, -3)
-            if inner.width() >= 24 and inner.height() >= 18:
-                p.setPen(text_c)
-                p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
-                label_txt = f'{b.label}{rot_tag}'
-                if inner.height() >= 36:
-                    sub_font = QFont('Consolas', 7)
-                    sub_fm = QFontMetricsF(sub_font)
-                    line_h = sub_fm.height()
-                    top_half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() - line_h * 2 - 2)
-                    p.drawText(top_half, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, label_txt)
-                    p.setPen(sub_c)
-                    p.setFont(sub_font)
-                    for k, line in enumerate((f'{bw:.1f}×{bh:.1f} m', f'@ ({b.x:.1f}, {b.y:.1f})')):
-                        r = QRectF(inner.left(), inner.bottom() - line_h * (2 - k), inner.width(), line_h)
-                        p.drawText(r, Qt.AlignmentFlag.AlignCenter,
-                                   sub_fm.elidedText(line, Qt.TextElideMode.ElideRight, inner.width()))
-                else:
-                    fm = QFontMetricsF(p.font())
-                    p.drawText(inner, Qt.AlignmentFlag.AlignCenter,
-                               fm.elidedText(label_txt, Qt.TextElideMode.ElideRight, inner.width()))
+            short_lbl = tag_fm.elidedText(f'{b.label}{rot_tag}', Qt.TextElideMode.ElideRight, min(br.width() - 6, 150.0))
+            pill = QRectF(br.left() + 2, br.top() + 2, tag_fm.horizontalAdvance(short_lbl) + 8, tag_fm.height() + 2)
+            p.fillRect(pill, QColor(15, 23, 42, 185) if dark else QColor(255, 255, 255, 215))
+            p.setPen(stroke)
+            p.setFont(tag_font)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, short_lbl)
 
+    def _paint_block_normal(self, p, b, br, stroke, fill, is_bad, is_sel, dark, px_per_m):
+        """示意模式：區塊色塊、引線說明區、選取控制點、名稱與尺寸／位置。"""
+        if dark and not is_bad:
+            fill = QColor(stroke)
+            fill.setAlpha(60)
+        else:
+            fill.setAlpha(205)
+
+        p.setBrush(QBrush(fill))
+        p.setPen(QPen(stroke, 2.4 if is_sel else (1.8 if is_bad else 1.2)))
+        p.drawRoundedRect(br, 4.0, 4.0)
+
+        # 若該圖面含引線文字預留帶，於區塊右側以淡色虛線切出實際「引線說明區」佔比
+        callout_kinds = getattr(self, '_callout_kinds', ())
+        if b.kind in callout_kinds and b.kind not in (BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_NOTES):
+            res_w_px = CALLOUT_RESERVE_W_M * self._plan.k * px_per_m
+            if br.width() > res_w_px + 18:
+                cor_r = QRectF(br.right() - res_w_px, br.top() + 2, res_w_px - 2, br.height() - 4)
+                p.fillRect(cor_r, QColor(236, 72, 153, 30 if dark else 26))
+                p.setPen(QPen(QColor('#db2777'), 0.9, Qt.PenStyle.DashLine))
+                p.drawLine(cor_r.topLeft(), cor_r.bottomLeft())
+                if cor_r.width() >= 26 and cor_r.height() >= 18:
+                    p.setPen(QColor('#f472b6') if dark else QColor('#be185d'))
+                    p.setFont(QFont('Microsoft JhengHei', 6.5))
+                    p.drawText(cor_r, Qt.AlignmentFlag.AlignCenter, '引線\n說明區')
+
+        if is_sel:
+            p.setBrush(QBrush(stroke))
+            p.setPen(Qt.PenStyle.NoPen)
+            for corner in (br.topLeft(), br.topRight(), br.bottomLeft(), br.bottomRight()):
+                p.drawEllipse(corner, 3.2, 3.2)
+
+        bw, bh = b.effective_size()
+        rot_tag = f' ↻{b.rotation}°' if b.rotation else ''
+        text_c = QColor('#f8fafc') if dark else QColor('#0f172a')
+        sub_c = QColor('#cbd5e1') if dark else QColor('#475569')
+        if is_bad and not dark:
+            text_c = QColor('#991b1b')
+        inner = br.adjusted(4, 3, -4, -3)
+        if inner.width() >= 24 and inner.height() >= 18:
+            p.setPen(text_c)
+            p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
+            label_txt = f'{b.label}{rot_tag}'
+            if inner.height() >= 36:
+                sub_font = QFont('Consolas', 7)
+                sub_fm = QFontMetricsF(sub_font)
+                line_h = sub_fm.height()
+                top_half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() - line_h * 2 - 2)
+                p.drawText(top_half, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, label_txt)
+                p.setPen(sub_c)
+                p.setFont(sub_font)
+                for k, line in enumerate((f'{bw:.1f}×{bh:.1f} m', f'@ ({b.x:.1f}, {b.y:.1f})')):
+                    r = QRectF(inner.left(), inner.bottom() - line_h * (2 - k), inner.width(), line_h)
+                    p.drawText(r, Qt.AlignmentFlag.AlignCenter,
+                               sub_fm.elidedText(line, Qt.TextElideMode.ElideRight, inner.width()))
+            else:
+                fm = QFontMetricsF(p.font())
+                p.drawText(inner, Qt.AlignmentFlag.AlignCenter,
+                           fm.elidedText(label_txt, Qt.TextElideMode.ElideRight, inner.width()))
+
+    def _paint_cad_overflows(self, p, rect, st):
+        """真 CAD 實圖模式：越界／壓框／壓到技師圖記的警示紅框。"""
+        has_live_cad, px_per_m, sheet_rect = st.has_live_cad, st.px_per_m, st.sheet_rect
         # 真實 CAD bbox 越界／壓框／壓到技師圖記警示紅框（由 audit_dxf_page_overflows 實測回報）
         if has_live_cad and self._cad_overflows:
             for ov in self._cad_overflows:
@@ -380,6 +408,9 @@ class SheetLayoutCanvas(QWidget):
                 p.setFont(wf)
                 p.drawText(wpill, Qt.AlignmentFlag.AlignCenter, warn_txt)
 
+    def _paint_hint(self, p, rect, st):
+        """上方操作提示與黃框尺寸。"""
+        dark, rf, sheet_rect = st.dark, st.rf, st.sheet_rect
         p.setPen(QColor('#94a3b8') if dark else QColor('#64748b'))
         p.setFont(QFont('Microsoft JhengHei', 7))
         p.drawText(
@@ -499,6 +530,27 @@ class SheetLayoutComposer(QWidget):
         root.setContentsMargins(0, 4, 0, 0)
         root.setSpacing(4)
 
+        self._build_top_toolbar(root)
+
+        body = QHBoxLayout()
+        body.setSpacing(6)
+        root.addLayout(body, 1)
+
+        self._build_steps_panel(body)
+
+        right = QVBoxLayout()
+        right.setSpacing(4)
+        body.addLayout(right, 1)
+
+        self._build_status_and_canvas(right)
+
+        self._build_block_inspector(right)
+
+        self._rebuild_page_combos()
+        self._refresh_status()
+
+    def _build_top_toolbar(self, root):
+        """上方工具列：比例、重掃照片、編輯說明、恢復預設排版、CAD 實圖預覽、縮放與匯出。"""
         # ── 上方工具列：比例 / 重掃照片 / 編輯說明 / 全部重排 / 匯出 ──
         top = QHBoxLayout()
         top.setSpacing(5)
@@ -562,10 +614,8 @@ class SheetLayoutComposer(QWidget):
         top.addWidget(self.export_btn)
         root.addLayout(top)
 
-        body = QHBoxLayout()
-        body.setSpacing(6)
-        root.addLayout(body, 1)
-
+    def _build_steps_panel(self, body):
+        """左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 → ④ 確認配置。"""
         # ── 左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 → ④ 確認配置 ──
         steps = QFrame()
         steps.setObjectName('layoutSteps')
@@ -644,10 +694,8 @@ class SheetLayoutComposer(QWidget):
         sl.addWidget(self.confirm_lbl)
         body.addWidget(steps)
 
-        right = QVBoxLayout()
-        right.setSpacing(4)
-        body.addLayout(right, 1)
-
+    def _build_status_and_canvas(self, right):
+        """右側：空間監控狀態條與可縮放的互動排版畫布。"""
         # ── 空間監控狀態條 ──
         self.status_frame = QFrame()
         sf_lay = QVBoxLayout(self.status_frame)
@@ -668,6 +716,8 @@ class SheetLayoutComposer(QWidget):
         self.zoom_lbl.clicked.connect(self.canvas_zoom.reset_zoom)
         right.addWidget(self.canvas_zoom, 1)
 
+    def _build_block_inspector(self, right):
+        """底部區塊屬性微調條：位置、旋轉 90°、出圖勾選、個別縮放與輸出標題。"""
         # ── 底部區塊屬性微調條（含旋轉 90°）──
         bot = QFrame()
         bot.setStyleSheet('QFrame{background:rgba(148,163,184,0.10); border:1px solid rgba(148,163,184,0.35); border-radius:4px;}')
@@ -742,9 +792,6 @@ class SheetLayoutComposer(QWidget):
         sc_row.addWidget(self.block_title_edit, 1)
         bot_v.addLayout(sc_row)
         right.addWidget(bot)
-
-        self._rebuild_page_combos()
-        self._refresh_status()
 
     @staticmethod
     def _make_spin(lo: float, hi: float) -> QDoubleSpinBox:
