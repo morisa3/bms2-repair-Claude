@@ -1,0 +1,436 @@
+"""橋墩立面圖畫布（樁排架式／單柱式／多柱式／牆壁式，含梁間與懸臂端防落設施）。"""
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+from ..core.annotations import (
+    FLOW_NONE, VIEW_PIER, normalize_flow_direction,
+)
+from ..core.pier import (
+    max_anti_fall_height,
+    PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
+)
+from ..core.section import KIND_PCI, KIND_SOLID_SLAB, SectionModel, fmt_num, pci_outline_points
+from .abutment_canvas import draw_break_line, draw_vbreak_line
+from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from .canvas_common import (
+    _AF_EDGE,
+    _AF_FILL,
+    _AF_WARN_FILL,
+    _BEARING_FILL,
+    _BG,
+    _BORDER,
+    _CAP_FILL,
+    _DIM,
+    _FOOTING_FILL,
+    _GROUND,
+    _OUTLINE,
+    _SHAFT_FILL,
+    _SHAFT_SHADE,
+    _UPPER_GHOST_EDGE,
+    _UPPER_GHOST_FILL,
+    _WARN,
+    _arrow_h,
+    _arrow_v,
+    draw_flow_direction,
+)
+
+
+def _girder_pci_spec(sec, g: dict) -> dict | None:
+    """主梁為預力 I 梁時回傳其 PCI 尺寸（cm），否則 None。"""
+    if g.get('kind') != KIND_PCI:
+        return None
+    if sec.is_widened:
+        seg = next((sg for sg in sec.segments if sg.index == g.get('segment')), None)
+        return dict(seg.pci_spec) if (seg is not None and seg.pci_spec) else None
+    return dict(sec.pci_spec) if sec.pci_spec else None
+
+
+class PierElevationCanvas(QWidget):
+    """橋墩與防落設施立面圖畫布（支援樁排架式／單柱式／多柱式／牆壁式＋梁間與懸臂端防落）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sec = SectionModel()
+        self._pier = PierModel()
+        self._flow_dir = FLOW_NONE
+        self.overlay = InteractiveAnnotationOverlay(self, VIEW_PIER, self)
+        self.setMinimumHeight(340)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_flow_direction(self, flow_dir: str):
+        self._flow_dir = normalize_flow_direction(flow_dir)
+        self.update()
+
+    def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0, cant_diaphs=None):
+        self._sec = sec
+        self._pier = pier
+        self._diaph_h = float(diaphragm_h_m)        # <0＝無頭尾橫隔梁
+        self._cant_diaphs = list(cant_diaphs or [])  # 懸臂隔梁 [(x0, x1, tip_at_left, tip_m)]（梯形）
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self.render_to(p, self.rect())
+        p.end()
+
+    def render_to(self, p: QPainter, rect: QRect):
+        sec = self._sec
+        pm = self._pier
+        p.fillRect(rect, _BG)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_BORDER, 1.0))
+        p.drawRect(rect.adjusted(0, 0, -1, -1))
+
+        # 標題
+        p.setFont(QFont('Microsoft JhengHei', 9.0, QFont.Weight.Bold))
+        p.setPen(_OUTLINE)
+        af_title = '＋防落設施' if pm.has_anti_fall else ''
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'橋墩立面圖（{pm.pier_type}{af_title}）')
+        self._draw_legend(p, rect, pm.has_anti_fall)
+
+        # 計算垂直與水平總範圍（公尺）
+        full_w = max(2.0, pm.full_width_m, pm.cap_width_m)
+        min_x = min(0.0, pm.cap_x_left)
+        max_x = max(full_w, pm.cap_x_left + pm.cap_width_m)
+        for b in pm.anti_fall_blocks:
+            min_x = min(min_x, b.x_left)
+            max_x = max(max_x, b.x_right)
+        if pm.break_v_on:                      # 垂直截斷線：只畫左側
+            max_x = min(max_x, pm.break_v_m + 0.15)
+        total_w_m = max(2.0, max_x - min_x)
+
+        deck_h = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+        girder_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (
+            sec.girder_height if sec.girder_height > 0 else 0.85
+        )
+        if sec.is_widened and sec.segments:
+            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
+            girder_h = max(ghs) if ghs else 0.85
+        bear_h = pm.bearing_height_m
+        cap_h = pm.cap_height_m if pm.has_cap_beam else 0.0
+        pier_h = pm.pier_height_m
+        foot_h = 0.55 if pm.has_footing else 0.0
+        if pm.break_h_on:                      # 水平截斷線：墩身截斷、省略基礎與地面
+            pier_h = min(pier_h, pm.break_h_m)
+            foot_h = 0.0
+        total_h_m = deck_h + girder_h + bear_h + cap_h + pier_h + foot_h + 0.3
+
+        pad_l = 96.0
+        pad_r = 108.0
+        pad_t = 58.0
+        pad_b = 64.0
+        avail_w = max(120.0, rect.width() - pad_l - pad_r)
+        avail_h = max(140.0, rect.height() - pad_t - pad_b)
+
+        scale = min(avail_w / total_w_m, avail_h / max(2.0, total_h_m))
+        draw_w = total_w_m * scale
+        draw_h = total_h_m * scale
+        ox = rect.left() + pad_l + (avail_w - draw_w) / 2.0 - min_x * scale
+        oy = rect.top() + pad_t + (avail_h - draw_h) / 2.0
+
+        def px(xm: float) -> float:
+            return ox + xm * scale
+
+        # 垂直關鍵標高（從上到下）
+        y_deck_top = oy
+        y_deck_bot = y_deck_top + deck_h * scale
+        y_girder_bot = y_deck_bot + girder_h * scale
+        y_cap_top = y_girder_bot + bear_h * scale
+        y_cap_bot = y_cap_top + cap_h * scale
+        y_pier_bot = y_cap_bot + pier_h * scale
+        y_foot_bot = y_pier_bot + foot_h * scale
+        self.overlay.set_transform(WorldTransform(ox, y_foot_bot, scale, scale, full_w, max(1.0, total_h_m)))
+
+        cut_px = px(pm.break_v_m) if pm.break_v_on else None
+        p.save()
+        if cut_px is not None:
+            p.setClipRect(QRectF(rect.left(), rect.top(), cut_px - rect.left(), rect.height()))
+
+        # 1. 上構參考（橋面板與各主梁底端，虛線／淡色呈現，便於對齊支承與防落）
+        p.setBrush(_UPPER_GHOST_FILL)
+        p.setPen(QPen(_UPPER_GHOST_EDGE, 1.0, Qt.PenStyle.DashLine))
+        p.drawRect(QRectF(px(0.0), y_deck_top, full_w * scale, max(4.0, deck_h * scale)))
+
+        girders = sorted(sec.flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
+        # 頭尾橫隔梁：自相鄰主梁中心到中心先畫，主梁蓋上後即佔滿梁間（位於帽梁短邊投影內）
+        d_h = getattr(self, '_diaph_h', -1.0)
+        d_used = 0.0
+        if d_h >= 0 and len(girders) >= 2 and girder_h > 0:
+            d_used = min(girder_h, d_h if d_h > 0 else girder_h)
+            p.save()
+            p.setBrush(QColor('#fde68a'))
+            p.setPen(QPen(QColor('#b45309'), 1.1))
+            for gl, gr in zip(girders[:-1], girders[1:]):
+                if gl.get('segment') != gr.get('segment'):
+                    continue
+                x0, x1 = px(float(gl['center_x_m'])), px(float(gr['center_x_m']))
+                p.drawRect(QRectF(x0, y_deck_bot, x1 - x0, d_used * scale))
+            p.restore()
+        if d_h >= 0 and girder_h > 0 and getattr(self, '_cant_diaphs', None):
+            d_c = min(girder_h, d_h if d_h > 0 else girder_h)
+            p.save()
+            p.setBrush(QColor('#fde68a'))
+            p.setPen(QPen(QColor('#b45309'), 1.1))
+            for x0m, x1m, tip_left, tip_m in self._cant_diaphs:
+                xg, xt = (x1m, x0m) if tip_left else (x0m, x1m)
+                tp = max(0.0, min(d_c, float(tip_m)))
+                p.drawPolygon(QPolygonF([QPointF(px(xg), y_deck_bot), QPointF(px(xt), y_deck_bot),
+                                         QPointF(px(xt), y_deck_bot + tp * scale),
+                                         QPointF(px(xg), y_deck_bot + d_c * scale)]))
+            p.restore()
+        af_cap_h = max_anti_fall_height(girder_h, bear_h, d_used)
+        for g in girders:
+            gw = max(0.18, float(g.get('width_m') or 0.35))
+            gh = max(0.30, float(g.get('height_m') or girder_h or 0.85))
+            cx = float(g['center_x_m'])
+            gx0 = px(cx - gw / 2.0)
+            gw_px = max(6.0, gw * scale)
+            g_top = y_girder_bot - gh * scale
+            p.setBrush(QColor('#dbeafe'))
+            p.setPen(QPen(QColor('#3b82f6'), 1.0))
+            spec = _girder_pci_spec(sec, g)
+            if spec:
+                # 預力 I 梁以 I 形斷面呈現（防落緊貼下翼板、支承與下翼板同寬）
+                pts = pci_outline_points(cx, 0.0, spec, gh)
+                p.drawPolygon(QPolygonF([QPointF(px(xm), y_girder_bot - gh * scale - ym * scale) for xm, ym in pts]))
+            else:
+                p.drawRect(QRectF(gx0, g_top, gw_px, max(8.0, gh * scale)))
+            p.setFont(QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold))
+            p.setPen(QColor('#1e40af'))
+            p.drawText(QRectF(gx0 - 10, g_top, gw_px + 20, max(12.0, gh * scale)),
+                       Qt.AlignmentFlag.AlignCenter, str(g.get('label') or ''))
+
+        # 2. 支承墊
+        if bear_h > 0.01:
+            bh_px = max(3.5, bear_h * scale)
+            p.setBrush(_BEARING_FILL)
+            p.setPen(QPen(_OUTLINE, 0.9))
+            for br in pm.bearings:
+                bw_px = max(6.0, br.width * scale)
+                p.drawRect(QRectF(px(br.center_x) - bw_px / 2.0, y_cap_top - bh_px, bw_px, bh_px))
+
+        # 3. 墩身（先畫於帽梁與基礎之間）
+        for sh in pm.shafts:
+            sx0 = px(sh.x_left)
+            sw_px = max(8.0, sh.width * scale)
+            sh_rect = QRectF(sx0, y_cap_bot, sw_px, max(12.0, y_pier_bot - y_cap_bot))
+            p.setBrush(_SHAFT_FILL)
+            p.setPen(QPen(_OUTLINE, 1.3))
+            p.drawRect(sh_rect)
+            # 圓柱／排樁加上微立體陰影線；牆式加上收邊線
+            if pm.pier_type in (PIER_SINGLE_COL, PIER_MULTI_COL, PIER_PILE_BENT) and sw_px >= 12:
+                p.setBrush(_SHAFT_SHADE)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawRect(QRectF(sx0 + sw_px * 0.72, y_cap_bot + 1, sw_px * 0.24, max(10.0, y_pier_bot - y_cap_bot - 2)))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(_OUTLINE, 1.3))
+                p.drawRect(sh_rect)
+
+        # 樁排架式橫繫梁（若有勾選）
+        if pm.pier_type == PIER_PILE_BENT and pm.has_tie_beam and len(pm.shafts) >= 2:
+            tx0 = px(pm.shafts[0].x_left)
+            tx1 = px(pm.shafts[-1].x_right)
+            tie_h = max(8.0, 0.45 * scale)
+            tie_y = y_cap_bot + (y_pier_bot - y_cap_bot) * 0.48 - tie_h / 2.0
+            p.setBrush(_CAP_FILL)
+            p.setPen(QPen(_OUTLINE, 1.2))
+            p.drawRect(QRectF(tx0, tie_y, tx1 - tx0, tie_h))
+
+        # 4. 帽梁（(單)柱式支援 T 型斜肩，其餘為矩形）
+        if pm.has_cap_beam and cap_h > 0:
+            cx0 = px(pm.cap_x_left)
+            cx1 = px(pm.cap_x_left + pm.cap_width_m)
+            p.setBrush(_CAP_FILL)
+            p.setPen(QPen(_OUTLINE, 1.4))
+            if pm.pier_type == PIER_SINGLE_COL and pm.cap_end_height_m < pm.cap_height_m - 0.01 and pm.shafts:
+                sh = pm.shafts[0]
+                y_end_bot = y_cap_top + pm.cap_end_height_m * scale
+                sl = max(cx0, px(sh.x_left) - 0.15 * scale)
+                sr = min(cx1, px(sh.x_right) + 0.15 * scale)
+                poly = QPolygonF([
+                    QPointF(cx0, y_cap_top),
+                    QPointF(cx1, y_cap_top),
+                    QPointF(cx1, y_end_bot),
+                    QPointF(sr, y_cap_bot),
+                    QPointF(sl, y_cap_bot),
+                    QPointF(cx0, y_end_bot),
+                ])
+                p.drawPolygon(poly)
+            else:
+                p.drawRect(QRectF(cx0, y_cap_top, cx1 - cx0, y_cap_bot - y_cap_top))
+
+        # 5. 底部基礎／承台 ＋ 地面線
+        if pm.has_footing and pm.shafts and foot_h > 0 and not pm.break_h_on:
+            p.setBrush(_FOOTING_FILL)
+            p.setPen(QPen(_OUTLINE, 1.3))
+            if pm.pier_type == PIER_MULTI_COL and len(pm.shafts) >= 2 and (pm.shafts[-1].x_left - pm.shafts[0].x_right) > pm.col_width_m * 1.4:
+                # 獨立柱基
+                for sh in pm.shafts:
+                    pad_f = min(0.65, max(0.35, sh.width * 0.40)) * scale
+                    p.drawRect(QRectF(px(sh.x_left) - pad_f, y_pier_bot, sh.width * scale + 2 * pad_f, foot_h * scale))
+            elif pm.pier_type == PIER_WALL:
+                # 牆式橋墩底基礎：外擴約 0.45 m（比照 16.3 實景，絕不誇張突出畫面）
+                pad_f = 0.45 * scale
+                fx0 = px(pm.shafts[0].x_left) - pad_f
+                fx1 = px(pm.shafts[-1].x_right) + pad_f
+                p.drawRect(QRectF(fx0, y_pier_bot, fx1 - fx0, foot_h * scale))
+            else:
+                pad_f = min(0.75, max(0.40, pm.col_width_m * 0.35)) * scale
+                fx0 = px(pm.shafts[0].x_left) - pad_f
+                fx1 = px(pm.shafts[-1].x_right) + pad_f
+                p.drawRect(QRectF(fx0, y_pier_bot, fx1 - fx0, foot_h * scale))
+
+        # 地面／河床參考線（水平截斷時改畫墩身折斷線）
+        y_ground = y_foot_bot if (pm.has_footing and not pm.break_h_on) else y_pier_bot
+        if pm.break_h_on:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_BG)
+            for sh in pm.shafts:          # 截斷處留白，再畫折斷線
+                p.drawRect(QRectF(px(sh.x_left) - 2, y_pier_bot - 0.5, max(8.0, sh.width * scale) + 4, 8.0))
+            for sh in pm.shafts:
+                draw_break_line(p, px(sh.x_left) + 6, px(sh.x_left) + max(8.0, sh.width * scale) - 6,
+                                y_pier_bot, 5.0, _OUTLINE)
+        else:
+            g_l = px(min_x) - 18.0
+            g_r = px(max_x) + 18.0
+            p.setPen(QPen(_GROUND, 1.4))
+            p.drawLine(QPointF(g_l, y_ground), QPointF(g_r, y_ground))
+            p.setPen(QPen(_GROUND, 0.8))
+            hx = g_l + 6.0
+            while hx < g_r - 4.0:
+                p.drawLine(QPointF(hx, y_ground), QPointF(hx - 6.0, y_ground + 7.0))
+                hx += 12.0
+
+        # 6. 防落設施（坐落於帽梁頂面，明確繪製與標註寬高）
+        if pm.has_anti_fall and pm.anti_fall_blocks:
+            inner_annotated = False
+            for blk in pm.anti_fall_blocks:
+                bx0 = px(blk.x_left)
+                bw_px = max(6.0, (blk.x_right - blk.x_left) * scale)
+                bh_px = max(8.0, min(blk.height, af_cap_h) * scale)
+                by0 = y_cap_top - bh_px
+                brect = QRectF(bx0, by0, bw_px, bh_px)
+
+                fill_c = _AF_WARN_FILL if blk.exceeds_gap else _AF_FILL
+                edge_c = _WARN if blk.exceeds_gap else _AF_EDGE
+                p.setBrush(QBrush(fill_c, Qt.BrushStyle.BDiagPattern))
+                p.fillRect(brect, fill_c)
+                p.setPen(QPen(edge_c, 1.4))
+                p.drawRect(brect)
+
+                # 標籤（第一處梁間防落與每個懸臂端防落標註 W×H，避免過密重疊）
+                show_tag = (blk.position != 'inner') or (not inner_annotated)
+                if show_tag:
+                    if blk.position == 'inner':
+                        inner_annotated = True
+                    tag = f'{fmt_num(blk.width, 2)}×{fmt_num(min(blk.height, af_cap_h), 2)}'
+                    p.setFont(QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold))
+                    p.setPen(edge_c)
+                    fm = QFontMetrics(p.font())
+                    tw = fm.horizontalAdvance(tag)
+                    cx = bx0 + bw_px / 2.0
+                    # 若高夠則置中；否則左懸臂往左偏、右懸臂往右偏，避開 G1/Gn 標籤
+                    if bw_px >= tw + 4 and bh_px >= fm.height() + 2:
+                        p.drawText(brect, Qt.AlignmentFlag.AlignCenter, tag)
+                    elif blk.position == 'left_cant':
+                        p.drawText(QPointF(bx0 - tw + bw_px * 0.5, by0 - 4.0), tag)
+                    elif blk.position == 'right_cant':
+                        p.drawText(QPointF(bx0 + bw_px * 0.5, by0 - 4.0), tag)
+                    else:
+                        p.drawText(QPointF(cx - tw / 2.0, y_cap_top + 12.0), tag)
+
+        p.restore()   # 結束垂直截斷的裁切
+        if cut_px is not None:
+            # 垂直截斷線只畫過被截到的構件：上構＋帽梁（截到墩柱時延伸到墩底）
+            y_cut_bot = y_cap_bot if (pm.has_cap_beam and cap_h > 0) else y_cap_top
+            if pm.has_cap_beam and pm.pier_type == PIER_SINGLE_COL and pm.shafts \
+                    and pm.cap_end_height_m < pm.cap_height_m - 0.01:
+                sh0 = pm.shafts[0]
+                y_end = y_cap_top + pm.cap_end_height_m * scale
+                sr_x = px(sh0.x_right) + 0.15 * scale
+                cx1_x = px(pm.cap_x_left + pm.cap_width_m)
+                if cut_px > sr_x and cx1_x > sr_x:
+                    t = min(1.0, (cut_px - sr_x) / (cx1_x - sr_x))
+                    y_cut_bot = y_cap_bot + (y_end - y_cap_bot) * t
+            if any(px(sh.x_left) < cut_px < px(sh.x_right) for sh in pm.shafts):
+                y_cut_bot = y_pier_bot
+            draw_vbreak_line(p, cut_px, y_deck_top - 4, y_cut_bot + 4, 6.0, _OUTLINE)
+
+        # 7. 工程尺寸標註
+        cap_l_px = px(pm.cap_x_left)
+        cap_r_px = px(pm.cap_x_left + pm.cap_width_m)
+        if cut_px is not None:
+            cap_r_px = min(cap_r_px, cut_px)
+        cut_tag = '（截斷）' if cut_px is not None else ''
+        _arrow_h(p, cap_l_px, cap_r_px, y_deck_top - 12.0, f'帽梁寬 {fmt_num(pm.cap_width_m, 2)} m{cut_tag}', _DIM, above=True, font_size=8.2,
+                 ext_from=y_cap_top)
+
+        # 左側垂直標註：帽梁高 ＋ 墩高
+        left_dim_x = min(cap_l_px, px(0.0)) - 12.0
+        shaft_l_px = px(pm.shafts[0].x_left) - 2 if pm.shafts else cap_l_px - 2
+        if pm.has_cap_beam and cap_h > 0:
+            if pm.pier_type == PIER_SINGLE_COL and pm.cap_end_height_m < pm.cap_height_m - 0.01:
+                _arrow_v(p, left_dim_x, y_cap_top, y_cap_top + pm.cap_end_height_m * scale,
+                         f'端高 {fmt_num(pm.cap_end_height_m, 2)}', _DIM, right=False, font_size=7.6,
+                         ext_from=cap_l_px - 2)
+                _arrow_v(p, cap_r_px + 12.0, y_cap_top, y_cap_bot,
+                         f'帽梁高 {fmt_num(pm.cap_height_m, 2)} m', _DIM, right=True, font_size=7.8,
+                         ext_from=(px(pm.shafts[-1].x_right) + 2) if pm.shafts else cap_r_px + 2)
+            else:
+                _arrow_v(p, left_dim_x, y_cap_top, y_cap_bot,
+                         f'帽梁 {fmt_num(pm.cap_height_m, 2)}m', _DIM, right=False, font_size=7.8,
+                         ext_from=cap_l_px - 2)
+        _arrow_v(p, left_dim_x, y_cap_bot, y_pier_bot,
+                 f'墩高 {fmt_num(pm.pier_height_m, 2)}m' + ('（截斷）' if pm.break_h_on else ''),
+                 _DIM, right=False, font_size=8.0, ext_from=shaft_l_px)
+
+        # 右側垂直標註：防落高度（若有）
+        if pm.has_anti_fall and pm.anti_fall_blocks:
+            ref_af = pm.anti_fall_blocks[-1]
+            _arrow_v(p, cap_r_px + 12.0, y_cap_top - ref_af.height * scale, y_cap_top,
+                     f'防落高 {fmt_num(ref_af.height, 2)}m', _AF_EDGE, right=True, font_size=7.6,
+                     ext_from=min(px(ref_af.x_right), cap_r_px) + 2)
+
+        # 底部標註：柱徑／牆寬 ＋ 柱距／樁距
+        dim_y_bot = y_ground + 16.0
+        if pm.shafts:
+            s0 = pm.shafts[0]
+            w_lbl = '牆寬' if pm.pier_type == PIER_WALL else ('樁徑' if pm.pier_type == PIER_PILE_BENT else '柱寬')
+            _arrow_h(p, px(s0.x_left), px(s0.x_right), dim_y_bot, f'{w_lbl} {fmt_num(s0.width, 2)}m', _DIM, above=False, font_size=7.8,
+                     ext_from=y_ground)
+            if len(pm.shafts) >= 2:
+                s1 = pm.shafts[1]
+                sp_lbl = '樁距' if pm.pier_type == PIER_PILE_BENT else '柱距'
+                _arrow_h(p, px(s0.center_x), px(s1.center_x), dim_y_bot + 21.0,
+                         f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（共{pm.col_count}支）', _DIM, above=False, font_size=7.8,
+                         ext_from=y_ground)
+        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation')
+        self.overlay.paint(p)
+
+    def _draw_legend(self, p: QPainter, rect: QRect, has_af: bool):
+        items = [
+            (_CAP_FILL, _OUTLINE, '帽梁/墩身'),
+            (_BEARING_FILL, _OUTLINE, '支承墊'),
+        ]
+        if has_af:
+            items.append((_AF_FILL, _AF_EDGE, '防落設施'))
+        p.save()
+        p.setFont(QFont('Microsoft JhengHei', 7.5))
+        fm = QFontMetrics(p.font())
+        rx = rect.right() - 10.0
+        ry = rect.top() + 10.0
+        for fill, edge, txt in reversed(items):
+            tw = fm.horizontalAdvance(txt)
+            rx -= tw
+            p.setPen(_OUTLINE)
+            p.drawText(QPointF(rx, ry + 9.0), txt)
+            rx -= 15.0
+            p.setBrush(fill)
+            p.setPen(QPen(edge, 1.0))
+            p.drawRect(QRectF(rx, ry + 1.0, 11.0, 9.0))
+            rx -= 10.0
+        p.restore()

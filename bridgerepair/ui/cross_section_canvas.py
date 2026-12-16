@@ -28,7 +28,7 @@ from ..core.section import (
 )
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .abutment_canvas import draw_abutment_in_section, section_abutment_extra_height
-from .plan_pier_canvas import draw_flow_direction
+from .canvas_common import draw_flow_direction
 
 
 # 繪圖色票（工程藍圖清爽風格）

@@ -28,7 +28,9 @@ from ..core.sheet_layout import SheetLayoutPlan, output_groups_of
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .zoom_area import ZoomArea
 from .abutment_canvas import AbutmentElevationCanvas
-from .plan_pier_canvas import DeckPlanCanvas, PierElevationCanvas, SideElevationCanvas
+from .deck_plan_canvas import DeckPlanCanvas
+from .pier_canvas import PierElevationCanvas
+from .side_view_canvas import SideElevationCanvas
 from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
 from .cross_section_canvas import (

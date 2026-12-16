@@ -1,0 +1,349 @@
+"""左／右側視圖畫布（上構護欄＋橋面板側面、下構主梁＋支承，含 90° 轉折側面範圍）。"""
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+from ..core.abutment import AbutmentModel
+from ..core.annotations import (
+    FLOW_NONE, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    normalize_flow_direction, side_flow_tag,
+)
+from ..core.diaphragm import DeckPlanModel
+from ..core.pier import (
+    PierModel,
+)
+from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from .abutment_canvas import draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
+from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from .canvas_common import (
+    _BEARING_FILL,
+    _BG,
+    _BORDER,
+    _DIM,
+    _FLOW_BG,
+    _FLOW_COLOR,
+    _FLOW_TEXT,
+    _GIRDER_PLAN_EDGE,
+    _GIRDER_PLAN_FILL,
+    _OUTLINE,
+    _SUPPORT_EDGE,
+    _SUPPORT_FILL,
+    _arrow_h,
+    _arrow_v,
+)
+
+
+class SideElevationCanvas(QWidget):
+    """縱向左側視圖／右側視圖畫布（上構：護欄＋橋面板側面；下構：外緣主梁＋兩端支承；支援 xL/xR 與 Z 缺失標註）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sec = SectionModel()
+        self._plan = DeckPlanModel()
+        self._side = 'left'  # 'left' (左側視圖) | 'right' (右側視圖)
+        self._girder_code = ''  # '' (全橋外側) | '1G1' / '1G2' ... (指定主梁側視圖)
+        self._show_railing = True
+        self._a1_on_right = False
+        self._flow_dir = FLOW_NONE
+        self.overlay = InteractiveAnnotationOverlay(self, VIEW_SIDE_LEFT, self)
+        self.overlay.callout_gap_px = 42.0   # 既有尺寸改放左側與下側，右側淨空給引線說明
+        self.setMinimumHeight(340)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_flow_direction(self, flow_dir: str):
+        self._flow_dir = normalize_flow_direction(flow_dir)
+        self.update()
+
+    def set_models(self, sec: SectionModel, plan: DeckPlanModel):
+        self._sec = sec
+        self._plan = plan
+        self.update()
+
+    def set_abutment(self, abut: AbutmentModel | None):
+        self._abut = abut
+        self.update()
+
+    def set_pier(self, pier: PierModel | None):
+        self._pier = pier
+        self.update()
+
+    def set_wrap_strips(self, strips, highlight: str = ''):
+        """平面圖缺失 90° 轉折到側面的範圍 [(編號, x沿里程, z自梁底, 長, 高)]（m），以斜線畫出。"""
+        self._wrap_strips = list(strips or [])
+        self._wrap_hl = highlight or ''
+        self.update()
+
+    def set_side(self, side: str):
+        self._side = 'right' if side == 'right' else 'left'
+        self.overlay.view_kind = VIEW_SIDE_RIGHT if self._side == 'right' else VIEW_SIDE_LEFT
+        self.update()
+
+    def side(self) -> str:
+        return self._side
+
+    def set_girder_code(self, code: str):
+        self._girder_code = str(code or '').strip()
+        self.update()
+
+    def girder_code(self) -> str:
+        return self._girder_code
+
+    def set_show_railing(self, show: bool):
+        self._show_railing = bool(show)
+        self.update()
+
+    def show_railing(self) -> bool:
+        return self._show_railing
+
+    def set_a1_on_right(self, flag: bool):
+        self._a1_on_right = bool(flag)
+        self.update()
+
+    def a1_on_right(self) -> bool:
+        return self._a1_on_right
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self.render_to(p, self.rect())
+        p.end()
+
+    def render_to(self, p: QPainter, rect: QRect):
+        sec = self._sec
+        plan = self._plan
+        abut = getattr(self, '_abut', None)
+        pier = getattr(self, '_pier', None)
+        p.fillRect(rect, _BG)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_BORDER, 1.0))
+        p.drawRect(rect.adjusted(0, 0, -1, -1))
+
+        side_lbl = '左側視圖（上／下構）' if self._side == 'left' else '右側視圖（上／下構）'
+        if self._girder_code:
+            side_lbl = f'主梁 {self._girder_code} {"左側視圖" if self._side == "left" else "右側視圖"}'
+        flow_tag = side_flow_tag(self._flow_dir, self._side)
+        title_txt = f'{side_lbl}（{flow_tag}） — 第 {plan.span_index} 跨' if flow_tag else f'{side_lbl} — 第 {plan.span_index} 跨'
+        p.setFont(QFont('Microsoft JhengHei', 9.0, QFont.Weight.Bold))
+        p.setPen(_OUTLINE)
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 19), title_txt)
+        if flow_tag:
+            fm_t = QFontMetrics(p.font())
+            bx = rect.left() + 16 + fm_t.horizontalAdvance(title_txt)
+            p.save()
+            p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
+            fm_b = QFontMetrics(p.font())
+            bt = f'💧 {flow_tag}'
+            bw = fm_b.horizontalAdvance(bt) + 12
+            if bx + bw < rect.right() - 8:
+                badge = QRectF(bx, rect.top() + 5, bw, 18)
+                p.setBrush(_FLOW_BG)
+                p.setPen(QPen(_FLOW_COLOR, 1.0))
+                p.drawRoundedRect(badge, 4, 4)
+                p.setPen(_FLOW_TEXT)
+                p.drawText(badge, Qt.AlignmentFlag.AlignCenter, bt)
+            p.restore()
+
+        span_l = max(3.0, float(plan.span_length_m or 15.0))
+        rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if self._show_railing else 0.0
+        deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+        g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (
+            sec.girder_height if sec.girder_height > 0 else 0.90
+        )
+        if sec.is_widened and sec.segments:
+            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
+            g_h = max(ghs) if ghs else 0.90
+
+        flip_a1 = bool(getattr(self, '_a1_on_right', False))
+        left_is_start = (self._side == 'left') ^ flip_a1
+        left_sup_lbl = plan.start_support if left_is_start else plan.end_support
+        right_sup_lbl = plan.end_support if left_is_start else plan.start_support
+        l_abut = str(left_sup_lbl).startswith('橋台')
+        r_abut = str(right_sup_lbl).startswith('橋台')
+        # 主梁範圍（跨長含背牆；橋墩端主梁伸至墩中心）
+        gy0 = float(plan.girder_y0_m or 0.0)
+        gy1 = float(plan.girder_y1_m or span_l)
+        if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
+            gy0, gy1 = 0.0, span_l
+        off_l = gy0 if left_is_start else span_l - gy1
+        off_r = span_l - gy1 if left_is_start else gy0
+        cap_l = float((plan.start_cap_m if left_is_start else plan.end_cap_m) or 0.0)
+        cap_r = float((plan.end_cap_m if left_is_start else plan.start_cap_m) or 0.0)
+
+        bear_pier = pier.bearing_height_m if pier is not None else 0.15
+        cap_h_pier = (pier.cap_height_m if (pier is not None and pier.has_cap_beam) else 0.80)
+        if abut is not None and (l_abut or r_abut):
+            clear = abut.clearance
+            below = abut.bearing_h + clear + max(0.0, abut.break_h)
+        else:
+            clear = pier.pier_height_m + cap_h_pier if pier is not None else 3.0
+            below = bear_pier + clear + 0.3
+        ext_l = ext_r = 0.0
+        if abut is not None:
+            back_ext = max(x for x, _y in abut.profile()) - abut.seat_w - abut.backwall_w + 0.3
+            if l_abut:
+                ext_l = max(0.0, back_ext)
+            if r_abut:
+                ext_r = max(0.0, back_ext)
+        if not l_abut:
+            ext_l = max(ext_l, cap_l + 0.2)
+        if not r_abut:
+            ext_r = max(ext_r, cap_r + 0.2)
+        total_h = below + g_h + deck_t + rail_h
+
+        compact = rect.height() < 240
+        vis_anns = self.overlay.visible_items()
+        has_callouts = self.overlay.show_callouts and bool(vis_anns) and self.overlay.is_enabled()
+        pad_l = 88.0 if compact else 112.0
+        pad_r = (min(330.0, max(220.0, rect.width() * 0.28)) if has_callouts else (48.0 if compact else 64.0))
+        pad_t = 34.0 if compact else 42.0
+        pad_b = 28.0 if compact else 52.0
+        avail_w = max(80.0, rect.width() - pad_l - pad_r)
+        avail_h = max(48.0, rect.height() - pad_t - pad_b)
+        sx = avail_w / (span_l + ext_l + ext_r)
+        sy = min(avail_h / max(2.0, total_h), sx * 2.2)
+        draw_w = span_l * sx
+        draw_h = total_h * sy
+        ox = rect.left() + pad_l + ext_l * sx + (avail_w - (span_l + ext_l + ext_r) * sx) / 2.0
+        y_bot = rect.top() + pad_t + (avail_h + draw_h) / 2.0
+        y_girder_bot = y_bot - below * sy
+        y_deck_bot = y_girder_bot - g_h * sy
+        y_deck_top = y_deck_bot - deck_t * sy
+        y_rail_top = y_deck_top - rail_h * sy
+        gx0 = ox + off_l * sx                 # 主梁左端
+        gx1 = ox + draw_w - off_r * sx        # 主梁右端
+
+        # 座標原點為左下角跨長起點之主梁底 (0, 0)；勾選「A1在右側」時水平鏡像 X 軸
+        self.overlay.set_transform(
+            WorldTransform(ox + draw_w if flip_a1 else ox, y_girder_bot, sx, sy, span_l,
+                           max(1.0, g_h + deck_t + rail_h), flip_x=flip_a1)
+        )
+
+        # 地面線
+        if abut is not None and (l_abut or r_abut):
+            y_ground = y_girder_bot + (abut.bearing_h + abut.clearance) * sy
+        else:
+            y_ground = y_girder_bot + (bear_pier + clear) * sy
+        draw_ground(p, ox - ext_l * sx, ox + draw_w + ext_r * sx, y_ground)
+
+        labels: list[tuple[QRectF, str]] = []
+        diaph_x: list[tuple[float, bool]] = []
+        for lbl, is_abut, at_left in ((left_sup_lbl, l_abut, True), (right_sup_lbl, r_abut, False)):
+            end_x = gx0 if at_left else gx1
+            if is_abut and abut is not None:
+                mapper = side_profile_mapper(abut, end_x_px=end_x, girder_bot_y=y_girder_bot, sx=sx, sy=sy,
+                                             at_left=at_left)
+                draw_profile_mapped(p, abut, mapper, break_amp=4.0)
+                y_lab = abut.clearance * 0.45
+                xa, xb = profile_span_at(abut, y_lab)
+                pa, pb = mapper(xa, y_lab), mapper(xb, y_lab)
+                cx = (pa.x() + pb.x()) / 2.0
+                w = abs(pb.x() - pa.x())
+                hh = abut.clearance * 0.6 * sy
+                labels.append((QRectF(cx - w / 2.0, pa.y() - hh / 2.0, w, hh), str(lbl)))
+            else:
+                # 橋墩：帽梁（短邊投影長，中心在跨長端點）＋墩柱
+                cap_half = (cap_l if at_left else cap_r) or 0.6
+                cx = ox if at_left else ox + draw_w
+                y_cap_top = y_girder_bot + bear_pier * sy
+                y_cap_bot = y_cap_top + cap_h_pier * sy
+                cap_rect = QRectF(cx - cap_half * sx, y_cap_top, 2 * cap_half * sx, cap_h_pier * sy)
+                col_w = max(6.0, 2 * cap_half * sx * 0.6)
+                col_rect = QRectF(cx - col_w / 2.0, y_cap_bot, col_w, max(8.0, y_ground - y_cap_bot))
+                p.setBrush(_SUPPORT_FILL)
+                p.setPen(QPen(_SUPPORT_EDGE, 1.3))
+                p.drawRect(col_rect)
+                p.drawRect(cap_rect)
+                if bear_pier > 0:
+                    p.setBrush(_BEARING_FILL)
+                    p.setPen(QPen(_OUTLINE, 0.8))
+                    bwp = max(4.0, min(cap_half * sx * 0.6, 0.4 * sx))
+                    bx = (cx + cap_half * sx * 0.45 - bwp / 2.0) if at_left else (cx - cap_half * sx * 0.45 - bwp / 2.0)
+                    p.drawRect(QRectF(bx, y_girder_bot, bwp, bear_pier * sy))
+                labels.append((col_rect, str(lbl)))
+            diaph_x.append((end_x, at_left))
+
+        # 下構：外緣主梁側面（主梁端切齊背牆／伸至墩中心）
+        if g_h > 0.02:
+            p.setBrush(_GIRDER_PLAN_FILL)
+            p.setPen(QPen(_GIRDER_PLAN_EDGE, 1.2))
+            p.drawRect(QRectF(gx0, y_deck_bot, gx1 - gx0, g_h * sy))
+            p.setPen(QColor('#14532d'))
+            p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
+            if g_h * sy >= 13.0:
+                p.drawText(QRectF(gx0, y_deck_bot, gx1 - gx0, g_h * sy), Qt.AlignmentFlag.AlignCenter, '下構：外緣主梁側面')
+            # 頭尾橫隔梁（外緣主梁後方，虛線）：切齊主梁端，位於橋座／帽梁投影內
+            if plan.enabled:
+                thk = max(4.0, max(0.15, float(plan.end_width_m or 0.25)) * sx)
+                dh = min(g_h, float(plan.height_m or g_h))
+                for x_end, at_left in diaph_x:
+                    xr = QRectF(x_end if at_left else x_end - thk, y_deck_bot, thk, dh * sy)
+                    p.save()
+                    p.setBrush(QColor(253, 230, 138, 150))
+                    p.setPen(QPen(QColor('#b45309'), 1.0, Qt.PenStyle.DashLine))
+                    p.drawRect(xr)
+                    p.restore()
+
+        # 上構：橋面板側面 + 護欄立面（可依 show_railing 隱藏護欄）
+        deck_h_px = max(1.5, y_deck_bot - y_deck_top)
+        p.setBrush(QColor('#e2e8f0'))
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.drawRect(QRectF(gx0, y_deck_top, gx1 - gx0, deck_h_px))
+        if self._show_railing and rail_h > 0.01:
+            rail_h_px = max(2.0, y_deck_top - y_rail_top)
+            p.setBrush(QColor('#f1f5f9'))
+            p.setPen(QPen(_OUTLINE, 1.3))
+            p.drawRect(QRectF(gx0, y_rail_top, gx1 - gx0, rail_h_px))
+            if rail_h_px >= 12.0:
+                p.setPen(QColor('#334155'))
+                p.setFont(QFont('Microsoft JhengHei', 7.5 if compact else 7.8, QFont.Weight.Bold))
+                p.drawText(QRectF(gx0, y_rail_top, gx1 - gx0, rail_h_px), Qt.AlignmentFlag.AlignCenter, '上構：橋護欄＋橋面板側面')
+
+        for r_lab, txt in labels:
+            draw_label_in_block(p, r_lab, txt)
+
+        # 既有橋梁尺寸改放左側（上構／主梁高）與下側（跨長），右側淨空給引線說明
+        dim_x = ox - max(ext_l * sx, 0.0) - 14
+        top_y_ref = y_rail_top if (self._show_railing and rail_h > 0.01) else y_deck_top
+        up_lbl = f'上構 {fmt_num(rail_h + deck_t, 2)}m' if (self._show_railing and rail_h > 0.01) else f'板厚 {fmt_num(deck_t, 2)}m'
+        _arrow_v(p, dim_x, top_y_ref, y_deck_bot, up_lbl, _DIM, right=False, font_size=7.6, ext_from=gx0 - 2)
+        if g_h > 0.02:
+            _arrow_v(p, dim_x, y_deck_bot, y_girder_bot, f'主梁 {fmt_num(g_h, 2)}m', _DIM, right=False, font_size=7.6,
+                     ext_from=gx0 - 2)
+        _arrow_h(p, ox, ox + draw_w, y_bot + (10 if compact else 14), f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=False,
+                 font_size=7.8 if compact else 8.2, ext_from=y_ground)
+
+        # 平面圖缺失 90° 轉折到側面的範圍（主梁側面 H／懸臂端面 h）
+        tf = self.overlay.transform()
+        strips = getattr(self, '_wrap_strips', [])
+        if tf is not None and strips:
+            p.save()
+            font = QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold)
+            p.setFont(font)
+            fm = QFontMetrics(font)
+            hl_key = getattr(self, '_wrap_hl', '')
+            for item in strips:
+                tag, sx_m, sz_m, sw_m, sh_m = item[:5]
+                item_id = item[5] if len(item) >= 6 else ''
+                r = tf.rect_to_px(sx_m, sz_m, sw_m, sh_m)
+                hl = bool(hl_key) and (item_id == hl_key or (not item_id and tag == hl_key))
+                p.setBrush(QBrush(QColor(220, 38, 38, 120 if hl else 70), Qt.BrushStyle.BDiagPattern))
+                p.setPen(QPen(QColor('#dc2626'), 2.2 if hl else 1.3))
+                p.drawRect(r)
+                lbl_txt = f'{tag} 側面 {fmt_num(sh_m * 100, 0)}cm'
+                tw = fm.horizontalAdvance(lbl_txt) + 6
+                th = fm.height() + 2
+                lx = max(rect.left() + 4, min(rect.right() - tw - 4, r.left()))
+                ly = r.top() - th - 2
+                if ly < rect.top() + 22:
+                    ly = r.bottom() + 2
+                pill = QRectF(lx, ly, tw, th)
+                p.setBrush(QColor(255, 255, 255, 220))
+                p.setPen(QPen(QColor('#fca5a5'), 0.8))
+                p.drawRoundedRect(pill, 2.5, 2.5)
+                p.setPen(QColor('#991b1b'))
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, lbl_txt)
+            p.restore()
+
+        self.overlay.paint(p)
