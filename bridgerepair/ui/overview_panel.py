@@ -1422,129 +1422,7 @@ class OverviewPanel(QWidget):
         outer = box.body_layout()
 
         if is_section_group:
-            # 擴建線索提醒條（僅在檢測紀錄提及擴建／拓寬且尚未填分組時顯示）
-            self._widened_hint_lbl = QLabel('')
-            self._widened_hint_lbl.setWordWrap(True)
-            self._widened_hint_lbl.setStyleSheet(
-                'background:#fffbeb; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:4px 6px; font-size:9pt;'
-            )
-            self._widened_hint_lbl.hide()
-            outer.addWidget(self._widened_hint_lbl)
-
-            # 斷面規則提示＋快捷按鈕列（依全寬自動分配）
-            helper = QWidget()
-            hl = QHBoxLayout(helper)
-            hl.setContentsMargins(0, 0, 0, 0)
-            hl.setSpacing(5)
-            self._rule_hint_lbl = QLabel('')
-            self._rule_hint_lbl.setWordWrap(True)
-            self._rule_hint_lbl.setStyleSheet('color:#0f2c4c; font-size:9pt;')
-            self._auto_w_btn = QPushButton('⚡ 依全寬自動分配')
-            self._auto_w_btn.setToolTip('依全寬、主梁數量與大梁寬度自動分配懸臂板寬與梁與梁間板寬（絕不超過全寬）')
-            self._auto_w_btn.clicked.connect(self._auto_distribute_width)
-            self._section_save_btn = QPushButton('💾 儲存斷面')
-            self._section_save_btn.setToolTip('將目前調整好的斷面與欄杆設定寫回 Excel 總表並更新 cad.json（快捷鍵 Ctrl+S）')
-            theme.send(self._section_save_btn)
-            self._section_save_btn.setEnabled(False)
-            self._section_save_btn.clicked.connect(self._save_edits)
-            hl.addWidget(self._rule_hint_lbl, 1)
-            outer.addWidget(helper)
-            helper_btns = QWidget()
-            hbf = theme.FlowLayout(helper_btns, hspacing=5, vspacing=4)
-            hbf.addWidget(self._auto_w_btn)
-            hbf.addWidget(self._section_save_btn)
-            outer.addWidget(helper_btns)
-
-            # 擴建／分組斷面控制列 ＋ 單一斷面主梁起算方向
-            sp_cols = special_section_cols or {}
-            sg_col = sp_cols['section_group'][0] if 'section_group' in sp_cols else 0
-            ws_col = sp_cols['widened_section'][0] if 'widened_section' in sp_cols else 0
-            sg_val = val_fn(sg_col, 'section_group')
-            ws_val = val_fn(ws_col, 'widened_section')
-            if sg_col > 0:
-                self._original_values[sg_col] = sg_val
-            if ws_col > 0:
-                self._original_values[ws_col] = ws_val
-
-            grp_bar = QHBoxLayout()
-            grp_bar.setSpacing(5)
-            grp_lbl = QLabel('斷面分組(擴建)：')
-            grp_lbl.setStyleSheet('color:#334155; font-size:9pt; font-weight:bold;')
-            self._group_edit = QLineEdit(sg_val)
-            self._group_edit.setPlaceholderText('留空=單一；填 2+3 / 3+2 / 0+3 後按套用')
-            self._group_edit.setToolTip(
-                '一般橋留空即可；併聯擴建橋請填入各段主梁數（如 2+3、3+2、1+3+1，0 代表實心板擴建段），輸入完成後按「✓ 套用」或 Enter 執行'
-            )
-            self._group_edit.setMaximumWidth(195)
-            self._applied_section_group = sg_val.strip()
-            self._group_edit.textChanged.connect(self._on_group_text_edited)
-            self._group_edit.returnPressed.connect(self._apply_section_group)
-            if sg_col > 0:
-                self._editors[sg_col] = ('section_group', self._group_edit)
-            else:
-                self._virtual_editors['section_group'] = self._group_edit
-                self._virtual_originals['section_group'] = sg_val
-            self._by_key['section_group'] = self._group_edit
-
-            self._apply_group_btn = QPushButton('✓ 套用')
-            self._apply_group_btn.setToolTip('確認執行上方輸入的斷面分組（輸入完成後按此鈕或 Enter，避免打字過程誤觸）')
-            self._apply_group_btn.setEnabled(False)
-            self._apply_group_btn.clicked.connect(self._apply_section_group)
-
-            preset_btn = QToolButton()
-            preset_btn.setText('⚡ 分組')
-            preset_btn.setToolTip('依目前主梁數量快速切分常見擴建分組（點選即直接套用）')
-            preset_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            preset_menu = QMenu(preset_btn)
-            preset_menu.aboutToShow.connect(lambda m=preset_menu: self._populate_group_presets(m))
-            preset_btn.setMenu(preset_menu)
-
-            self._single_origin_lbl = QLabel('起算：')
-            self._single_origin_lbl.setStyleSheet('color:#475569; font-size:9pt;')
-            self._single_origin_box = WheelSafeCombo()
-            self._single_origin_box.addItem('左→右 (G1起)', ORIGIN_LEFT)
-            self._single_origin_box.addItem('右→左 (右G1)', ORIGIN_RIGHT)
-            self._single_origin_box.setToolTip('單一斷面主梁 G1 起始側（會標註於斷面圖與 cad.json）')
-            self._single_origin_box.currentIndexChanged.connect(lambda _i: self._refresh_section_view())
-
-            grp_host = QWidget()
-            grp_flow = theme.FlowLayout(grp_host, hspacing=5, vspacing=4)
-            self._group_edit.setMinimumWidth(150)
-            for w_ in (grp_lbl, self._group_edit, self._apply_group_btn, preset_btn,
-                       self._single_origin_lbl, self._single_origin_box):
-                grp_flow.addWidget(w_)
-            outer.addWidget(grp_host)
-
-            # 隱藏的 widened_section 儲存框（與 Excel「擴建斷面資料」欄雙向綁定）
-            self._widened_store_edit = QLineEdit(ws_val)
-            self._widened_store_edit.hide()
-            if ws_col > 0:
-                self._editors[ws_col] = ('widened_section', self._widened_store_edit)
-            else:
-                self._virtual_editors['widened_section'] = self._widened_store_edit
-                self._virtual_originals['widened_section'] = ws_val
-            self._by_key['widened_section'] = self._widened_store_edit
-            outer.addWidget(self._widened_store_edit)
-
-            # PCI 專用套用列（僅在預力混凝土 I 型梁或手動切到 PCI 時顯示）
-            self._pci_row_widget = QFrame()
-            self._pci_row_widget.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #93c5fd; border-radius:4px;}')
-            pl = QHBoxLayout(self._pci_row_widget)
-            pl.setContentsMargins(6, 4, 6, 4)
-            pl.setSpacing(6)
-            pl.addWidget(QLabel('PCI 預力I梁（表4）：'))
-            self._pci_type_box = WheelSafeCombo()
-            self._pci_type_box.addItem('自動（依跨徑判讀）', '')
-            for pt in PCI_TYPE_ORDER:
-                self._pci_type_box.addItem(pt, pt)
-            self._pci_type_box.currentIndexChanged.connect(lambda _i: self._apply_pci_from_height(force=True))
-            apply_pci_btn = QPushButton('⚡ 依跨徑套用 PCI 尺寸')
-            apply_pci_btn.setToolTip('依橋梁跨徑與大梁高度套用公路總局表 4 之 PCI 細部尺寸')
-            apply_pci_btn.clicked.connect(lambda: self._apply_pci_from_height(force=True))
-            pl.addWidget(self._pci_type_box)
-            pl.addWidget(apply_pci_btn)
-            pl.addStretch()
-            outer.addWidget(self._pci_row_widget)
+            self._build_section_group_controls(outer, val_fn, special_section_cols)
 
         # 四類排版：1) 3欄緊湊短數字  2) 2欄中等文字／下拉  3) 2欄精簡自動高度（梁下淨高）  4) 全寬自動高度多行文字
         short_items = [it for it in items if it[1] in SHORT_NUMERIC_KEYS]
@@ -1556,47 +1434,7 @@ class OverviewPanel(QWidget):
         multi_items = [it for it in items if it[1] in MULTILINE_KEYS]
 
         if short_items:
-            g3 = QGridLayout()
-            g3.setHorizontalSpacing(6)
-            g3.setVerticalSpacing(4)
-            for idx, (col, key, label) in enumerate(short_items):
-                r, c = divmod(idx, 3)
-                value = val_fn(col, key)
-                if col > 0:
-                    self._original_values[col] = value
-                lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:9pt;')
-                lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                ed = QLineEdit(value)
-                ed.setMaximumWidth(86)
-                ed.setMinimumWidth(56)
-                ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                ed.setStyleSheet('font-family: Consolas, "Cascadia Mono", "Microsoft JhengHei UI", monospace;')
-                if key == 'serial':
-                    ed.setReadOnly(True)
-                    ed.setStyleSheet('background:#f1f5f9; color:#64748b; font-family: Consolas, monospace;')
-                elif key == 'cantilever_width':
-                    ed.setToolTip('輸入懸臂板寬後，自動依剩餘寬度與主梁數量換算梁與梁間距與梁與梁間板寬')
-                elif key == 'railing_spacing':
-                    ed.setPlaceholderText('0.5')
-                    ed.setToolTip('塊狀護欄(間隔式) 兩座護欄間之淨距（預設 0.5 m 一處）')
-                ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
-                g3.addWidget(lbl, r, c * 2)
-                g3.addWidget(ed, r, c * 2 + 1)
-                if col > 0:
-                    self._editors[col] = (key, ed)
-                elif key in ('girder_spacing', 'railing_spacing'):
-                    self._virtual_editors[key] = ed
-                    self._virtual_originals[key] = value
-                self._by_key[key] = ed
-                if is_section_group:
-                    self._section_short_pairs.append((key, lbl, ed))
-            for c in range(3):
-                g3.setColumnStretch(c * 2 + 1, 1)
-            if is_section_group:
-                self._section_short_grid = g3
-            outer.addLayout(g3)
-            self._register_resp_grid(g3, 3, 170)
+            self._add_short_fields(outer, short_items, val_fn, is_section_group)
 
         if is_section_group:
             # 擴建／分組斷面專屬分段編輯區（僅在斷面分組含 '+' 時顯示）
@@ -1606,107 +1444,289 @@ class OverviewPanel(QWidget):
             outer.addWidget(self._widened_editor)
 
         if med_items:
-            g2 = QGridLayout()
-            g2.setHorizontalSpacing(8)
-            g2.setVerticalSpacing(4)
-            for idx, (col, key, label) in enumerate(med_items):
-                r, c = divmod(idx, 2)
-                value = val_fn(col, key)
-                lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:9pt;')
-                lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if key == 'railing_type':
-                    ed = WheelSafeCombo()
-                    ed.addItems(list(RAILING_TYPES))
-                    ed.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                    ed.setMinimumContentsLength(14)
-                    ed.setToolTip('選擇 9 種護欄型式（紐澤西 Type-A/B 含加裝單管、穿透式雙/三管、舊式穿透、塊狀連續/間隔式），即時反映於右側斷面圖與 cad.json')
-                    norm_v = normalize_railing_type(value)
-                    idx_r = ed.findText(norm_v)
-                    ed.setCurrentIndex(idx_r if idx_r >= 0 else 0)
-                    if col > 0:
-                        self._original_values[col] = norm_v
-                    ed.currentTextChanged.connect(lambda _t, k=key: self._on_field_changed(k))
-                else:
-                    if col > 0:
-                        self._original_values[col] = value
-                    ed = QLineEdit(value)
-                    if key == 'girder_material':
-                        ed.setPlaceholderText('預力混凝土／鋼筋混凝土／鋼結構')
-                        comp = QCompleter(['預力混凝土', '鋼筋混凝土', '鋼結構'], ed)
-                        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-                        ed.setCompleter(comp)
-                    elif key == 'girder_type':
-                        comp = QCompleter(['實心板梁', 'I型梁', 'T型梁', '箱型梁'], ed)
-                        ed.setCompleter(comp)
-                    ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
-                g2.addWidget(lbl, r, c * 2)
-                g2.addWidget(ed, r, c * 2 + 1)
-                if col > 0:
-                    self._editors[col] = (key, ed)
-                elif key == 'railing_type':
-                    self._virtual_editors[key] = ed
-                    self._virtual_originals[key] = self._widget_text(ed)
-                self._by_key[key] = ed
-            g2.setColumnStretch(1, 1)
-            g2.setColumnStretch(3, 1)
-            outer.addLayout(g2)
-            self._register_resp_grid(g2, 2, 250)
+            self._add_medium_fields(outer, med_items, val_fn)
 
         if compact_multi_items:
-            gh = QGridLayout()
-            gh.setHorizontalSpacing(8)
-            gh.setVerticalSpacing(4)
-            for idx, (col, key, label) in enumerate(compact_multi_items):
-                r, c = divmod(idx, 2)
-                value = val_fn(col, key)
-                if col > 0:
-                    self._original_values[col] = value
-                lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:9pt;')
-                lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=110)
-                ed.setPlainText(value)
-                ed.textChanged.connect(lambda k=key: self._on_field_changed(k))
-                gh.addWidget(lbl, r, c * 2)
-                gh.addWidget(ed, r, c * 2 + 1)
-                if col > 0:
-                    self._editors[col] = (key, ed)
-                self._by_key[key] = ed
-            gh.setColumnStretch(1, 1)
-            gh.setColumnStretch(3, 1)
-            outer.addLayout(gh)
-            self._register_resp_grid(gh, 2, 250)
+            self._add_compact_multiline_fields(outer, compact_multi_items, val_fn)
 
         if multi_items:
-            gm = QGridLayout()
-            gm.setHorizontalSpacing(8)
-            gm.setVerticalSpacing(5)
-            for r, (col, key, label) in enumerate(multi_items):
-                value = val_fn(col, key)
-                if col > 0:
-                    self._original_values[col] = value
-                lbl = QLabel(label)
-                lbl.setStyleSheet('color:#334155; font-size:9pt;')
-                lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-                max_h = 110 if key in ('pci_dimensions', 'section') else 360
-                ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=max_h)
-                ed.setPlainText(value)
-                ed.textChanged.connect(lambda k=key: self._on_field_changed(k))
-                gm.addWidget(lbl, r, 0)
-                gm.addWidget(ed, r, 1)
-                if col > 0:
-                    self._editors[col] = (key, ed)
-                self._by_key[key] = ed
-                if is_section_group:
-                    self._section_multi_pairs.append((key, lbl, ed))
-            gm.setColumnStretch(1, 1)
-            outer.addLayout(gm)
+            self._add_multiline_fields(outer, multi_items, val_fn, is_section_group)
 
         if is_section_group and self._widened_store_edit is not None:
             box.mark_always_hidden(self._widened_store_edit)
         box.apply_initial_collapse()
         self.form_layout.addWidget(box)
+
+    def _build_section_group_controls(self, outer, val_fn, special_section_cols: dict | None):
+        """斷面群組專屬控制：擴建線索提醒、規則提示與快捷鈕、斷面分組／主梁起算列、隱藏的擴建斷面儲存框、PCI 套用列。"""
+        # 擴建線索提醒條（僅在檢測紀錄提及擴建／拓寬且尚未填分組時顯示）
+        self._widened_hint_lbl = QLabel('')
+        self._widened_hint_lbl.setWordWrap(True)
+        self._widened_hint_lbl.setStyleSheet(
+            'background:#fffbeb; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:4px 6px; font-size:9pt;'
+        )
+        self._widened_hint_lbl.hide()
+        outer.addWidget(self._widened_hint_lbl)
+
+        # 斷面規則提示＋快捷按鈕列（依全寬自動分配）
+        helper = QWidget()
+        hl = QHBoxLayout(helper)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(5)
+        self._rule_hint_lbl = QLabel('')
+        self._rule_hint_lbl.setWordWrap(True)
+        self._rule_hint_lbl.setStyleSheet('color:#0f2c4c; font-size:9pt;')
+        self._auto_w_btn = QPushButton('⚡ 依全寬自動分配')
+        self._auto_w_btn.setToolTip('依全寬、主梁數量與大梁寬度自動分配懸臂板寬與梁與梁間板寬（絕不超過全寬）')
+        self._auto_w_btn.clicked.connect(self._auto_distribute_width)
+        self._section_save_btn = QPushButton('💾 儲存斷面')
+        self._section_save_btn.setToolTip('將目前調整好的斷面與欄杆設定寫回 Excel 總表並更新 cad.json（快捷鍵 Ctrl+S）')
+        theme.send(self._section_save_btn)
+        self._section_save_btn.setEnabled(False)
+        self._section_save_btn.clicked.connect(self._save_edits)
+        hl.addWidget(self._rule_hint_lbl, 1)
+        outer.addWidget(helper)
+        helper_btns = QWidget()
+        hbf = theme.FlowLayout(helper_btns, hspacing=5, vspacing=4)
+        hbf.addWidget(self._auto_w_btn)
+        hbf.addWidget(self._section_save_btn)
+        outer.addWidget(helper_btns)
+
+        # 擴建／分組斷面控制列 ＋ 單一斷面主梁起算方向
+        sp_cols = special_section_cols or {}
+        sg_col = sp_cols['section_group'][0] if 'section_group' in sp_cols else 0
+        ws_col = sp_cols['widened_section'][0] if 'widened_section' in sp_cols else 0
+        sg_val = val_fn(sg_col, 'section_group')
+        ws_val = val_fn(ws_col, 'widened_section')
+        if sg_col > 0:
+            self._original_values[sg_col] = sg_val
+        if ws_col > 0:
+            self._original_values[ws_col] = ws_val
+
+        grp_bar = QHBoxLayout()
+        grp_bar.setSpacing(5)
+        grp_lbl = QLabel('斷面分組(擴建)：')
+        grp_lbl.setStyleSheet('color:#334155; font-size:9pt; font-weight:bold;')
+        self._group_edit = QLineEdit(sg_val)
+        self._group_edit.setPlaceholderText('留空=單一；填 2+3 / 3+2 / 0+3 後按套用')
+        self._group_edit.setToolTip(
+            '一般橋留空即可；併聯擴建橋請填入各段主梁數（如 2+3、3+2、1+3+1，0 代表實心板擴建段），輸入完成後按「✓ 套用」或 Enter 執行'
+        )
+        self._group_edit.setMaximumWidth(195)
+        self._applied_section_group = sg_val.strip()
+        self._group_edit.textChanged.connect(self._on_group_text_edited)
+        self._group_edit.returnPressed.connect(self._apply_section_group)
+        if sg_col > 0:
+            self._editors[sg_col] = ('section_group', self._group_edit)
+        else:
+            self._virtual_editors['section_group'] = self._group_edit
+            self._virtual_originals['section_group'] = sg_val
+        self._by_key['section_group'] = self._group_edit
+
+        self._apply_group_btn = QPushButton('✓ 套用')
+        self._apply_group_btn.setToolTip('確認執行上方輸入的斷面分組（輸入完成後按此鈕或 Enter，避免打字過程誤觸）')
+        self._apply_group_btn.setEnabled(False)
+        self._apply_group_btn.clicked.connect(self._apply_section_group)
+
+        preset_btn = QToolButton()
+        preset_btn.setText('⚡ 分組')
+        preset_btn.setToolTip('依目前主梁數量快速切分常見擴建分組（點選即直接套用）')
+        preset_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        preset_menu = QMenu(preset_btn)
+        preset_menu.aboutToShow.connect(lambda m=preset_menu: self._populate_group_presets(m))
+        preset_btn.setMenu(preset_menu)
+
+        self._single_origin_lbl = QLabel('起算：')
+        self._single_origin_lbl.setStyleSheet('color:#475569; font-size:9pt;')
+        self._single_origin_box = WheelSafeCombo()
+        self._single_origin_box.addItem('左→右 (G1起)', ORIGIN_LEFT)
+        self._single_origin_box.addItem('右→左 (右G1)', ORIGIN_RIGHT)
+        self._single_origin_box.setToolTip('單一斷面主梁 G1 起始側（會標註於斷面圖與 cad.json）')
+        self._single_origin_box.currentIndexChanged.connect(lambda _i: self._refresh_section_view())
+
+        grp_host = QWidget()
+        grp_flow = theme.FlowLayout(grp_host, hspacing=5, vspacing=4)
+        self._group_edit.setMinimumWidth(150)
+        for w_ in (grp_lbl, self._group_edit, self._apply_group_btn, preset_btn,
+                   self._single_origin_lbl, self._single_origin_box):
+            grp_flow.addWidget(w_)
+        outer.addWidget(grp_host)
+
+        # 隱藏的 widened_section 儲存框（與 Excel「擴建斷面資料」欄雙向綁定）
+        self._widened_store_edit = QLineEdit(ws_val)
+        self._widened_store_edit.hide()
+        if ws_col > 0:
+            self._editors[ws_col] = ('widened_section', self._widened_store_edit)
+        else:
+            self._virtual_editors['widened_section'] = self._widened_store_edit
+            self._virtual_originals['widened_section'] = ws_val
+        self._by_key['widened_section'] = self._widened_store_edit
+        outer.addWidget(self._widened_store_edit)
+
+        # PCI 專用套用列（僅在預力混凝土 I 型梁或手動切到 PCI 時顯示）
+        self._pci_row_widget = QFrame()
+        self._pci_row_widget.setStyleSheet('QFrame{background:#eef5ff; border:1px solid #93c5fd; border-radius:4px;}')
+        pl = QHBoxLayout(self._pci_row_widget)
+        pl.setContentsMargins(6, 4, 6, 4)
+        pl.setSpacing(6)
+        pl.addWidget(QLabel('PCI 預力I梁（表4）：'))
+        self._pci_type_box = WheelSafeCombo()
+        self._pci_type_box.addItem('自動（依跨徑判讀）', '')
+        for pt in PCI_TYPE_ORDER:
+            self._pci_type_box.addItem(pt, pt)
+        self._pci_type_box.currentIndexChanged.connect(lambda _i: self._apply_pci_from_height(force=True))
+        apply_pci_btn = QPushButton('⚡ 依跨徑套用 PCI 尺寸')
+        apply_pci_btn.setToolTip('依橋梁跨徑與大梁高度套用公路總局表 4 之 PCI 細部尺寸')
+        apply_pci_btn.clicked.connect(lambda: self._apply_pci_from_height(force=True))
+        pl.addWidget(self._pci_type_box)
+        pl.addWidget(apply_pci_btn)
+        pl.addStretch()
+        outer.addWidget(self._pci_row_widget)
+
+    def _add_short_fields(self, outer, short_items, val_fn, is_section_group: bool):
+        """1) 3 欄緊湊短數字欄位。"""
+        g3 = QGridLayout()
+        g3.setHorizontalSpacing(6)
+        g3.setVerticalSpacing(4)
+        for idx, (col, key, label) in enumerate(short_items):
+            r, c = divmod(idx, 3)
+            value = val_fn(col, key)
+            if col > 0:
+                self._original_values[col] = value
+            lbl = QLabel(label)
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            ed = QLineEdit(value)
+            ed.setMaximumWidth(86)
+            ed.setMinimumWidth(56)
+            ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            ed.setStyleSheet('font-family: Consolas, "Cascadia Mono", "Microsoft JhengHei UI", monospace;')
+            if key == 'serial':
+                ed.setReadOnly(True)
+                ed.setStyleSheet('background:#f1f5f9; color:#64748b; font-family: Consolas, monospace;')
+            elif key == 'cantilever_width':
+                ed.setToolTip('輸入懸臂板寬後，自動依剩餘寬度與主梁數量換算梁與梁間距與梁與梁間板寬')
+            elif key == 'railing_spacing':
+                ed.setPlaceholderText('0.5')
+                ed.setToolTip('塊狀護欄(間隔式) 兩座護欄間之淨距（預設 0.5 m 一處）')
+            ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
+            g3.addWidget(lbl, r, c * 2)
+            g3.addWidget(ed, r, c * 2 + 1)
+            if col > 0:
+                self._editors[col] = (key, ed)
+            elif key in ('girder_spacing', 'railing_spacing'):
+                self._virtual_editors[key] = ed
+                self._virtual_originals[key] = value
+            self._by_key[key] = ed
+            if is_section_group:
+                self._section_short_pairs.append((key, lbl, ed))
+        for c in range(3):
+            g3.setColumnStretch(c * 2 + 1, 1)
+        if is_section_group:
+            self._section_short_grid = g3
+        outer.addLayout(g3)
+        self._register_resp_grid(g3, 3, 170)
+
+    def _add_medium_fields(self, outer, med_items, val_fn):
+        """2) 2 欄中等文字／下拉欄位（護欄型式下拉、材質／梁型自動完成）。"""
+        g2 = QGridLayout()
+        g2.setHorizontalSpacing(8)
+        g2.setVerticalSpacing(4)
+        for idx, (col, key, label) in enumerate(med_items):
+            r, c = divmod(idx, 2)
+            value = val_fn(col, key)
+            lbl = QLabel(label)
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if key == 'railing_type':
+                ed = WheelSafeCombo()
+                ed.addItems(list(RAILING_TYPES))
+                ed.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                ed.setMinimumContentsLength(14)
+                ed.setToolTip('選擇 9 種護欄型式（紐澤西 Type-A/B 含加裝單管、穿透式雙/三管、舊式穿透、塊狀連續/間隔式），即時反映於右側斷面圖與 cad.json')
+                norm_v = normalize_railing_type(value)
+                idx_r = ed.findText(norm_v)
+                ed.setCurrentIndex(idx_r if idx_r >= 0 else 0)
+                if col > 0:
+                    self._original_values[col] = norm_v
+                ed.currentTextChanged.connect(lambda _t, k=key: self._on_field_changed(k))
+            else:
+                if col > 0:
+                    self._original_values[col] = value
+                ed = QLineEdit(value)
+                if key == 'girder_material':
+                    ed.setPlaceholderText('預力混凝土／鋼筋混凝土／鋼結構')
+                    comp = QCompleter(['預力混凝土', '鋼筋混凝土', '鋼結構'], ed)
+                    comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+                    ed.setCompleter(comp)
+                elif key == 'girder_type':
+                    comp = QCompleter(['實心板梁', 'I型梁', 'T型梁', '箱型梁'], ed)
+                    ed.setCompleter(comp)
+                ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
+            g2.addWidget(lbl, r, c * 2)
+            g2.addWidget(ed, r, c * 2 + 1)
+            if col > 0:
+                self._editors[col] = (key, ed)
+            elif key == 'railing_type':
+                self._virtual_editors[key] = ed
+                self._virtual_originals[key] = self._widget_text(ed)
+            self._by_key[key] = ed
+        g2.setColumnStretch(1, 1)
+        g2.setColumnStretch(3, 1)
+        outer.addLayout(g2)
+        self._register_resp_grid(g2, 2, 250)
+
+    def _add_compact_multiline_fields(self, outer, compact_multi_items, val_fn):
+        """3) 2 欄精簡自動高度欄位（梁下淨高等）。"""
+        gh = QGridLayout()
+        gh.setHorizontalSpacing(8)
+        gh.setVerticalSpacing(4)
+        for idx, (col, key, label) in enumerate(compact_multi_items):
+            r, c = divmod(idx, 2)
+            value = val_fn(col, key)
+            if col > 0:
+                self._original_values[col] = value
+            lbl = QLabel(label)
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=110)
+            ed.setPlainText(value)
+            ed.textChanged.connect(lambda k=key: self._on_field_changed(k))
+            gh.addWidget(lbl, r, c * 2)
+            gh.addWidget(ed, r, c * 2 + 1)
+            if col > 0:
+                self._editors[col] = (key, ed)
+            self._by_key[key] = ed
+        gh.setColumnStretch(1, 1)
+        gh.setColumnStretch(3, 1)
+        outer.addLayout(gh)
+        self._register_resp_grid(gh, 2, 250)
+
+    def _add_multiline_fields(self, outer, multi_items, val_fn, is_section_group: bool):
+        """4) 全寬自動高度多行文字欄位。"""
+        gm = QGridLayout()
+        gm.setHorizontalSpacing(8)
+        gm.setVerticalSpacing(5)
+        for r, (col, key, label) in enumerate(multi_items):
+            value = val_fn(col, key)
+            if col > 0:
+                self._original_values[col] = value
+            lbl = QLabel(label)
+            lbl.setStyleSheet('color:#334155; font-size:9pt;')
+            lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            max_h = 110 if key in ('pci_dimensions', 'section') else 360
+            ed = _AutoHeightPlainTextEdit(min_lines=1, max_height=max_h)
+            ed.setPlainText(value)
+            ed.textChanged.connect(lambda k=key: self._on_field_changed(k))
+            gm.addWidget(lbl, r, 0)
+            gm.addWidget(ed, r, 1)
+            if col > 0:
+                self._editors[col] = (key, ed)
+            self._by_key[key] = ed
+            if is_section_group:
+                self._section_multi_pairs.append((key, lbl, ed))
+        gm.setColumnStretch(1, 1)
+        outer.addLayout(gm)
 
     # ------------------------------------------------------------ 斷面規則與即時繪圖聯動
 
