@@ -113,7 +113,7 @@ def format_quantity(qty: float, unit: str) -> str:
     if unit == UNIT_M2:
         return f'{qty:.2f}m²'
     if unit == UNIT_M3:
-        return f'{qty:.3f}m³'
+        return f'{round_volume(qty):.2f}m³'
     if unit == UNIT_M:
         return f'L={qty:.2f}m'
     if unit == UNIT_BRIDGE:
@@ -155,6 +155,12 @@ def _round2(v: float) -> float:
 
 def _round3(v: float) -> float:
     return round(float(v), 3)
+
+
+def round_volume(v: float) -> float:
+    """體積取 2 位小數（四捨五入，0.125→0.13）；多筆合計請先以未取位值加總後再呼叫。"""
+    from decimal import ROUND_HALF_UP, Decimal
+    return float(Decimal(repr(round(float(v), 9))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
 
 def snap_val(v: float, step: float = 0.05) -> float:
@@ -264,8 +270,8 @@ class DefectAnnotation:
 
     @property
     def volume_m3(self) -> float:
-        """修補體積 V＝展開寬×長×深度（m³，取 3 位小數）；未填深度為 0。"""
-        return _round3(self.volume_raw)
+        """修補體積 V＝展開寬×長×深度（m³，四捨五入取 2 位小數）；未填深度為 0。"""
+        return round_volume(self.volume_raw)
 
     @property
     def volume_raw(self) -> float:
@@ -462,7 +468,7 @@ def summarize_annotations(items: list[DefectAnnotation]) -> dict:
         if sub:
             # 改以 m³ 計價者不混入預設單位的合計（體積另列 volume_m3）
             qty = _round2(sum(a.quantity for a in sub if a.unit != UNIT_M3))
-            vol = _round3(sum(a.volume_raw for a in sub))
+            vol = round_volume(sum(a.volume_raw for a in sub))
             u_lbl = unit if unit in COUNT_UNITS else '處'
             text = f'{short} {len(sub)} {u_lbl}（{format_quantity(qty, unit) if unit not in COUNT_UNITS else f"共 {len(sub)} {u_lbl}"}）'
             if vol > 0:
@@ -474,7 +480,7 @@ def summarize_annotations(items: list[DefectAnnotation]) -> dict:
         'unit': UNIT_M2,
         'count': len(rebar),
         'total_area_m2': _round2(sum(a.area_m2 for a in rebar)),
-        'total_volume_m3': _round3(sum(a.volume_raw for a in items)),
+        'total_volume_m3': round_volume(sum(a.volume_raw for a in items)),
         'by_view': by_view,
         'by_type': by_type,
         'all_count': len(items),
@@ -503,7 +509,7 @@ def summary_text(items: list[DefectAnnotation]) -> str:
         if v.get('volume_m3', 0) > 0:
             if v['unit'] in (UNIT_M2, UNIT_M) and not v['quantity']:
                 extra = ''  # 全部改以 m³ 計價
-            extra += f"（體積 {v['volume_m3']:.3f} m³）"
+            extra += f"（體積 {v['volume_m3']:.2f} m³）"
         parts.append(f"{v['short']} {v['count']} {u_lbl}{extra}")
     return '｜'.join(parts)
 

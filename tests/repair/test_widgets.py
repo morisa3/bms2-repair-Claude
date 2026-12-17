@@ -1638,11 +1638,11 @@ def test_annotation_note_dialog_depth_and_volume_unit():
     dlg = AnnotationNoteDialog(ann)
     assert dlg.depth_spin.value() == 0 and dlg.volume_lbl.text() == 'A=0.25m²'
     dlg.depth_spin.setValue(5.0)
-    assert dlg.volume_lbl.text() == 'A=0.25m²，V=0.013m³'
-    assert 'V=0.5m*0.5m*0.05m=0.013m³' in dlg.preview.toPlainText()
+    assert dlg.volume_lbl.text() == 'A=0.25m²，V=0.01m³'
+    assert 'V=0.5m*0.5m*0.05m=0.01m³' in dlg.preview.toPlainText()
     dlg.unit_box.setCurrentIndex(dlg.unit_box.findData(UNIT_M3))
     res = dlg.result_annotation()
-    assert res.depth_m == 0.05 and res.unit == UNIT_M3 and res.quantity_text() == '0.013m³'
+    assert res.depth_m == 0.05 and res.unit == UNIT_M3 and res.quantity_text() == '0.01m³'
     dlg.depth_spin.setValue(0.0)
     assert '須填修補深度' in dlg.volume_lbl.text()
     dlg.deleteLater()

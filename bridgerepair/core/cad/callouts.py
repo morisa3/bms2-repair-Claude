@@ -20,6 +20,7 @@ from ..annotations import (
     UNIT_EACH,
     UNIT_M,
     UNIT_M3,
+    round_volume,
     DefectAnnotation,
     ExtensionLine,
     boundary_extension_lines,
@@ -108,7 +109,7 @@ def _depth_m(v: float) -> str:
 def _volume_formula(group: list[DefectAnnotation], fm) -> str:
     total = sum(a.volume_raw for a in group)
     terms = _counted_terms([f'{_size_term(a, fm)}*{_depth_m(a.depth_m)}' for a in group])
-    return f'V={terms}={total:.3f}m³'
+    return f'V={terms}={round_volume(total):.2f}m³'
 
 
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:

@@ -209,7 +209,7 @@ class AnnotationNoteDialog(QDialog):
     def _update_volume_label(self, ann: DefectAnnotation):
         area = f'A={ann.area_m2:.2f}m²'
         if ann.depth_m > 0:
-            self.volume_lbl.setText(f'{area}，V={ann.volume_m3:.3f}m³')
+            self.volume_lbl.setText(f'{area}，V={ann.volume_m3:.2f}m³')
         elif ann.unit == UNIT_M3:
             self.volume_lbl.setText(f'{area}，⚠ 以體積計價須填修補深度')
         else:

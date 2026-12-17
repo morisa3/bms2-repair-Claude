@@ -2251,22 +2251,24 @@ def test_annotation_volume_depth_and_formula():
     from bridgerepair.core.cad.callouts import group_quantity_formula
 
     a = DefectAnnotation(id='a', view=VIEW_PLAN, width=0.5, height=0.5, depth_m=0.05)
-    assert a.area_m2 == 0.25 and a.volume_m3 == 0.013 and a.quantity_text() == '0.25m²'
-    assert a.quantity_detail_text() == '0.25m²，V=0.013m³'
-    # 面積計價有深度：引線算式附體積；合計先加總再取位（0.025 而非 0.013*2）
-    assert group_quantity_formula([a, a]) == 'A=0.5m*0.5m*2=0.50m²；V=0.5m*0.5m*0.05m*2=0.025m³'
+    assert a.area_m2 == 0.25 and a.volume_m3 == 0.01 and a.quantity_text() == '0.25m²'
+    assert a.quantity_detail_text() == '0.25m²，V=0.01m³'
+    # 面積計價有深度：引線算式附體積；合計先以完整小數加總再四捨五入取 2 位（0.0125*3=0.0375→0.04，而非 0.01*3）
+    assert group_quantity_formula([a, a]) == 'A=0.5m*0.5m*2=0.50m²；V=0.5m*0.5m*0.05m*2=0.03m³'
+    assert group_quantity_formula([a, a, a]).endswith('V=0.5m*0.5m*0.05m*3=0.04m³')
     # 平面圖 90° 轉折納入展開寬
     w = DefectAnnotation(id='w', view=VIEW_PLAN, width=0.5, height=2.0, wrap_left_m=0.25, wrap_right_m=0.25,
                          depth_m=0.1, unit=UNIT_M3)
-    assert w.quantity == 0.2 and w.quantity_text() == '0.200m³'
-    assert group_quantity_formula([w]) == 'V=(0.5m+0.25m*2)*2m*0.1m=0.200m³'
+    assert w.quantity == 0.2 and w.quantity_text() == '0.20m³'
+    assert group_quantity_formula([w]) == 'V=(0.5m+0.25m*2)*2m*0.1m=0.20m³'
     # 無深度：維持原面積算式
     assert group_quantity_formula([DefectAnnotation(id='b', width=1.0, height=0.6)]) == 'A=1m*0.6m=0.60m²'
     # 合計：m³ 計價者不混入 m² 合計，體積另列
     s = summarize_annotations([a, w])
     rebar = s['by_type']['鋼筋外露修補']
-    assert rebar['quantity'] == 0.25 and rebar['volume_m3'] == 0.213 and s['total_volume_m3'] == 0.213
-    assert '體積 0.213 m³' in summary_text([a, w])
+    assert rebar['quantity'] == 0.25 and rebar['volume_m3'] == 0.21 and s['total_volume_m3'] == 0.21
+    assert '體積 0.21 m³' in summary_text([a, w])
+    assert summarize_annotations([a, a, a])['total_volume_m3'] == 0.04
     # 存檔還原
     back = DefectAnnotation.from_dict(w.to_cad_dict(8.5))
     assert back.depth_m == 0.1 and back.unit == UNIT_M3 and back.volume_m3 == 0.2
