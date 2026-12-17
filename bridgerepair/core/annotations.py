@@ -280,7 +280,9 @@ class DefectAnnotation:
 
     @property
     def needs_size_dims(self) -> bool:
-        """是否標註範圍寬／高尺寸：以「處／座」計數者（例 木本植生、橋面清理）只需標位置與說明，不標尺寸。"""
+        """是否標註範圍寬／高尺寸：橋面清理（全橋）一律不標；以「處／座」計數者（例 木本植生）只需標位置與說明。"""
+        if normalize_repair_type(self.repair_type) == REPAIR_TYPE_CLEAN:
+            return False
         unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
         return unit not in COUNT_UNITS
 

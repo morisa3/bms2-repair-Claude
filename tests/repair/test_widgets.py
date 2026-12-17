@@ -203,6 +203,61 @@ def test_shortcut_explorer_folder_mode_and_async_many_photos(tmp_path):
     assert '拆到副螢幕' in explorer.detach_btn.text()
 
 
+def test_shortcut_explorer_thumbs_load_after_scroll_and_mark_unreadable(tmp_path):
+    """捲動到下方後可見照片縮圖仍會載入（舊版只載入前幾十張）；無法解碼的照片顯示「無法預覽」；列號位移以路徑校正。"""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QImageReader
+
+    from bridgerepair.ui.photo_viewer import _THUMB_FAILED_TEXT
+
+    folder = tmp_path / 'photos'
+    folder.mkdir()
+    img = QImage(64, 48, QImage.Format.Format_RGB32)
+    img.fill(QColor(200, 30, 30))
+    first = folder / 'IMG_0000.jpg'
+    img.save(str(first))
+    for i in range(1, 300):
+        shutil.copy(first, folder / f'IMG_{i:04d}.jpg')
+    (folder / 'IMG_9999.jpg').write_bytes(b'not really a jpeg')   # 例 HEIC 改副檔名、雲端未下載的佔位檔
+    assert QImageReader.allocationLimit() >= 1024                   # 大尺寸 PNG／TIFF 不再被 256MB 上限拒絕
+
+    explorer = ShortcutPhotoExplorer()
+    explorer.resize(1500, 800)
+    explorer.show()
+    explorer.set_root(folder)
+    pump(300)
+    explorer.set_thumb(70)
+    pump(300)
+    assert len(explorer.files) == 301
+
+    def loaded(row):
+        px = explorer.list.item(row).icon().pixmap(QSize(explorer.thumb, explorer.thumb)).toImage()
+        c = px.pixelColor(px.width() // 2, px.height() // 2)
+        return abs(c.red() - 200) <= 10 and c.green() < 60
+
+    def visible_rows():
+        vp = explorer.list.viewport().rect()
+        return [r for r in range(explorer.list.count())
+                if explorer.list.visualItemRect(explorer.list.item(r)).intersects(vp)]
+
+    sb = explorer.list.verticalScrollBar()
+    for frac in (0.5, 1.0):
+        sb.setValue(int(sb.maximum() * frac))
+        pump(500)
+        rows = visible_rows()
+        assert rows and all(loaded(r) for r in rows if r != 300), frac
+    # 最後一張為無法解碼的檔案
+    assert 300 in visible_rows() and not loaded(300)
+    assert '無法讀取此照片' in explorer.list.item(300).toolTip()
+    assert _THUMB_FAILED_TEXT == '無法預覽'
+
+    # 列號位移（例 刪除第一張後尚未完成的縮圖才回來）：依路徑貼到正確的列
+    explorer._on_thumb_ready(explorer._dir_gen, 0, QImage(), str(explorer.entries[5].path))
+    assert '無法讀取此照片' in explorer.list.item(5).toolTip()
+    assert '無法讀取此照片' not in explorer.list.item(0).toolTip()
+    explorer.deleteLater()
+
+
 def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     """總覽頁：實心板梁自動填0、預力I梁輸入高度依跨徑套用表4、T梁間距連動、超寬阻擋儲存與即時斷面繪圖。"""
     from PySide6.QtGui import QPainter

@@ -2294,5 +2294,6 @@ def test_count_unit_annotations_skip_size_dims():
     assert not ann(REPAIR_TYPE_CLEAN).needs_size_dims
     assert ann(REPAIR_TYPE_REBAR).needs_size_dims and ann(REPAIR_TYPE_CRACK).needs_size_dims
     assert ann(REPAIR_TYPE_VEG, unit=UNIT_M2).needs_size_dims
+    assert not ann(REPAIR_TYPE_CLEAN, unit=UNIT_M2).needs_size_dims   # 橋面清理不論單位皆不標尺寸
     assert _annotation_needs_dims(ann(REPAIR_TYPE_VEG), None, 8.5) is False
     assert _annotation_needs_dims(ann(REPAIR_TYPE_REBAR), None, 8.5) is True

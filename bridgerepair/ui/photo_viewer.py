@@ -367,16 +367,67 @@ class _RenamePhotoDialog(QDialog):
         return stem, 1, 2
 
 
+# Qt 6 預設拒絕解碼超過 256MB 的影像（約 8000×8000 以上的 PNG／TIFF／BMP、超高畫素手機照片），
+# 縮圖與預覽因此整張空白；放寬至 1GB（JPEG 仍以縮小尺寸解碼，不會真的配置原圖記憶體）。
+if 0 < QImageReader.allocationLimit() < 1024:
+    QImageReader.setAllocationLimit(1024)
+
+
 def read_image(path, max_size: QSize | None = None) -> QImage:
-    """讀照片（依 EXIF 轉正）；max_size 為框時先以縮小尺寸解碼（JPEG 快很多），純執行緒安全。"""
+    """讀照片（依 EXIF 轉正）；max_size 為框時先以縮小尺寸解碼（JPEG 快很多），純執行緒安全。
+
+    縮小解碼失敗時（部分格式／外掛不支援 setScaledSize）改以原尺寸解碼再縮小；仍失敗回傳空 QImage。
+    """
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
+    scaled = False
     if max_size is not None:
         size = reader.size()
         if size.isValid() and (size.width() > max_size.width() or size.height() > max_size.height()):
             size.scale(max_size, Qt.AspectRatioMode.KeepAspectRatio)
             reader.setScaledSize(size)
-    return reader.read()
+            scaled = True
+    img = reader.read()
+    if img.isNull() and scaled:
+        retry = QImageReader(str(path))
+        retry.setAutoTransform(True)
+        img = retry.read()
+        if not img.isNull():
+            img = img.scaled(max_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    return img
+
+
+def _visible_row_range(lw: QListWidget, count: int, before: int = 12, after: int = 24) -> tuple[int, int]:
+    """清單（IconMode 格狀）目前可見的列範圍＋前後緩衝。
+
+    舊做法以 indexAt(視窗左上／右下角) 取列號，角落常落在格線間隙而回傳 -1，導致捲動後只排程前幾十張、
+    其餘縮圖永遠不載入；改以各列實際位置（依序遞增）二分搜尋第一個與最後一個可見列。
+    """
+    if count <= 0:
+        return 0, -1
+    vp = lw.viewport().rect()
+    model = lw.model()
+
+    def rect(row):
+        return lw.visualRect(model.index(row, 0))
+
+    lo, hi = 0, count - 1
+    while lo < hi:                       # 第一個底緣進入視窗的列
+        mid = (lo + hi) // 2
+        if rect(mid).bottom() < vp.top():
+            lo = mid + 1
+        else:
+            hi = mid
+    first = lo
+    lo, hi = first, count - 1
+    while lo < hi:                       # 最後一個頂緣仍在視窗內的列
+        mid = (lo + hi + 1) // 2
+        if rect(mid).top() <= vp.bottom():
+            lo = mid
+        else:
+            hi = mid - 1
+    last = lo
+    return max(0, first - before), min(count - 1, last + after)
 
 
 def _shared_pool() -> QThreadPool:
@@ -403,7 +454,7 @@ class ExplorerEntry:
 class _WorkerSignals(QObject):
     dir_ready = Signal(int, str, list, str)                      # gen, folder_str, list[ExplorerEntry], error
     tree_ready = Signal(int, object, list)                       # gen, tree_item_id, list[ExplorerEntry]
-    thumb_ready = Signal(int, int, QImage)                       # gen, row, image
+    thumb_ready = Signal(int, int, QImage, str)                  # gen, row, image, path_str（列號位移時據以校正）
     preview_ready = Signal(int, str, QImage, int, int, str)      # gen, path_str, image, orig_w, orig_h, mtime_str
 
 
@@ -495,7 +546,7 @@ class _ThumbWorker(QRunnable):
         if self.gen != self.gen_getter():
             return
         try:
-            self.signals.thumb_ready.emit(self.gen, self.row, img)
+            self.signals.thumb_ready.emit(self.gen, self.row, img, str(self.path))
         except RuntimeError:
             pass
 
@@ -543,6 +594,9 @@ class _PreviewWorker(QRunnable):
 
 # ================================================================ 預覽元件與圖示工具
 
+_THUMB_FAILED_TEXT = '無法預覽'
+
+
 def _make_placeholder_icon(size: int, text: str = '') -> QIcon:
     pix = QPixmap(size, size)
     pix.fill(QColor('#e5e7eb'))
@@ -552,6 +606,16 @@ def _make_placeholder_icon(size: int, text: str = '') -> QIcon:
         p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, text)
         p.end()
     return QIcon(pix)
+
+
+def _apply_thumb(item: QListWidgetItem, img: QImage, size: int, path_str: str = '') -> None:
+    """套用縮圖；解碼失敗（檔案損毀、格式不支援如 HEIC 改副檔名、雲端未下載）改顯示「無法預覽」並於提示說明。"""
+    if not img.isNull():
+        item.setIcon(QIcon(QPixmap.fromImage(img)))
+        return
+    item.setIcon(_make_placeholder_icon(size, _THUMB_FAILED_TEXT))
+    tip = path_str or item.toolTip()
+    item.setToolTip(f'{tip}\n⚠ 無法讀取此照片（檔案可能損毀、尚未從雲端下載，或實際格式不是 JPG/PNG，例如 HEIC）')
 
 
 def _folder_icon(style: QStyle, is_shortcut: bool, size: int) -> QIcon:
@@ -1354,15 +1418,7 @@ class ShortcutPhotoExplorer(QWidget):
         count = len(self.entries)
         if not count:
             return
-        vp = self.list.viewport().rect()
-        top_idx = self.list.indexAt(vp.topLeft()).row()
-        bot_idx = self.list.indexAt(vp.bottomRight()).row()
-        if top_idx < 0:
-            top_idx = 0
-        if bot_idx < 0 or bot_idx < top_idx:
-            bot_idx = min(count - 1, top_idx + 40)
-        lo = max(0, top_idx - 12)
-        hi = min(count - 1, bot_idx + 24)
+        lo, hi = _visible_row_range(self.list, min(count, self.list.count()))
         gen = self._dir_gen
         gen_getter = lambda: self._dir_gen  # noqa: E731
 
@@ -1381,12 +1437,16 @@ class ShortcutPhotoExplorer(QWidget):
                 continue
             self._pool.start(_ThumbWorker(gen, row, entry.path, self.thumb, gen_getter, self._signals))
 
-    def _on_thumb_ready(self, gen: int, row: int, img: QImage):
+    def _on_thumb_ready(self, gen: int, row: int, img: QImage, path_str: str = ''):
         if gen != self._dir_gen:
             return
-        item = self.list.item(row)
-        if item is not None and not img.isNull():
-            item.setIcon(QIcon(QPixmap.fromImage(img)))
+        # 刪除／改名後列號可能位移：以路徑校正，避免縮圖貼到別張照片
+        if path_str and not (0 <= row < len(self.entries) and str(self.entries[row].path) == path_str):
+            row = next((i for i, e in enumerate(self.entries) if str(e.path) == path_str), -1)
+        item = self.list.item(row) if row >= 0 else None
+        if item is None:
+            return
+        _apply_thumb(item, img, self.thumb, path_str)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1927,10 +1987,7 @@ class PhotoBrowser(QWidget):
     def _schedule_visible(self):
         if not self.files:
             return
-        vp = self.list.viewport().rect()
-        lo = max(0, self.list.indexAt(vp.topLeft()).row() - 10)
-        bot = self.list.indexAt(vp.bottomRight()).row()
-        hi = min(len(self.files) - 1, (bot if bot >= lo else lo + 30) + 20)
+        lo, hi = _visible_row_range(self.list, min(len(self.files), self.list.count()), before=10, after=20)
         gen = self._gen
         for row in range(lo, hi + 1):
             if row in self._queued:
@@ -1938,12 +1995,15 @@ class PhotoBrowser(QWidget):
             self._queued.add(row)
             self._pool.start(_ThumbWorker(gen, row, self.files[row], self.thumb, lambda: self._gen, self._signals))
 
-    def _on_thumb_ready(self, gen: int, row: int, img: QImage):
+    def _on_thumb_ready(self, gen: int, row: int, img: QImage, path_str: str = ''):
         if gen != self._gen:
             return
-        item = self.list.item(row)
-        if item is not None and not img.isNull():
-            item.setIcon(QIcon(QPixmap.fromImage(img)))
+        if path_str and not (0 <= row < len(self.files) and str(self.files[row]) == path_str):
+            row = next((i for i, f in enumerate(self.files) if str(f) == path_str), -1)
+        item = self.list.item(row) if row >= 0 else None
+        if item is None:
+            return
+        _apply_thumb(item, img, self.thumb, path_str)
 
     def current_path(self) -> Path | None:
         row = self.list.currentRow()
