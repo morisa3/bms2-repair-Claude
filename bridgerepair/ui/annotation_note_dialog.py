@@ -34,6 +34,7 @@ from ..core.annotations import (
     UNIT_EACH,
     UNIT_M,
     UNIT_M2,
+    UNIT_M3,
     VIEW_PLAN,
     DefectAnnotation,
     allowed_wrap_sides,
@@ -158,11 +159,12 @@ class AnnotationNoteDialog(QDialog):
             self.kind_box.addItem(short, rtype)
         self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(normalize_repair_type(ann.repair_type))))
         self.unit_box = QComboBox()
-        for u_val, u_lbl in ((UNIT_M2, '面積 (m²)'), (UNIT_M, '長度 (m)'), (UNIT_EACH, '數量 (處)'), (UNIT_BRIDGE, '全橋 (座)')):
+        for u_val, u_lbl in ((UNIT_M2, '面積 (m²)'), (UNIT_M3, '體積 (m³)'), (UNIT_M, '長度 (m)'), (UNIT_EACH, '數量 (處)'),
+                             (UNIT_BRIDGE, '全橋 (座)')):
             self.unit_box.addItem(u_lbl, u_val)
         uidx = self.unit_box.findData(ann.unit)
         self.unit_box.setCurrentIndex(uidx if uidx >= 0 else max(0, self.unit_box.findData(unit_of(ann.repair_type))))
-        self.unit_box.setToolTip('可手動切換計價單位（例：其他損傷可依工項選 m、m²、處或座）')
+        self.unit_box.setToolTip('可手動切換計價單位（例：其他損傷可依工項選 m、m²、m³、處或座；m³＝面積×修補深度）')
         kind_row = QWidget()
         kr = QHBoxLayout(kind_row)
         kr.setContentsMargins(0, 0, 0, 0)
@@ -171,6 +173,7 @@ class AnnotationNoteDialog(QDialog):
         kr.addWidget(QLabel('單位:'))
         kr.addWidget(self.unit_box)
         form.addRow('種類', kind_row)
+        self._build_depth_row(ann, form)
 
         self.group_box = QComboBox()
         self.group_box.setEditable(True)
@@ -181,6 +184,36 @@ class AnnotationNoteDialog(QDialog):
         self.group_box.setToolTip('輸出分組：空白＝畫在預設圖面；填入分組名稱（例 橋面板、橫隔梁）後，出圖排版的圖面清單會多出\n'
                                   '「橋面板修復平面示意圖」等可另外插入的同一張圖，只畫該分組的缺失。相同名稱＝合併輸出，不同名稱＝分開輸出')
         form.addRow('輸出分組', self.group_box)
+
+    def _build_depth_row(self, ann, form):
+        """修補深度（cm）與即時面積／體積，填入深度後引線算式附上 V＝面積×深度。"""
+        self.depth_spin = QDoubleSpinBox()
+        self.depth_spin.setRange(0.0, 150.0)
+        self.depth_spin.setDecimals(1)
+        self.depth_spin.setSingleStep(1.0)
+        self.depth_spin.setSuffix(' cm')
+        self.depth_spin.setSpecialValueText('未填')
+        self.depth_spin.setValue(round(float(ann.depth_m or 0.0) * 100.0, 1))
+        self.depth_spin.setToolTip('修補深度／厚度（例 剝落深 5cm）：填入後計算體積 V＝展開寬×長×深度（m³）。\n'
+                                   '單位維持 m² 時引線算式另附體積；單位選「體積 (m³)」時改以體積計價')
+        self.volume_lbl = QLabel()
+        self.volume_lbl.setStyleSheet('color:#475569;')
+        depth_row = QWidget()
+        dr = QHBoxLayout(depth_row)
+        dr.setContentsMargins(0, 0, 0, 0)
+        dr.setSpacing(6)
+        dr.addWidget(self.depth_spin)
+        dr.addWidget(self.volume_lbl, 1)
+        form.addRow('修補深度', depth_row)
+
+    def _update_volume_label(self, ann: DefectAnnotation):
+        area = f'A={ann.area_m2:.2f}m²'
+        if ann.depth_m > 0:
+            self.volume_lbl.setText(f'{area}，V={ann.volume_m3:.3f}m³')
+        elif ann.unit == UNIT_M3:
+            self.volume_lbl.setText(f'{area}，⚠ 以體積計價須填修補深度')
+        else:
+            self.volume_lbl.setText(area)
 
     def _build_text_rows(self, ann, form):
         """維修位置、劣化類型、維修工法（含預設工法選單）文字框。"""
@@ -305,7 +338,7 @@ class AnnotationNoteDialog(QDialog):
         for w in (self.no_edit, self.loc_edit, self.det_edit, self.meth_edit):
             w.textChanged.connect(self._refresh_preview)
         self.note_edit.textChanged.connect(self._refresh_preview)
-        for sp in (self.wrap_l, self.wrap_r):
+        for sp in (self.wrap_l, self.wrap_r, self.depth_spin):
             sp.valueChanged.connect(self._refresh_preview)
         self.kind_box.currentIndexChanged.connect(self._on_kind_changed)
         self.unit_box.currentIndexChanged.connect(self._refresh_preview)
@@ -426,11 +459,13 @@ class AnnotationNoteDialog(QDialog):
             leader_dy=round(float(self.leader_dy_spin.value() or 0.0), 2),
             note=self.note_edit.toPlainText().strip(),
             photo_refs=list(self._photo_refs),
+            depth_m=round(self.depth_spin.value() / 100.0, 3),
         )
 
     def _refresh_preview(self, *_):
         from ..core.cad_export import format_group_callout
         ann = self.result_annotation()
+        self._update_volume_label(ann)
         key = callout_group_key(ann)
         peers = [
             a for a in self._siblings

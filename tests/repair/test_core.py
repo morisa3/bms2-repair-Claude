@@ -2242,3 +2242,38 @@ def test_cad_photo_caption_manual_link_and_leader_merge():
     b2 = DefectAnnotation(id='b', target_no='No.2', photo_refs=['P2.jpg'])
     merge_annotations_leader([b1, b2], ['a', 'b'], unify_no=True)
     assert b2.target_no == 'No.1' and b1.photo_refs == b2.photo_refs == ['P1.jpg', 'P2.jpg']
+
+
+def test_annotation_volume_depth_and_formula():
+    """損傷體積：修補深度 × 面積（含 90° 轉折）；m³ 計價、面積附體積算式、合計與存檔還原、檢測備註解析深度。"""
+    from bridgerepair.core.annotations import (
+        UNIT_M3, VIEW_PLAN, DefectAnnotation, parse_depth_from_text, summarize_annotations, summary_text)
+    from bridgerepair.core.cad.callouts import group_quantity_formula
+
+    a = DefectAnnotation(id='a', view=VIEW_PLAN, width=0.5, height=0.5, depth_m=0.05)
+    assert a.area_m2 == 0.25 and a.volume_m3 == 0.013 and a.quantity_text() == '0.25m²'
+    assert a.quantity_detail_text() == '0.25m²，V=0.013m³'
+    # 面積計價有深度：引線算式附體積；合計先加總再取位（0.025 而非 0.013*2）
+    assert group_quantity_formula([a, a]) == 'A=0.5m*0.5m*2=0.50m²；V=0.5m*0.5m*0.05m*2=0.025m³'
+    # 平面圖 90° 轉折納入展開寬
+    w = DefectAnnotation(id='w', view=VIEW_PLAN, width=0.5, height=2.0, wrap_left_m=0.25, wrap_right_m=0.25,
+                         depth_m=0.1, unit=UNIT_M3)
+    assert w.quantity == 0.2 and w.quantity_text() == '0.200m³'
+    assert group_quantity_formula([w]) == 'V=(0.5m+0.25m*2)*2m*0.1m=0.200m³'
+    # 無深度：維持原面積算式
+    assert group_quantity_formula([DefectAnnotation(id='b', width=1.0, height=0.6)]) == 'A=1m*0.6m=0.60m²'
+    # 合計：m³ 計價者不混入 m² 合計，體積另列
+    s = summarize_annotations([a, w])
+    rebar = s['by_type']['鋼筋外露修補']
+    assert rebar['quantity'] == 0.25 and rebar['volume_m3'] == 0.213 and s['total_volume_m3'] == 0.213
+    assert '體積 0.213 m³' in summary_text([a, w])
+    # 存檔還原
+    back = DefectAnnotation.from_dict(w.to_cad_dict(8.5))
+    assert back.depth_m == 0.1 and back.unit == UNIT_M3 and back.volume_m3 == 0.2
+    assert DefectAnnotation.from_dict({'id': 'x'}).depth_m == 0.0
+    # 檢測備註解析深度
+    assert parse_depth_from_text('1.2m*0.8m*5cm') == 0.05
+    assert parse_depth_from_text('剝落 深3cm') == 0.03
+    assert parse_depth_from_text('厚度 0.05m') == 0.05
+    assert parse_depth_from_text('80cm×50cm×6') == 0.06
+    assert parse_depth_from_text('1.2m*0.8m') == 0.0

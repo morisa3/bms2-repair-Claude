@@ -28,10 +28,11 @@ REPAIR_TYPE_RAIL = '金屬護欄損傷'
 REPAIR_TYPE_CLEAN = '橋面清理'
 REPAIR_TYPE_OTHER = '其他修補'
 UNIT_M2 = 'm2'
+UNIT_M3 = 'm3'
 UNIT_M = 'm'
 UNIT_EACH = '處'
 UNIT_BRIDGE = '座'
-VALID_UNITS = (UNIT_M2, UNIT_M, UNIT_EACH, UNIT_BRIDGE)
+VALID_UNITS = (UNIT_M2, UNIT_M3, UNIT_M, UNIT_EACH, UNIT_BRIDGE)
 
 # 缺失標註種類：(計價單位, 簡稱)。裂縫／護欄以標註框長邊為長度 (m)；木本植生每框計 1 處；橋面清理每框計 1 座。
 REPAIR_TYPES = {
@@ -111,6 +112,8 @@ def short_name(repair_type: str) -> str:
 def format_quantity(qty: float, unit: str) -> str:
     if unit == UNIT_M2:
         return f'{qty:.2f}m²'
+    if unit == UNIT_M3:
+        return f'{qty:.3f}m³'
     if unit == UNIT_M:
         return f'L={qty:.2f}m'
     if unit == UNIT_BRIDGE:
@@ -138,11 +141,20 @@ _SIZE_2D_RE = re.compile(
     r'(\d+(?:\.\d+)?)\s*(cm|m)?\s*[xX×*＊]\s*(\d+(?:\.\d+)?)\s*(cm|m)?',
     re.IGNORECASE,
 )
+_SIZE_3D_RE = re.compile(
+    r'(\d+(?:\.\d+)?)\s*(cm|m)?\s*[xX×*＊]\s*(\d+(?:\.\d+)?)\s*(cm|m)?\s*[xX×*＊]\s*(\d+(?:\.\d+)?)\s*(cm|m)?',
+    re.IGNORECASE,
+)
+_DEPTH_RE = re.compile(r'(?:深度|深|厚度|厚|[dD]\s*=)\s*[:：=]?\s*(\d+(?:\.\d+)?)\s*(cm|mm|m)?', re.IGNORECASE)
 _AREA_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:m2|m²|平方公尺|㎡)', re.IGNORECASE)
 
 
 def _round2(v: float) -> float:
     return round(float(v), 2)
+
+
+def _round3(v: float) -> float:
+    return round(float(v), 3)
 
 
 def snap_val(v: float, step: float = 0.05) -> float:
@@ -177,6 +189,30 @@ def parse_size_from_text(text: str | None) -> tuple[float, float] | None:
     return None
 
 
+def parse_depth_from_text(text: str | None) -> float:
+    """從檢測備註解析修補深度 (m)：'1.2m*0.8m*5cm' 取第三項、'深5cm'／'厚度 0.05m'／'D=3cm'；無則回傳 0。
+
+    「深／厚」未寫單位的數值：≥ 1 視為 cm（例 '深5'），< 1 視為 m（例 '0.05'）。深度限 0.5cm～1.5m。
+    """
+    s = str(text or '').strip()
+    if not s:
+        return 0.0
+    m3 = _SIZE_3D_RE.search(s)
+    if m3:
+        # 三項尺寸未寫單位時沿用前兩項單位，皆未寫視為 m（與 parse_size_from_text 一致）
+        val, unit = float(m3.group(5)), (m3.group(6) or m3.group(4) or m3.group(2) or 'm').lower()
+    else:
+        md = _DEPTH_RE.search(s)
+        if not md:
+            return 0.0
+        val, unit = float(md.group(1)), (md.group(2) or '').lower()
+    if unit == 'mm':
+        val /= 1000.0
+    elif unit == 'cm' or (not unit and val >= 1.0):
+        val /= 100.0
+    return _round3(val) if 0.005 <= val <= 1.5 else 0.0
+
+
 @dataclass
 class DefectAnnotation:
     """單筆缺失修補位置標註（預設針對鋼筋外露修補 m²）。"""
@@ -209,6 +245,7 @@ class DefectAnnotation:
     leader_dx: float = 0.0                # 引線文字額外水平偏移 (m)
     leader_dy: float = 0.0                # 引線文字額外垂直偏移 (m)
     photo_refs: list[str] = field(default_factory=list)  # 備註彈窗明確帶入之照片檔名／標題（優先對應照片 No.x）
+    depth_m: float = 0.0                  # 修補深度／厚度 (m)；> 0 時計算體積 V＝面積×深度（m³）
 
     def __post_init__(self) -> None:
         if self.unit not in VALID_UNITS:
@@ -225,6 +262,16 @@ class DefectAnnotation:
     def area_m2(self) -> float:
         return _round2(self.unfolded_width * max(0.0, self.height))
 
+    @property
+    def volume_m3(self) -> float:
+        """修補體積 V＝展開寬×長×深度（m³，取 3 位小數）；未填深度為 0。"""
+        return _round3(self.volume_raw)
+
+    @property
+    def volume_raw(self) -> float:
+        """未四捨五入之體積（合計時先加總再取位，避免逐筆進位累積誤差）。"""
+        return self.unfolded_width * max(0.0, self.height) * max(0.0, self.depth_m)
+
     def texts(self) -> tuple[str, str]:
         """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
         det, meth = DEFAULT_TEXTS.get(normalize_repair_type(self.repair_type), ('', ''))
@@ -232,8 +279,10 @@ class DefectAnnotation:
 
     @property
     def quantity(self) -> float:
-        """計價數量：依 self.unit 計算（m²＝面積；m＝框長邊長度；處／座＝1）。"""
+        """計價數量：依 self.unit 計算（m²＝面積；m³＝體積；m＝框長邊長度；處／座＝1）。"""
         unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
+        if unit == UNIT_M3:
+            return self.volume_m3
         if unit == UNIT_M:
             return _round2(max(self.width, self.height))
         if unit in COUNT_UNITS:
@@ -243,6 +292,13 @@ class DefectAnnotation:
     def quantity_text(self) -> str:
         unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
         return format_quantity(self.quantity, unit)
+
+    def quantity_detail_text(self) -> str:
+        """畫面即時顯示：計價數量，有填深度且未以 m³ 計價時附體積（例 0.25m²，V=0.013m³）。"""
+        txt = self.quantity_text()
+        if self.depth_m > 0 and self.unit != UNIT_M3:
+            txt += f'，V={format_quantity(self.volume_m3, UNIT_M3)}'
+        return txt
 
     def x_left_m(self) -> float:
         return _round2(self.x)
@@ -305,6 +361,8 @@ class DefectAnnotation:
             'width': _round2(self.width),
             'height': _round2(self.height),
             'area_m2': self.area_m2,
+            'depth_m': _round3(self.depth_m),
+            'volume_m3': self.volume_m3,
             'quantity': self.quantity,
             'quantity_unit': self.unit,
             'note': self.note,
@@ -360,6 +418,7 @@ class DefectAnnotation:
             leader_dx=_round2(_float(raw.get('leader_dx'))),
             leader_dy=_round2(_float(raw.get('leader_dy'))),
             photo_refs=[str(x).strip() for x in (raw.get('photo_refs') or ()) if str(x).strip()],
+            depth_m=max(0.0, _round3(_float(raw.get('depth_m')))),
         )
 
 
@@ -401,15 +460,21 @@ def summarize_annotations(items: list[DefectAnnotation]) -> dict:
     for rtype, (unit, short) in REPAIR_TYPES.items():
         sub = [a for a in items if normalize_repair_type(a.repair_type) == rtype]
         if sub:
-            qty = _round2(sum(a.quantity for a in sub))
+            # 改以 m³ 計價者不混入預設單位的合計（體積另列 volume_m3）
+            qty = _round2(sum(a.quantity for a in sub if a.unit != UNIT_M3))
+            vol = _round3(sum(a.volume_raw for a in sub))
             u_lbl = unit if unit in COUNT_UNITS else '處'
+            text = f'{short} {len(sub)} {u_lbl}（{format_quantity(qty, unit) if unit not in COUNT_UNITS else f"共 {len(sub)} {u_lbl}"}）'
+            if vol > 0:
+                text += f'（體積 {format_quantity(vol, UNIT_M3)}）'
             by_type[rtype] = {'count': len(sub), 'quantity': qty, 'unit': unit, 'short': short,
-                              'text': f'{short} {len(sub)} {u_lbl}（{format_quantity(qty, unit) if unit not in COUNT_UNITS else f"共 {len(sub)} {u_lbl}"}）'}
+                              'volume_m3': vol, 'text': text}
     return {
         'repair_type': REPAIR_TYPE_REBAR,
         'unit': UNIT_M2,
         'count': len(rebar),
         'total_area_m2': _round2(sum(a.area_m2 for a in rebar)),
+        'total_volume_m3': _round3(sum(a.volume_raw for a in items)),
         'by_view': by_view,
         'by_type': by_type,
         'all_count': len(items),
@@ -435,6 +500,10 @@ def summary_text(items: list[DefectAnnotation]) -> str:
         else:
             extra = ''
             u_lbl = '處'
+        if v.get('volume_m3', 0) > 0:
+            if v['unit'] in (UNIT_M2, UNIT_M) and not v['quantity']:
+                extra = ''  # 全部改以 m³ 計價
+            extra += f"（體積 {v['volume_m3']:.3f} m³）"
         parts.append(f"{v['short']} {v['count']} {u_lbl}{extra}")
     return '｜'.join(parts)
 
@@ -1033,6 +1102,7 @@ def extract_rebar_targets(latest_scan: dict | None, *, min_u: int = 0) -> list[d
         rtype = classify_repair_type(comp, f'{det} {remark} {d["method"]}')
         idx += 1
         parsed = parse_size_from_text(remark) or parse_size_from_text(d['amount'])
+        depth = parse_depth_from_text(remark) or parse_depth_from_text(d['amount'])
         if parsed:
             w, h = parsed
         elif rtype in LENGTH_TYPES:
@@ -1069,6 +1139,7 @@ def extract_rebar_targets(latest_scan: dict | None, *, min_u: int = 0) -> list[d
             'u': d['u'],
             'width': w,
             'height': h,
+            'depth': depth,
             'suggested_view': suggested_view,
             'repair_type': rtype,
             'label': f'{u_txt}' + ('' if rtype == REPAIR_TYPE_REBAR else f'[{short_name(rtype)}] ')

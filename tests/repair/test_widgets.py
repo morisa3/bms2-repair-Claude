@@ -1628,6 +1628,26 @@ def test_annotation_note_dialog_photo_link_and_clear():
     dlg.deleteLater()
 
 
+def test_annotation_note_dialog_depth_and_volume_unit():
+    """備註彈窗：修補深度（cm）即時顯示體積，單位可選 m³ 並寫回標註。"""
+    from bridgerepair.core.annotations import UNIT_M3, VIEW_PLAN, DefectAnnotation
+    from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
+
+    QApplication.instance() or QApplication([])
+    ann = DefectAnnotation(id='a', view=VIEW_PLAN, target_no='No.1', width=0.5, height=0.5)
+    dlg = AnnotationNoteDialog(ann)
+    assert dlg.depth_spin.value() == 0 and dlg.volume_lbl.text() == 'A=0.25m²'
+    dlg.depth_spin.setValue(5.0)
+    assert dlg.volume_lbl.text() == 'A=0.25m²，V=0.013m³'
+    assert 'V=0.5m*0.5m*0.05m=0.013m³' in dlg.preview.toPlainText()
+    dlg.unit_box.setCurrentIndex(dlg.unit_box.findData(UNIT_M3))
+    res = dlg.result_annotation()
+    assert res.depth_m == 0.05 and res.unit == UNIT_M3 and res.quantity_text() == '0.013m³'
+    dlg.depth_spin.setValue(0.0)
+    assert '須填修補深度' in dlg.volume_lbl.text()
+    dlg.deleteLater()
+
+
 def test_photo_rename_updates_annotation_photo_links(tmp_path):
     """05.otherPic 照片更名後，缺失標註的照片關聯同步改為新檔名並送出 annotations_changed（存檔）。"""
     from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation

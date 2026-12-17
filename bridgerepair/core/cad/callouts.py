@@ -19,6 +19,7 @@ from ..annotations import (
     UNIT_BRIDGE,
     UNIT_EACH,
     UNIT_M,
+    UNIT_M3,
     DefectAnnotation,
     ExtensionLine,
     boundary_extension_lines,
@@ -65,21 +66,49 @@ def group_quantity_formula(group: list[DefectAnnotation], *, single_fixed: bool 
         if len(group) == 1:
             return f'L={total:.2f}m'
         return f'L={"+".join(terms)}={total:.2f}m'
-    sizes: dict[str, int] = {}
-    for a in group:
-        wl, wr = (a.wrap_left_m, a.wrap_right_m) if a.view in PLAN_VIEWS else (0.0, 0.0)
-        if wl > 0 or wr > 0:
-            if abs(wl - wr) < 1e-6:
-                w = f'({fm(a.width)}+{fm(wl)}*2)'
-            else:
-                w = '(' + '+'.join([fm(a.width)] + [fm(v) for v in (wl, wr) if v > 0]) + ')'
+    if unit == UNIT_M3:
+        return _volume_formula(group, fm)
+    area = _area_formula(group, fm)
+    # 面積計價但有填修補深度：另附體積算式（例 A=0.5m*0.5m=0.25m²；V=0.5m*0.5m*0.05m=0.013m³）
+    if any(a.depth_m > 0 for a in group):
+        return f'{area}；{_volume_formula([a for a in group if a.depth_m > 0], fm)}'
+    return area
+
+
+def _size_term(a: DefectAnnotation, fm) -> str:
+    """單處修補框尺寸算式：寬（含平面圖 90° 轉折側面）*長。"""
+    wl, wr = (a.wrap_left_m, a.wrap_right_m) if a.view in PLAN_VIEWS else (0.0, 0.0)
+    if wl > 0 or wr > 0:
+        if abs(wl - wr) < 1e-6:
+            w = f'({fm(a.width)}+{fm(wl)}*2)'
         else:
-            w = fm(a.width)
-        key = f'{w}*{fm(a.height)}'
-        sizes[key] = sizes.get(key, 0) + 1
-    terms = [f'{t}*{n}' if n > 1 else t for t, n in sizes.items()]
+            w = '(' + '+'.join([fm(a.width)] + [fm(v) for v in (wl, wr) if v > 0]) + ')'
+    else:
+        w = fm(a.width)
+    return f'{w}*{fm(a.height)}'
+
+
+def _counted_terms(keys: list[str]) -> str:
+    counts: dict[str, int] = {}
+    for k in keys:
+        counts[k] = counts.get(k, 0) + 1
+    return '+'.join(f'{k}*{n}' if n > 1 else k for k, n in counts.items())
+
+
+def _area_formula(group: list[DefectAnnotation], fm) -> str:
     total = sum(a.area_m2 for a in group)
-    return f'A={"+".join(terms)}={total:.2f}m²'
+    return f'A={_counted_terms([_size_term(a, fm) for a in group])}={total:.2f}m²'
+
+
+def _depth_m(v: float) -> str:
+    """深度顯示：去尾零（0.05m、0.125m）。"""
+    return f'{float(v):.3f}'.rstrip('0').rstrip('.') + 'm'
+
+
+def _volume_formula(group: list[DefectAnnotation], fm) -> str:
+    total = sum(a.volume_raw for a in group)
+    terms = _counted_terms([f'{_size_term(a, fm)}*{_depth_m(a.depth_m)}' for a in group])
+    return f'V={terms}={total:.3f}m³'
 
 
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:

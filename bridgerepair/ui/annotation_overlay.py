@@ -897,7 +897,8 @@ class InteractiveAnnotationOverlay(QObject):
         fm = QFontMetrics(font)
 
         # 修補框寬×高與面積標註（底部置中）
-        wh_txt = f'{ann.width:.2f}×{ann.height:.2f}m → {ann.quantity_text()}'
+        dep = f'×{ann.depth_m:.3f}'.rstrip('0').rstrip('.') if ann.depth_m > 0 else ''
+        wh_txt = f'{ann.width:.2f}×{ann.height:.2f}{dep}m → {ann.quantity_detail_text()}'
         wh_w = fm.horizontalAdvance(wh_txt)
         p.setPen(_ANN_DIM)
         p.drawText(QPointF(r.center().x() - wh_w / 2.0, r.bottom() + fm.ascent() + 3), wh_txt)

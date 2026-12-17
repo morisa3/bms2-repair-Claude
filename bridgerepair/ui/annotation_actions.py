@@ -869,6 +869,7 @@ class AnnotationActionsMixin:
             note=(target['label'] if target else ''),
             repair_type=rtype,
             unit=unit_of(rtype),
+            depth_m=float((target or {}).get('depth') or 0.0),
         )
         self._annotations.append(ann)
         self._selected_ann_id = ann.id
@@ -933,6 +934,7 @@ class AnnotationActionsMixin:
             leader_dx=src.leader_dx,
             leader_dy=src.leader_dy,
             photo_refs=list(src.photo_refs or ()),
+            depth_m=src.depth_m,
         )
         self._annotations.append(ann)
         self._selected_ann_id = ann.id
@@ -1073,7 +1075,7 @@ class AnnotationActionsMixin:
             self.ann_y_spin.setValue(ann.y)
             self.ann_w_spin.setValue(ann.width)
             self.ann_h_spin.setValue(ann.height)
-            self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
+            self.ann_area_lbl.setText(f'= {ann.quantity_detail_text()}')
         finally:
             self._syncing_ann_ui = False
 
@@ -1086,7 +1088,7 @@ class AnnotationActionsMixin:
         self._push_undo()
         ann.repair_type = normalize_repair_type(self.ann_kind_box.currentData())
         ann.unit = unit_of(ann.repair_type)
-        self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
+        self.ann_area_lbl.setText(f'= {ann.quantity_detail_text()}')
         self._refresh_ann_summary()
         self._sync_overlays()
         self.annotations_changed.emit(list(self._annotations))
@@ -1136,7 +1138,7 @@ class AnnotationActionsMixin:
                 ann.x = round(ref_w - ann.width - val, 2)
             else:
                 ann.x = val
-        self.ann_area_lbl.setText(f'= {ann.quantity_text()}')
+        self.ann_area_lbl.setText(f'= {ann.quantity_detail_text()}')
         self._refresh_ann_summary()
         self._sync_overlays()
         self.annotations_changed.emit(list(self._annotations))
