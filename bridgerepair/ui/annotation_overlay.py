@@ -755,7 +755,8 @@ class InteractiveAnnotationOverlay(QObject):
         rot90 = tf.rotation_deg in (90, 270)
         pm = self._plan_model
         for a in vis:
-            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN:
+            # 橋面清理、以「處／座」計數者（例 木本植生）不標尺寸（與 DXF 一致）
+            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or not a.needs_size_dims:
                 continue
             if pm is not None and a.view in (VIEW_PLAN, 'plan_upper'):
                 cx_a = a.x + a.width / 2.0
@@ -896,12 +897,13 @@ class InteractiveAnnotationOverlay(QObject):
         p.setFont(font)
         fm = QFontMetrics(font)
 
-        # 修補框寬×高與面積標註（底部置中）
-        dep = f'×{ann.depth_m:.3f}'.rstrip('0').rstrip('.') if ann.depth_m > 0 else ''
-        wh_txt = f'{ann.width:.2f}×{ann.height:.2f}{dep}m → {ann.quantity_detail_text()}'
-        wh_w = fm.horizontalAdvance(wh_txt)
-        p.setPen(_ANN_DIM)
-        p.drawText(QPointF(r.center().x() - wh_w / 2.0, r.bottom() + fm.ascent() + 3), wh_txt)
+        # 修補框寬×高與面積標註（底部置中）；以「處／座」計數者（例 木本植生）不標尺寸，只留位置引導線
+        if ann.needs_size_dims:
+            dep = f'×{ann.depth_m:.3f}'.rstrip('0').rstrip('.') if ann.depth_m > 0 else ''
+            wh_txt = f'{ann.width:.2f}×{ann.height:.2f}{dep}m → {ann.quantity_detail_text()}'
+            wh_w = fm.horizontalAdvance(wh_txt)
+            p.setPen(_ANN_DIM)
+            p.drawText(QPointF(r.center().x() - wh_w / 2.0, r.bottom() + fm.ascent() + 3), wh_txt)
 
         if ann.view == VIEW_PLAN:
             bl = QPointF(r.left(), r.bottom())

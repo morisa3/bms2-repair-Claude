@@ -2279,3 +2279,20 @@ def test_annotation_volume_depth_and_formula():
     assert parse_depth_from_text('厚度 0.05m') == 0.05
     assert parse_depth_from_text('80cm×50cm×6') == 0.06
     assert parse_depth_from_text('1.2m*0.8m') == 0.0
+
+
+def test_count_unit_annotations_skip_size_dims():
+    """以「處／座」計數的缺失（例 木本植生）不標範圍尺寸；手動改為 m²／m 計價者照常標註。"""
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_CLEAN, REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, UNIT_M2, VIEW_SECTION, DefectAnnotation)
+    from bridgerepair.core.cad.callouts import _annotation_needs_dims
+
+    def ann(rtype, **kw):
+        return DefectAnnotation(id='a', view=VIEW_SECTION, x=1.0, y=1.0, repair_type=rtype, **kw)
+
+    assert not ann(REPAIR_TYPE_VEG).needs_size_dims
+    assert not ann(REPAIR_TYPE_CLEAN).needs_size_dims
+    assert ann(REPAIR_TYPE_REBAR).needs_size_dims and ann(REPAIR_TYPE_CRACK).needs_size_dims
+    assert ann(REPAIR_TYPE_VEG, unit=UNIT_M2).needs_size_dims
+    assert _annotation_needs_dims(ann(REPAIR_TYPE_VEG), None, 8.5) is False
+    assert _annotation_needs_dims(ann(REPAIR_TYPE_REBAR), None, 8.5) is True

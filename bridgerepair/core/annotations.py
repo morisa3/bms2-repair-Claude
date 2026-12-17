@@ -278,6 +278,12 @@ class DefectAnnotation:
         """未四捨五入之體積（合計時先加總再取位，避免逐筆進位累積誤差）。"""
         return self.unfolded_width * max(0.0, self.height) * max(0.0, self.depth_m)
 
+    @property
+    def needs_size_dims(self) -> bool:
+        """是否標註範圍寬／高尺寸：以「處／座」計數者（例 木本植生、橋面清理）只需標位置與說明，不標尺寸。"""
+        unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
+        return unit not in COUNT_UNITS
+
     def texts(self) -> tuple[str, str]:
         """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
         det, meth = DEFAULT_TEXTS.get(normalize_repair_type(self.repair_type), ('', ''))

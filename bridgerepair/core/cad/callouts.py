@@ -229,7 +229,12 @@ def _draw_patch_mark(msp, ann, rx, ry, rw, rh, k):
 
 
 def _annotation_needs_dims(ann, plan_model, ref_width_m) -> bool:
-    """劣化尺寸：僅在中間無緊貼構件參照物時標註 W/H；緊貼隔梁、主梁（寬＝梁寬）或橋緣者不重複標註。"""
+    """劣化尺寸：僅在中間無緊貼構件參照物時標註 W/H；緊貼隔梁、主梁（寬＝梁寬）或橋緣者不重複標註。
+
+    以「處／座」計數的缺失（例 木本植生）不標尺寸。
+    """
+    if not ann.needs_size_dims:
+        return False
     need_dim = True
     if plan_model is not None and ann.view in PLAN_VIEWS:
         cx_a = ann.x + ann.width / 2.0
