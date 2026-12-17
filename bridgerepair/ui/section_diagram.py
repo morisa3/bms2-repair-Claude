@@ -9,7 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..core.annotations import (
@@ -19,12 +19,12 @@ from ..core.annotations import (
     side_wrap_strips,
 )
 from ..core.abutment import AbutmentModel
-from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms
+from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
 from ..core.pier import PierModel, max_anti_fall_height
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
 )
-from ..core.sheet_layout import SheetLayoutPlan, output_groups_of
+from ..core.sheet_layout import DEFAULT_SIDE_BREAK_M, SheetLayoutPlan, normalize_side_break_m, output_groups_of
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .zoom_area import ZoomArea
 from .abutment_canvas import AbutmentElevationCanvas
@@ -123,6 +123,15 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.show_abut_cb = QCheckBox('顯示橋台')
         self.show_abut_cb.setToolTip('橫斷面圖顯示／關閉橋台（面向橋台：橋座、背牆、牆身折斷線、頭尾橫隔梁、支承與防落設施）')
         self.show_abut_cb.toggled.connect(self._on_show_abut_toggled)
+        self.sec_abut_end_box = WheelSafeCombo()
+        self.sec_abut_end_box.addItem('A1', 'A1')
+        self.sec_abut_end_box.addItem('A2', 'A2')
+        self.sec_abut_end_box.setToolTip('橫斷面顯示橋台時面向的橋台端（A1／A2），頭尾橫隔梁依該端顯示編號')
+        self.sec_abut_end_box.currentIndexChanged.connect(self._refresh_section_abutment)
+        self.sec_railing_chk = QCheckBox('顯示護欄')
+        self.sec_railing_chk.setChecked(True)
+        self.sec_railing_chk.setToolTip('取消勾選可於橫斷面圖與 CAD 匯出中隱藏橋護欄（僅繪製橋面板＋主梁）')
+        self.sec_railing_chk.toggled.connect(self._on_sec_railing_toggled)
         self.flow_dir_box = WheelSafeCombo()
         for fval, flbl in FLOW_CHOICES:
             self.flow_dir_box.addItem(flbl, fval)
@@ -149,6 +158,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         bar.addWidget(self.detail_seg_box)
         bar.addWidget(self.view_box)
         bar.addWidget(self.show_abut_cb)
+        bar.addWidget(self.sec_abut_end_box)
+        bar.addWidget(self.sec_railing_chk)
         bar.addWidget(self.span_box)
         bar.addWidget(self.flow_dir_box)
         bar.addWidget(self.annotate_btn)
@@ -338,9 +349,21 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_a1_right_chk.setChecked(False)
         self.side_a1_right_chk.setToolTip('勾選可將側視圖水平鏡像使橋台 A1 位於右側（與橫向 90° 平面圖方向一致），CAD 匯出同步')
         self.side_a1_right_chk.toggled.connect(self._on_side_a1_right_toggled)
+        self.side_break_spin = QDoubleSpinBox()
+        self.side_break_spin.setRange(0.0, 20.0)
+        self.side_break_spin.setSingleStep(0.1)
+        self.side_break_spin.setDecimals(2)
+        self.side_break_spin.setSuffix(' m')
+        self.side_break_spin.setSpecialValueText('不截斷')
+        self.side_break_spin.setValue(DEFAULT_SIDE_BREAK_M)
+        self.side_break_spin.setToolTip('側視圖水平折斷線：主梁底以下顯示的深度（m），以下的橋台／橋墩以折斷線截斷；'
+                                        '0＝不截斷（畫至地面）。出圖排版輸出依此範圍')
+        self.side_break_spin.valueChanged.connect(self._on_side_break_changed)
         sb_lay.addWidget(self.side_status_lbl, 1)
         sb_lay.addWidget(self.side_railing_chk)
         sb_lay.addWidget(self.side_a1_right_chk)
+        sb_lay.addWidget(QLabel('折斷:'))
+        sb_lay.addWidget(self.side_break_spin)
         sb_lay.addWidget(QLabel('對象:'))
         sb_lay.addWidget(self.side_girder_box)
         sb_lay.addWidget(self.side_view_box)
@@ -518,6 +541,25 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.layout_composer._schedule_cad_preview()
             self.layout_composer.layout_changed.emit(self.layout_composer.plan())
 
+    def _on_side_break_changed(self, value: float):
+        v = normalize_side_break_m(value)
+        for c in (self.side_canvas, self.side_canvas_right, self.plan_side_canvas):
+            c.set_break_m(v)
+        if hasattr(self, 'layout_composer') and self.layout_composer.plan() is not None:
+            self.layout_composer.plan().side_break_m = v
+            self.layout_composer._schedule_cad_preview()
+            self.layout_composer.layout_changed.emit(self.layout_composer.plan())
+
+    def _sync_side_break_from_plan(self):
+        """出圖排版設定（各橋獨立保存）→ 側視圖折斷深度控制項與畫布。"""
+        plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
+        v = normalize_side_break_m(getattr(plan, 'side_break_m', DEFAULT_SIDE_BREAK_M))
+        self.side_break_spin.blockSignals(True)
+        self.side_break_spin.setValue(v)
+        self.side_break_spin.blockSignals(False)
+        for c in (self.side_canvas, self.side_canvas_right, self.plan_side_canvas):
+            c.set_break_m(v)
+
     def _open_selected_girder_side_views(self):
         ann = self._selected_annotation()
         gcode = str(ann.component_code or '').strip() if ann is not None else ''
@@ -537,6 +579,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         is_layout = idx in (TAB_LAYOUT, TAB_ABUT)
         self.view_box.setVisible(is_sec)
         self.show_abut_cb.setVisible(is_sec)
+        self.sec_abut_end_box.setVisible(is_sec and self.show_abut_cb.isChecked())
+        self.sec_railing_chk.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
         self.span_box.setVisible((is_plan or is_side) and self.span_box.count() > 1)
         self.flow_dir_box.setVisible(not is_layout)
@@ -643,11 +687,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._abut_model = abut
         self._abut_sec = sec
         self._abut_af_h = af_height_m
-        ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
-        d_h = float(ends[0].height_m) if ends else -1.0     # -1＝無頭尾橫隔梁
-        cants = end_cantilever_diaphragms(self._plan_model, at_start=True)
-        self.bridge_canvas.set_abutment(abut, af_blocks, d_h,
-                                        [(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
+        self._abut_af_blocks = list(af_blocks or [])
+        self._refresh_section_abutment()
         self.plan_canvas.set_abutment(abut)
         self.side_canvas.set_abutment(abut)
         self.side_canvas_right.set_abutment(abut)
@@ -655,9 +696,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._refresh_abut_canvas()
         txt = (f'{abut.abut_type}｜{abut.seat_label} {fmt_num(abut.seat_w * 100, 1)}cm｜'
                f'{abut.top_label} {fmt_num(abut.top_h * 100, 1)}cm｜梁下淨高 {fmt_num(abut.clearance, 2)}m')
+        alloc = [f'支承 {fmt_num(abut.bearing_h * 100, 1)}'] if abut.bearing_h > 0 else []
         if abut.ledge_on:
-            txt += f'＝{abut.ledge_label} {fmt_num(abut.ledge_h * 100, 1)}＋{fmt_num(abut.remaining_h * 100, 1)}cm'
+            alloc.append(f'{abut.ledge_label} {fmt_num(abut.ledge_h * 100, 1)}')
+        if alloc:
+            txt += f'＝{"＋".join(alloc)}＋{fmt_num(abut.remaining_h * 100, 1)}cm'
         warns = list(abut.warnings)
+        ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
+        d_h = float(ends[0].height_m) if ends else -1.0
         if abut.has_anti_fall and af_blocks:
             cap = max_anti_fall_height(abut.girder_depth, abut.bearing_h, max(0.0, d_h))
             if af_height_m > cap + 1e-6:
@@ -684,6 +730,36 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _on_show_abut_toggled(self, on: bool):
         self.bridge_canvas.set_show_abutment(bool(on))
+        self.sec_abut_end_box.setVisible(bool(on) and self.diagram_tabs.currentIndex() == 0)
+
+    def set_abut_end_plans(self, first: DeckPlanModel | None, last: DeckPlanModel | None):
+        """A1（第 1 跨頭端）／A2（末跨尾端）所用的橋面板平面模型（頭尾橫隔梁編號與懸臂隔梁）。"""
+        self._abut_end_plans = (first, last)
+        self._refresh_section_abutment()
+
+    def _refresh_section_abutment(self, *_):
+        """橫斷面橋台：依 A1／A2 取該端頭尾橫隔梁（高度、懸臂梯形與編號）。"""
+        abut = getattr(self, '_abut_model', None)
+        if abut is None:
+            return
+        end = str(self.sec_abut_end_box.currentData() or 'A1')
+        first, last = getattr(self, '_abut_end_plans', (None, None))
+        pm = (first if end == 'A1' else last) or self._plan_model
+        at_start = end == 'A1'
+        ends = [d for d in pm.diaphragms if d.is_end] if pm else []
+        d_h = float(ends[0].height_m) if ends else -1.0     # -1＝無頭尾橫隔梁
+        cants = end_cantilever_diaphragms(pm, at_start=at_start)
+        self.bridge_canvas.set_abutment(abut, getattr(self, '_abut_af_blocks', []), d_h,
+                                        [(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants],
+                                        diaphragm_tags=end_diaphragm_tags(pm, at_start=at_start), abut_label=end)
+
+    def _on_sec_railing_toggled(self, checked: bool):
+        on = bool(checked)
+        self.bridge_canvas.set_show_railing(on)
+        if hasattr(self, 'layout_composer') and self.layout_composer.plan() is not None:
+            self.layout_composer.plan().section_show_railing = on
+            self.layout_composer._schedule_cad_preview()
+            self.layout_composer.layout_changed.emit(self.layout_composer.plan())
 
     def set_model(self, model: SectionModel, bridge_name: str = ''):
         self._model = model
@@ -875,6 +951,13 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             callout_kinds=callout_kinds,
         )
         self._sync_overlay_sheet_scale()
+        self._sync_side_break_from_plan()
+        plan = self.layout_composer.plan()
+        sr = bool(getattr(plan, 'section_show_railing', True))
+        self.sec_railing_chk.blockSignals(True)
+        self.sec_railing_chk.setChecked(sr)
+        self.sec_railing_chk.blockSignals(False)
+        self.bridge_canvas.set_show_railing(sr)
         if excel_values is not None:
             self.layout_composer.set_cad_preview_source(
                 data=data,
@@ -1019,6 +1102,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'side_a1_right': bool(self.side_a1_right_chk.isChecked()),
             'side_view_mode': str(self.side_view_box.currentData() or 'left'),
             'abut_end': str(self.abut_end_box.currentData() or 'A1'),
+            'section_abut_end': str(self.sec_abut_end_box.currentData() or 'A1'),
         }
 
     def apply_diagram_state(self, state: dict | None):
@@ -1087,6 +1171,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.abut_end_box.setCurrentIndex(ab_idx if ab_idx >= 0 else 0)
         self.abut_end_box.blockSignals(False)
         self._refresh_abut_canvas()
+        se_idx = self.sec_abut_end_box.findData(str(st.get('section_abut_end') or 'A1'))
+        self.sec_abut_end_box.blockSignals(True)
+        self.sec_abut_end_box.setCurrentIndex(se_idx if se_idx >= 0 else 0)
+        self.sec_abut_end_box.blockSignals(False)
+        self.sec_abut_end_box.setVisible(show_ab and self.diagram_tabs.currentIndex() == 0)
+        self._refresh_section_abutment()
         # 切換橋梁時一律恢復各畫布縮放至 100%，避免前一座橋的放大倍率殘留造成比例失真
         for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right):
             _za.reset_zoom()

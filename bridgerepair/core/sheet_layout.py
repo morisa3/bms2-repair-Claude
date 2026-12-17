@@ -68,10 +68,23 @@ BLOCK_SIDE_LEFT = 'side_left'     # 左側視圖（上／下構）
 BLOCK_SIDE_RIGHT = 'side_right'   # 右側視圖（上／下構）
 BLOCK_NOTES = 'notes'
 BLOCK_SECTION_ABUT = 'section_abut'   # 橋台端橫斷面（含橋台；ref 1＝A1、2＝A2）
+BLOCK_ABUT_ELEV = 'abut_elev'       # 橋台立面圖（縱向剖面；ref 1＝A1、2＝A2）
 BLOCK_SECTION_DETAIL = 'section_detail'   # 主梁、橋面板修復示意圖（橫斷面局部：護欄＋懸臂＋第一根主梁，右側截斷）
 DETAIL_MAG = 2.0                 # 修復示意圖放大倍率（1:100 圖面上以 1:50 繪製）
 DEFAULT_DETAIL_H_CM = 25         # 主梁側面修補高度 H（平均）
 DEFAULT_DETAIL_SLAB_H_CM = 15    # 橋面板側面修補高度 h（平均）
+DEFAULT_SIDE_BREAK_M = 1.2       # 側視圖水平折斷線預設：主梁底以下 1.2m
+
+
+def normalize_side_break_m(value) -> float:
+    """側視圖折斷深度（m）：0＝不截斷；其餘限制 0.3～20m。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_SIDE_BREAK_M
+    if v <= 0:
+        return 0.0
+    return round(max(0.3, min(20.0, v)), 3)
 
 ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
 
@@ -215,6 +228,8 @@ class SheetLayoutPlan:
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
     side_a1_right: bool = False                          # 側視圖是否將 A1 置於右側（水平鏡像）
+    section_show_railing: bool = True                    # 橫斷面圖（含 A1／A2 橋台）是否繪製橋護欄
+    side_break_m: float = DEFAULT_SIDE_BREAK_M           # 側視圖水平折斷線：主梁底以下顯示深度（m；0＝不截斷，畫至地面）
 
     @property
     def general_note(self) -> str:
@@ -330,6 +345,8 @@ class SheetLayoutPlan:
             'detail_h_slab_cm': int(self.detail_h_slab_cm),
             'side_show_railing': bool(self.side_show_railing),
             'side_a1_right': bool(self.side_a1_right),
+            'side_break_m': round(float(self.side_break_m), 3),
+            'section_show_railing': bool(self.section_show_railing),
         }
 
     @classmethod
@@ -352,7 +369,9 @@ class SheetLayoutPlan:
                    detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
                    detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM),
                    side_show_railing=bool(raw.get('side_show_railing', True)),
-                   side_a1_right=bool(raw.get('side_a1_right', False)))
+                   side_a1_right=bool(raw.get('side_a1_right', False)),
+                   side_break_m=normalize_side_break_m(raw.get('side_break_m', DEFAULT_SIDE_BREAK_M)),
+                   section_show_railing=bool(raw.get('section_show_railing', True)))
 
 
 def _int_cm(v, default: int) -> int:
@@ -760,7 +779,7 @@ def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
 # 圖面清單與逐頁配置（① 出圖數量 → ② 選擇插入圖面 → ③ 圖面排版 → ④ 確認配置）
 # ─────────────────────────────────────────────────────────────────────────────
 SPAN_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
-REF_KINDS = SPAN_KINDS + (BLOCK_PIER, BLOCK_SECTION_ABUT)
+REF_KINDS = SPAN_KINDS + (BLOCK_PIER, BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV)
 SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL, BLOCK_SECTION, BLOCK_SECTION_DETAIL, BLOCK_NOTES)
 
 _KIND_TITLES = {
@@ -771,6 +790,7 @@ _KIND_TITLES = {
     BLOCK_PLAN_LOWER_ALL: '全橋下構平面',
     BLOCK_SECTION: '橫斷面',
     BLOCK_SECTION_ABUT: '橫斷面（含橋台）',
+    BLOCK_ABUT_ELEV: '橋台立面',
     BLOCK_SECTION_DETAIL: '主梁、橋面板修復示意圖（橫斷面局部）',
     BLOCK_PIER: '橋墩立面',
     BLOCK_SIDE_LEFT: '左側視',
@@ -807,7 +827,7 @@ def _base_block_id(kind: str, ref: int = 0) -> str:
         return kind if r == 1 else f'{kind}_s{r}'
     if kind == BLOCK_PIER:
         return kind if r == 1 else f'{kind}_p{r}'
-    if kind == BLOCK_SECTION_ABUT:
+    if kind in (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV):
         return f'{kind}_a{r}'
     return kind
 
@@ -819,7 +839,7 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
         return f'S{r} {base}' if span_count >= 2 else base
     if kind == BLOCK_PIER:
         return f'P{r} {base}'
-    if kind == BLOCK_SECTION_ABUT:
+    if kind in (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV):
         return f'A{r} {base}'
     if kind == BLOCK_SECTION:
         return 'S1 橫斷面（不含橋台）'
@@ -886,6 +906,9 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
     for a_no in (1, 2):
         items.append(DrawingItem(block_id_for(BLOCK_SECTION_ABUT, a_no), BLOCK_SECTION_ABUT, a_no, '斷面與立面',
                                  drawing_title(BLOCK_SECTION_ABUT, a_no, sc)))
+    for a_no in (1, 2):
+        items.append(DrawingItem(block_id_for(BLOCK_ABUT_ELEV, a_no), BLOCK_ABUT_ELEV, a_no, '斷面與立面',
+                                 drawing_title(BLOCK_ABUT_ELEV, a_no, sc)))
     for p_no in range(1, sc):
         items.append(DrawingItem(block_id_for(BLOCK_PIER, p_no), BLOCK_PIER, p_no, '斷面與立面',
                                  drawing_title(BLOCK_PIER, p_no, sc)))
@@ -929,6 +952,10 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
     if kind == BLOCK_SECTION_ABUT:   # 橫斷面＋支承＋梁下淨高＋地面下截斷
         clr = float(clearance_m or pier_height_m or 3.0)
         return round(fw + 3.2 * k, 2), round(total_elev_h + clr + 0.9 + 3.8 * k, 2)
+    if kind == BLOCK_ABUT_ELEV:   # 橋台縱向剖面：主梁一段＋橋台＋背填土，兩側尺寸
+        clr = float(clearance_m or pier_height_m or 3.0)
+        return (round((max(1.4, 0.35 * clr + 0.6) + 2.6) * DETAIL_MAG + 6.5 * k, 2),
+                round((clr + 0.6 + gh + 0.4) * DETAIL_MAG + 4.6 * k, 2))
     if kind == BLOCK_PIER:
         return round(fw + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + 3.6 * k, 2)
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
@@ -948,7 +975,7 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
 def _block_label(item: DrawingItem, w: float, h: float) -> str:
     icons = {BLOCK_LOCATION: '📍', BLOCK_PLAN_UPPER: '🛣', BLOCK_PLAN_LOWER: '🗺',
              BLOCK_PLAN_UPPER_ALL: '🛣', BLOCK_PLAN_LOWER_ALL: '🗺', BLOCK_SECTION: '📐',
-             BLOCK_SECTION_ABUT: '🏗', BLOCK_SECTION_DETAIL: '🔍',
+             BLOCK_SECTION_ABUT: '🏗', BLOCK_ABUT_ELEV: '🧱', BLOCK_SECTION_DETAIL: '🔍',
              BLOCK_PIER: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
     if item.kind == BLOCK_PHOTO:
         return item.title

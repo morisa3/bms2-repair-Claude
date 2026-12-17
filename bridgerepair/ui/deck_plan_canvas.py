@@ -12,7 +12,7 @@ from ..core.annotations import (
     FLOW_B2T, FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
     VIEW_PLAN, VIEW_PLAN_UPPER, normalize_flow_direction,
 )
-from ..core.diaphragm import DeckPlanModel
+from ..core.diaphragm import DeckPlanModel, support_end_label
 from ..core.section import fmt_num
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
@@ -28,7 +28,6 @@ from .canvas_common import (
     _GIRDER_PLAN_FILL,
     _JOINT_LINE,
     _OUTLINE,
-    _RAIL_STRIP,
     _SLAB_FILL,
     _SUPPORT_EDGE,
     _SUPPORT_FILL,
@@ -261,12 +260,7 @@ class DeckPlanCanvas(QWidget):
             p.setFont(QFont('Microsoft JhengHei', 8.6, QFont.Weight.Bold))
             p.setPen(QColor('#1e3a8a'))
             for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
-                s_lbl = str(lbl or '').strip()
-                if s_lbl.startswith('橋台'):
-                    tail = s_lbl.replace('橋台', '').strip()
-                    txt = f'{tail}橋台' if tail else s_lbl
-                else:
-                    txt = s_lbl
+                txt = support_end_label(lbl, upper=True)          # 上構只寫 A1／A2（橋墩 P1）
                 band = QRectF(deck_l, deck_b + 2.0 if at_start else deck_t - 18.0, draw_w, 16.0)
                 p.drawText(band, Qt.AlignmentFlag.AlignCenter, txt)
         else:
@@ -277,7 +271,7 @@ class DeckPlanCanvas(QWidget):
                     bh = max(real_m * sy, 18.0)
                     y_edge = deck_b if at_start else deck_t
                     band = QRectF(deck_l, y_edge if at_start else y_edge - bh, draw_w, bh)   # 橋台寬＝全寬（不外凸）
-                    txt = f'{lbl}（背牆）'
+                    txt = support_end_label(lbl, upper=False)      # 下構寫 A1橋台／A2橋台
                     if real_m > 0:
                         side_dims.append((band.top(), band.bottom(), f'背牆 {fmt_num(real_m * 100, 1)}'))
                 else:
@@ -341,13 +335,7 @@ class DeckPlanCanvas(QWidget):
                     p.setPen(QColor('#1e3a8a'))
                     p.drawText(QRectF(deck_l - 34, yp - 9, 30, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f'P{pi}')
         else:
-            if m.railing_width_m > 0.01:
-                rw_px = max(2.5, m.railing_width_m * sx)
-                p.setBrush(_RAIL_STRIP)
-                p.setPen(QPen(QColor('#94a3b8'), 0.8, Qt.PenStyle.DashLine))
-                p.drawRect(QRectF(deck_l, deck_t, rw_px, draw_h))
-                p.drawRect(QRectF(deck_r - rw_px, deck_t, rw_px, draw_h))
-
+            # 下構不畫淨寬／全寬（護欄帶）虛線
             # 3. 擴建接縫虛線（若有）
             for jx, jw in m.joints_x:
                 x0 = wx(jx)
@@ -450,7 +438,9 @@ class DeckPlanCanvas(QWidget):
         """6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）。"""
         abut, deck_b, deck_l, deck_t, draw_w, m = st.abut, st.deck_b, st.deck_l, st.deck_t, st.draw_w, st.m
         side_dims, sy = st.side_dims, st.sy
-        # 6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）：頭尾橫隔梁位於投影內，切齊主梁端
+        # 6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）：頭尾橫隔梁位於投影內，切齊主梁端；上構不畫橋台虛線
+        if self._layer_mode == 'upper':
+            return
         p.save()
         for lbl, at_start in ((m.start_support, True), (m.end_support, False)):
             cap = float((m.start_cap_m if at_start else m.end_cap_m) or 0.0)
@@ -491,10 +481,11 @@ class DeckPlanCanvas(QWidget):
             e_cap = float(m.end_cap_m or 0.0)
             y_s_sup = round(gy0 + s_cap, 4) if (str(m.start_support).startswith('橋台') and (gy0 + s_cap) > 0.05) else round(gy0, 4)
             y_e_sup = round(gy1 - e_cap, 4) if (str(m.end_support).startswith('橋台') and (span_l - gy1 + e_cap) > 0.05) else round(gy1, 4)
-            if 0.05 < y_s_sup < span_l - 0.05:
-                left_ys.append(y_s_sup)
-            if 0.05 < y_e_sup < span_l - 0.05:
-                left_ys.append(y_e_sup)
+            if self._layer_mode != 'upper':                 # 上構不畫橋台虛線，只標跨長
+                if 0.05 < y_s_sup < span_l - 0.05:
+                    left_ys.append(y_s_sup)
+                if 0.05 < y_e_sup < span_l - 0.05:
+                    left_ys.append(y_e_sup)
             if self._layer_mode != 'upper':
                 mid_rows: dict[float, float] = {}
                 for d in (m.diaphragms or []):
@@ -702,12 +693,7 @@ class DeckPlanCanvas(QWidget):
             p.setPen(QColor('#1e3a8a'))
             for lbl, at_start in ((sup_start_lbl, True), (sup_end_lbl, False)):
                 on_right = (not at_start) if rot270 else at_start
-                s_lbl = str(lbl or '').strip()
-                if s_lbl.startswith('橋台'):
-                    tail = s_lbl.replace('橋台', '').strip()
-                    txt = f'{tail}橋台' if tail else s_lbl
-                else:
-                    txt = s_lbl
+                txt = support_end_label(lbl, upper=True)
                 tx_pos = deck_r + 2.0 if on_right else deck_l - 44.0
                 p.drawText(QRectF(tx_pos, deck_t - 18.0, 42.0, 16.0),
                            Qt.AlignmentFlag.AlignLeft if on_right else Qt.AlignmentFlag.AlignRight, txt)
@@ -719,7 +705,7 @@ class DeckPlanCanvas(QWidget):
                     real_m = gy0 if at_start else span_l - gy1
                     bw = max(real_m * sy, 20.0)
                     band = QRectF(deck_r if on_right else deck_l - bw, deck_t, bw, draw_h)
-                    txt = f'{lbl}'
+                    txt = support_end_label(lbl, upper=False)
                 else:
                     cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
                     bw = max(cap * sy, 22.0) if cap > 0 else 20.0
@@ -772,12 +758,7 @@ class DeckPlanCanvas(QWidget):
                     p.setPen(QColor('#1e3a8a'))
                     p.drawText(QRectF(xp - 14, deck_t - 18, 28, 16), Qt.AlignmentFlag.AlignCenter, f'P{pi}')
         else:
-            if m.railing_width_m > 0.01:
-                rh_px = max(2.5, m.railing_width_m * sx)
-                p.setBrush(_RAIL_STRIP)
-                p.setPen(QPen(QColor('#94a3b8'), 0.8, Qt.PenStyle.DashLine))
-                p.drawRect(QRectF(deck_l, deck_t, deck_w, rh_px))
-                p.drawRect(QRectF(deck_l, deck_b - rh_px, deck_w, rh_px))
+            # 下構不畫淨寬／全寬（護欄帶）虛線
             for jx, jw in m.joints_x:
                 ya_j = py_of_x(jx)
                 yb_j = py_of_x(jx + jw)
@@ -848,10 +829,11 @@ class DeckPlanCanvas(QWidget):
             e_cap = float(m.end_cap_m or 0.0)
             y_s_sup = round(gy0 + s_cap, 4) if (str(m.start_support).startswith('橋台') and (gy0 + s_cap) > 0.05) else round(gy0, 4)
             y_e_sup = round(gy1 - e_cap, 4) if (str(m.end_support).startswith('橋台') and (span_l - gy1 + e_cap) > 0.05) else round(gy1, 4)
-            if 0.05 < y_s_sup < span_l - 0.05:
-                bot_ys.append(y_s_sup)
-            if 0.05 < y_e_sup < span_l - 0.05:
-                bot_ys.append(y_e_sup)
+            if self._layer_mode != 'upper':                 # 上構不畫橋台虛線，只標跨長
+                if 0.05 < y_s_sup < span_l - 0.05:
+                    bot_ys.append(y_s_sup)
+                if 0.05 < y_e_sup < span_l - 0.05:
+                    bot_ys.append(y_e_sup)
             if self._layer_mode != 'upper':
                 mid_rows: dict[float, float] = {}
                 for d in (m.diaphragms or []):

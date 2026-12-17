@@ -478,8 +478,11 @@ class _BridgeCrossSectionCanvas(QWidget):
         self.update()
 
     def set_abutment(self, abut: AbutmentModel | None, af_blocks=None, diaphragm_h_m: float = 0.0,
-                     cant_diaphs=None):
-        """cant_diaphs：頭端懸臂隔梁 [(x0_m, x1_m, tip_at_left, tip_m)]，橫斷面以梯形繪製。"""
+                     cant_diaphs=None, diaphragm_tags=None, abut_label: str = ''):
+        """cant_diaphs：該端懸臂隔梁 [(x0_m, x1_m, tip_at_left, tip_m)]，橫斷面以梯形繪製；
+        diaphragm_tags：該端（A1／A2）頭尾橫隔梁編號 [(x0_m, x1_m, code)]。"""
+        self._diaph_tags = list(diaphragm_tags or [])
+        self._abut_label = str(abut_label or '')
         self._abut = abut
         self._af_blocks = list(af_blocks or [])
         self._diaph_h = float(diaphragm_h_m or 0.0)
@@ -492,6 +495,21 @@ class _BridgeCrossSectionCanvas(QWidget):
             xg, xt = (x1, x0) if tip_left else (x0, x1)
             out.append((origin_x + xg * scale, origin_x + xt * scale, float(tip_m)))
         return out
+
+    def set_show_railing(self, on: bool):
+        self._show_railing = bool(on)
+        self.update()
+
+    def show_railing(self) -> bool:
+        return getattr(self, '_show_railing', True)
+
+    def _tags_px(self, origin_x: float, scale: float) -> list[tuple[float, float, str]]:
+        return [(origin_x + x0 * scale, origin_x + x1 * scale, code)
+                for x0, x1, code in getattr(self, '_diaph_tags', [])]
+
+    def _abut_text(self) -> str:
+        lbl = getattr(self, '_abut_label', '')
+        return f'{lbl}橋台' if lbl else '橋台'
 
     def set_show_abutment(self, on: bool):
         self._show_abut = bool(on)
@@ -547,7 +565,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         # 幾何尺寸（m）
         full_w = m.full_width
         deck_t = m.deck_thickness if m.deck_thickness > 0 else 0.20
-        rail_h = m.railing_height if m.railing_height > 0 else 0.85
+        rail_h = (m.railing_height if m.railing_height > 0 else 0.85) if self.show_railing() else 0.0
         rail_w = m.railing_width if m.railing_width >= 0.12 else min(0.35, full_w * 0.05)
         g_cnt = m.girder_count if m.kind != KIND_SOLID_SLAB else 0
         g_h = m.girder_height if (m.kind != KIND_SOLID_SLAB and m.girder_height > 0) else (
@@ -589,11 +607,12 @@ class _BridgeCrossSectionCanvas(QWidget):
         if abut is not None:
             draw_abutment_in_section(p, abut, origin_x=origin_x, full_w=full_w,
                                      girder_bot_y=deck_bot_y + g_h * scale, deck_bot_y=deck_bot_y,
-                                     scale=scale, stage='back', deck_top_y=deck_top_y)
+                                     scale=scale, stage='back', deck_top_y=deck_top_y, label=self._abut_text())
 
-        # 1. 左右護欄（依 9 種工程標準欄杆型式繪製）
-        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
-        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
+        # 1. 左右護欄（依 9 種工程標準欄杆型式繪製；可取消顯示）
+        if self.show_railing():
+            _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
+            _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
 
         # 2. 橋面板
         p.setPen(QPen(_OUTLINE, 1.3))
@@ -672,7 +691,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                 girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
                 af_blocks=self._af_blocks, stage='front', diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
                 girder_labels=list(m.girder_labels[:len(girder_centers_x)]),
-                bottom_spans_px=bot_spans,
+                bottom_spans_px=bot_spans, diaphragm_tags_px=self._tags_px(origin_x, scale),
             )
 
     def _xs_draw_top_side_dims(self, p, rect, st):
@@ -683,7 +702,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         top_y_rail = deck_top_y - rail_h * scale
         _draw_hdim(p, origin_x, origin_x + full_w * scale, top_y_rail - 24,
                    f'全寬 {fmt_num(full_w, 2)} m', ext_from_y=top_y_rail)
-        if m.net_width > 0 and m.net_width < full_w:
+        if m.net_width > 0 and m.net_width < full_w and self.show_railing():
             nx1 = origin_x + rail_w * scale
             nx2 = origin_x + (full_w - rail_w) * scale
             _draw_hdim(p, nx1, nx2, top_y_rail - 7,
@@ -693,7 +712,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         # 5. 左／右側高度標註（欄杆短稱與高、板厚、大梁高）
         rail_short = _railing_short_tag(m.railing_type)
-        if m.railing_height > 0:
+        if m.railing_height > 0 and self.show_railing():
             _draw_vdim(p, origin_x - 16, top_y_rail, deck_top_y,
                        f'{rail_short} {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
         _draw_vdim(p, origin_x + full_w * scale + 14, deck_top_y, deck_bot_y,
@@ -710,8 +729,8 @@ class _BridgeCrossSectionCanvas(QWidget):
         bot_y = deck_bot_y + g_h * scale
         if abut is not None:
             seat_px = bot_y + abut.bearing_h * scale
-            _draw_vdim(p, origin_x - 16, seat_px, seat_px + abut.clearance * scale,
-                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)
+            _draw_vdim(p, origin_x - 16, seat_px - abut.bearing_h * scale, seat_px + abut.seat_clear * scale,
+                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)   # 自主梁底起算
             bot_y = seat_px + section_abutment_extra_height(abut) * scale - abut.bearing_h * scale
         if m.kind == KIND_SOLID_SLAB:
             p.setPen(_DIM_SEC)
@@ -818,7 +837,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         """擴建斷面：各段板厚／梁高、總高（含共用橋台）、留白與比例。"""
         full_w = m.full_width
         deck_t_default = m.deck_thickness if m.deck_thickness > 0 else 0.20
-        rail_h = m.railing_height if m.railing_height > 0 else 0.85
+        rail_h = (m.railing_height if m.railing_height > 0 else 0.85) if self.show_railing() else 0.0
         rail_w = m.railing_width if m.railing_width >= 0.12 else min(0.35, full_w * 0.05)
 
         seg_heights: list[float] = []
@@ -860,9 +879,10 @@ class _BridgeCrossSectionCanvas(QWidget):
         """1. 最左／最右側護欄、標註座標轉換、橋台背側，並準備各段主梁收集清單。"""
         abut, deck_top_y, full_w, max_deck, max_gh = ws.abut, ws.deck_top_y, ws.full_w, ws.max_deck, ws.max_gh
         origin_x, rail_h, rail_w, scale, total_h = ws.origin_x, ws.rail_h, ws.rail_w, ws.scale, ws.total_h
-        # 1. 最左／最右側護欄（依 9 種工程標準欄杆型式繪製）
-        _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
-        _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
+        # 1. 最左／最右側護欄（依 9 種工程標準欄杆型式繪製；可取消顯示）
+        if self.show_railing():
+            _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
+            _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
 
         # 2. 逐段繪製獨立橋面板、大梁與主梁編號
         max_bot_y = deck_top_y + max_deck * scale + max_gh * scale
@@ -870,7 +890,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         if abut is not None:
             draw_abutment_in_section(p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=max_bot_y,
                                      deck_bot_y=deck_top_y + max_deck * scale, scale=scale, stage='back',
-                                     deck_top_y=deck_top_y)
+                                     deck_top_y=deck_top_y, label=self._abut_text())
         all_spans: list[tuple[float, float]] = []
         all_bots: list[float] = []
         all_bot_spans: list[tuple[float, float]] = []
@@ -997,10 +1017,11 @@ class _BridgeCrossSectionCanvas(QWidget):
                 girder_bottoms_px=all_bots, af_blocks=self._af_blocks, stage='front',
                 diaphragm_h_m=getattr(self, '_diaph_h', 0.0), girder_labels=all_labels,
                 bottom_spans_px=all_bot_spans if all_pci else None,
+                diaphragm_tags_px=self._tags_px(origin_x, scale),
             )
             seat_px = max_bot_y + abut.bearing_h * scale
-            _draw_vdim(p, origin_x - 16, seat_px, seat_px + abut.clearance * scale,
-                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)
+            _draw_vdim(p, origin_x - 16, seat_px - abut.bearing_h * scale, seat_px + abut.seat_clear * scale,
+                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)   # 自主梁底起算
 
     def _wide_draw_joints_and_overflow(self, p, rect, m, ws):
         """3.～4. 擴建分離接縫標註與總寬超標紅帶。"""
@@ -1045,7 +1066,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._draw_origin_badge(p, rect, m.girder_origin)
 
         rail_short = _railing_short_tag(m.railing_type)
-        if m.railing_height > 0:
+        if m.railing_height > 0 and self.show_railing():
             _draw_vdim(p, origin_x - 16, top_y_rail, deck_top_y,
                        f'{rail_short} {fmt_num(m.railing_height, 2)}m', ext_from_x=origin_x, right_side=False)
         _draw_vdim(p, origin_x + full_w * scale + 14, deck_top_y, deck_top_y + max_deck * scale,

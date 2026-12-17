@@ -7,7 +7,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..core.abutment import AbutmentModel
+from ..core.abutment import AbutmentModel, profile_x_extent
 from ..core.annotations import (
     FLOW_NONE, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     normalize_flow_direction, side_flow_tag,
@@ -17,7 +17,7 @@ from ..core.pier import (
     PierModel,
 )
 from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
-from .abutment_canvas import draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
+from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
     _BEARING_FILL,
@@ -48,6 +48,7 @@ class SideElevationCanvas(QWidget):
         self._girder_code = ''  # '' (全橋外側) | '1G1' / '1G2' ... (指定主梁側視圖)
         self._show_railing = True
         self._a1_on_right = False
+        self._break_m = 1.2      # 水平折斷線：主梁底以下顯示深度（m；0＝不截斷）
         self._flow_dir = FLOW_NONE
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SIDE_LEFT, self)
         self.overlay.callout_gap_px = 42.0   # 既有尺寸改放左側與下側，右側淨空給引線說明
@@ -105,6 +106,17 @@ class SideElevationCanvas(QWidget):
 
     def a1_on_right(self) -> bool:
         return self._a1_on_right
+
+    def set_break_m(self, value: float):
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            v = 0.0
+        self._break_m = max(0.0, v)
+        self.update()
+
+    def break_m(self) -> float:
+        return self._break_m
 
     def paintEvent(self, _event):
         p = QPainter(self)
@@ -193,10 +205,13 @@ class SideElevationCanvas(QWidget):
         cap_h_pier = (pier.cap_height_m if (pier is not None and pier.has_cap_beam) else 0.80)
         if abut is not None and (l_abut or r_abut):
             clear = abut.clearance
-            below = abut.bearing_h + clear + max(0.0, abut.break_h)
+            below = clear + max(0.0, abut.break_h)
         else:
             clear = pier.pier_height_m + cap_h_pier if pier is not None else 3.0
             below = bear_pier + clear + 0.3
+        cut = 0.0 < self._break_m < below          # 水平折斷線截斷下部結構
+        if cut:
+            below = self._break_m
         ext_l = ext_r = 0.0
         if abut is not None:
             back_ext = max(x for x, _y in abut.profile()) - abut.seat_w - abut.backwall_w + 0.3
@@ -243,6 +258,7 @@ class SideElevationCanvas(QWidget):
         st.rail_h, st.right_sup_lbl, st.span_l, st.sx, st.sy, st.y_bot = rail_h, right_sup_lbl, span_l, sx, sy, y_bot
         st.y_deck_bot, st.y_deck_top, st.y_girder_bot = y_deck_bot, y_deck_top, y_girder_bot
         st.y_rail_top = y_rail_top
+        st.cut, st.below = cut, below
 
     def _side_draw_supports(self, p, rect, st):
         """地面線與左右支承（橋台側面輪廓，或橋墩帽梁＋墩柱＋支承墊），並收集標籤位置。"""
@@ -252,10 +268,16 @@ class SideElevationCanvas(QWidget):
         right_sup_lbl, sx, sy, y_girder_bot = st.right_sup_lbl, st.sx, st.sy, st.y_girder_bot
         # 地面線
         if abut is not None and (l_abut or r_abut):
-            y_ground = y_girder_bot + (abut.bearing_h + abut.clearance) * sy
+            y_ground = y_girder_bot + abut.clearance * sy
         else:
             y_ground = y_girder_bot + (bear_pier + clear) * sy
-        draw_ground(p, ox - ext_l * sx, ox + draw_w + ext_r * sx, y_ground)
+        y_cut = y_girder_bot + st.below * sy
+        if not st.cut or y_ground < y_cut - 1.0:
+            draw_ground(p, ox - ext_l * sx, ox + draw_w + ext_r * sx, y_ground)
+        p.save()
+        if st.cut:
+            p.setClipRect(QRectF(rect.left(), rect.top(), rect.width(), y_cut - rect.top()))
+        breaks: list[tuple[float, float]] = []
 
         labels: list[tuple[QRectF, str]] = []
         diaph_x: list[tuple[float, bool]] = []
@@ -265,12 +287,25 @@ class SideElevationCanvas(QWidget):
                 mapper = side_profile_mapper(abut, end_x_px=end_x, girder_bot_y=y_girder_bot, sx=sx, sy=sy,
                                              at_left=at_left)
                 draw_profile_mapped(p, abut, mapper, break_amp=4.0)
-                y_lab = abut.clearance * 0.45
+                br = abut.bearing_rect()
+                if br is not None:     # 橋台支承
+                    bx_, by_, bw_, bh_ = br
+                    p.save()
+                    p.setBrush(_BEARING_FILL)
+                    p.setPen(QPen(_OUTLINE, 0.8))
+                    p.drawRect(QRectF(mapper(bx_, by_ + bh_), mapper(bx_ + bw_, by_)).normalized())
+                    p.restore()
+                y_cut_l = abut.girder_bottom_y - st.below
+                if st.cut and y_cut_l > abut.break_y:
+                    xa_c, xb_c = profile_x_extent(abut, y_cut_l, y_cut_l)
+                    breaks.append(tuple(sorted((mapper(xa_c, y_cut_l).x(), mapper(xb_c, y_cut_l).x()))))
+                vis_lo = max(0.0, y_cut_l) if st.cut else 0.0
+                y_lab = vis_lo + (abut.seat_y - (abut.ledge_h if abut.ledge_on else 0.0) - vis_lo) * 0.5
                 xa, xb = profile_span_at(abut, y_lab)
                 pa, pb = mapper(xa, y_lab), mapper(xb, y_lab)
                 cx = (pa.x() + pb.x()) / 2.0
                 w = abs(pb.x() - pa.x())
-                hh = abut.clearance * 0.6 * sy
+                hh = max(14.0, min(abut.clearance * 0.6 * sy, (abut.seat_y - vis_lo) * 0.8 * sy))
                 labels.append((QRectF(cx - w / 2.0, pa.y() - hh / 2.0, w, hh), str(lbl)))
             else:
                 # 橋墩：帽梁（短邊投影長，中心在跨長端點）＋墩柱
@@ -281,6 +316,9 @@ class SideElevationCanvas(QWidget):
                 cap_rect = QRectF(cx - cap_half * sx, y_cap_top, 2 * cap_half * sx, cap_h_pier * sy)
                 col_w = max(6.0, 2 * cap_half * sx * 0.6)
                 col_rect = QRectF(cx - col_w / 2.0, y_cap_bot, col_w, max(8.0, y_ground - y_cap_bot))
+                if st.cut and y_cut < y_ground:
+                    breaks.append((col_rect.left(), col_rect.right()) if y_cut > y_cap_bot
+                                  else (cx - cap_half * sx, cx + cap_half * sx))
                 p.setBrush(_SUPPORT_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 1.3))
                 p.drawRect(col_rect)
@@ -291,8 +329,18 @@ class SideElevationCanvas(QWidget):
                     bwp = max(4.0, min(cap_half * sx * 0.6, 0.4 * sx))
                     bx = (cx + cap_half * sx * 0.45 - bwp / 2.0) if at_left else (cx - cap_half * sx * 0.45 - bwp / 2.0)
                     p.drawRect(QRectF(bx, y_girder_bot, bwp, bear_pier * sy))
-                labels.append((col_rect, str(lbl)))
+                lab_r = col_rect if not st.cut else QRectF(col_rect.left(), y_cap_bot, col_rect.width(),
+                                                           max(10.0, y_cut - y_cap_bot))
+                labels.append((lab_r if lab_r.height() >= 12 else cap_rect, str(lbl)))
             diaph_x.append((end_x, at_left))
+        p.restore()
+        for x1, x2 in breaks:
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_BG)
+            p.drawRect(QRectF(x1 - 2, y_cut + 0.5, x2 - x1 + 4, 6))
+            p.restore()
+            draw_break_line(p, x1, x2, y_cut, 4.0, _SUPPORT_EDGE)
         st.diaph_x, st.labels, st.y_ground = diaph_x, labels, y_ground
 
     def _side_draw_girder(self, p, rect, st):
@@ -349,9 +397,12 @@ class SideElevationCanvas(QWidget):
         y_deck_top, y_girder_bot, y_ground, y_rail_top = st.y_deck_top, st.y_girder_bot, st.y_ground, st.y_rail_top
         # 既有橋梁尺寸改放左側（上構／主梁高）與下側（跨長），右側淨空給引線說明
         dim_x = ox - max(ext_l * sx, 0.0) - 14
-        top_y_ref = y_rail_top if (self._show_railing and rail_h > 0.01) else y_deck_top
-        up_lbl = f'上構 {fmt_num(rail_h + deck_t, 2)}m' if (self._show_railing and rail_h > 0.01) else f'板厚 {fmt_num(deck_t, 2)}m'
-        _arrow_v(p, dim_x, top_y_ref, y_deck_bot, up_lbl, _DIM, right=False, font_size=7.6, ext_from=gx0 - 2)
+        # 顯示護欄時分開標註護欄高與板厚
+        if self._show_railing and rail_h > 0.01:
+            _arrow_v(p, dim_x, y_rail_top, y_deck_top, f'護欄 {fmt_num(rail_h, 2)}m', _DIM, right=False, font_size=7.6,
+                     ext_from=gx0 - 2)
+        _arrow_v(p, dim_x, y_deck_top, y_deck_bot, f'板厚 {fmt_num(deck_t, 2)}m', _DIM, right=False, font_size=7.6,
+                 ext_from=gx0 - 2)
         if g_h > 0.02:
             _arrow_v(p, dim_x, y_deck_bot, y_girder_bot, f'主梁 {fmt_num(g_h, 2)}m', _DIM, right=False, font_size=7.6,
                      ext_from=gx0 - 2)

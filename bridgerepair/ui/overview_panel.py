@@ -2356,6 +2356,14 @@ class OverviewPanel(QWidget):
             **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
         )
         self.section_diagram.set_plan_model(plan_model, span_lengths)
+        # A1／A2 端橫斷面：頭尾橫隔梁編號取第 1 跨頭端／末跨尾端
+        end_plans = {si: plan_model}
+        for s_no in {1, max(1, span_count)} - {si}:
+            end_plans[s_no] = compute_deck_plan_model(
+                model, dd_raw, span_index=s_no, span_count=span_count, span_lengths=span_lengths,
+                **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
+            )
+        self.section_diagram.set_abut_end_plans(end_plans[1], end_plans[max(1, span_count)])
 
         if pier_model is not None:
             self.section_diagram.set_pier_model(model, pier_model)

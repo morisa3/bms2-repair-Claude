@@ -75,7 +75,7 @@ class AbutmentEditor(QWidget):
         self.backwall_spin = _spin(15, 80, 5, ' cm', '背牆（胸牆）寬：重力式 30cm、懸臂式 B4')
         self.backwall_spin.valueChanged.connect(self._on_any_changed)
         self.clear_lbl = QLabel('梁下淨高')
-        self.clear_spin = _spin(30, 3000, 10, ' cm', '梁下淨高＝外緣突出高（若有）＋剩餘高度；預設帶入本期／前期梁下淨高')
+        self.clear_spin = _spin(30, 3000, 10, ' cm', '梁下淨高自主梁底起算＝支承厚＋外緣突出高（若有）＋剩餘高度；預設帶入本期／前期梁下淨高')
         self.clear_spin.valueChanged.connect(self._on_any_changed)
         g.addWidget(self.seat_lbl, 0, 0)
         g.addWidget(self.seat_box, 0, 1)
@@ -122,6 +122,10 @@ class AbutmentEditor(QWidget):
         self.brk_v_cb.toggled.connect(self._on_any_changed)
         self.brk_v_spin = _spin(20, 1500, 10, ' cm', '垂直截斷線：距橋座前緣（往背填土方向，cm），不可切到背牆')
         self.brk_v_spin.valueChanged.connect(self._on_any_changed)
+        self.dim_flip_cb = QCheckBox('尺寸左右翻轉')
+        self.dim_flip_cb.setToolTip('橋台立面圖側面尺寸預設：梁下淨高（支承＋H2＋剩餘）在左、背牆高在右，皆放在構件外側；\n'
+                                    '勾選後左右對調（出圖同步）')
+        self.dim_flip_cb.toggled.connect(self._on_any_changed)
         for c in (1, 3, 5):
             g.setColumnStretch(c, 1)
         root.addLayout(g)
@@ -132,6 +136,8 @@ class AbutmentEditor(QWidget):
         brk.addSpacing(10)
         brk.addWidget(self.brk_v_cb)
         brk.addWidget(self.brk_v_spin)
+        brk.addSpacing(10)
+        brk.addWidget(self.dim_flip_cb)
         brk.addStretch(1)
         root.addLayout(brk)
         # 防落高（橋台另外指定；0＝沿用橋墩防落設定）
@@ -221,6 +227,7 @@ class AbutmentEditor(QWidget):
             self.brk_v_cb.setChecked(bool(sp.get('break_v_on', False)))
             self.brk_v_spin.setValue(int(round(m0.break_v_x * 100)))
             self.brk_v_spin.setEnabled(self.brk_v_cb.isChecked())
+            self.dim_flip_cb.setChecked(bool(sp.get('dim_flip', False)))
             hint = '重力式（半重力式視為重力式）' if t not in (ABUT_STUB, ABUT_CANTILEVER) else t
             if self._site_type:
                 hint += f'｜系統基本資料橋台型式：{self._site_type}'
@@ -237,11 +244,12 @@ class AbutmentEditor(QWidget):
             top = f'{m.top_label}＝梁高 {fmt_num(m.girder_depth * 100, 1)}' + (
                 f'＋支承 {fmt_num(m.bearing_h * 100, 1)}' if m.include_bearing else '（不含支承）')
             top += f'＝{fmt_num(m.top_h * 100, 1)} cm'
+        # 梁下淨高自主梁底起算＝支承＋H2（外緣突出）＋剩餘高度
+        parts = [f'支承 {fmt_num(m.bearing_h * 100, 1)}'] if m.bearing_h > 0 else []
         if m.ledge_on:
-            alloc = (f'梁下淨高 {fmt_num(m.clearance * 100, 1)}＝{m.ledge_label} {fmt_num(m.ledge_h * 100, 1)}'
-                     f'＋剩餘 {fmt_num(m.remaining_h * 100, 1)} cm')
-        else:
-            alloc = f'梁下淨高 {fmt_num(m.clearance * 100, 1)} cm（無外緣突出）'
+            parts.append(f'{m.ledge_label} {fmt_num(m.ledge_h * 100, 1)}')
+        parts.append(f'剩餘 {fmt_num(m.remaining_h * 100, 1)}')
+        alloc = f'梁下淨高 {fmt_num(m.clearance * 100, 1)}＝{"＋".join(parts)} cm'
         txt = f'{top}｜{alloc}'
         if m.warnings:
             txt += '\n⚠ ' + '；'.join(m.warnings)
@@ -265,6 +273,7 @@ class AbutmentEditor(QWidget):
             'break_h_cm': self.brk_h_spin.value(),
             'break_v_on': bool(self.brk_v_cb.isChecked()),
             'break_v_cm': self.brk_v_spin.value(),
+            'dim_flip': bool(self.dim_flip_cb.isChecked()),
         }
 
     def _on_any_changed(self, *_):
@@ -285,7 +294,7 @@ class AbutmentEditor(QWidget):
         cur = self._collect()
         fresh = default_abutment_spec(self._sec, site_abut_type=t, clearance_m=cur['clearance_m'],
                                       has_anti_fall_hint=cur['has_anti_fall'])
-        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'af_height_cm', 'ledge_h_cm', 'break_h_cm', 'break_v_on'):
+        for k in ('include_bearing', 'bearing_cm', 'has_anti_fall', 'af_height_cm', 'ledge_h_cm', 'break_h_cm', 'break_v_on', 'dim_flip'):
             fresh[k] = cur[k]
         fresh['seat_cm'] = cur['seat_cm']
         self._spec = resolve_abutment_spec(self._sec, fresh, site_abut_type=t, clearance_m=cur['clearance_m'])

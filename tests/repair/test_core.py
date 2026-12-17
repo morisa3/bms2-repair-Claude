@@ -1117,7 +1117,7 @@ def test_abutment_types_ranges_and_height_allocation():
     assert g.abut_type == ab.ABUT_GRAVITY and abs(g.seat_w - 0.70) < 1e-9      # 吸附至 10cm 級距
     assert abs(g.backwall_w - 0.30) < 1e-9 and abs(g.ledge_proj - 0.10) < 1e-9 and abs(g.ledge_h - 0.40) < 1e-9
     assert abs(g.top_h - 1.15) < 1e-9                                          # H1＝梁高＋支承
-    assert abs(g.ledge_h + g.remaining_h - g.clearance) < 1e-9                  # H2＋剩餘＝梁下淨高
+    assert abs(g.bearing_h + g.ledge_h + g.remaining_h - g.clearance) < 1e-9    # 支承＋H2＋剩餘＝梁下淨高（自梁底）
     assert abs(g.backwall_face_x - g.seat_w) < 1e-9                             # 端橫隔梁切齊背牆（30cm 旁）
     prof = g.profile()
     assert min(y for _x, y in prof) == -ab.BREAK_DEPTH_M                        # 地面下以折斷線收尾
@@ -1125,12 +1125,13 @@ def test_abutment_types_ranges_and_height_allocation():
 
     no_bear = ab.compute_abutment_model(sec, {'abut_type': '重力式', 'include_bearing': False, 'ledge_on': False},
                                         clearance_m=3.2)
-    assert abs(no_bear.top_h - 1.0) < 1e-9 and not no_bear.ledge_on and abs(no_bear.remaining_h - 3.2) < 1e-9
+    assert abs(no_bear.top_h - 1.0) < 1e-9 and not no_bear.ledge_on and \
+        abs(no_bear.bearing_h + no_bear.remaining_h - 3.2) < 1e-9
 
     c = ab.compute_abutment_model(sec, {'abut_type': '懸臂式', 'seat_cm': 90}, clearance_m=4.0)
     assert abs(c.seat_w - 0.80) < 1e-9 and abs(c.backwall_w - 0.35) < 1e-9 and abs(c.ledge_proj - 0.05) < 1e-9
     assert c.seat_label == 'B2+B3' and c.top_label == 'HF5' and c.ledge_label == 'HF4' and c.backwall_label == 'B4'
-    assert abs(c.ledge_h + c.remaining_h - 4.0) < 1e-9
+    assert abs(c.bearing_h + c.ledge_h + c.remaining_h - 4.0) < 1e-9
 
     slab = SectionModel()
     slab.kind = KIND_SOLID_SLAB
@@ -2297,3 +2298,111 @@ def test_count_unit_annotations_skip_size_dims():
     assert not ann(REPAIR_TYPE_CLEAN, unit=UNIT_M2).needs_size_dims   # 橋面清理不論單位皆不標尺寸
     assert _annotation_needs_dims(ann(REPAIR_TYPE_VEG), None, 8.5) is False
     assert _annotation_needs_dims(ann(REPAIR_TYPE_REBAR), None, 8.5) is True
+
+
+def test_v221_support_labels_clearance_chain_and_abutment_elevation(tmp_path):
+    """v2.21.000：平面支承文字、梁下淨高自梁底起算、橋台立面圖出圖（上方合併尺寸、側面尺寸在構件外側）。"""
+    import ezdxf
+    from bridgerepair.core import abutment as ab
+    from bridgerepair.core import cad_export
+    from bridgerepair.core import pier as pr
+    from bridgerepair.core import sheet_layout as sl
+    from bridgerepair.core.diaphragm import support_end_label
+    from bridgerepair.core.section import KIND_T_GIRDER, SectionModel
+
+    assert support_end_label('橋台 A1', upper=False) == 'A1橋台'
+    assert support_end_label('橋台 A2', upper=True) == 'A2'
+    assert support_end_label('橋墩 P1', upper=True) == 'P1'
+
+    sec = SectionModel()
+    sec.kind = KIND_T_GIRDER
+    sec.full_width = 9.0
+    sec.girder_height = 1.2
+    sec.deck_thickness = 0.2
+    a = ab.compute_abutment_model(sec, {'abut_type': '重力式'}, clearance_m=3.0)
+    # 梁下淨高 3m＝支承 15＋H2 40＋剩餘 245
+    assert abs(a.girder_bottom_y - 3.0) < 1e-9 and abs(a.seat_y - 2.85) < 1e-9
+    assert abs(a.remaining_h - 2.45) < 1e-9
+    chain = ab.abutment_clearance_chain(a)
+    assert [c[2] for c in chain] == ['支承 15', f'{a.ledge_label}=40', '245']
+    assert abs(sum(hi - lo for hi, lo, _l, _m in chain) - 3.0) < 1e-9
+    lo, hi = ab.profile_x_extent(a, a.seat_y + 0.01, a.backwall_top_y)
+    assert abs(lo - a.seat_w) < 1e-9 and hi >= a.seat_w + a.backwall_w - 1e-9   # 重力式背面有斜率
+    assert not a.dim_flip
+    assert ab.compute_abutment_model(sec, {'dim_flip': True}, clearance_m=3.0).dim_flip
+
+    cat = {i.key: i for i in sl.drawing_catalog(1, [])}
+    assert cat['abut_elev_a1'].title == 'A1 橋台立面' and cat['abut_elev_a2'].ref == 2
+    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=1, scale=100)
+    for b in plan.blocks:
+        b.visible = False
+    plan.page_count = 1
+    for key in ('abut_elev_a1', 'abut_elev_a2'):
+        sl.place_drawing(plan, cat[key], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0, 'clearance_m': 3.0})
+    from bridgerepair.core import folders, workspace
+    folder = folders.ensure(tmp_path / '01.測試橋')
+    ev = {'spans': '1', 'length': '15', 'distribution': '1@15M', 'full_width': '9.0', 'girder_type': 'T型梁',
+          'girder_material': '鋼筋混凝土', 'girder_count': '4', 'girder_height': '1.2', 'girder_width': '0.4',
+          'cantilever_width': '0.7', 'inner_slab_width': '2.0', 'deck': '0.2', 'height_now': '3.0',
+          'abutment_data': ab.format_abutment_spec({'abut_type': '重力式'}),
+          'pier_data': pr.format_pier_spec({'has_anti_fall': False})}
+    res = cad_export.export_zwcad_package(workspace.load(folder), '測試橋', ev, export_dir=tmp_path / 'cad',
+                                          layout_plan=plan)
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() in ('TEXT', 'MTEXT')]
+    joined = '\n'.join(texts)
+    assert 'A1橋台立面圖' in joined and 'A2橋台立面圖' in joined
+    assert any(t == '90' for t in texts)                       # B2 60＋背牆 30 合併
+    assert not any(t.startswith('B2=') for t in texts)
+    assert any('梁下淨高300' in t for t in texts) and any(t == '245' for t in texts)
+
+
+def test_v221_diaphragm_tags_side_break_and_section_railing(tmp_path):
+    """v2.21.000：橫斷面 A1／A2 頭尾橫隔梁編號、取消護欄、側視圖水平折斷線（出圖排版設定保存）。"""
+    import ezdxf
+    from bridgerepair.core import abutment as ab
+    from bridgerepair.core import cad_export, folders, workspace
+    from bridgerepair.core import pier as pr
+    from bridgerepair.core import sheet_layout as sl
+    from bridgerepair.core.diaphragm import compute_deck_plan_model, end_diaphragm_tags
+    from bridgerepair.core.section import compute_section_model
+
+    vals = {'full_width': '9.0', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '4',
+            'girder_height': '1.2', 'girder_width': '0.4', 'cantilever_width': '0.7', 'inner_slab_width': '2.0',
+            'deck': '0.2'}
+    sec = compute_section_model(vals)
+    p1 = compute_deck_plan_model(sec, None, span_index=1, span_count=2, span_lengths=[15, 15])
+    p2 = compute_deck_plan_model(sec, None, span_index=2, span_count=2, span_lengths=[15, 15])
+    a1 = [c for _x0, _x1, c in end_diaphragm_tags(p1, at_start=True)]
+    a2 = [c for _x0, _x1, c in end_diaphragm_tags(p2, at_start=False)]
+    assert a1[0] == '1D1-1' and all(c.startswith('1D1-') for c in a1)
+    assert a2 and all(c.startswith('2D') for c in a2) and a2 != a1
+    assert end_diaphragm_tags(None) == []
+
+    assert sl.normalize_side_break_m(0) == 0.0 and sl.normalize_side_break_m('x') == sl.DEFAULT_SIDE_BREAK_M
+    assert sl.normalize_side_break_m(0.1) == 0.3
+    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=2, scale=100)
+    plan.side_break_m = 0.8
+    plan.section_show_railing = False
+    back = sl.SheetLayoutPlan.from_dict(plan.to_dict())
+    assert back.side_break_m == 0.8 and back.section_show_railing is False
+    for b in plan.blocks:
+        b.visible = False
+    plan.page_count = 1
+    cat = {i.key: i for i in sl.drawing_catalog(2, [])}
+    for key in ('section_abut_a1', 'section_abut_a2', 'side_left'):
+        sl.place_drawing(plan, cat[key], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0})
+    folder = folders.ensure(tmp_path / '01.測試橋')
+    ev = dict(vals, spans='2', length='30', distribution='2@15M', railing='0.85', height_now='3.0',
+              abutment_data=ab.format_abutment_spec({'abut_type': '重力式'}),
+              pier_data=pr.format_pier_spec({'has_anti_fall': False}))
+    res = cad_export.export_zwcad_package(workspace.load(folder), '測試橋', ev, export_dir=tmp_path / 'cad',
+                                          layout_plan=plan)
+    doc = ezdxf.readfile(str(res.dxf_path))
+    assert len(doc.audit().errors) == 0
+    texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
+    assert '1D1-2' in texts and any(t.startswith('2D') for t in texts)
+    assert 'A1橋台' in texts and 'A2橋台' in texts
+    assert '85' not in texts                         # 橫斷面不畫護欄高 85
+    assert '板厚20' in texts and '護欄85' in texts      # 側視圖：護欄與板厚分開標註

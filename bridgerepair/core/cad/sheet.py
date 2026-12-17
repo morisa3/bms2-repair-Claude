@@ -29,8 +29,8 @@ from ..annotations import (
 )
 from .. import cad_photos
 from ..abutment import abutment_anti_fall_blocks, compute_abutment_model, plan_support_kwargs
-from ..diaphragm import DeckPlanModel, compute_deck_plan_model, end_cantilever_diaphragms
-from ..pier import PierModel, compute_pier_model, resolve_pier_spec, parse_clearance_m
+from ..diaphragm import DeckPlanModel, compute_deck_plan_model, end_cantilever_diaphragms, end_diaphragm_tags
+from ..pier import PierModel, compute_pier_model, max_anti_fall_height, resolve_pier_spec, parse_clearance_m
 from ..section import (
     compute_section_model,
 )
@@ -48,8 +48,10 @@ from ..sheet_layout import (
     BLOCK_PLAN_UPPER,
     BLOCK_PLAN_UPPER_ALL,
     BLOCK_SECTION,
+    BLOCK_ABUT_ELEV,
     BLOCK_SECTION_ABUT,
     BLOCK_SECTION_DETAIL,
+    DEFAULT_SIDE_BREAK_M,
     DETAIL_MAG,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
@@ -66,7 +68,7 @@ from ..workspace import BridgeData, collect_other_photos
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES, _BASIC_PHOTO_KW, _DEFECT_PHOTO_KW
 from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
-from .views import _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper, _draw_pier_elevation, _draw_section_detail, _draw_side_elevation, detail_section_height
+from .views import _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper, _draw_pier_elevation, _draw_section_detail, _draw_side_elevation, detail_section_height
 from . import _state
 
 
@@ -403,6 +405,7 @@ class _SheetBuilder:
         self.draw_cross_sections()
         self.draw_section_detail()
         self.draw_abutment_sections()
+        self.draw_abutment_elevations()
         self.draw_piers()
         self.draw_side_views()
         self.draw_projection_lines()
@@ -864,6 +867,7 @@ class _SheetBuilder:
                 lambda target, ox, oy, kk: _draw_cross_section(
                     target, sec, ox, oy, self._anns_for(blk_sec), scale=scale, k=kk,
                     flow_direction=flow_dir, ext_lines=ext_lines,
+                    show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                 ),
             )
         for blk_sg in [b for b in active_plan.blocks_of(BLOCK_SECTION) if b.visible and b.group]:
@@ -873,6 +877,7 @@ class _SheetBuilder:
                 lambda target, ox, oy, kk, _b=blk_sg: _draw_cross_section(
                     target, sec, ox, oy, self._anns_for(_b), scale=scale, k=kk,
                     title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
+                    show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                 ),
             )
 
@@ -908,12 +913,44 @@ class _SheetBuilder:
                 d_h = max((d.height_m for d in ends), default=0.0) if ends else -1.0
                 cants = end_cantilever_diaphragms(pm_a, at_start=(a_no == 1))
                 bx, by = active_plan.block_model_origin(blk_a)
-                depth = abut.bearing_h + abut.clearance + max(0.0, abut.break_h)
+                depth = abut.clearance + max(0.0, abut.break_h)
                 _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, anns, scale=scale, k=k,
                                     abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
+                                    show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
+                                    diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
                                     af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
                                     if af_src is not None else None,
                                     flow_direction=flow_dir)
+
+    def draw_abutment_elevations(self):
+        """Zone 4b-2：A1／A2 橋台立面圖（縱向剖面；上方橋座＋背牆合併為單一尺寸，側面尺寸在構件外側）。"""
+        abut, active_plan, k, msp = self.abut, self.active_plan, self.k, self.msp
+        blocks = [b for b in active_plan.blocks_of(BLOCK_ABUT_ELEV) if b.visible]
+        if not blocks or abut is None:
+            return
+        af_h = 0.0
+        if abut.has_anti_fall:
+            af_spec = resolve_pier_spec(self.sec, self.excel_values.get('pier_data'), clearance_m=self.clr)
+            af_spec['has_anti_fall'] = True
+            af_spec['bearing_height_m'] = abut.bearing_h
+            af_src = compute_pier_model(self.sec, af_spec, clearance_m=self.clr, span_count=self.span_count,
+                                        abut_seat_m=abut.seat_w)
+            af_blocks = abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks) if af_src is not None else []
+            af_h = max((b.height for b in af_blocks), default=0.40)
+        for blk_a in blocks:
+            a_no = blk_a.ref_no
+            pm_a = self._plan_of(1 if a_no == 1 else self.span_count)
+            ends = [d for d in pm_a.diaphragms if d.is_end]
+            d_h = float(ends[0].height_m or 0.0) if ends else -1.0
+            d_t = max(0.15, float(ends[0].thickness_m or 0.30)) if ends else 0.30
+            d_used = (d_h if d_h > 0 else abut.girder_depth) if (not abut.is_slab and d_h >= 0) else 0.0
+            af_use = min(af_h, max_anti_fall_height(abut.girder_depth, abut.bearing_h, d_used)) if af_h > 0 else 0.0
+            min_x, _max_x, bot_y, _top_y = abutment_elevation_extent(abut)
+            bx, by = active_plan.block_model_origin(blk_a)
+            side = 3.4 * k if not abut.dim_flip else 2.0 * k
+            _draw_abutment_elevation(msp, abut, bx + side - min_x * DETAIL_MAG, by + 2.2 * k - bot_y * DETAIL_MAG,
+                                     k=k, scale=self.scale,
+                                     label=f'A{a_no}', diaphragm_h=d_h, diaphragm_t=d_t, af_h=af_use)
 
     def draw_piers(self):
         """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2…）。"""
@@ -959,6 +996,8 @@ class _SheetBuilder:
                             show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                             girder_code=blk_sd.group,
                             a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
+                            abut=self.abut, pier=self.pier,
+                            break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                         )
                         drawn_sides.append((blk_sd.page, sx, sy, sw_s, sh_s, blk_sd.ref_no, sv_key))
                         for sk in skip_s:
@@ -974,6 +1013,8 @@ class _SheetBuilder:
                                 show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                                 girder_code=_b.group,
                                 a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
+                                abut=self.abut, pier=self.pier,
+                                break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                             ),
                         )
                 finally:

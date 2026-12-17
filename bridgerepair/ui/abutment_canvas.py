@@ -11,7 +11,9 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..core.abutment import ABUT_CANTILEVER, ABUT_STUB, BREAK_DEPTH_M, AbutmentModel
+from ..core.abutment import (
+    ABUT_CANTILEVER, ABUT_STUB, BREAK_DEPTH_M, AbutmentModel, abutment_clearance_chain, profile_x_extent,
+)
 from ..core.pier import max_anti_fall_height
 from ..core.section import SectionModel, fmt_num
 
@@ -403,35 +405,35 @@ class AbutmentElevationCanvas(QWidget):
             p.restore()
 
     def _abut_draw_dims(self, p, rect, st):
-        """尺寸標註：橋座／背牆寬、外緣突出、背牆高、淨高分配。"""
-        X, Y, a, front_x = st.X, st.Y, st.a, st.front_x
-        # ── 尺寸標註 ──
+        """尺寸標註：橋座／背牆寬（同一列）、外緣突出、背牆高、梁下淨高分配（支承＋H2＋剩餘）。
+
+        側面尺寸一律放在構件外側（不壓到橋台或主梁）；a.dim_flip 時左右對調。
+        """
+        X, Y, a = st.X, st.Y, st.a
         lp = a.ledge_proj if a.ledge_on else 0.0
+        # 上方：B2 與背牆 30 對齊同一列
         y_top_dim = Y(a.superstructure_top_y) - 18
         _dim_h(p, X(0.0), X(a.seat_w), y_top_dim, f'{a.seat_label}={cm(a.seat_w)}', ext_to=Y(a.seat_y))
         bw_lbl = f'B4={cm(a.backwall_w)}' if a.abut_type == ABUT_CANTILEVER else cm(a.backwall_w)
-        _dim_h(p, X(a.seat_w), X(a.seat_w + a.backwall_w), y_top_dim - 17, bw_lbl, ext_to=Y(a.backwall_top_y))
+        _dim_h(p, X(a.seat_w), X(a.seat_w + a.backwall_w), y_top_dim, bw_lbl, ext_to=Y(a.backwall_top_y))
         if a.ledge_on and lp > 0:
             lbl = f'B1={cm(lp)}' if a.abut_type == ABUT_CANTILEVER else f'突出 {cm(lp)}'
             _dim_h(p, X(0.0), X(lp), Y(a.seat_y - a.ledge_h) + 16, lbl, above=False, color=DIM2,
                    ext_to=Y(a.seat_y - a.ledge_h))
-        # 右側：背牆高 H1／HF5
-        x_r = X(a.seat_w + a.backwall_w) + 16
-        top_lbl = f'{a.top_label}={cm(a.top_h)}'
-        _dim_v(p, x_r, Y(a.seat_y), Y(a.seat_y + a.top_h), top_lbl, right=True, ext_to=X(a.seat_w + a.backwall_w))
-        if a.backwall_top_y - (a.seat_y + a.top_h) > 1e-3:
-            _dim_v(p, x_r, Y(a.seat_y + a.top_h), Y(a.backwall_top_y), f'板厚 {cm(a.deck_t)}', right=True,
-                   color=DIM2, ext_to=X(a.seat_w + a.backwall_w))
-        # 左側：淨高分配（外緣突出＋剩餘高度＝梁下淨高）
-        x_l1 = X(min(front_x, 0.0)) - 18
-        x_l2 = x_l1 - 52
-        if a.ledge_on and a.ledge_h > 0:
-            _dim_v(p, x_l1, Y(a.seat_y), Y(a.seat_y - a.ledge_h), f'{a.ledge_label}={cm(a.ledge_h)}',
-                   right=False, ext_to=X(0.0))
-            _dim_v(p, x_l1, Y(a.seat_y - a.ledge_h), Y(0.0), f'{cm(a.remaining_h)}', right=False, color=DIM2,
-                   ext_to=X(min(front_x, 0.0)))
-        _dim_v(p, x_l2, Y(a.seat_y), Y(0.0), f'梁下淨高 {fmt_num(a.clearance, 2)}m',
-               right=False, color=DIM, ext_to=X(min(front_x, 0.0)))
+        for kind, x_px, right, ext_x in abutment_side_dim_plan(a, X, st.min_x):
+            if kind == 'top':
+                _dim_v(p, x_px, Y(a.seat_y), Y(a.seat_y + a.top_h), f'{a.top_label}={cm(a.top_h)}', right=right,
+                       ext_to=ext_x)
+                if a.backwall_top_y - (a.seat_y + a.top_h) > 1e-3:
+                    _dim_v(p, x_px, Y(a.seat_y + a.top_h), Y(a.backwall_top_y), f'板厚 {cm(a.deck_t)}', right=right,
+                           color=DIM2, ext_to=ext_x)
+            elif kind == 'chain':
+                # 梁下淨高自主梁底起算：支承＋H2（外緣突出）＋剩餘高度
+                for y_hi, y_lo, lbl, col in abutment_clearance_chain(a):
+                    _dim_v(p, x_px, Y(y_hi), Y(y_lo), lbl, right=right, color=DIM2 if col else DIM, ext_to=ext_x)
+            else:
+                _dim_v(p, x_px, Y(a.girder_bottom_y), Y(0.0), f'梁下淨高 {fmt_num(a.clearance, 2)}m',
+                       right=right, color=DIM, ext_to=ext_x)
 
     def _abut_draw_notes(self, p, rect, st):
         """下方註記與第一則警示。"""
@@ -478,11 +480,32 @@ class AbutmentElevationCanvas(QWidget):
         p.restore()
 
 
+def abutment_side_dim_plan(a: AbutmentModel, X, girder_min_x: float, gap_px: float = 18.0, step_px: float = 52.0):
+    """側面尺寸位置（皆在構件外側）：[(種類, x_px, 文字在右, 延伸線起點 x_px)]。
+
+    預設：右側＝背牆高 H1（＋板厚），位於橋台本體該高程範圍最右緣之外；左側＝淨高分段鏈＋梁下淨高總長，
+    位於橋台前緣（地面～橋座）之外。dim_flip 時：淨高鏈改放右側本體外，背牆高改放主梁截斷端左側之外。
+    """
+    _l_top, r_top = profile_x_extent(a, a.seat_y, a.backwall_top_y)
+    l_low, r_low = profile_x_extent(a, 0.0, a.seat_y)
+    if not a.dim_flip:
+        x_top = X(r_top) + gap_px
+        x_chain = X(min(l_low, 0.0)) - gap_px
+        return [('top', x_top, True, X(a.seat_w + a.backwall_w)),
+                ('chain', x_chain, False, X(min(l_low, 0.0))),
+                ('total', x_chain - step_px, False, X(min(l_low, 0.0)))]
+    x_top = X(girder_min_x) - gap_px
+    x_chain = X(max(r_low, r_top)) + gap_px
+    return [('top', x_top, False, X(girder_min_x)),
+            ('chain', x_chain, True, X(r_low)),
+            ('total', x_chain + step_px, True, X(r_low))]
+
+
 def section_abutment_extra_height(abut: AbutmentModel | None) -> float:
     """橫斷面圖顯示橋台時，梁底以下需額外保留的高度（m）。"""
     if abut is None:
         return 0.0
-    return abut.bearing_h + abut.clearance + max(0.0, abut.break_h)
+    return abut.clearance + max(0.0, abut.break_h)
 
 
 def draw_abutment_in_section(
@@ -492,6 +515,7 @@ def draw_abutment_in_section(
     diaphragm_h_m: float = 0.0, girder_labels: list[str] | None = None, deck_top_y: float | None = None,
     label: str = '橋台', bottom_spans_px: list[tuple[float, float]] | None = None,
     cant_diaphs_px: list[tuple[float, float, float]] | None = None,
+    diaphragm_tags_px: list[tuple[float, float, str]] | None = None,
 ):
     """橫斷面（面向橋台）上的橋台，分三階段繪製：
 
@@ -506,7 +530,7 @@ def draw_abutment_in_section(
     x1 = origin_x
     x2 = origin_x + full_w * scale
     seat_y = girder_bot_y + abut.bearing_h * scale
-    ground_y = seat_y + abut.clearance * scale
+    ground_y = seat_y + abut.seat_clear * scale
     break_y = ground_y + abut.break_h * scale
     top_y = deck_top_y if deck_top_y is not None else deck_bot_y
     spans = list(girder_spans_px or [])
@@ -574,8 +598,22 @@ def draw_abutment_in_section(
         gr0, gl1 = spans[0][1], spans[1][0]
         p.setPen(QColor('#78350f'))
         p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
-        p.drawText(QRectF(gr0, deck_bot_y, gl1 - gr0, max(10.0, d_bot - deck_bot_y)),
-                   Qt.AlignmentFlag.AlignCenter, '端橫隔梁')
+        d_rect_h = max(10.0, d_bot - deck_bot_y)
+        if diaphragm_tags_px:
+            # 依 A1／A2 顯示各頭尾橫隔梁編號（例 1D1-2）
+            fm_d = QFontMetrics(p.font())
+            for tx0, tx1, code in diaphragm_tags_px:
+                lo, hi = min(tx0, tx1), max(tx0, tx1)
+                for gl, gr in spans:          # 扣除與主梁重疊部分，置中於可見梁間
+                    if gl <= lo < gr:
+                        lo = gr
+                    if gl < hi <= gr:
+                        hi = gl
+                w_ = max(hi - lo, fm_d.horizontalAdvance(code) + 4)
+                p.drawText(QRectF((lo + hi) / 2.0 - w_ / 2.0, deck_bot_y, w_, d_rect_h),
+                           Qt.AlignmentFlag.AlignCenter, code)
+        else:
+            p.drawText(QRectF(gr0, deck_bot_y, gl1 - gr0, d_rect_h), Qt.AlignmentFlag.AlignCenter, '端橫隔梁')
     if abut.has_anti_fall and af_blocks:
         g_h_m = (girder_bot_y - deck_bot_y) / scale
         d_h = diaphragm_h_m if (diaphragm_h_m > 0 and len(spans) >= 2) else 0.0

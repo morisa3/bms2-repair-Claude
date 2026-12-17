@@ -220,6 +220,18 @@ class DeckPlanModel:
         }
 
 
+def support_end_label(raw: str, *, upper: bool) -> str:
+    """平面圖兩端支承文字：下構橋台寫「A1橋台」（橋墩端另寫帽梁投影）；上構只寫代號「A1」／「P1」。"""
+    s = str(raw or '').strip()
+    parts = s.split()
+    code = parts[-1] if parts else s
+    if s.startswith('橋台'):
+        tail = s.replace('橋台', '').strip()
+        code = tail or s
+        return code if upper else (f'{tail}橋台' if tail else s)
+    return code if upper else s
+
+
 def build_row_descriptors(row_count: int, span_length_m: float = 15.0) -> list[RowDescriptor]:
     """依總排數 N（1～15）均分產生各排縱向位置與顯示標籤。"""
     n = max(MIN_DIAPHRAGM_ROWS, min(MAX_DIAPHRAGM_ROWS, int(row_count or 3)))
@@ -492,6 +504,22 @@ def end_cantilever_diaphragms(plan: 'DeckPlanModel | None', at_start: bool = Tru
         return []
     return [d for d in plan.diaphragms
             if d.is_end and d.is_cantilever and ((d.y_ratio <= 1e-6) == at_start)]
+
+
+def end_diaphragm_tags(plan: 'DeckPlanModel | None', at_start: bool = True) -> list[tuple[float, float, str]]:
+    """橋台端（at_start＝A1／頭端；否則 A2／尾端）頭尾橫隔梁編號：[(x0, x1, code)]，依橫向位置排序。"""
+    if plan is None:
+        return []
+    ends = [d for d in plan.diaphragms if d.is_end]
+    if not ends:
+        return []
+    rows = sorted({d.row_index for d in ends})
+    want = rows[0] if at_start else rows[-1]
+    if len(rows) == 1:   # 只有一排端隔梁：依 y_ratio 判斷頭／尾
+        sel = [d for d in ends if (d.y_ratio <= 0.5) == at_start]
+    else:
+        sel = [d for d in ends if d.row_index == want]
+    return sorted(((float(d.x0), float(d.x1), str(d.code)) for d in sel), key=lambda r: r[0])
 
 
 def default_diaphragm_spec(

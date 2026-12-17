@@ -100,6 +100,7 @@ def default_abutment_spec(sec: SectionModel | None = None, *, site_abut_type: st
         'break_h_cm': int(round(BREAK_DEPTH_M * 100)),   # 水平截斷線：地面下深度（負值＝地面上）
         'break_v_on': False,                            # 垂直截斷線（省略背填土側）
         'break_v_cm': '',                               # 距橋座前緣（cm）；留空＝背牆後 50cm
+        'dim_flip': False,                              # 立面圖側面尺寸左右翻轉（淨高鏈改放右側、背牆高改放左側）
     }
 
 
@@ -147,23 +148,30 @@ class AbutmentModel:
     bearing_h: float = 0.15           # 支承高（板橋 0）
     include_bearing: bool = True
     is_slab: bool = False
-    clearance: float = 3.0            # 梁下淨高＝橋座頂高
+    clearance: float = 3.0            # 梁下淨高＝主梁底至地面（＝支承厚＋H2＋剩餘高度）
     has_anti_fall: bool = False
     af_height: float = 0.0            # 橋台防落高（m）；0＝沿用橋墩防落設定
-    remaining_h: float = 2.6          # 淨高扣掉外緣突出高的剩餘高度
+    remaining_h: float = 2.45         # 淨高扣掉支承厚與外緣突出高的剩餘高度
     break_h: float = BREAK_DEPTH_M    # 水平截斷線在地面下的深度（m；負值＝地面上）
     break_v_on: bool = False          # 垂直截斷線
     break_v_x: float = 1.40           # 垂直截斷線距橋座前緣（m，往背填土方向）
+    dim_flip: bool = False            # 立面圖側面尺寸左右翻轉（預設：淨高鏈在左、背牆高在右，皆放構件外側）
     warnings: list[str] = field(default_factory=list)
 
     # ── 主要高程（y） ──
     @property
     def seat_y(self) -> float:
-        return self.clearance
+        """橋座頂高＝梁下淨高扣掉支承厚（梁下淨高自主梁底起算）。"""
+        return max(0.0, self.clearance - self.bearing_h)
+
+    @property
+    def seat_clear(self) -> float:
+        """橋座頂至地面高度。"""
+        return self.seat_y
 
     @property
     def girder_bottom_y(self) -> float:
-        return self.clearance + self.bearing_h
+        return self.seat_y + self.bearing_h
 
     @property
     def backwall_top_y(self) -> float:
@@ -306,15 +314,17 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
     if ledge_on and ledge_proj >= seat:
         ledge_proj = round(seat / 2.0, 3)
         warnings.append('外緣突出距離不可大於橋座寬，已改為橋座寬的一半')
-    clr = max(0.3, _f(spec.get('clearance_m'), 3.0))
+    # 梁下淨高自主梁底起算＝支承厚＋H2（外緣突出高）＋剩餘高度
+    clr = max(0.3, _f(spec.get('clearance_m'), 3.0), bearing + 0.2)
+    seat_clr = clr - bearing
     lh = ledge_h if ledge_on else 0.0
-    if lh >= clr:
-        lh = max(0.0, clr - 0.1)
+    if lh >= seat_clr:
+        lh = max(0.0, seat_clr - 0.1)
         ledge_h = lh
-        warnings.append('外緣突出高度超過梁下淨高，已縮小')
+        warnings.append('外緣突出高度超過梁下淨高（扣除支承），已縮小')
     # 截斷線：水平線不可高過外緣突出底（至少留 20cm 牆身）；垂直線不可切到背牆
     brk_h = _f(spec.get('break_h_cm'), BREAK_DEPTH_M * 100) / 100.0
-    brk_h = max(-(clr - lh - 0.2), min(5.0, brk_h))
+    brk_h = max(-(seat_clr - lh - 0.2), min(5.0, brk_h))
     brk_v_on = bool(spec.get('break_v_on', False))
     min_vx = seat + backwall + 0.10
     raw_vx = spec.get('break_v_cm')
@@ -333,9 +343,48 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
         ledge_proj=ledge_proj, top_h=top_h, girder_depth=depth, deck_t=deck_extra, bearing_h=bearing,
         include_bearing=include_bearing, is_slab=is_slab, clearance=clr,
         has_anti_fall=bool(spec.get('has_anti_fall', False)),
-        remaining_h=round(clr - lh, 3), warnings=warnings,
+        remaining_h=round(seat_clr - lh, 3), warnings=warnings,
         break_h=round(brk_h, 3), break_v_on=brk_v_on, break_v_x=round(brk_vx, 3),
+        dim_flip=bool(spec.get('dim_flip', False)),
     )
+
+
+def abutment_clearance_chain(a: AbutmentModel) -> list[tuple[float, float, str, bool]]:
+    """梁下淨高分段（自主梁底往下）：[(y_hi, y_lo, 標籤, 次要色)]＝支承、H2（外緣突出高）、剩餘高度。"""
+    def cm(v: float) -> str:
+        return f'{v * 100:.1f}'.rstrip('0').rstrip('.')
+    out: list[tuple[float, float, str, bool]] = []
+    if a.bearing_h > 1e-3:
+        out.append((a.girder_bottom_y, a.seat_y, f'支承 {cm(a.bearing_h)}', True))
+    lh = a.ledge_h if (a.ledge_on and a.ledge_h > 1e-3) else 0.0
+    if lh > 0:
+        out.append((a.seat_y, a.seat_y - lh, f'{a.ledge_label}={cm(lh)}', False))
+    out.append((a.seat_y - lh, 0.0, cm(a.remaining_h), True))
+    return out
+
+
+def profile_x_extent(abut: AbutmentModel, y_lo: float, y_hi: float) -> tuple[float, float]:
+    """橋台剖面在高程 y_lo～y_hi 之間的最左、最右 x（局部座標），供側面尺寸線放在構件外側。"""
+    pts = abut.profile()
+    lo, hi = sorted((float(y_lo), float(y_hi)))
+    xs = [x for x, y in pts if lo - 1e-9 <= y <= hi + 1e-9]
+    n = len(pts)
+    for i in range(n):
+        (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
+        if abs(y2 - y1) < 1e-9:
+            continue
+        for yy in (lo, hi):
+            if (y1 - yy) * (y2 - yy) <= 0:
+                xs.append(x1 + (yy - y1) * (x2 - x1) / (y2 - y1))
+    if not xs:
+        return 0.0, abut.seat_w + abut.backwall_w
+    return min(xs), max(xs)
+
+
+def clip_polygon_y_min(pts: list[tuple[float, float]], y_min: float) -> list[tuple[float, float]]:
+    """多邊形保留 y≧y_min 的部分（側視圖水平折斷線截掉地面下／下部）。"""
+    rot = [(-y, x) for x, y in pts]
+    return [(x2, -y2) for y2, x2 in clip_polygon_x_max(rot, -float(y_min))]
 
 
 def clip_polygon_x_max(pts: list[tuple[float, float]], x_max: float) -> list[tuple[float, float]]:
