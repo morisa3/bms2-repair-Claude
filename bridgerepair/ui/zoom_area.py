@@ -1,15 +1,18 @@
-"""可縮放的製圖區容器：Ctrl＋滾輪（或工具列按鈕）放大畫布，超出範圍以捲軸瀏覽，方便微調缺失標註。
+"""可縮放的製圖區容器：Ctrl＋滾輪（或工具列按鈕）放大畫布，超出範圍以捲軸或中鍵／空白鍵＋左鍵平移。
 
-畫布本身依自身大小自動配置比例（render_to 以 rect 計算），放大時只需把畫布尺寸設為視窗的 N 倍。
+特色：
+- 放大時於畫布四週自動保留外圍留白緩衝區（Overscroll Margin），讓橋緣、負座標標註與外側引線都能輕鬆拖到視窗中央精修。
+- 支援中鍵拖曳與「空白鍵 (Space)＋左鍵拖曳」（即使在標註模式內也可直接平移畫面）。
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, Signal
-from PySide6.QtWidgets import QFrame, QScrollArea
+from PySide6.QtWidgets import QFrame, QScrollArea, QWidget
 
 ZOOM_MIN = 0.5
 ZOOM_MAX = 8.0
 ZOOM_STEP = 1.25
+OVERSCROLL_RATIO = 0.35
 
 
 class ZoomArea(QScrollArea):
@@ -19,12 +22,23 @@ class ZoomArea(QScrollArea):
         super().__init__(parent)
         self._canvas = canvas
         self._zoom = 1.0
+        self._pad_x = 0
+        self._pad_y = 0
         self._panning = False
+        self._space_held = False
         self._pan_start = QPoint()
         self._pan_scroll = (0, 0)
         self.setFrameShape(QFrame.Shape.NoFrame)
+
+        # 外圍留白舞台容器：100% 時與畫布同尺寸；放大時於四周留出可捲動緩衝區
+        self._stage = QWidget()
+        self._stage.setObjectName('ZoomStage')
+        canvas.setParent(self._stage)
         self.setWidgetResizable(True)
-        self.setWidget(canvas)
+        self.setWidget(self._stage)
+
+        self.installEventFilter(self)
+        self._stage.installEventFilter(self)
         canvas.installEventFilter(self)
         self.viewport().installEventFilter(self)
 
@@ -33,6 +47,10 @@ class ZoomArea(QScrollArea):
 
     def zoom(self) -> float:
         return self._zoom
+
+    def overscroll_padding(self) -> tuple[int, int]:
+        """目前放大模式下的畫布四周留白緩衝像素 (pad_x, pad_y)。"""
+        return (self._pad_x, self._pad_y)
 
     def set_zoom(self, z: float, anchor: QPoint | QPointF | None = None):
         """設定縮放倍率；anchor（視窗座標）為縮放中心，預設視窗中央。"""
@@ -45,12 +63,15 @@ class ZoomArea(QScrollArea):
             anchor = QPointF(vp.width() / 2.0, vp.height() / 2.0)
         ax, ay = float(anchor.x()), float(anchor.y())
         hs, vs = self.horizontalScrollBar(), self.verticalScrollBar()
-        cx, cy = hs.value() + ax, vs.value() + ay
+        old_px, old_py = self._pad_x, self._pad_y
+        # 換算為相對於畫布左上角的座標，再乘倍率並加上新留白偏移，確保游標下定點完全不漂移
+        cx_c = (hs.value() + ax) - old_px
+        cy_c = (vs.value() + ay) - old_py
         self._zoom = z
         self._apply_size()
         ratio = z / old
-        hs.setValue(int(round(cx * ratio - ax)))
-        vs.setValue(int(round(cy * ratio - ay)))
+        hs.setValue(int(round(self._pad_x + cx_c * ratio - ax)))
+        vs.setValue(int(round(self._pad_y + cy_c * ratio - ay)))
         self.zoom_changed.emit(z)
 
     def zoom_in(self):
@@ -64,35 +85,77 @@ class ZoomArea(QScrollArea):
 
     def _apply_size(self):
         vp = self.viewport().size()
+        vw = max(240, vp.width())
+        vh = max(180, vp.height())
         if abs(self._zoom - 1.0) < 1e-4:
+            self._pad_x = 0
+            self._pad_y = 0
             self.setWidgetResizable(True)
+            self._canvas.setGeometry(0, 0, max(1, self._stage.width()), max(1, self._stage.height()))
             return
         self.setWidgetResizable(False)
-        self._canvas.resize(max(240, int(vp.width() * self._zoom)), max(180, int(vp.height() * self._zoom)))
+        cw = max(240, int(vw * self._zoom))
+        ch = max(180, int(vh * self._zoom))
+        if self._zoom > 1.0:
+            self._pad_x = max(160, int(vw * OVERSCROLL_RATIO))
+            self._pad_y = max(120, int(vh * OVERSCROLL_RATIO))
+        else:
+            self._pad_x = 0
+            self._pad_y = 0
+        self._stage.resize(cw + 2 * self._pad_x, ch + 2 * self._pad_y)
+        self._canvas.setGeometry(self._pad_x, self._pad_y, cw, ch)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if abs(self._zoom - 1.0) >= 1e-4:
-            self._apply_size()
+        self._apply_size()
+
+    def _set_pan_cursor(self, cursor: Qt.CursorShape | None):
+        for w in (self._canvas, self._stage):
+            if cursor is None:
+                w.unsetCursor()
+            else:
+                w.setCursor(cursor)
 
     def eventFilter(self, obj, event):
-        if obj in (self._canvas, self.viewport()):
-            et = event.type()
+        et = event.type()
+        if et == QEvent.Type.Resize and obj is self._stage and abs(self._zoom - 1.0) < 1e-4:
+            self._canvas.setGeometry(0, 0, max(1, self._stage.width()), max(1, self._stage.height()))
+            return False
+
+        # 空白鍵按住進入暫時抓手平移模式（標註模式下也能直接拖動畫布）
+        if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            if not self._space_held:
+                self._space_held = True
+                self._set_pan_cursor(Qt.CursorShape.OpenHandCursor)
+            return True
+        if et == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_held = False
+            if not self._panning:
+                self._set_pan_cursor(None)
+            return True
+        if et in (QEvent.Type.FocusOut, QEvent.Type.WindowDeactivate) and self._space_held:
+            self._space_held = False
+            if not self._panning:
+                self._set_pan_cursor(None)
+
+        if obj in (self._canvas, self._stage, self.viewport()):
             if et == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                pos = (self._canvas.mapTo(self.viewport(), event.position().toPoint())
-                       if obj is self._canvas else event.position().toPoint())
+                pos = (obj.mapTo(self.viewport(), event.position().toPoint())
+                       if obj is not self.viewport() else event.position().toPoint())
                 factor = ZOOM_STEP if event.angleDelta().y() > 0 else 1.0 / ZOOM_STEP
                 self.set_zoom(self._zoom * factor, pos)
                 return True
             if et == QEvent.Type.MouseButtonPress and (
                 event.button() == Qt.MouseButton.MiddleButton
+                or (event.button() == Qt.MouseButton.LeftButton and self._space_held)
+                or (event.button() == Qt.MouseButton.LeftButton and obj is self._stage)
                 or (event.button() == Qt.MouseButton.LeftButton and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
                     and not getattr(getattr(self._canvas, 'overlay', None), 'is_enabled', lambda: False)())
             ):
                 self._panning = True
                 self._pan_start = event.globalPosition().toPoint()
                 self._pan_scroll = (self.horizontalScrollBar().value(), self.verticalScrollBar().value())
-                self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self._set_pan_cursor(Qt.CursorShape.ClosedHandCursor)
                 return True
             if et == QEvent.Type.MouseMove and self._panning:
                 delta = event.globalPosition().toPoint() - self._pan_start
@@ -101,9 +164,9 @@ class ZoomArea(QScrollArea):
                 return True
             if et == QEvent.Type.MouseButtonRelease and self._panning:
                 self._panning = False
-                self._canvas.unsetCursor()
+                self._set_pan_cursor(Qt.CursorShape.OpenHandCursor if self._space_held else None)
                 return True
         return False
 
 
-__all__ = ['ZoomArea', 'ZOOM_MAX', 'ZOOM_MIN']
+__all__ = ['OVERSCROLL_RATIO', 'ZoomArea', 'ZOOM_MAX', 'ZOOM_MIN']

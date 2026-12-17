@@ -210,10 +210,33 @@ class InteractiveAnnotationOverlay(QObject):
         self._line_active: bool = False
         self._line_p1_world: tuple[float, float] | None = None
         self._line_hover_world: tuple[float, float] | None = None
+        self._sheet_scale: int = 100
 
         canvas.setMouseTracking(True)
         canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         canvas.installEventFilter(self)
+
+    def set_sheet_scale(self, scale: int):
+        """同步目前出圖比例尺（1:50 / 1:100 / 1:200），讓製圖區引線文字字高與換行寬度與 CAD 1:1 對應。"""
+        sc = max(25, int(scale or 100))
+        if sc != self._sheet_scale:
+            self._sheet_scale = sc
+            self._canvas.update()
+
+    def sheet_scale(self) -> int:
+        return self._sheet_scale
+
+    def _callout_font_and_wrap(self, tf: WorldTransform) -> tuple[QFont, float]:
+        """依目前出圖比例尺與 WorldTransform 換算真實 CAD 引線文字像素字高與 MTEXT 欄寬。"""
+        from ..core.sheet_layout import CALLOUT_RESERVE_W_M, CALLOUT_TEXT_H
+        k = max(0.5, float(self._sheet_scale or 100) / 100.0)
+        px_per_m = max(1.0, min(float(tf.sx), float(tf.sy)))
+        # CAD char_height 為字元頂高，約等於 Qt pixelSize * 0.8，故乘 1.25 對齊實測視覺高度
+        font_px = max(7, min(44, int(round(CALLOUT_TEXT_H * k * px_per_m * 1.25))))
+        font = QFont('Microsoft JhengHei')
+        font.setPixelSize(font_px)
+        wrap_w_px = max(110.0, CALLOUT_RESERVE_W_M * k * px_per_m)
+        return font, wrap_w_px
 
     def set_enabled(self, enabled: bool):
         self._enabled = bool(enabled)
@@ -761,7 +784,7 @@ class InteractiveAnnotationOverlay(QObject):
             tx_v = xl + 3.0 if a.dim_v_pos == 'right' else xl - fm.horizontalAdvance(side_lbl) - 3.0
             p.drawText(QPointF(tx_v, r.center().y() + fm.ascent() / 2.0), side_lbl)
 
-        # 引線說明（支援 leader_group、leader_side 方向與 leader_dx/dy 微調，並避免底部／右側超出畫布）
+        # 引線說明（依目前出圖比例尺 1:50/1:100/1:200 與 WorldTransform 換算真實 CAD 字高與 MTEXT 欄寬）
         groups: dict[str, list[DefectAnnotation]] = {}
         for a in vis:
             if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or a.leader_side == 'center':
@@ -770,10 +793,13 @@ class InteractiveAnnotationOverlay(QObject):
         if not groups:
             p.restore()
             return
+        callout_font, wrap_w_px = self._callout_font_and_wrap(tf)
+        p.setFont(callout_font)
+        fm_c = QFontMetrics(callout_font)
+        lh = fm_c.height() + 1
         left_edge_px = min(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
         right_edge_px = max(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
-        tx_default = min(right_edge_px + self.callout_gap_px, max(right_edge_px + 20.0, float(self._canvas.width()) - 210.0))
-        lh = fm.height() + 1
+        tx_default = min(right_edge_px + self.callout_gap_px, max(right_edge_px + 20.0, float(self._canvas.width()) - min(wrap_w_px + 14.0, 220.0)))
         tops_px = {k: min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in g) for k, g in groups.items()}
         order = sorted(groups, key=lambda k: tops_px[k])
 
@@ -781,8 +807,14 @@ class InteractiveAnnotationOverlay(QObject):
         cur_top = 8.0
         for b_idx, key in enumerate(order):
             g = groups[key]
-            lines = format_group_callout(g, tf.max_x_m).split('\n')
-            block_h = len(lines) * lh
+            full_txt = format_group_callout(g, tf.max_x_m)
+            br = fm_c.boundingRect(
+                QRect(0, 0, int(wrap_w_px), 2400),
+                Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+                full_txt,
+            )
+            block_w = max(60.0, min(wrap_w_px, float(br.width()) + 4.0))
+            block_h = max(float(lh), float(br.height()) + 2.0)
             lead = g[0]
             lside = lead.leader_side or 'right'
             px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
@@ -790,8 +822,7 @@ class InteractiveAnnotationOverlay(QObject):
             dx_px = float(lead.leader_dx or 0.0) * px_per_x
             dy_px = -float(lead.leader_dy or 0.0) * px_per_y
             if lside == 'left':
-                max_lw = max(fm.horizontalAdvance(ln) for ln in lines)
-                btx = max(6.0, left_edge_px - 36.0 - max_lw + dx_px)
+                btx = max(6.0, left_edge_px - 36.0 - block_w + dx_px)
                 want_rail = tops_px[key] - 14.0 + dy_px
             elif lside == 'top':
                 btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
@@ -804,7 +835,10 @@ class InteractiveAnnotationOverlay(QObject):
                 btx = tx_default + dx_px
                 want_rail = tops_px[key] - 14.0 + dy_px
             top = max(want_rail - lh / 2.0, cur_top if b_idx > 0 else 8.0) if lside == 'right' else max(8.0, want_rail)
-            blocks.append({'key': key, 'group': g, 'lines': lines, 'top': top, 'h': block_h, 'tx': btx, 'side': lside})
+            blocks.append({
+                'key': key, 'group': g, 'text': full_txt, 'top': top,
+                'w': block_w, 'h': block_h, 'tx': btx, 'side': lside,
+            })
             if lside == 'right':
                 cur_top = top + block_h + 6.0
 
@@ -821,18 +855,18 @@ class InteractiveAnnotationOverlay(QObject):
         leader = QPen(QColor('#1d4ed8'), 1.0)
         for blk in blocks:
             g = blk['group']
-            lines = blk['lines']
             top = blk['top']
             btx = blk['tx']
             bside = blk['side']
-            max_lw = max(fm.horizontalAdvance(ln) for ln in lines) if lines else 60.0
-            crect = QRectF(btx - 4.0, top - 2.0, max_lw + 8.0, blk['h'] + 4.0)
+            bw = blk['w']
+            bh = blk['h']
+            crect = QRectF(btx - 4.0, top - 2.0, bw + 8.0, bh + 4.0)
             self._callout_rects.append((crect, g))
             rail_y = top + lh / 2.0
             p.setPen(leader)
             xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
             if bside == 'left':
-                p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + max_lw + 4, rail_y))
+                p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + bw + 4, rail_y))
             else:
                 p.drawLine(QPointF(min(xs), rail_y), QPointF(btx - 3, rail_y))
             for a in g:
@@ -841,8 +875,11 @@ class InteractiveAnnotationOverlay(QObject):
                 p.setBrush(QColor('#1d4ed8'))
                 p.drawEllipse(c, 2.2, 2.2)
             p.setPen(QColor('#1e3a8a'))
-            for i, ln in enumerate(lines):
-                p.drawText(QPointF(btx, top + fm.ascent() + i * lh), ln)
+            p.drawText(
+                QRectF(btx, top, wrap_w_px, bh + 4.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+                blk['text'],
+            )
         p.restore()
 
     def _paint_handles(self, p: QPainter, r: QRectF):

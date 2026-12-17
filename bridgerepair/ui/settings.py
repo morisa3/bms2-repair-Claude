@@ -30,8 +30,10 @@ class Settings:
     photos_on_build: bool = False       # 建立總表時預設不一次全下載照片（依繪圖橋梁在比對模式按需下載）
     deck_on_build: bool = True          # 建立總表時讀取橋面板厚（較慢）
     site_visible: bool = True
+    browser_visible: bool = True        # 連網模式下是否顯示左側網站畫面（隱藏時仍維持背景連線可正常下載）
     log_visible: bool = True
     diagram_visible: bool = True
+    form_visible: bool = True           # 總覽分頁中欄基本資料輸入區（建檔完成後可一鍵收合騰出製圖空間）
     list_visible: bool = True
     theme_mode: str = 'light'
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]

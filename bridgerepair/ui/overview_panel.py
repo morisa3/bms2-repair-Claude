@@ -386,6 +386,7 @@ class OverviewPanel(QWidget):
     new_list_requested = Signal()
     open_list_requested = Signal()
     diagram_visibility_changed = Signal(bool)
+    form_visibility_changed = Signal(bool)
     list_visibility_changed = Signal(bool)
     annotations_changed = Signal(list)
     export_zwcad_requested = Signal()
@@ -412,8 +413,10 @@ class OverviewPanel(QWidget):
         self._syncing_fields = False
         self._dirty = False
         self._diagram_visible = True
+        self._form_visible = True
         self._diagram_maximized = False
         self._pre_max_list_visible = True
+        self._pre_max_form_visible = True
         self._detached_diagram_win: _DetachedDiagramWindow | None = None
         self._detached_diagram_geom = None
         self._list_visible = True
@@ -695,6 +698,13 @@ class OverviewPanel(QWidget):
         self.dirty_badge = QLabel('● 未儲存')
         self.dirty_badge.setStyleSheet('color:#b45309; font-weight:bold; font-size:9pt;')
         self.dirty_badge.hide()
+        self.form_toggle_btn = QPushButton('📋 隱藏基本資料')
+        self.form_toggle_btn.setCheckable(True)
+        self.form_toggle_btn.setChecked(True)
+        self.form_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
+        self.form_toggle_btn.setToolTip('建檔完成後可一鍵收合左側基本資料輸入區，讓製圖區直接全寬操作（Ctrl+Shift+F）')
+        self.form_toggle_btn.clicked.connect(lambda: self.toggle_form())
+        QShortcut(QKeySequence('Ctrl+Shift+F'), self, self.toggle_form)
         self.diagram_toggle_btn = QPushButton('隱藏斷面圖')
         self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
         self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時斷面製圖區，以騰出更多空間編輯欄位')
@@ -702,6 +712,7 @@ class OverviewPanel(QWidget):
         title_row.addWidget(self.detail_title)
         title_row.addWidget(self.detail_meta, 1)
         title_row.addWidget(self.dirty_badge)
+        title_row.addWidget(self.form_toggle_btn)
         title_row.addWidget(self.diagram_toggle_btn)
         return title_row
 
@@ -794,13 +805,42 @@ class OverviewPanel(QWidget):
         self._diagram_visible = visible
         self.section_diagram.setVisible(visible)
         self.diagram_toggle_btn.setText('隱藏斷面圖' if visible else '顯示斷面圖')
-        if visible:
+        if not visible and not self._form_visible:
+            self.set_form_visible(True, emit=emit)
+        if visible and self._form_visible:
             self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
         if emit:
             self.diagram_visibility_changed.emit(visible)
 
     def toggle_diagram(self):
         self.set_diagram_visible(not self._diagram_visible, emit=True)
+
+    def is_form_visible(self) -> bool:
+        return self._form_visible
+
+    def set_form_visible(self, visible: bool, *, emit: bool = False):
+        """顯示或收合中欄基本資料表單（收合時製圖區直接全寬顯示，不需拆出獨立視窗）。"""
+        visible = bool(visible)
+        if not visible and not self._diagram_visible:
+            self.set_diagram_visible(True, emit=emit)
+        if not visible and self._form_visible and self._diagram_visible:
+            sizes = self.detail_splitter.sizes()
+            if len(sizes) == 2 and sizes[0] > 0 and sizes[1] > 0:
+                self._saved_detail_sizes = sizes
+        self._form_visible = visible
+        self.scroll.setVisible(visible)
+        if hasattr(self, 'form_toggle_btn'):
+            self.form_toggle_btn.blockSignals(True)
+            self.form_toggle_btn.setChecked(visible)
+            self.form_toggle_btn.setText('📋 隱藏基本資料' if visible else '📋 顯示基本資料')
+            self.form_toggle_btn.blockSignals(False)
+        if visible and self._diagram_visible and not self._diagram_maximized:
+            self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
+        if emit:
+            self.form_visibility_changed.emit(visible)
+
+    def toggle_form(self):
+        self.set_form_visible(not self._form_visible, emit=True)
 
     def is_diagram_maximized(self) -> bool:
         return self._diagram_maximized
@@ -818,14 +858,16 @@ class OverviewPanel(QWidget):
             if len(sizes) == 2 and sizes[0] > 0 and sizes[1] > 0:
                 self._saved_detail_sizes = sizes
             self._pre_max_list_visible = self._list_visible
+            self._pre_max_form_visible = self._form_visible
             self.scroll.setVisible(False)
             if self._list_visible:
                 self.set_list_visible(False)
         else:
-            self.scroll.setVisible(True)
+            self.scroll.setVisible(self._pre_max_form_visible)
             if self._pre_max_list_visible and not self._list_visible:
                 self.set_list_visible(True)
-            self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
+            if self._pre_max_form_visible:
+                self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
         self._diagram_maximized = maximized
         self.section_diagram.set_maximized_state(maximized)
 

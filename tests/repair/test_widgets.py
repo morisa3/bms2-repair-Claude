@@ -1226,8 +1226,10 @@ def test_annotation_note_dialog_zoom_keys_groups_and_side_sync(tmp_path, monkeyp
     titles = [it.title for it in sd.layout_composer._catalog()]
     assert any('橋面板修復平面示意圖' in t for t in titles)
 
-    # 選取懸臂端缺失 → 平面圖下方同步顯示左側視圖，並畫出轉折側面
+    # v2.19：預設不因點選轉角劣化而自動彈出側視造成失焦；手動開啟「👁 同步側視」後同步顯示左側視圖與轉折側面
     sd._on_overlay_selection_changed(new.id)
+    assert sd.plan_side_canvas.isHidden()
+    sd.plan_side_toggle_btn.setChecked(True)
     assert not sd.plan_side_canvas.isHidden() and sd.plan_side_canvas.side() == 'left'
     assert sd.plan_side_canvas._wrap_strips and abs(sd.plan_side_canvas._wrap_strips[0][4] - 0.15) < 1e-9
 
@@ -1267,6 +1269,8 @@ def test_v28_cad_mirror_leader_merge_undo_and_side_sync_ui(tmp_path, monkeypatch
     a1.wrap_left_m = 0.20
     sd._sync_overlays()
     sd._refresh_wrap_strips()
+    assert sd.plan_side_canvas.isHidden()
+    sd.plan_side_toggle_btn.setChecked(True)
     assert not sd.plan_side_canvas.isHidden() and sd.plan_side_canvas.side() == 'left'
     assert abs(sd.plan_side_canvas._wrap_strips[0][1] - 0.70) < 1e-6
 
@@ -1641,4 +1645,65 @@ def test_photo_rename_updates_annotation_photo_links(tmp_path):
     refs = {a.id: a.photo_refs for a in emitted[-1]}
     assert refs == {'a': ['03_S1G1剝落.jpg', 'x.jpg'], 'b': ['y.jpg']}
     assert panel.rename_photo_refs('nothing.jpg', 'z.jpg') == 0 and len(emitted) == 1
+    panel.deleteLater()
+
+
+def test_v219_ux_layout_overscroll_manual_side_and_scale_callout():
+    """v2.19.000：基本資料表單收合、ZoomArea 放大外圍留白緩衝、轉角側視手動開關與真實出圖比例尺文字換算。"""
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core.annotations import DefectAnnotation, VIEW_PLAN
+    from bridgerepair.core.diaphragm import compute_deck_plan_model
+    from bridgerepair.core.section import compute_section_model
+    from bridgerepair.ui.annotation_overlay import WorldTransform
+
+    QApplication.instance() or QApplication([])
+    panel = OverviewPanel()
+    panel.resize(1280, 760)
+    # 1. 基本資料表單一鍵收合與恢復
+    ev_form = []
+    panel.form_visibility_changed.connect(ev_form.append)
+    assert panel.is_form_visible() and panel.form_toggle_btn.text() == '📋 隱藏基本資料'
+    panel.form_toggle_btn.click()
+    assert not panel.is_form_visible() and panel.scroll.isHidden()
+    assert panel.form_toggle_btn.text() == '📋 顯示基本資料' and ev_form == [False]
+    panel.form_toggle_btn.click()
+    assert panel.is_form_visible() and not panel.scroll.isHidden() and ev_form == [False, True]
+
+    # 2. ZoomArea 放大外圍留白緩衝（Overscroll Padding）
+    sd = panel.section_diagram
+    sec = compute_section_model({
+        'spans': '1', 'length': '16', 'full_width': '8.5',
+        'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25',
+    })
+    pm = compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[16.0])
+    sd.set_model(sec)
+    sd.set_plan_model(pm)
+    sd.show_tab(1)
+    sd.plan_zoom.resize(800, 540)
+    assert sd.plan_zoom.overscroll_padding() == (0, 0)
+    sd.plan_zoom.set_zoom(2.0)
+    px, py = sd.plan_zoom.overscroll_padding()
+    assert px >= 160 and py >= 120
+    assert sd.plan_zoom._stage.width() == sd.plan_canvas.width() + 2 * px
+    sd.plan_zoom.reset_zoom()
+    assert sd.plan_zoom.overscroll_padding() == (0, 0)
+
+    # 3. 引線文字依出圖比例尺（1:100 vs 1:200）換算真實 CAD 字高與換行欄寬
+    ov = sd.plan_canvas.overlay
+    tf = WorldTransform(800.0, 540.0, 20.0, 20.0, 8.5, 16.0)
+    ov.set_sheet_scale(100)
+    f100, w100 = ov._callout_font_and_wrap(tf)
+    ov.set_sheet_scale(200)
+    f200, w200 = ov._callout_font_and_wrap(tf)
+    assert f200.pixelSize() > f100.pixelSize()
+    assert w200 > w100
+
+    # 渲染確認不報錯
+    sd.set_annotations([
+        DefectAnnotation(id='a1', view=VIEW_PLAN, span_index=1, x=1.0, y=2.0, width=1.2, height=0.8, target_no='No.1'),
+    ])
+    img = QImage(820, 560, QImage.Format.Format_ARGB32)
+    qp = QPainter(img)
+    sd.plan_canvas.render_to(qp, img.rect())
+    qp.end()
     panel.deleteLater()

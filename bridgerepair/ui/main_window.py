@@ -326,6 +326,12 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.buttons['search'].setToolTip('在左側網站查詢橋名並開啟基本資料頁（需登入）')
         self.buttons['search'].clicked.connect(self.search_site)
 
+        self.browser_toggle_btn = QPushButton('🌐 隱藏網站頁')
+        self.browser_toggle_btn.setCheckable(True)
+        self.browser_toggle_btn.setChecked(bool(self.settings.browser_visible))
+        self.browser_toggle_btn.setToolTip('隱藏或顯示左側 BMS2 網站畫面（隱藏時背景仍維持登入連線，可直接下載基本資料與照片）')
+        self.browser_toggle_btn.clicked.connect(lambda checked: self.set_browser_visible(checked, toast=True))
+
         self.buttons['stop'] = QPushButton('■ 停止')
         self.buttons['stop'].setEnabled(False)
         theme.danger(self.buttons['stop'])
@@ -342,6 +348,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setStyleSheet('color:#cbd5e1;')
         row2.addWidget(sep)
+        row2.addWidget(self.browser_toggle_btn)
         for key in ('search', 'stop'):
             row2.addWidget(self.buttons[key])
 
@@ -358,6 +365,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.new_list_requested.connect(self.new_list)
         self.overview_panel.open_list_requested.connect(self.pick_list)
         self.overview_panel.diagram_visibility_changed.connect(self.toggle_diagram)
+        self.overview_panel.form_visibility_changed.connect(self.toggle_form)
         self.overview_panel.list_visibility_changed.connect(self.toggle_bridge_list)
         self.overview_panel.annotations_changed.connect(self.save_bridge_annotations)
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
@@ -365,6 +373,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
         self.overview_panel.save_diagram_state_requested.connect(self.save_bridge_diagram_state)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
+        self.overview_panel.set_form_visible(self.settings.form_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
         self.tabs.addTab(self.overview_panel, '📋 總覽')
 
@@ -497,6 +506,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
 
     def toggle_diagram(self, on: bool):
         self.settings.diagram_visible = bool(on)
+        self.settings.save()
+
+    def toggle_form(self, on: bool):
+        self.settings.form_visible = bool(on)
         self.settings.save()
 
     def toggle_bridge_list(self, on: bool):
@@ -977,14 +990,42 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.mode_online_btn.setStyleSheet(active_css if online else idle_css)
         self.mode_offline_btn.setStyleSheet(idle_css if online else active_css)
 
+    def _sync_browser_toggle_btn(self):
+        if not hasattr(self, 'browser_toggle_btn'):
+            return
+        vis = bool(self.settings.browser_visible)
+        self.browser_toggle_btn.blockSignals(True)
+        self.browser_toggle_btn.setChecked(vis)
+        self.browser_toggle_btn.setText('🌐 隱藏網站頁' if vis else '🌐 顯示網站頁')
+        self.browser_toggle_btn.blockSignals(False)
+
+    def set_browser_visible(self, visible: bool, *, toast: bool = False):
+        """僅切換左側 BMS2 網站畫面顯示／隱藏；隱藏時仍維持背景登入連線與連網工具列。"""
+        vis = bool(visible)
+        self.settings.browser_visible = vis
+        self.settings.save()
+        self._sync_browser_toggle_btn()
+        show_site = vis and bool(self.settings.site_visible)
+        self.site.setVisible(show_site)
+        if show_site:
+            sizes = self.splitter.sizes()
+            if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
+                total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)
+                self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
+        if toast:
+            msg = '🌐 已展開左側 BMS2 網站畫面' if vis else '🌐 已於背景維持 BMS2 連線並隱藏網站畫面（可直接下載資料）'
+            theme.show_toast(self, msg, kind='info')
+
     def set_work_mode(self, online: bool, *, toast: bool = False):
         on = bool(online)
-        self.site.setVisible(on)
+        show_site = on and bool(self.settings.browser_visible)
+        self.site.setVisible(show_site)
         self._online_bar.setVisible(on)
         self.online_tools_btn.setVisible(not on)
         self.settings.site_visible = on
         self._apply_mode_button_styles()
-        if on:
+        self._sync_browser_toggle_btn()
+        if show_site:
             sizes = self.splitter.sizes()
             if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
                 total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)

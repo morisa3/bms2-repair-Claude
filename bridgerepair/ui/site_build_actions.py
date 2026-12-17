@@ -205,6 +205,8 @@ class SiteBuildMixin:
         name = self.search_box.text().strip() or (self.current.name if self.current else '')
         if not name or self.busy:
             return
+        if hasattr(self, 'set_browser_visible'):
+            self.set_browser_visible(True)
         self.set_busy(True)
         try:
             found = self.search_bridges(name)
@@ -223,6 +225,8 @@ class SiteBuildMixin:
             if match:
                 self.select_bridge(match)
         except SessionExpiredError as error:
+            if hasattr(self, 'set_browser_visible'):
+                self.set_browser_visible(True)
             QMessageBox.warning(self, '搜尋網站', f'{error}')
         except (FetchError, ValueError) as error:
             QMessageBox.warning(self, '搜尋網站', f'查詢失敗：{error}\n請確認已在左側網站登入。')
@@ -564,6 +568,8 @@ class SiteBuildMixin:
                 data = workspace.load(folder)
                 workspace.save_cad(data, f'{bridge.sheet}/{bridge.label}', excel_values=bridge.values)
         except SessionExpiredError as error:
+            if hasattr(self, 'set_browser_visible'):
+                self.set_browser_visible(True)
             QMessageBox.warning(self, '下載系統照片', f'{error}')
         finally:
             self.set_busy(False)

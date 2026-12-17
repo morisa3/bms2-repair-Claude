@@ -225,7 +225,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_rot_box.addItem('↔ 橫向 270° (A1在左)', 270)
         self.plan_rot_box.setToolTip('切換平面圖方向：直向 0°、橫向 90°（A1在右）、橫向 270°（A1在左），皆可於旋轉後直接標註')
         self.plan_rot_box.currentIndexChanged.connect(self._on_plan_rot_changed)
+        self.plan_side_toggle_btn = QPushButton('👁 同步側視')
+        self.plan_side_toggle_btn.setCheckable(True)
+        self.plan_side_toggle_btn.setChecked(False)
+        self.plan_side_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.5pt;}')
+        self.plan_side_toggle_btn.setToolTip('手動開啟／關閉下方 90° 轉折同步側視預覽（改為固定開關，點選轉角劣化時不再突然彈出造成失焦）')
+        self.plan_side_toggle_btn.toggled.connect(self._on_plan_side_toggled)
         pl_lay.addWidget(self.plan_status_lbl, 1)
+        pl_lay.addWidget(self.plan_side_toggle_btn)
         pl_lay.addWidget(self.plan_rot_box)
         pl_lay.addWidget(self.plan_layer_box)
         pl_lay.addWidget(self._make_save_btn())
@@ -257,7 +264,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_side_open_btn.hide()
         self.plan_side_close_btn = QPushButton('×')
         self.plan_side_close_btn.setFixedWidth(22)
-        self.plan_side_close_btn.setToolTip('暫時收合同步側視圖（點選其他有 90° 轉折的標註時會再顯示）')
+        self.plan_side_close_btn.setToolTip('關閉下方同步側視圖（可隨時由上方「👁 同步側視」按鈕重新開啟）')
         self.plan_side_close_btn.setStyleSheet('QPushButton{padding:0px; min-width:0px; font-size:9pt;}')
         self.plan_side_close_btn.clicked.connect(lambda: self._set_plan_side_manual('hidden'))
         psb_lay.addWidget(self.plan_side_title)
@@ -382,10 +389,22 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _build_layout_tab(self):
         """Tab 5：出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）。"""
         self.layout_composer = SheetLayoutComposer()
-        self.layout_composer.layout_changed.connect(self.layout_changed)
+        self.layout_composer.layout_changed.connect(self._on_sheet_layout_changed_internal)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
+
+    def _sync_overlay_sheet_scale(self, plan=None):
+        """將出圖排版比例尺（1:50/1:100/1:200）同步給各製圖畫布，使引線文字與 CAD 實際佔比一致。"""
+        p = plan if plan is not None else (self.layout_composer.plan() if hasattr(self, 'layout_composer') else None)
+        sc = int(getattr(p, 'scale', 100) or 100)
+        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay,
+                   self.side_canvas.overlay, self.side_canvas_right.overlay):
+            ov.set_sheet_scale(sc)
+
+    def _on_sheet_layout_changed_internal(self, plan):
+        self._sync_overlay_sheet_scale(plan)
+        self.layout_changed.emit(plan)
 
     def _connect_overlays(self):
         """綁定各畫布的互動標註控制器（橫斷面、平面、橋墩、左右側視）與縮放倍率同步。"""
@@ -855,6 +874,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             saved_plan=saved_plan,
             callout_kinds=callout_kinds,
         )
+        self._sync_overlay_sheet_scale()
         if excel_values is not None:
             self.layout_composer.set_cad_preview_source(
                 data=data,
@@ -1282,41 +1302,51 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_canvas_right.set_wrap_strips(self._wrap_strips_for('right', gc))
         self._sync_plan_side_preview()
 
+    def _on_plan_side_toggled(self, checked: bool):
+        if checked and self._plan_side_manual == 'hidden':
+            self._plan_side_manual = ''
+        elif not checked:
+            self._plan_side_manual = 'hidden'
+        self._sync_plan_side_preview()
+
     def _set_plan_side_manual(self, mode: str):
         self._plan_side_manual = mode
+        if hasattr(self, 'plan_side_toggle_btn'):
+            self.plan_side_toggle_btn.blockSignals(True)
+            self.plan_side_toggle_btn.setChecked(mode != 'hidden')
+            self.plan_side_toggle_btn.blockSignals(False)
         self._sync_plan_side_preview()
 
     def _sync_plan_side_preview(self):
-        """平面圖點選主梁／懸臂端（或有 90° 轉折）的缺失時，下方顯示對應側的側視圖。"""
+        """固定由「👁 同步側視」開關控制下方側視預覽顯示，點選轉角劣化僅更新內容與高亮，絕不突然撐開畫布導致失焦。"""
         ann = self._selected_annotation()
-        show = False
+        pinned_on = bool(hasattr(self, 'plan_side_toggle_btn') and self.plan_side_toggle_btn.isChecked())
+        show = pinned_on and self._plan_side_manual != 'hidden' and self.diagram_tabs.currentIndex() == TAB_PLAN
         side = 'left'
-        if self._plan_side_manual != 'hidden' and ann is not None and ann.view == VIEW_PLAN and self.diagram_tabs.currentIndex() == TAB_PLAN:
+        if show:
             fw = float(self._plan_model.full_width_m or self._model.full_width or 8.5)
-            cant = float(self._model.cantilever_width or 0.0)
-            cx = ann.x + ann.width / 2.0
-            code = str(ann.component_code or '')
+            code = str(ann.component_code or '') if ann is not None else ''
             girder_codes = {g.code for g in (self._plan_model.girders or [])}
             on_any_girder = bool(code) and code in girder_codes
-            on_cant = cant > 0 and (cx < cant or cx > fw - cant)
-            show = on_any_girder or on_cant or ann.wrap_left_m > 0 or ann.wrap_right_m > 0
             if hasattr(self, 'plan_side_open_btn'):
                 self.plan_side_open_btn.setVisible(on_any_girder)
                 if on_any_girder:
                     self.plan_side_open_btn.setText(f'📐 標註 {code} 左/右側視圖')
-            if show:
-                if self._plan_side_manual in ('left', 'right'):
-                    side = self._plan_side_manual
-                else:
-                    side = 'left' if cx <= fw / 2.0 else 'right'
-                    # 若只設單側轉折且落在對應側，確保顯示有轉折的那一側
-                    if side == 'left' and ann.wrap_left_m <= 0 and ann.wrap_right_m > 0 and abs(cx - fw / 2.0) < 0.5:
-                        side = 'right'
-                    elif side == 'right' and ann.wrap_right_m <= 0 and ann.wrap_left_m > 0 and abs(cx - fw / 2.0) < 0.5:
-                        side = 'left'
-                self.plan_side_canvas.set_side(side)
-                self.plan_side_canvas.set_wrap_strips(self._wrap_strips_for(side), highlight=ann.id)
-                self.plan_side_l_btn.setChecked(side == 'left')
-                self.plan_side_r_btn.setChecked(side == 'right')
+            if self._plan_side_manual in ('left', 'right'):
+                side = self._plan_side_manual
+            elif ann is not None and ann.view == VIEW_PLAN:
+                cx = ann.x + ann.width / 2.0
+                side = 'left' if cx <= fw / 2.0 else 'right'
+                if side == 'left' and ann.wrap_left_m <= 0 and ann.wrap_right_m > 0 and abs(cx - fw / 2.0) < 0.5:
+                    side = 'right'
+                elif side == 'right' and ann.wrap_right_m <= 0 and ann.wrap_left_m > 0 and abs(cx - fw / 2.0) < 0.5:
+                    side = 'left'
+            self.plan_side_canvas.set_side(side)
+            self.plan_side_canvas.set_wrap_strips(
+                self._wrap_strips_for(side),
+                highlight=(ann.id if ann is not None else ''),
+            )
+            self.plan_side_l_btn.setChecked(side == 'left')
+            self.plan_side_r_btn.setChecked(side == 'right')
         self.plan_side_wrap.setVisible(show)
         self.plan_side_canvas.setVisible(show)
