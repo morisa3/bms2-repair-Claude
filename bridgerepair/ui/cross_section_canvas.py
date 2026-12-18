@@ -490,6 +490,29 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._cant_diaphs = list(cant_diaphs or [])
         self.update()
 
+    def set_component_span(self, span_no: int):
+        """主梁編號前綴跨號（A1＝1、A2＝末跨；未顯示橋台＝目前跨）。"""
+        self._comp_span = max(1, int(span_no or 1))
+
+    def component_shapes(self):
+        """目前橫斷面可點選的構件外形（主梁；顯示橋台時另含頭尾橫隔梁與梯形懸臂隔梁）。"""
+        from ..core.component_pick import section_component_shapes
+        girders = list(getattr(self, '_girders_world', []) or [])
+        if not girders:
+            return []
+        shown = self.abutment_shown()
+        return section_component_shapes(
+            girders=girders, girder_h=float(getattr(self, '_girder_h_world', 0.0) or 0.0),
+            diaphragm_h=(float(getattr(self, '_diaph_h', 0.0)) if shown else -1.0),
+            tags=list(getattr(self, '_diaph_tags', []) or []) if shown else [],
+            cants=list(getattr(self, '_cant_diaphs', []) or []) if shown else [],
+            span_no=int(getattr(self, '_comp_span', 1) or 1),
+        )
+
+    def detect_component(self, x: float, y: float, w: float, h: float) -> str:
+        from ..core.component_pick import detect_shape_code
+        return detect_shape_code(self.component_shapes(), x, y, w, h)
+
     def _cant_px(self, origin_x: float, scale: float) -> list[tuple[float, float, float]]:
         out = []
         for x0, x1, tip_left, tip_m in getattr(self, '_cant_diaphs', []):
@@ -527,6 +550,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
     def render_to(self, p: QPainter, rect):
         m = self._model
+        self._girders_world = []
         p.fillRect(rect, _BG)
         p.setPen(QPen(_BORDER, 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -644,6 +668,13 @@ class _BridgeCrossSectionCanvas(QWidget):
 
             for i in range(g_cnt):
                 girder_centers_x.append(origin_x + (cant + g_w / 2.0 + i * (g_w + inner)) * scale)
+            # 點選構件／自動判讀用：主梁世界座標（m，自橋面左緣、主梁底起算）
+            self._girders_world = [
+                (cant + i * (g_w + inner), cant + g_w + i * (g_w + inner),
+                 m.girder_labels[i] if i < len(m.girder_labels) else f'G{i + 1}')
+                for i in range(g_cnt)
+            ]
+            self._girder_h_world = g_h
             if abut is not None:
                 # 端橫隔梁先畫（主梁中心到中心），主梁輪廓蓋上後即佔滿梁間
                 gw_half = g_w * scale / 2.0

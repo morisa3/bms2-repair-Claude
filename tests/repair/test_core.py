@@ -2439,3 +2439,96 @@ def test_v221001_callout_line_breaks_formula_wrap_and_cantilever_code():
     assert detect_plan_component(pm, 0.05, 5.0, 0.4, 2.0) == 'S2-L'
     assert detect_plan_component(pm, 8.55, 5.0, 0.4, 2.0) == 'S2-R'
     assert detect_plan_component(pm, 1.5, 5.0, 1.0, 2.0).startswith('2S')
+
+
+def test_v222_component_pick_location_codes_and_abutment_section_groups(tmp_path):
+    """v2.22.000：點選構件（梯形懸臂隔梁、主梁底面扣 B2）、主梁位置代碼、橫斷面 A1／A2 獨立圖面與 DXF。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core.annotations import (
+        VIEW_PLAN, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT, DefectAnnotation, is_section_abut_group,
+    )
+    from bridgerepair.core.cad.callouts import format_group_callout, group_quantity_formula
+    from bridgerepair.core.component_pick import (
+        apply_shape, detect_shape_code, plan_component_shapes, section_component_shapes, shape_at,
+    )
+    from bridgerepair.core.diaphragm import compute_deck_plan_model
+    from bridgerepair.core.section import compute_section_model
+
+    # 1. 橫斷面構件：梯形懸臂隔梁面積＝(隔梁高＋端部高)/2×寬；重疊時取較小構件（隔梁優先於主梁）
+    shapes = section_component_shapes(
+        girders=[(1.0, 1.4, 'G1'), (3.85, 4.25, 'G2')], girder_h=1.0, diaphragm_h=0.8,
+        tags=[(0.0, 1.0, '1D1-1'), (1.4, 3.85, '1D1-2')], cants=[(0.0, 1.0, True, 0.1)], span_no=1,
+    )
+    trap = next(s for s in shapes if s.kind == 'cant_diaphragm')
+    assert trap.code == '1D1-1' and abs(trap.area - 0.45) < 1e-9 and trap.formula == '(0.8m+0.1m)/2*1m'
+    assert shape_at(shapes, 0.9, 0.9).code == '1D1-1'
+    assert shape_at(shapes, 0.1, 0.25) is None              # 梯形斜邊下方（端部高 0.1）不屬於隔梁
+    assert detect_shape_code(shapes, 2.0, 0.5, 0.6, 0.3) == '1D1-2'
+    assert detect_shape_code(shapes, 1.05, 0.1, 0.3, 0.2) == '1G1'
+    assert section_component_shapes(girders=[(1.0, 1.4, 'G1')], girder_h=1.0, diaphragm_h=-1)[0].code == '1G1'
+
+    ann = DefectAnnotation(id='a1', view=VIEW_SECTION, target_no='No.1', output_group='A1')
+    apply_shape(ann, trap)
+    assert ann.shape_valid and ann.area_m2 == 0.45 and ann.component_code == '1D1-1'
+    assert 'A=(0.8m+0.1m)/2*1m=0.45m²' in format_group_callout([ann], 8.1)
+    ann.depth_m = 0.05
+    assert group_quantity_formula([ann]).endswith('V=(0.8m+0.1m)/2*1m*0.05m=0.02m³')
+    moved = DefectAnnotation.from_dict(ann.to_cad_dict(8.1))
+    assert moved.shape_valid and moved.shape_poly == ann.shape_poly
+    moved.x += 0.5                                            # 移動後改回一般框面積
+    assert not moved.shape_valid and moved.area_m2 == round(moved.width * moved.height, 2)
+
+    # 2. 平面圖主梁：底面扣兩端 B2（橋座／帽梁投影）、兩側面全長
+    sec = compute_section_model({'spans': '1', 'length': '15', 'full_width': '8.1', 'girder_type': 'T型梁',
+                                 'girder_count': '3', 'girder_height': '1.0', 'girder_width': '0.4',
+                                 'cantilever_width': '1.0', 'inner_slab_width': '2.45', 'deck': '0.2'})
+    pm = compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[15.0],
+                                 abut_backwall_m=0.3, abut_seat_m=0.6)
+    g1 = next(s for s in plan_component_shapes(pm, 1.0) if s.kind == 'girder_plan')
+    bot = (pm.girder_y1_m - pm.end_cap_m) - (pm.girder_y0_m + pm.start_cap_m)
+    side = pm.girder_y1_m - pm.girder_y0_m
+    assert abs(g1.area - (0.4 * bot + 2 * 1.0 * side)) < 1e-6 and g1.wrap_l == 1.0
+    pa = DefectAnnotation(id='p1', view=VIEW_PLAN, target_no='No.2')
+    apply_shape(pa, g1)
+    assert abs(pa.y - (pm.girder_y0_m + pm.start_cap_m)) < 0.01 and pa.component_code == '1G1'
+    assert format_group_callout([pa], 8.1).splitlines()[-1].startswith('A=0.4m*')
+
+    # 3. 主梁位置代碼：自背牆端（Y=0）起算 1G1-3~5；側視單側 1G1-3L~5L；非主梁不套用
+    a = DefectAnnotation(id='g', view=VIEW_PLAN, y=3.0, height=2.0, component_code='1G1', wrap_left_m=1.0)
+    assert a.location_code() == '1G1-3~5'
+    assert '維修位置:1G1-3~5' in format_group_callout([a], 8.1)
+    sl_ = DefectAnnotation(id='s', view=VIEW_SIDE_LEFT, x=3.0, width=2.0, component_code='1G1')
+    sr_ = DefectAnnotation(id='r', view=VIEW_SIDE_RIGHT, x=2.5, width=1.25, component_code='2G3')
+    assert sl_.location_code() == '1G1-3L~5L' and sr_.location_code() == '2G3-2.5R~3.75R'
+    assert DefectAnnotation(id='d', view=VIEW_PLAN, component_code='1D1-2').location_code() == ''
+
+    # 4. 橫斷面 A1／A2 分組：不列為一般分組圖面、引線欄寬算在橋台端橫斷面；DXF 只畫在 A1 橋台端橫斷面
+    ann_a1 = DefectAnnotation(id='s1', view=VIEW_SECTION, x=0.2, y=0.5, width=0.6, height=0.3,
+                              target_no='No.7', output_group='A1')
+    plain = DefectAnnotation(id='s2', view=VIEW_SECTION, x=3.0, y=0.3, width=0.5, height=0.3, target_no='No.8')
+    assert is_section_abut_group(ann_a1) and not is_section_abut_group(plain)
+    assert sheet_layout.output_groups_of([ann_a1, plain]) == []
+    assert sheet_layout.callout_block_kinds([ann_a1]) == (sheet_layout.BLOCK_SECTION_ABUT,)
+    assert sheet_layout.group_drawing_title(sheet_layout.BLOCK_PLAN_LOWER, 1, '圖面2', 2) == 'S1橋面板修復平面示意圖(圖面2)'
+
+    cat = {i.key: i for i in sheet_layout.drawing_catalog(1, [])}
+    plan = sheet_layout.build_default_layout(full_width_m=8.1, span_length_m=15)
+    sheet_layout.place_drawing(plan, cat['section_abut_a1'], 0, context={'full_width_m': 8.1, 'span_length_m': 15.0})
+    folder = folders.ensure(tmp_path / '08.橋台分組橋')
+    excel_vals = {'spans': '1', 'length': '15', 'full_width': '8.1', 'girder_type': 'T型梁', 'girder_count': '3',
+                  'girder_height': '1.0', 'girder_width': '0.4', 'cantilever_width': '1.0', 'inner_slab_width': '2.45',
+                  'deck': '0.2', 'railing': '0.85'}
+    trap_ann = DefectAnnotation(id='s3', view=VIEW_SECTION, target_no='No.9', output_group='A1')
+    apply_shape(trap_ann, trap)
+    res = cad_export.export_zwcad_package(workspace.load(folder), '橋台分組橋', excel_vals, export_dir=tmp_path / 'out',
+                                          scale=100, annotations=[ann_a1, plain, trap_ann], include_photos=False,
+                                          include_location=False, layout_plan=plan)
+    msp = ezdxf.readfile(str(res.dxf_path)).modelspace()
+    texts = [e.plain_text() if e.dxftype() == 'MTEXT' else e.dxf.text for e in msp if e.dxftype() in ('MTEXT', 'TEXT')]
+    assert sum(1 for t in texts if t.startswith('No.7')) == 1
+    assert sum(1 for t in texts if t.startswith('No.8')) == 1
+    assert any('(0.8m+0.1m)/2*1m' in t for t in texts)
+    # 梯形外形以多邊形繪製（非矩形：4 點中 y 值有 3 種以上）
+    polys = [e for e in msp.query('LWPOLYLINE') if e.dxf.layer == '2']
+    assert any(len({round(p[1], 3) for p in e.get_points()}) >= 3 for e in polys)

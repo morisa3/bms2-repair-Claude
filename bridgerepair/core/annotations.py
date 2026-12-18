@@ -252,6 +252,11 @@ class DefectAnnotation:
     leader_dy: float = 0.0                # 引線文字額外垂直偏移 (m)
     photo_refs: list[str] = field(default_factory=list)  # 備註彈窗明確帶入之照片檔名／標題（優先對應照片 No.x）
     depth_m: float = 0.0                  # 修補深度／厚度 (m)；> 0 時計算體積 V＝面積×深度（m³）
+    # 點選構件帶入：構件實際面積（梯形隔梁、主梁底面扣 B2＋側面全長）；標註框被移動／縮放後自動失效改回框面積
+    area_override_m2: float = 0.0
+    area_formula: str = ''                # 單處尺寸算式（例 (1.1m+0.3m)/2*1m）
+    shape_box: list[float] = field(default_factory=list)       # 帶入時的 [x, y, w, h, 左轉折, 右轉折]
+    shape_poly: list[list[float]] = field(default_factory=list)  # 構件外形（世界座標，供畫面／DXF 繪製梯形）
 
     def __post_init__(self) -> None:
         if self.unit not in VALID_UNITS:
@@ -264,9 +269,43 @@ class DefectAnnotation:
             return max(0.0, self.width)
         return max(0.0, self.width) + max(0.0, self.wrap_left_m) + max(0.0, self.wrap_right_m)
 
+    def current_shape_signature(self) -> list[float]:
+        return [_round2(v) for v in (self.x, self.y, self.width, self.height, self.wrap_left_m, self.wrap_right_m)]
+
+    @property
+    def shape_valid(self) -> bool:
+        """點選構件帶入的面積是否仍有效（標註框未被移動、縮放或改轉折）。"""
+        if self.area_override_m2 <= 0 or len(self.shape_box) != 6:
+            return False
+        return all(abs(a - b) <= 0.006 for a, b in zip(self.shape_box, self.current_shape_signature()))
+
+    @property
+    def raw_area(self) -> float:
+        if self.shape_valid:
+            return float(self.area_override_m2)
+        return self.unfolded_width * max(0.0, self.height)
+
     @property
     def area_m2(self) -> float:
-        return _round2(self.unfolded_width * max(0.0, self.height))
+        return _round2(self.raw_area)
+
+    def location_code(self) -> str:
+        """主梁沿跨長位置代碼：自背牆端（Y=0）起算，例 1G1-3~5；單側面（側視圖 L／R）寫 1G1-3L~5L。
+
+        平面圖（含設定 90° 轉折）以底面範圍為主；側視圖指定主梁時依左／右側加 L／R。非主梁回傳空字串。
+        """
+        code = str(self.component_code or '').strip()
+        if not _GIRDER_CODE_RE.match(code):
+            return ''
+        if self.view == VIEW_PLAN:
+            a, b = self.y, self.y + self.height
+            suf = ''
+        elif self.view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            a, b = self.x, self.x + self.width
+            suf = 'L' if self.view == VIEW_SIDE_LEFT else 'R'
+        else:
+            return ''
+        return f'{code}-{_num_txt(a)}{suf}~{_num_txt(b)}{suf}'
 
     @property
     def volume_m3(self) -> float:
@@ -276,7 +315,7 @@ class DefectAnnotation:
     @property
     def volume_raw(self) -> float:
         """未四捨五入之體積（合計時先加總再取位，避免逐筆進位累積誤差）。"""
-        return self.unfolded_width * max(0.0, self.height) * max(0.0, self.depth_m)
+        return self.raw_area * max(0.0, self.depth_m)
 
     @property
     def needs_size_dims(self) -> bool:
@@ -393,6 +432,10 @@ class DefectAnnotation:
             'leader_dx': _round2(self.leader_dx),
             'leader_dy': _round2(self.leader_dy),
             'photo_refs': list(self.photo_refs or ()),
+            'area_override_m2': round(float(self.area_override_m2), 4),
+            'area_formula': self.area_formula,
+            'shape_box': [float(v) for v in self.shape_box],
+            'shape_poly': [[float(a), float(b)] for a, b in self.shape_poly],
         }
 
     @classmethod
@@ -433,7 +476,25 @@ class DefectAnnotation:
             leader_dy=_round2(_float(raw.get('leader_dy'))),
             photo_refs=[str(x).strip() for x in (raw.get('photo_refs') or ()) if str(x).strip()],
             depth_m=max(0.0, _round3(_float(raw.get('depth_m')))),
+            area_override_m2=max(0.0, _float(raw.get('area_override_m2'))),
+            area_formula=str(raw.get('area_formula') or ''),
+            shape_box=[_float(v) for v in (raw.get('shape_box') or [])][:6],
+            shape_poly=[[_float(pt[0]), _float(pt[1])] for pt in (raw.get('shape_poly') or [])
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2],
         )
+
+
+_GIRDER_CODE_RE = re.compile(r'^\d+G\d+$')
+SECTION_ABUT_GROUPS = ('A1', 'A2')     # 橫斷面（顯示橋台）A1／A2 各自獨立圖面的輸出分組
+
+
+def _num_txt(v: float) -> str:
+    """位置代碼數字：去尾零（3、2.5、12.35）。"""
+    return f'{round(float(v), 2):.2f}'.rstrip('0').rstrip('.')
+
+
+def is_section_abut_group(ann) -> bool:
+    return getattr(ann, 'view', '') == VIEW_SECTION and str(getattr(ann, 'output_group', '') or '') in SECTION_ABUT_GROUPS
 
 
 def _float(v) -> float:

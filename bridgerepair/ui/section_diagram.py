@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
@@ -16,7 +17,7 @@ from ..core.annotations import (
     FLOW_CHOICES, FLOW_NONE,
     PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction,
-    side_wrap_strips,
+    SECTION_ABUT_GROUPS, side_wrap_strips,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
@@ -126,8 +127,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.sec_abut_end_box = WheelSafeCombo()
         self.sec_abut_end_box.addItem('A1', 'A1')
         self.sec_abut_end_box.addItem('A2', 'A2')
-        self.sec_abut_end_box.setToolTip('橫斷面顯示橋台時面向的橋台端（A1／A2），頭尾橫隔梁依該端顯示編號')
+        self.sec_abut_end_box.setToolTip('橫斷面顯示橋台時面向的橋台端（A1／A2）：頭尾橫隔梁依該端顯示編號，'
+                                         '缺失標註 A1／A2 各自獨立圖面（分別出圖）')
         self.sec_abut_end_box.currentIndexChanged.connect(self._refresh_section_abutment)
+        self.sec_abut_end_box.currentIndexChanged.connect(self._on_section_page_changed)
         self.sec_railing_chk = QCheckBox('顯示護欄')
         self.sec_railing_chk.setChecked(True)
         self.sec_railing_chk.setToolTip('取消勾選可於橫斷面圖與 CAD 匯出中隱藏橋護欄（僅繪製橋面板＋主梁）')
@@ -248,6 +251,15 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         pl_lay.addWidget(self.plan_side_toggle_btn)
         pl_lay.addWidget(self.plan_rot_box)
         pl_lay.addWidget(self.plan_layer_box)
+        # 平面圖分頁：可新開圖面分開標註（避免單一圖面資訊太多），各圖面獨立出圖
+        self._plan_pages_extra: set[str] = set()
+        self.plan_page_box = WheelSafeCombo()
+        self.plan_page_box.setToolTip('平面圖標註圖面：可「＋ 新增圖面」把缺失分到另一張圖面標註，'
+                                      '出圖排版會列出各圖面分別插入（例 橋面板修復平面示意圖(圖面2)）')
+        self.plan_page_box.addItem('圖面1', '')
+        self.plan_page_box.addItem('＋ 新增圖面', '__new__')
+        self.plan_page_box.currentIndexChanged.connect(self._on_plan_page_changed)
+        pl_lay.addWidget(self.plan_page_box)
         pl_lay.addWidget(self._make_save_btn())
         plan_lay.addWidget(self.plan_status_frame)
         self.plan_canvas = DeckPlanCanvas()
@@ -448,6 +460,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             ov.mirror_committed.connect(lambda ax, pos, keep: self.mirror_selected(ax, axis_pos=pos, keep_source=keep))
             ov.extension_line_added.connect(self._on_extension_line_added)
             ov.extension_line_deleted.connect(self.delete_extension_line)
+            ov.component_picked.connect(self._on_component_picked)
         self.annotations_changed.connect(self._on_annotations_changed_internal)
         self.plan_canvas.flow_offset_changed.connect(lambda _dx, _dy: self.annotations_changed.emit(list(self._annotations)))
         # Ctrl+滾輪縮放時即時同步上方倍率顯示（雙側視圖並覽同步縮放）
@@ -486,6 +499,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _on_plan_layer_changed(self, _idx: int):
         mode = str(self.plan_layer_box.currentData() or 'lower')
         self.plan_canvas.set_layer_mode(mode)
+        self._refresh_plan_pages(select='')
         self._sync_flow_widgets()
         self._sync_overlays()
         self._refresh_ann_inspector()
@@ -733,6 +747,79 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _on_show_abut_toggled(self, on: bool):
         self.bridge_canvas.set_show_abutment(bool(on))
         self.sec_abut_end_box.setVisible(bool(on) and self.diagram_tabs.currentIndex() == 0)
+        self._on_section_page_changed()
+
+    # ── 獨立標註圖面：橫斷面 A1／A2、平面圖分頁 ──────────────────────
+
+    def _section_group(self) -> str | None:
+        """橫斷面顯示橋台時，A1／A2 各自為獨立標註圖面（輸出分組 'A1'／'A2'）；未顯示橋台＝一般橫斷面。"""
+        if self.show_abut_cb.isChecked() and self.bridge_canvas.abutment_shown():
+            return str(self.sec_abut_end_box.currentData() or 'A1')
+        return None
+
+    def _section_component_span(self) -> int:
+        grp = self._section_group()
+        n = max(1, int(getattr(self._plan_model, 'span_count', 1) or 1))
+        if grp == 'A2':
+            return n
+        if grp == 'A1':
+            return 1
+        return self.current_span_index()
+
+    def _on_section_page_changed(self, *_):
+        self._selected_ann_id = ''
+        self._selected_ann_ids = []
+        self._sync_overlays()
+        self.bridge_canvas.update()
+        self._refresh_ann_inspector()
+
+    def _plan_page_group(self) -> str:
+        if not hasattr(self, 'plan_page_box'):
+            return ''
+        d = self.plan_page_box.currentData()
+        return '' if d in (None, '__new__') else str(d)
+
+    def _plan_page_view(self) -> str:
+        return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
+
+    def _refresh_plan_pages(self, select: str | None = None):
+        """平面圖分頁清單：圖面1（未分組）＋已有標註的分組＋本次新增的空白圖面。"""
+        if not hasattr(self, 'plan_page_box'):
+            return
+        v = self._plan_page_view()
+        groups = {a.output_group for a in self._annotations if a.view == v and a.output_group}
+        groups |= set(self._plan_pages_extra)
+
+        def _key(g: str):
+            m = re.match(r'^圖面(\d+)$', g)
+            return (0, int(m.group(1)), '') if m else (1, 0, g)
+
+        cur = self._plan_page_group() if select is None else select
+        box = self.plan_page_box
+        box.blockSignals(True)
+        box.clear()
+        box.addItem('圖面1', '')
+        for g in sorted(groups, key=_key):
+            box.addItem(g, g)
+        box.addItem('＋ 新增圖面', '__new__')
+        idx = box.findData(cur)
+        box.setCurrentIndex(idx if idx >= 0 else 0)
+        box.blockSignals(False)
+
+    def _on_plan_page_changed(self, _idx: int):
+        if self.plan_page_box.currentData() == '__new__':
+            used = {self.plan_page_box.itemData(i) for i in range(self.plan_page_box.count())}
+            n = 2
+            while f'圖面{n}' in used:
+                n += 1
+            name = f'圖面{n}'
+            self._plan_pages_extra.add(name)
+            self._refresh_plan_pages(select=name)
+        self._selected_ann_id = ''
+        self._selected_ann_ids = []
+        self._sync_overlays()
+        self.plan_canvas.update()
+        self._refresh_ann_inspector()
 
     def set_abut_end_plans(self, first: DeckPlanModel | None, last: DeckPlanModel | None):
         """A1（第 1 跨頭端）／A2（末跨尾端）所用的橋面板平面模型（頭尾橫隔梁編號與懸臂隔梁）。"""
@@ -1300,13 +1387,17 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         si = self.current_span_index()
         sel_ids = list(self._selected_ann_ids)
         exts = self._extension_lines
+        sec_grp = self._section_group()
+        self.bridge_canvas.set_component_span(self._section_component_span())
+        self.bridge_canvas.overlay.component_detector = self.bridge_canvas.detect_component
         self.bridge_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
-            extension_lines=exts,
+            extension_lines=exts, group_filter=sec_grp,
+            exclude_groups=SECTION_ABUT_GROUPS if sec_grp is None else None,
         )
         self.plan_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
-            plan_model=self._plan_model, extension_lines=exts,
+            plan_model=self._plan_model, extension_lines=exts, group_filter=self._plan_page_group(),
         )
         self.pier_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
@@ -1360,6 +1451,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             c.update()
 
     def _on_annotations_changed_internal(self, items):
+        self._refresh_plan_pages()
         self.layout_composer.set_output_groups(output_groups_of(items))
         self.layout_composer.set_cad_preview_source(
             annotations=items,

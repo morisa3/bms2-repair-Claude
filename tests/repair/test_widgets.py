@@ -1878,3 +1878,80 @@ def test_v221003_callout_font_consistent_and_manual_line_wrap():
     f_z, _ = sd.bridge_canvas.overlay._callout_font_and_wrap(small)
     assert f_z.pixelSize() > f_sec.pixelSize()
     sd.deleteLater()
+
+
+def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
+    """v2.22.000：橫斷面 A1／A2 獨立標註圖面、平面圖新增圖面、點選構件帶入範圍、移動到橫隔梁自動判讀編號。"""
+    from bridgerepair.core.sheet_layout import output_groups_of
+
+    QApplication.instance() or QApplication([])
+    lst = tmp_path / 'p.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'full_width': '8.1', 'width_min': '7.4', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '3', 'girder_height': '1.0', 'girder_width': '0.4', 'cantilever_width': '1.0',
+        'inner_slab_width': '2.45', 'spans': '2', 'length': '30', 'distribution': '2@15M', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1500, 950)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    panel.show()
+    sd = panel.section_diagram
+    sd.show_tab(0)
+    sd.show_abut_cb.setChecked(True)
+    pump(30)
+    c = sd.bridge_canvas
+    c.repaint()
+    assert sd._section_group() == 'A1'
+    shapes = c.component_shapes()
+    trap = next(s for s in shapes if s.kind == 'cant_diaphragm')
+    x0, y0, w, h = trap.bbox()
+
+    # 1. 點選梯形懸臂隔梁：自動帶入範圍、面積與編號，屬 A1 圖面
+    sd.set_annotate_mode(True)
+    ann = sd._on_component_picked(x0 + w * 0.5, y0 + h * 0.8)
+    assert ann.component_code.startswith('1D1') and ann.shape_valid and ann.output_group == 'A1'
+    assert abs(ann.area_m2 - round(trap.area, 2)) < 1e-9
+    assert sd._on_component_picked(-5.0, -5.0) is None        # 點在構件外不新增
+
+    # 2. 移動到梁間橫隔梁：自動判讀編號（顯示橋台時）
+    dia = next(s for s in shapes if s.kind == 'diaphragm')
+    bx, by, bw, bh = dia.bbox()
+    assert c.overlay.component_detector(bx + 0.2, by + 0.1, 0.4, 0.3) == dia.code
+    plain = sd.add_rebar_annotation()
+    assert plain.output_group == 'A1'
+    assert {a.id for a in c.overlay.visible_items()} == {ann.id, plain.id}
+
+    # 3. 切到 A2：獨立圖面（不顯示 A1 的標註），新增標註屬 A2；關閉橋台＝一般橫斷面
+    sd.sec_abut_end_box.setCurrentIndex(sd.sec_abut_end_box.findData('A2'))
+    pump(10)
+    assert c.overlay.visible_items() == []
+    a2 = sd.add_rebar_annotation()
+    assert a2.output_group == 'A2' and [a.id for a in c.overlay.visible_items()] == [a2.id]
+    sd.show_abut_cb.setChecked(False)
+    pump(10)
+    assert c.overlay.visible_items() == []
+    a0 = sd.add_rebar_annotation()
+    assert a0.output_group == '' and [a.id for a in c.overlay.visible_items()] == [a0.id]
+
+    # 4. 平面圖：點選主梁＝底面扣 B2＋兩側面；位置代碼 1G1-…~…；新增圖面 2 獨立標註
+    sd.show_tab(1)
+    pump(30)
+    g1 = sd._plan_model.girders[0]
+    pa = sd._on_component_picked(g1.center_x, 5.0)
+    assert pa.component_code == g1.code and pa.wrap_left_m > 0 and pa.shape_valid
+    assert pa.location_code().startswith(f'{g1.code}-')
+    sd.plan_page_box.setCurrentIndex(sd.plan_page_box.findData('__new__'))
+    pump(10)
+    assert sd._plan_page_group() == '圖面2'
+    assert sd.plan_canvas.overlay.visible_items() == []
+    pb = sd.add_rebar_annotation()
+    assert pb.output_group == '圖面2'
+    assert ('plan_lower', 1, '圖面2') in output_groups_of(sd._annotations)
+    sd.plan_page_box.setCurrentIndex(0)
+    pump(10)
+    assert pa.id in {a.id for a in sd.plan_canvas.overlay.visible_items()}
+    panel.deleteLater()

@@ -69,6 +69,14 @@ class AnnotationActionsMixin:
         self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:52px; font-weight:bold;}')
         self.ann_add_btn.setToolTip('在目前圖面新增一處所選種類的缺失標註框，可直接滑鼠拖動位置與 8 向拉縮尺寸')
         self.ann_add_btn.clicked.connect(lambda: self.add_rebar_annotation(repair_type=self.ann_type_box.currentData()))
+        self.ann_pick_btn = QPushButton('🎯 點選構件')
+        self.ann_pick_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+        self.ann_pick_btn.setToolTip(
+            '點選構件位置，自動帶入該構件的範圍與面積並拉線標註：\n'
+            '• 橫斷面（顯示橋台）：梯形懸臂隔梁＝(隔梁高＋端部高)/2×寬、梁間頭尾隔梁、主梁\n'
+            '• 平面圖（下構）：主梁＝底面（扣除兩端 B2 支承範圍）＋兩側面（全長，含 B2）、橫隔梁、橋面板\n'
+            '標註框移動或縮放後改回一般框面積計算（Esc／右鍵取消點選）')
+        self.ann_pick_btn.clicked.connect(self.start_component_pick)
 
         self.ann_import_btn = QToolButton()
         self.ann_import_btn.setText('📋 帶入')
@@ -143,7 +151,7 @@ class AnnotationActionsMixin:
         self.ann_help_btn.clicked.connect(lambda: QMessageBox.information(self, '標註操作說明', self.ann_help_btn.toolTip()))
 
         for w in (
-            self.ann_type_box, self.ann_add_btn, self.ann_import_btn,
+            self.ann_type_box, self.ann_add_btn, self.ann_pick_btn, self.ann_import_btn,
             self.ann_mirror_btn, self.ann_merge_btn, self.ann_ext_btn,
             self.ann_undo_btn, self.ann_redo_btn,
             self.ann_callout_cb,
@@ -842,6 +850,8 @@ class AnnotationActionsMixin:
             x = round(max(0.0, min(ref_w - w, 0.8)), 2)
             y = 0.40
             comp = target['code'] if target else ''
+            if not comp and v == VIEW_SECTION and hasattr(self, 'bridge_canvas'):
+                comp = self.bridge_canvas.detect_component(x, y, w, h)
             side = 'L' if (x + w / 2.0) <= ref_w / 2.0 else 'R'
 
         from ..core.annotations import DEFAULT_LOCATIONS
@@ -849,8 +859,12 @@ class AnnotationActionsMixin:
         if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and hasattr(self, 'side_girder_box'):
             side_gcode = str(self.side_girder_box.currentData() or '').strip()
         loc_default = DEFAULT_LOCATIONS.get(rtype, '') if not target else ''
-        if side_gcode and not loc_default:
-            loc_default = f'{side_gcode}{"左側" if v == VIEW_SIDE_LEFT else "右側"}'
+        # 指定主梁側視：維修位置自動寫成沿跨長範圍（例 1G1-3L~5L），不再預填「1G1左側」
+        out_grp = side_gcode
+        if not out_grp and v == VIEW_SECTION and hasattr(self, '_section_group'):
+            out_grp = self._section_group() or ''        # 橫斷面 A1／A2 獨立圖面
+        if not out_grp and v in PLAN_VIEWS and hasattr(self, '_plan_page_group'):
+            out_grp = self._plan_page_group()            # 平面圖分頁（圖面2…）
         self._push_undo()
         ann = DefectAnnotation(
             id=next_annotation_id(self._annotations),
@@ -865,7 +879,7 @@ class AnnotationActionsMixin:
             der_id=(target['der_id'] if target else ''),
             component_code=side_gcode or comp or (target['code'] if target else ''),
             location_text=loc_default,
-            output_group=side_gcode,
+            output_group=out_grp,
             note=(target['label'] if target else ''),
             repair_type=rtype,
             unit=unit_of(rtype),
@@ -944,6 +958,50 @@ class AnnotationActionsMixin:
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
         self.ann_panel.setVisible(True)
+        self.annotations_changed.emit(list(self._annotations))
+        return ann
+
+    # ── 點選構件：自動帶入構件範圍與面積 ────────────────────────────
+
+    def _component_shapes_for(self, view: str):
+        from ..core.component_pick import plan_component_shapes
+        if view == VIEW_SECTION:
+            return self.bridge_canvas.component_shapes()
+        if view == VIEW_PLAN:
+            return plan_component_shapes(self._plan_model, self._effective_girder_height())
+        return []
+
+    def start_component_pick(self):
+        v = self._current_view_kind()
+        if v not in (VIEW_SECTION, VIEW_PLAN):
+            QMessageBox.information(self, '點選構件', '點選構件目前支援「橫斷面圖」與「橋面板平面圖（下構）」。')
+            return
+        if not self._component_shapes_for(v):
+            QMessageBox.information(self, '點選構件', '此圖面目前沒有可點選的構件（請確認主梁／橫隔梁資料）。')
+            return
+        if not self._annotate_mode:
+            self.set_annotate_mode(True)
+        ov = self._active_overlay()
+        if ov is None:
+            return
+        ov.start_pick_mode()
+
+    def _on_component_picked(self, x: float, y: float):
+        v = self._current_view_kind()
+        from ..core.component_pick import apply_shape, shape_at
+        shp = shape_at(self._component_shapes_for(v), x, y)
+        if shp is None:
+            from PySide6.QtGui import QCursor
+            from PySide6.QtWidgets import QToolTip
+            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁或橋面板上）')
+            return
+        ann = self.add_rebar_annotation(view=v, repair_type=self.ann_type_box.currentData())
+        apply_shape(ann, shp)
+        if v == VIEW_SECTION:
+            ann.update_auto_side(self._ref_width_for_view(v))
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
         self.annotations_changed.emit(list(self._annotations))
         return ann
 

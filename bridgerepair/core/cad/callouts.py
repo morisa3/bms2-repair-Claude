@@ -52,6 +52,9 @@ _VIEW_FALLBACK = {
 _FORMULA_BREAK_RE = re.compile(r'(?<=[+=；])')
 
 
+_QTY_LINE_RE = re.compile(r'^\s*[AVL]=')
+
+
 def wrap_formula_lines(text: str, max_w: float, measure) -> str:
     """數量算式（A=…+…=總和）等無空白的長算式於 + ／ = ／ ； 後斷行，讓合併多筆時的總和不被截斷或蓋住。
 
@@ -61,7 +64,8 @@ def wrap_formula_lines(text: str, max_w: float, measure) -> str:
         return text
     out: list[str] = []
     for line in str(text).split('\n'):
-        if ('+' not in line and '=' not in line) or measure(line) <= max_w:
+        # 只處理數量算式行（A=／V=／L=…）；維修位置（X=…, Y=…）等說明行交由排版在空白／逗號處換行，避免斷成「Y=↵4.00m」
+        if not _QTY_LINE_RE.match(line) or measure(line) <= max_w:
             out.append(line)
             continue
         cur = ''
@@ -151,8 +155,25 @@ def group_quantity_formula(group: list[DefectAnnotation], *, single_fixed: bool 
     return area
 
 
-def _size_term(a: DefectAnnotation, fm) -> str:
-    """單處修補框尺寸算式：寬（含平面圖 90° 轉折側面）*長。"""
+def _has_top_level_plus(expr: str) -> bool:
+    """算式是否含括號外的 +（需加括號才能再相乘，例 0.4m*13.5m+1m*2*14.7m）。"""
+    depth = 0
+    for ch in expr:
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif ch == '+' and depth == 0:
+            return True
+    return False
+
+
+def _size_term(a: DefectAnnotation, fm, *, alone: bool = False) -> str:
+    """單處修補框尺寸算式：寬（含平面圖 90° 轉折側面）*長；點選構件帶入者用構件算式（梯形、主梁扣 B2）。"""
+    if a.shape_valid and a.area_formula:
+        # 單獨一項時不加括號（例 A=0.4m*13.5m+1m*2*14.7m=34.80m²）；與其他項相乘／計數時才加
+        needs = _has_top_level_plus(a.area_formula) and not alone
+        return f'({a.area_formula})' if needs else a.area_formula
     wl, wr = (a.wrap_left_m, a.wrap_right_m) if a.view in PLAN_VIEWS else (0.0, 0.0)
     if wl > 0 or wr > 0:
         if abs(wl - wr) < 1e-6:
@@ -173,7 +194,7 @@ def _counted_terms(keys: list[str]) -> str:
 
 def _area_formula(group: list[DefectAnnotation], fm) -> str:
     total = sum(a.area_m2 for a in group)
-    return f'A={_counted_terms([_size_term(a, fm) for a in group])}={total:.2f}m²'
+    return f'A={_counted_terms([_size_term(a, fm, alone=len(group) == 1) for a in group])}={total:.2f}m²'
 
 
 def _depth_m(v: float) -> str:
@@ -197,7 +218,8 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     # 合併引線保留各自編號時，標題顯示「No.1、No.2」；同編號則顯示「No.1」
     nos = list(dict.fromkeys(a.target_no.strip() or a.id for a in group))
     custom = list(dict.fromkeys(a.location_text.strip() for a in group if a.location_text.strip()))
-    locs = list(dict.fromkeys(a.component_code for a in group if a.component_code))
+    # 主梁依沿跨長位置寫成 1G1-3~5（側視單側 1G1-3L~5L），其餘寫構件編號
+    locs = list(dict.fromkeys((a.location_code() or a.component_code) for a in group if a.component_code))
     if custom:
         loc_line = f'維修位置:{"、".join(custom)}'
     elif locs:
@@ -288,15 +310,19 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
     _state.ANN_DRAWN.add(ann.id)
 
 
-def _draw_patch_mark(msp, ann, rx, ry, rw, rh, k):
-    """鋼筋外露／剝落：黃色修補外框 + 填充（依圖面比例 k 縮放，避免 1:100 過疏成大叉叉）。"""
-    _rect(msp, rx, ry, rw, rh, layer='2')
+def _draw_patch_mark(msp, ann, rx, ry, rw, rh, k, poly=None):
+    """鋼筋外露／剝落：黃色修補外框 + 填充（依圖面比例 k 縮放，避免 1:100 過疏成大叉叉）。
+
+    poly：點選構件帶入的構件外形（例 梯形懸臂隔梁），改以該外形畫框與填充。
+    """
+    pts = list(poly) if poly and len(poly) >= 3 else [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)]
+    if poly and len(poly) >= 3:
+        msp.add_lwpolyline(pts + [pts[0]], dxfattribs={'layer': '2'})
+    else:
+        _rect(msp, rx, ry, rw, rh, layer='2')
     hatch = msp.add_hatch(dxfattribs={'layer': '2'})
     hatch.set_pattern_fill('ANSI37' if ann.view == VIEW_PLAN else 'ANSI31', scale=max(0.02, 0.05 * k))
-    hatch.paths.add_polyline_path(
-        [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)],
-        is_closed=True,
-    )
+    hatch.paths.add_polyline_path(pts, is_closed=True)
 
 
 def _annotation_needs_dims(ann, plan_model, ref_width_m) -> bool:
@@ -380,7 +406,10 @@ def _draw_annotations_in_view(
             _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot)
             continue
         else:
-            _draw_patch_mark(msp, ann, rx, ry, rw, rh, k)
+            poly = None
+            if ann.shape_valid and len(ann.shape_poly) >= 3 and ann.view not in PLAN_VIEWS:
+                poly = [(origin_x + px * scale_x, origin_y + py * scale_y) for px, py in ann.shape_poly]
+            _draw_patch_mark(msp, ann, rx, ry, rw, rh, k, poly=poly)
 
         if _annotation_needs_dims(ann, plan_model, ref_width_m):
             _draw_annotation_dims(msp, ann, rx, ry, rw, rh, k, text_rot)

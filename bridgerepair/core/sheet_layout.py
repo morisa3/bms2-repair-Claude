@@ -102,6 +102,8 @@ def callout_block_kinds(annotations) -> tuple[str, ...]:
         if str(getattr(a, 'repair_type', '') or '') == '橋面清理' or str(getattr(a, 'leader_side', '') or '') == 'center':
             continue
         bk = _VIEW_TO_BLOCK.get(getattr(a, 'view', ''))
+        if bk == BLOCK_SECTION and str(getattr(a, 'output_group', '') or '') in ('A1', 'A2'):
+            bk = BLOCK_SECTION_ABUT          # 橫斷面 A1／A2 標註畫在橋台端橫斷面
         if bk:
             kinds.add(bk)
     return tuple(sorted(kinds))
@@ -857,6 +859,8 @@ def output_groups_of(annotations) -> list[tuple[str, int, str]]:
         kind = _VIEW_TO_BLOCK.get(getattr(a, 'view', ''))
         if not g or not kind:
             continue
+        if getattr(a, 'view', '') == 'section' and g in ('A1', 'A2'):
+            continue      # 橫斷面 A1／A2 由「A1／A2 橋台端橫斷面」圖面輸出
         ref = 0 if kind == BLOCK_SECTION else max(1, int(getattr(a, 'span_index', 1) or 1))
         keys = [(BLOCK_SIDE_LEFT, ref, g), (BLOCK_SIDE_RIGHT, ref, g)] if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT) else [(kind, ref, g)]
         for key in keys:
@@ -868,6 +872,10 @@ def output_groups_of(annotations) -> list[tuple[str, int, str]]:
 def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) -> str:
     """輸出分組圖面的圖名（依個人出圖習慣，例「橋面板修復平面示意圖」「P1橋墩修復立面示意圖」）。"""
     s = f'S{max(1, ref)}' if span_count >= 2 else ''
+    if kind in (BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER) and str(group).startswith('圖面'):
+        # 平面圖「新增圖面」分頁（避免單一圖面資訊太多）：例 S1橋面板修復平面示意圖(圖面2)
+        up = '(上構)' if kind == BLOCK_PLAN_UPPER else ''
+        return f'{s}橋面板修復平面示意圖{up}({group})'
     if kind == BLOCK_PLAN_LOWER:
         return f'{s}{group}修復平面示意圖'
     if kind == BLOCK_PLAN_UPPER:

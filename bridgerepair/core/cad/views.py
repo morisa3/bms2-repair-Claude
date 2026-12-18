@@ -311,13 +311,12 @@ def _draw_cross_section(
     # 水流方向（上游側／下游側）
     _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, top_y - oy, k=k, mode='elevation')
 
-    # 鋼筋外露標註（S1 橫斷面）
-    if abut is None:
-        sec_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_SECTION]
-        _draw_annotations_in_view(
-            msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w,
-            k=k, ref_height_m=top_y - oy, ext_lines=sec_exts, text_x=ox + full_w + 2.2 * k,
-        )
+    # 鋼筋外露標註（S1 橫斷面；橋台端橫斷面由呼叫端只傳入該 A1／A2 分組的標註）
+    sec_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_SECTION] if abut is None else []
+    _draw_annotations_in_view(
+        msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w,
+        k=k, ref_height_m=top_y - oy, ext_lines=sec_exts, text_x=ox + full_w + 2.2 * k,
+    )
 
     # 圖名
     title_txt = (title if title

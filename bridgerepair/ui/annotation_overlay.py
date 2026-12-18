@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import math
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 
 from ..core.annotations import (
     REPAIR_TYPE_CLEAN,
@@ -168,6 +168,8 @@ class InteractiveAnnotationOverlay(QObject):
     extension_line_added = Signal(float, float, float, float)  # (x1, y1, x2, y2) in world m
     extension_line_deleted = Signal(str)          # line.id
     line_mode_cancelled = Signal()
+    component_picked = Signal(float, float)       # 點選構件模式：點擊位置（世界座標 m）
+    pick_mode_cancelled = Signal()
 
     callout_gap_px = 46.0               # 引線說明文字距圖形右緣（需避開右側尺寸線）
     show_callouts = True                # 顯示位置／尺寸連續標註與引線說明（全部畫布共用）
@@ -186,6 +188,9 @@ class InteractiveAnnotationOverlay(QObject):
         self._transform: WorldTransform | None = None
         self._plan_model = None
         self._group_filter: str | None = None   # None=全部, ''=未分組, '1G2'=僅顯示該主梁/分組
+        self._group_exclude: frozenset[str] = frozenset()   # 不顯示的分組（例 橫斷面未顯示橋台時排除 A1／A2）
+        self.component_detector = None          # 非平面圖的構件自動判讀 callable(x, y, w, h) -> code
+        self._pick_active: bool = False         # 點選構件帶入範圍模式
         self._full_bridge_spans: list[float] = []  # 全橋簡單版各跨長（len>=2 時顯示全橋所有跨劣化）
 
         # 拖曳狀態
@@ -264,6 +269,7 @@ class InteractiveAnnotationOverlay(QObject):
             self._selected_line_id = ''
             self.cancel_mirror_mode(emit=False)
             self.cancel_line_mode(emit=False)
+            self.cancel_pick_mode(emit=False)
             self._canvas.unsetCursor()
         self._canvas.update()
 
@@ -280,12 +286,14 @@ class InteractiveAnnotationOverlay(QObject):
         extension_lines: list[ExtensionLine] | None = None,
         plan_model=None,
         group_filter: str | None = None,
+        exclude_groups=None,
     ):
         self._items = items
         if extension_lines is not None:
             self._ext_lines = list(extension_lines)
         self._span_index = max(1, int(span_index))
         self._group_filter = group_filter
+        self._group_exclude = frozenset(exclude_groups or ())
         self._selected_id = selected_id or ''
         if selected_ids is not None:
             self._selected_ids = list(dict.fromkeys(i for i in selected_ids if i))
@@ -390,6 +398,61 @@ class InteractiveAnnotationOverlay(QObject):
     def is_line_mode(self) -> bool:
         return self._line_active
 
+    def start_pick_mode(self):
+        """點選構件模式：下一次點擊位置回傳世界座標，由外部依構件外形建立標註（Esc／右鍵取消）。"""
+        self.cancel_mirror_mode(emit=False)
+        self.cancel_line_mode(emit=False)
+        self._pick_active = True
+        self._drag_ann = None
+        self._drag_mode = ''
+        self._canvas.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._canvas.update()
+
+    def cancel_pick_mode(self, *, emit: bool = True):
+        if not self._pick_active:
+            return
+        self._pick_active = False
+        self._canvas.unsetCursor()
+        self._canvas.update()
+        if emit:
+            self.pick_mode_cancelled.emit()
+
+    def is_pick_mode(self) -> bool:
+        return self._pick_active
+
+    def _pick_mode_event(self, event, et) -> bool:
+        if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.cancel_pick_mode()
+            return True
+        if et == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.RightButton:
+                self.cancel_pick_mode()
+                return True
+            if event.button() == Qt.MouseButton.LeftButton:
+                wx, wy = self._transform.to_world(event.position().x(), event.position().y())
+                self._pick_active = False
+                self._canvas.unsetCursor()
+                self.component_picked.emit(float(wx), float(wy))
+                return True
+        return et in (QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick)
+
+    def _auto_component(self, ann: DefectAnnotation, tf: WorldTransform):
+        """移動／縮放後依位置自動判讀構件編號（平面圖：橫隔梁／主梁／橋面板；橫斷面顯示橋台：頭尾隔梁／主梁）。"""
+        if ann.view == VIEW_PLAN:
+            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+            if code:
+                ann.component_code = code
+            return
+        if self.component_detector is not None and ann.view == self._view_kind:
+            try:
+                code = self.component_detector(ann.x, ann.y, ann.width, ann.height)
+            except Exception:  # noqa: BLE001  判讀失敗不影響拖曳
+                code = ''
+            if code:
+                ann.component_code = code
+        ann.update_auto_side(tf.max_x_m)
+
     def _snap_line_point(self, pos: QPointF, *, ortho_from: tuple[float, float] | None = None,
                          shift: bool = False, alt: bool = False) -> tuple[float, float]:
         tf = self._transform
@@ -448,6 +511,8 @@ class InteractiveAnnotationOverlay(QObject):
         if self._group_filter is not None:
             gf = self._group_filter
             out = [a for a in out if (a.output_group or '') == gf]
+        if self._group_exclude:
+            out = [a for a in out if (a.output_group or '') not in self._group_exclude]
         return out
 
     def visible_extension_lines(self) -> list[ExtensionLine]:
@@ -552,6 +617,15 @@ class InteractiveAnnotationOverlay(QObject):
                 p.setPen(QColor('#0c4a6e'))
                 p.drawText(t_rect.adjusted(5, 2, -5, -2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap, lbl_txt)
                 badge_bg = QColor(3, 105, 161, 225)
+            elif ann.shape_valid and len(ann.shape_poly) >= 3 and ann.view == self._view_kind and ann.view != VIEW_PLAN:
+                # 點選構件帶入（例 梯形懸臂隔梁）：斜線填滿構件實際外形，外接框以細虛線表示
+                poly = QPolygonF([tf.to_px(px_, py_) for px_, py_ in ann.shape_poly])
+                p.setBrush(QBrush(_ANN_FILL_SEL if is_sel else _ANN_FILL, Qt.BrushStyle.BDiagPattern))
+                p.setPen(QPen(_ANN_EDGE_SEL if is_sel else _ANN_EDGE, 2.2 if is_sel else 1.4))
+                p.drawPolygon(poly)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(_ANN_EDGE, 0.8, Qt.PenStyle.DotLine))
+                p.drawRect(r)
             else:
                 p.setBrush(QBrush(_ANN_FILL_SEL if is_sel else _ANN_FILL, Qt.BrushStyle.BDiagPattern))
                 p.setPen(QPen(_ANN_EDGE_SEL if is_sel else _ANN_EDGE, 2.2 if is_sel else 1.4))
@@ -1029,6 +1103,9 @@ class InteractiveAnnotationOverlay(QObject):
             return False
         et = event.type()
 
+        if self._pick_active:
+            return self._pick_mode_event(event, et)
+
         # CAD 兩點繪製延伸線段模式優先攔截滑鼠與 Esc
         if self._line_active:
             return self._line_mode_event(event, et)
@@ -1346,12 +1423,7 @@ class InteractiveAnnotationOverlay(QObject):
             else:
                 ann.x = round(max(-mx, min(tf.max_x_m + mx - ann.width, ann.x + dx * step)), 2)
                 ann.y = round(max(-my, min(tf.max_y_m + my - ann.height, ann.y + dy * step)), 2)
-            if ann.view == VIEW_PLAN:
-                code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
-                if code:
-                    ann.component_code = code
-            else:
-                ann.update_auto_side(tf.max_x_m)
+            self._auto_component(ann, tf)
         self.annotation_changed.emit(self._selected_id)
         self._canvas.update()
         return True
@@ -1381,12 +1453,7 @@ class InteractiveAnnotationOverlay(QObject):
                         o_x, o_y = self._drag_multi_orig[other.id]
                         other.x = round(max(-mx, min(tf.max_x_m + mx - other.width, o_x + applied_dx)), 2)
                         other.y = round(max(-my, min(tf.max_y_m + my - other.height, o_y + applied_dy)), 2)
-                        if other.view == VIEW_PLAN:
-                            code = detect_plan_component(self._plan_model, other.x, other.y, other.width, other.height)
-                            if code:
-                                other.component_code = code
-                        else:
-                            other.update_auto_side(tf.max_x_m)
+                        self._auto_component(other, tf)
         else:
             wmode = ''.join({'l': 't', 'r': 'b', 't': 'r', 'b': 'l'}.get(c, c) for c in mode) if tf.rotation_deg == 90 else mode
             if 'l' in wmode:
@@ -1406,11 +1473,6 @@ class InteractiveAnnotationOverlay(QObject):
         ann.y = round(ny, 2)
         ann.width = round(nw, 2)
         ann.height = round(nh, 2)
-        if ann.view == VIEW_PLAN:
-            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
-            if code:
-                ann.component_code = code
-        else:
-            ann.update_auto_side(tf.max_x_m)
+        self._auto_component(ann, tf)
         self.annotation_changed.emit(ann.id)
         self._canvas.update()

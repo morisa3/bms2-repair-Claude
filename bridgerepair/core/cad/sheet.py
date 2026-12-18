@@ -20,6 +20,8 @@ from ..annotations import (
     VIEW_PLAN_UPPER,
     VIEW_SIDE_LEFT,
     VIEW_SIDE_RIGHT,
+    VIEW_SECTION,
+    is_section_abut_group,
     REPAIR_TYPE_CLEAN,
     DefectAnnotation,
     ExtensionLine,
@@ -594,7 +596,8 @@ class _SheetBuilder:
         if blk.group:
             return [a for a in anns if a.output_group == blk.group]
         placed = {b.group for b in active_plan.blocks_of(blk.kind) if b.visible and b.group}
-        return [a for a in anns if not a.output_group or a.output_group not in placed]
+        # 橫斷面 A1／A2（顯示橋台）分組只畫在 A1／A2 橋台端橫斷面，不混入一般橫斷面
+        return [a for a in anns if (not a.output_group or a.output_group not in placed) and not is_section_abut_group(a)]
 
     def _title_for(self, blk) -> str:
         span_count = self.span_count
@@ -914,7 +917,8 @@ class _SheetBuilder:
                 cants = end_cantilever_diaphragms(pm_a, at_start=(a_no == 1))
                 bx, by = active_plan.block_model_origin(blk_a)
                 depth = abut.clearance + max(0.0, abut.break_h)
-                _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, anns, scale=scale, k=k,
+                abut_anns = [a for a in anns if a.view == VIEW_SECTION and a.output_group == f'A{a_no}']
+                _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, abut_anns, scale=scale, k=k,
                                     abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
                                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                                     diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
