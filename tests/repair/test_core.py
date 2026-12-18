@@ -2406,3 +2406,36 @@ def test_v221_diaphragm_tags_side_break_and_section_railing(tmp_path):
     assert 'A1橋台' in texts and 'A2橋台' in texts
     assert '85' not in texts                         # 橫斷面不畫護欄高 85
     assert '板厚20' in texts and '護欄85' in texts      # 側視圖：護欄與板厚分開標註
+
+
+def test_v221001_callout_line_breaks_formula_wrap_and_cantilever_code():
+    """v2.21.001：維修位置含斷句時合併引線不殘留重複行；過長算式斷行保留總和；懸臂端預設 S1-L／S1-R。"""
+    from bridgerepair.core.annotations import DefectAnnotation, detect_plan_component
+    from bridgerepair.core.cad.callouts import format_group_callout, wrap_callout_for_cad, wrap_formula_lines
+    from bridgerepair.core.diaphragm import compute_deck_plan_model
+    from bridgerepair.core.section import compute_section_model
+
+    a = DefectAnnotation(id='a', view='plan', x=0.0, y=0.0, width=1.0, height=3.0, target_no='No.5',
+                         location_text='S1-L,\n1S1-1孔、\n1S1-2孔\n1S2-1孔、\n1S2-2孔')
+    b = DefectAnnotation(id='b', view='plan', x=2.0, y=0.0, width=2.4, height=6.5, target_no='No.5',
+                         location_text='S1-L,\n1S1-1孔、\n1S1-2孔\n1S2-1孔、\n1S2-2孔')
+    txt = format_group_callout([a, b], 9.0)
+    lines = txt.split('\n')
+    assert lines[0] == 'No.5' and lines[1] == '維修位置:S1-L,'
+    assert sum(ln.startswith('劣化類型') for ln in lines) == 1
+    assert sum(ln.startswith('A=') for ln in lines) == 1 and lines[-1].startswith('A=')
+    assert lines.count('1S2-2孔') == 1
+
+    long = 'A=1m*3m+2.4m*6.5m*2+2.4m*3m+0.2m*6.5m*2+1m*1m=29.40m²'
+    wrapped = wrap_formula_lines(long, 20, len)
+    assert all(len(ln) <= 20 for ln in wrapped.split('\n'))
+    assert wrapped.replace('\n', '') == long and wrapped.split('\n')[-1].endswith('29.40m²')
+    assert wrap_callout_for_cad('維修位置:很長的中文說明文字不含算式符號', 0.3, 1.0) == '維修位置:很長的中文說明文字不含算式符號'
+
+    sec = compute_section_model({'full_width': '9.0', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+                                 'girder_count': '4', 'girder_height': '1.2', 'girder_width': '0.4',
+                                 'cantilever_width': '0.7', 'inner_slab_width': '2.0', 'deck': '0.2'})
+    pm = compute_deck_plan_model(sec, None, span_index=2, span_count=2, span_lengths=[15, 15])
+    assert detect_plan_component(pm, 0.05, 5.0, 0.4, 2.0) == 'S2-L'
+    assert detect_plan_component(pm, 8.55, 5.0, 0.4, 2.0) == 'S2-R'
+    assert detect_plan_component(pm, 1.5, 5.0, 1.0, 2.0).startswith('2S')

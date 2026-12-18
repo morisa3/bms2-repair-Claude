@@ -562,6 +562,15 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
     for g in plan_model.girders:
         if g.x_left - 0.10 <= cx <= g.x_right + 0.10:
             return g.code
+    # 橋面板懸臂端（最外側主梁之外）：預設 S{跨}-L／S{跨}-R
+    if plan_model.girders:
+        left_g = min(g.x_left for g in plan_model.girders)
+        right_g = max(g.x_right for g in plan_model.girders)
+        s_no = max(1, int(plan_model.span_index or 1))
+        if cx < left_g:
+            return f'S{s_no}-L'
+        if cx > right_g:
+            return f'S{s_no}-R'
     for sp in plan_model.slab_panels:
         if sp.x0 <= cx <= sp.x1 and sp.y0_m <= cy <= sp.y1_m:
             return sp.code

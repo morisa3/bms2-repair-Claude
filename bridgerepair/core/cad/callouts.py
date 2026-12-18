@@ -3,6 +3,7 @@ from __future__ import annotations
 
 
 import math
+import re
 
 from ezdxf.enums import TextEntityAlignment
 
@@ -30,6 +31,7 @@ from ..annotations import (
 from ..diaphragm import DeckPlanModel
 from ..sheet_layout import (
     CALLOUT_TEXT_H,
+    _char_w,
     mtext_height,
 )
 
@@ -38,6 +40,45 @@ from . import _state
 
 
 CALLOUT_W_M = 11.0            # 引線說明文字寬度（1:100，自動換行）
+
+
+_VIEW_FALLBACK = {
+    VIEW_PLAN: '橋面板／主梁(下構)',
+    VIEW_PLAN_UPPER: '橋面／護欄(上構)',
+    VIEW_PIER: '橋墩',
+    VIEW_SIDE_LEFT: '左側立面(上／下構)',
+    VIEW_SIDE_RIGHT: '右側立面(上／下構)',
+}
+_FORMULA_BREAK_RE = re.compile(r'(?<=[+=；])')
+
+
+def wrap_formula_lines(text: str, max_w: float, measure) -> str:
+    """數量算式（A=…+…=總和）等無空白的長算式於 + ／ = ／ ； 後斷行，讓合併多筆時的總和不被截斷或蓋住。
+
+    measure(str)->寬度（與 max_w 同單位）；只處理含 + 或 = 且超出寬度的行，中文說明行照常由排版自動換行。
+    """
+    if max_w <= 0 or not text:
+        return text
+    out: list[str] = []
+    for line in str(text).split('\n'):
+        if ('+' not in line and '=' not in line) or measure(line) <= max_w:
+            out.append(line)
+            continue
+        cur = ''
+        for tok in (s for s in _FORMULA_BREAK_RE.split(line) if s):
+            if cur and measure(cur + tok) > max_w:
+                out.append(cur)
+                cur = tok
+            else:
+                cur += tok
+        if cur:
+            out.append(cur)
+    return '\n'.join(out)
+
+
+def wrap_callout_for_cad(text: str, char_h: float, width: float) -> str:
+    """CAD MTEXT 用：依字寬估算斷開過長算式（ZWCAD／AutoCAD 不會在無空白的英數串中自動換行）。"""
+    return wrap_formula_lines(text, width, lambda s: sum(_char_w(c) for c in s) * char_h)
 
 
 def _ann_key(ann: DefectAnnotation) -> str:
@@ -118,27 +159,23 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     位置已由圖上的連續尺寸標出，維修位置只寫構件（或備註視窗自訂的維修位置）；未填時才以圖面名稱＋座標表示。
     """
     first = group[0]
-    lines = format_rebar_callout_mtext(first, ref_width_m).split('\n')
+    # 各欄逐一組成（維修位置等自訂文字可含「斷句」換行，不能用固定行號取代，否則多出的行會重複殘留）
     # 合併引線保留各自編號時，標題顯示「No.1、No.2」；同編號則顯示「No.1」
     nos = list(dict.fromkeys(a.target_no.strip() or a.id for a in group))
-    lines[0] = '、'.join(nos)
     custom = list(dict.fromkeys(a.location_text.strip() for a in group if a.location_text.strip()))
     locs = list(dict.fromkeys(a.component_code for a in group if a.component_code))
     if custom:
-        lines[1] = f'維修位置:{"、".join(custom)}'
+        loc_line = f'維修位置:{"、".join(custom)}'
     elif locs:
-        lines[1] = f'維修位置:{"、".join(locs)}'
+        loc_line = f'維修位置:{"、".join(locs)}'
     else:
         pos = '、'.join(dict.fromkeys(a.position_tag(ref_width_m) for a in group))
-        view_loc = lines[1].split(':', 1)[1].split('（', 1)[0]
-        lines[1] = f'維修位置:{view_loc}（{pos}）'
+        loc_line = f'維修位置:{_VIEW_FALLBACK.get(first.view, "主梁／上構")}（{pos}）'
     det_custom = next((a.deterioration.strip() for a in group if a.deterioration.strip()), '')
     meth_custom = next((a.method.strip() for a in group if a.method.strip()), '')
     def_det, def_meth = first.texts()
-    lines[2] = f'劣化類型:{det_custom or def_det}'
-    lines[3] = f'維修工法:{meth_custom or def_meth}'
-    lines[4] = group_quantity_formula(group)
-    lines = [ln for ln in lines if not ln.startswith('備註:')]
+    lines = ['、'.join(nos), loc_line, f'劣化類型:{det_custom or def_det}', f'維修工法:{meth_custom or def_meth}',
+             group_quantity_formula(group)]
     notes = list(dict.fromkeys(a.note for a in group if a.note))
     if notes:
         lines.append('備註:' + '；'.join(notes))
@@ -377,7 +414,7 @@ def _place_callout_left(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, t
         if ltx < bx0 + 0.35 * k:
             ltx = bx0 + 0.35 * k
             tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
-    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
     x_max = max(c[0] for c in pts)
     msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '1'})
     return t_top, rail_y, tw
@@ -395,7 +432,7 @@ def _place_callout_top(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th
     if bounds is not None:
         t_top = min(t_top, bounds[3] - 0.35 * k)
     rail_y = top + 0.7 * k + ldy
-    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
     x_min = min(c[0] for c in pts)
     x_max = max(c[0] for c in pts)
     msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
@@ -416,7 +453,7 @@ def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k,
         bot_y = max(bot_y, min_top)
     t_top = bot_y
     rail_y = bot_y + 0.3 * k
-    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
     x_min = min(c[0] for c in pts)
     x_max = max(c[0] for c in pts)
     msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
@@ -439,7 +476,7 @@ def _place_callout_right(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, 
         if t_top - bh < min_bot:
             t_top = min(by1 - 0.35 * k, min_bot + bh)
         rail_y = t_top - th / 2.0
-    _add_mtext(msp, txt, ltx, t_top, th, layer='2', width=tw)
+    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
     x_min = min(c[0] for c in pts)
     msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
     return t_top, rail_y, tw
@@ -548,17 +585,10 @@ def _draw_callout_groups(
 def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str:
     """依 S-1~S-6(斗六).dxf 標準格式產出缺失引線說明文字（單筆；說明區明細用）。"""
     no = ann.target_no or ann.id
-    view_fallback = {
-        VIEW_PLAN: '橋面板／主梁(下構)',
-        VIEW_PLAN_UPPER: '橋面／護欄(上構)',
-        VIEW_PIER: '橋墩',
-        VIEW_SIDE_LEFT: '左側立面(上／下構)',
-        VIEW_SIDE_RIGHT: '右側立面(上／下構)',
-    }
     if ann.location_text.strip():
         loc_line = f'維修位置:{ann.location_text.strip()}'
     else:
-        loc = ann.component_code or view_fallback.get(ann.view, '主梁／上構')
+        loc = ann.component_code or _VIEW_FALLBACK.get(ann.view, '主梁／上構')
         loc_line = f'維修位置:{loc}（{ann.position_tag(ref_width_m)}）'
     det, meth = ann.texts()
     lines = [no, loc_line, f'劣化類型:{det}', f'維修工法:{meth}', group_quantity_formula([ann], single_fixed=True)]

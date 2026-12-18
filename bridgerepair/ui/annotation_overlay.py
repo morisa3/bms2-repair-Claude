@@ -743,6 +743,7 @@ class InteractiveAnnotationOverlay(QObject):
 
     def _paint_callouts(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation]):
         """與 DXF 相同的配置：連續尺寸（cm）＋同引線群組共用引線＋圖面右側說明文字（防底部裁切）。"""
+        from ..core.cad.callouts import wrap_formula_lines
         from ..core.cad_export import format_group_callout
         p.save()
         dim_pen = QPen(QColor('#b91c1c'), 1.0)
@@ -808,37 +809,46 @@ class InteractiveAnnotationOverlay(QObject):
         cur_top = 8.0
         for b_idx, key in enumerate(order):
             g = groups[key]
-            full_txt = format_group_callout(g, tf.max_x_m)
-            br = fm_c.boundingRect(
-                QRect(0, 0, int(wrap_w_px), 2400),
-                Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-                full_txt,
-            )
-            block_w = max(60.0, min(wrap_w_px, float(br.width()) + 4.0))
-            block_h = max(float(lh), float(br.height()) + 2.0)
             lead = g[0]
             lside = lead.leader_side or 'right'
             px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
             px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
             dx_px = float(lead.leader_dx or 0.0) * px_per_x
             dy_px = -float(lead.leader_dy or 0.0) * px_per_y
+            canvas_w = float(self._canvas.width())
+            if lside == 'left':
+                btx = None
+                ww = min(wrap_w_px, left_edge_px - 42.0 + dx_px)
+            elif lside in ('top', 'bottom'):
+                btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
+                ww = min(wrap_w_px, canvas_w - btx - 8.0)
+            else:
+                btx = tx_default + dx_px
+                ww = min(wrap_w_px, canvas_w - btx - 8.0)
+            ww = max(110.0, ww)      # 畫布右側空間不足時縮窄欄寬換行，避免文字（含總和）超出畫布被截掉
+            # 過長算式於 + ／ = 後斷行（Qt 不會在無空白英數串中換行，合併多筆時總和會被截掉）
+            full_txt = wrap_formula_lines(format_group_callout(g, tf.max_x_m), ww - 2.0, fm_c.horizontalAdvance)
+            br = fm_c.boundingRect(
+                QRect(0, 0, int(ww), 2400),
+                Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+                full_txt,
+            )
+            block_w = max(60.0, min(ww, float(br.width()) + 4.0))
+            block_h = max(float(lh), float(br.height()) + 2.0)
             if lside == 'left':
                 btx = max(6.0, left_edge_px - 36.0 - block_w + dx_px)
                 want_rail = tops_px[key] - 14.0 + dy_px
             elif lside == 'top':
-                btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
                 want_rail = max(8.0, tops_px[key] - block_h - 18.0 + dy_px)
             elif lside == 'bottom':
-                btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
                 bot_px = max(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).bottom() for a in g)
                 want_rail = bot_px + 22.0 + dy_px
             else:
-                btx = tx_default + dx_px
                 want_rail = tops_px[key] - 14.0 + dy_px
             top = max(want_rail - lh / 2.0, cur_top if b_idx > 0 else 8.0) if lside == 'right' else max(8.0, want_rail)
             blocks.append({
                 'key': key, 'group': g, 'text': full_txt, 'top': top,
-                'w': block_w, 'h': block_h, 'tx': btx, 'side': lside,
+                'w': block_w, 'h': block_h, 'tx': btx, 'side': lside, 'ww': ww,
             })
             if lside == 'right':
                 cur_top = top + block_h + 6.0
@@ -877,7 +887,7 @@ class InteractiveAnnotationOverlay(QObject):
                 p.drawEllipse(c, 2.2, 2.2)
             p.setPen(QColor('#1e3a8a'))
             p.drawText(
-                QRectF(btx, top, wrap_w_px, bh + 4.0),
+                QRectF(btx, top, blk['ww'], bh + 4.0),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
                 blk['text'],
             )
