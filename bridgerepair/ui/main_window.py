@@ -67,6 +67,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.settings = settings or Settings.load()
         from ..core.annotations import set_user_method_options
         set_user_method_options(self.settings.method_options)
+        workspace.set_repair_root(self.settings.repair_root)
         self.setWindowTitle(f'{APP_TITLE} v{VERSION}')
         self.profile = profile or make_profile(PROFILE_DIR, self)
         self.fetcher = PageFetcher(self.profile, self)
@@ -168,7 +169,9 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         list_menu.addAction('📂 開啟目前橋梁資料夾', self.open_bridge_folder)
         list_menu.addAction('📂 開啟總表所在資料夾', self.open_list_folder)
         list_menu.addSeparator()
-        list_menu.addAction('📌 設定本橋維修資料夾…', self.set_repair_folder)
+        list_menu.addAction('📁 設定維修資料夾根目錄（自動依橋名對應）…', self.set_repair_root)
+        list_menu.addAction('✕ 取消維修資料夾根目錄', self.clear_repair_root)
+        list_menu.addAction('📌 設定本橋維修資料夾（個別指定）…', self.set_repair_folder)
         list_menu.addAction('📂 開啟本橋維修資料夾', self.open_repair_folder)
         list_menu.addAction('✕ 取消本橋維修資料夾', self.clear_repair_folder)
         list_btn.setMenu(list_menu)
@@ -955,6 +958,39 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
                  + (f'（找到 {"、".join(found)}）' if found else '（尚無 04.location／05.otherPic，暫時沿用工作資料夾）'))
         self.show_bridge()
 
+    def set_repair_root(self):
+        """設定維修資料夾根目錄：未個別設定的橋梁自動使用根目錄內名稱符合本橋的子資料夾（位置圖、入圖照片、ZWCAD 匯出）。"""
+        start = self.settings.repair_root or str(Path(self.settings.list_path).parent if self.settings.list_path else '')
+        picked = QFileDialog.getExistingDirectory(self, '選擇維修資料夾根目錄（內含各橋名稱的資料夾）', start)
+        if not picked:
+            return
+        self.apply_repair_root(picked)
+
+    def apply_repair_root(self, root: str) -> tuple[int, int]:
+        """套用並儲存根目錄，回報總表中有幾座橋找到對應資料夾。"""
+        self.settings.repair_root = str(root or '').strip()
+        self.settings.save()
+        workspace.set_repair_root(self.settings.repair_root)
+        if not self.settings.repair_root:
+            self.log('已取消維修資料夾根目錄：未個別設定的橋梁改回工作資料夾讀取照片與匯出')
+            if self.current is not None:
+                self.show_bridge()
+            return 0, len(self.bridges)
+        matched = 0
+        for b in self.bridges:
+            if workspace.find_repair_folder(self.settings.repair_root, name=b.name, code=b.code,
+                                            inventory=b.inventory_id, sheet=b.sheet) is not None:
+                matched += 1
+        self.log(f'維修資料夾根目錄 → {self.settings.repair_root}（總表 {len(self.bridges)} 座中 {matched} 座找到同名資料夾；'
+                 f'其餘匯出時自動建立 {{根目錄}}\\{{橋名}}\\cad_export；個別設定的橋梁仍以個別設定為準）')
+        if self.current is not None:
+            self.show_bridge()
+        return matched, len(self.bridges)
+
+    def clear_repair_root(self):
+        if self.settings.repair_root:
+            self.apply_repair_root('')
+
     def clear_repair_folder(self):
         if self.current is None or self.data is None or not self.data.repair_folder_setting:
             return
@@ -965,7 +1001,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
     def open_repair_folder(self):
         rf = self.data.repair_folder if self.data is not None else None
         if rf is None:
-            QMessageBox.information(self, '維修資料夾', '本橋尚未設定維修資料夾（或資料夾已不存在）。')
+            QMessageBox.information(self, '維修資料夾', '本橋尚未設定維修資料夾，維修資料夾根目錄內也找不到同名資料夾。')
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(rf)))
 
