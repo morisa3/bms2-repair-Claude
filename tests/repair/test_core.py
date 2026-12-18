@@ -2600,3 +2600,44 @@ def test_v225001_nj_type_b_side_view_step_line():
     assert extra == 1
     ys = {round(e.dxf.start.y, 4) for e in with_b} - {round(e.dxf.start.y, 4) for e in base}
     assert len(ys) == 1
+
+
+def test_v225002_custom_titles_for_sections_detail_and_abutments(tmp_path):
+    """v2.25.002：橫斷面圖（一般／A1、A2 橋台端）、主梁橋面板修復示意圖、橋台立面圖的自訂圖名皆帶入 DXF（原本只有分組橫斷面會帶入）。"""
+    import ezdxf
+    from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core.annotations import save_annotations
+
+    folder = folders.ensure(tmp_path / '05.v2252驗證橋')
+    save_annotations(folder, [], ref_width_m=8.5)
+    data = workspace.load(folder)
+    excel_vals = {
+        'spans': '1', 'length': '15', 'full_width': '8.5',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
+    }
+    plan = sheet_layout.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1)
+    want = {}
+    for kind, ref, title in ((sheet_layout.BLOCK_SECTION, 0, '自訂橫斷面圖'),
+                             (sheet_layout.BLOCK_SECTION_DETAIL, 0, '自訂修復示意圖'),
+                             (sheet_layout.BLOCK_SECTION_ABUT, 1, '自訂A1端橫斷面'),
+                             (sheet_layout.BLOCK_ABUT_ELEV, 2, '自訂A2立面')):
+        blk = next((b for b in plan.blocks_of(kind) if b.ref_no == ref), None) if ref else plan.block_of(kind)
+        if blk is None:
+            blk = sheet_layout.LayoutBlock(id=sheet_layout.block_id_for(kind, ref), kind=kind, label=title, page=0,
+                                           x=4.0, y=6.0, width=14.0, height=10.0, ref=ref)
+            plan.blocks.append(blk)
+        blk.visible = True
+        blk.custom_title = title
+        want[kind] = title
+    res = cad_export.export_zwcad_package(
+        data, 'v2252驗證橋', excel_vals, export_dir=tmp_path / 'out', scale=100,
+        include_photos=False, include_location=False, layout_plan=plan,
+    )
+    doc = ezdxf.readfile(str(res.dxf_path))
+    texts = set()
+    for layout in [doc.modelspace(), *doc.blocks]:
+        texts.update(e.dxf.text for e in layout if e.dxftype() == 'TEXT')
+    for kind, title in want.items():
+        assert f'%%U{title}' in texts, (kind, title)
+    assert '%%U主梁、橋面板修復示意圖(橫斷面)' not in texts
+    assert not any(t.startswith('%%US1 橫斷面圖') for t in texts)

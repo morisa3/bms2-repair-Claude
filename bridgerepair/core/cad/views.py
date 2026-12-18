@@ -83,7 +83,8 @@ def detail_section_height(sec: SectionModel) -> float:
 
 
 def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_girder_cm: int, h_slab_cm: int,
-                         k: float, mag: float = DETAIL_MAG, note_w: float | None = None) -> tuple[float, float]:
+                         k: float, mag: float = DETAIL_MAG, note_w: float | None = None,
+                         title: str = '') -> tuple[float, float]:
     """主梁、橋面板修復示意圖（橫斷面局部）：護欄＋懸臂＋第一根主梁，右側以垂直截斷線收邊（放大 mag 倍）。
 
     ox＝左緣、oy＝主梁底。主梁底部側面＋底面（高 H）與懸臂板端面（高 h）、板底以斜線標示修補範圍，
@@ -169,7 +170,7 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
     note_w = note_w if note_w else max(w + 2.0 * k, 7.2 * k)
     _add_mtext(msp, note, ox, oy - 0.9 * k, CALLOUT_TEXT_H * k * 0.85, layer='2', width=note_w)
     note_h = mtext_height(note, CALLOUT_TEXT_H * k * 0.85, note_w)
-    _add_text(msp, '%%U主梁、橋面板修復示意圖(橫斷面)', ox + w / 2.0, oy - 1.9 * k - note_h,
+    _add_text(msp, f'%%U{title or "主梁、橋面板修復示意圖(橫斷面)"}', ox + w / 2.0, oy - 1.9 * k - note_h,
               0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
     _add_text(msp, 'N.T.S.', ox + w / 2.0, oy - 2.65 * k - note_h, 0.30 * k, layer='TEXT',
               align=TextEntityAlignment.TOP_CENTER)

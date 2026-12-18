@@ -869,7 +869,7 @@ class _SheetBuilder:
                 f'{block_name}-SECTION', blk_sec, bx + 1.2 * k, by + 1.6 * k,
                 lambda target, ox, oy, kk: _draw_cross_section(
                     target, sec, ox, oy, self._anns_for(blk_sec), scale=scale, k=kk,
-                    flow_direction=flow_dir, ext_lines=ext_lines,
+                    title=self._title_for(blk_sec), flow_direction=flow_dir, ext_lines=ext_lines,
                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                 ),
             )
@@ -895,7 +895,7 @@ class _SheetBuilder:
             h_g_cm, h_s_cm = sync_detail_wrap_heights_cm(anns, active_plan.detail_h_girder_cm, active_plan.detail_h_slab_cm)
             _draw_section_detail(msp, sec, bx + 1.2 * k, by + blk_det.height - 0.6 * k - g_top,
                                  h_girder_cm=h_g_cm, h_slab_cm=h_s_cm, k=k,
-                                 note_w=max(4.0 * k, blk_det.width - 2.0 * k))
+                                 note_w=max(4.0 * k, blk_det.width - 2.0 * k), title=self._title_for(blk_det))
 
     def draw_abutment_sections(self):
         """Zone 4b：A1／A2 橋台端橫斷面（含橋台、頭尾橫隔梁、支承、防落與截斷線）。"""
@@ -920,6 +920,7 @@ class _SheetBuilder:
                 abut_anns = [a for a in anns if a.view == VIEW_SECTION and a.output_group == f'A{a_no}']
                 _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, abut_anns, scale=scale, k=k,
                                     abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
+                                    title=self._title_for(blk_a),
                                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                                     diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
                                     af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
@@ -954,7 +955,8 @@ class _SheetBuilder:
             side = 3.4 * k if not abut.dim_flip else 2.0 * k
             _draw_abutment_elevation(msp, abut, bx + side - min_x * DETAIL_MAG, by + 2.2 * k - bot_y * DETAIL_MAG,
                                      k=k, scale=self.scale,
-                                     label=f'A{a_no}', diaphragm_h=d_h, diaphragm_t=d_t, af_h=af_use)
+                                     label=f'A{a_no}', diaphragm_h=d_h, diaphragm_t=d_t, af_h=af_use,
+                                     title=self._title_for(blk_a))
 
     def draw_piers(self):
         """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2…）。"""
