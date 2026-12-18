@@ -893,6 +893,7 @@ class InteractiveAnnotationOverlay(QObject):
         left_edge_px = min(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
         right_edge_px = max(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
         tx_default = min(right_edge_px + self.callout_gap_px, max(right_edge_px + 20.0, float(self._canvas.width()) - min(wrap_w_px + 14.0, 220.0)))
+        self._callout_geom = (left_edge_px, right_edge_px, tx_default)
         tops_px = {k: min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in g) for k, g in groups.items()}
         order = sorted(groups, key=lambda k: tops_px[k])
 
@@ -976,8 +977,12 @@ class InteractiveAnnotationOverlay(QObject):
             rail_y = top + lh / 2.0
             p.setPen(leader)
             xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
-            if bside == 'left':
+            # 底托線依說明框與缺失的實際左右關係連接（左側說明被拖到缺失右方、或右側說明被拖到左方時，
+            # 不再穿過整段文字或接不到缺失）
+            if bside == 'left' and btx - 3 <= max(xs):
                 p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + bw + 4, rail_y))
+            elif bside == 'right' and btx + bw + 4 < min(xs):
+                p.drawLine(QPointF(btx + bw + 4, rail_y), QPointF(max(xs), rail_y))
             else:
                 p.drawLine(QPointF(min(xs), rail_y), QPointF(btx - 3, rail_y))
             for a in g:
@@ -1360,12 +1365,14 @@ class InteractiveAnnotationOverlay(QObject):
     def _on_left_release(self, event) -> bool:
         """左鍵放開：結束引線說明框或缺失拖曳並通知變更。"""
         if self._drag_callout is not None:
-            cid = self._drag_callout[0].id
+            group = self._drag_callout
+            cid = group[0].id
             was_moved = self._drag_moved
             self._drag_callout = None
             self._drag_moved = False
             self._canvas.unsetCursor()
             if was_moved:
+                self._flip_callout_side_if_crossed(group)
                 self.annotation_changed.emit(cid)
             self._canvas.update()
             return True
@@ -1381,6 +1388,39 @@ class InteractiveAnnotationOverlay(QObject):
             self._canvas.update()
             return True
         return False
+
+    def _flip_callout_side_if_crossed(self, group: list[DefectAnnotation]):
+        """左側引線說明被拖過缺失到右方（或右側拖到左方）時改為另一側引線，並換算 leader_dx 讓文字留在放開的位置。"""
+        tf = self._transform
+        geom = getattr(self, '_callout_geom', None)
+        if tf is None or geom is None or not group:
+            return
+        lead = group[0]
+        side = lead.leader_side or 'right'
+        if side not in ('left', 'right'):
+            return
+        crect = next((r for r, g in self._callout_rects if g and g[0].id == lead.id), None)
+        if crect is None:
+            return
+        xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in group]
+        btx = crect.left() + 4.0
+        block_w = crect.width() - 8.0
+        px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
+        left_edge_px, right_edge_px, tx_default = geom
+        # 文字仍壓在圖形上時直接歸到該側預設說明欄（換邊後畫布會為說明欄調整比例，公尺偏移不再對應原位置）
+        if side == 'left' and btx - 3.0 > max(xs):
+            new_side = 'right'
+            new_dx = 0.0 if btx < right_edge_px + 20.0 else (btx - tx_default) / max(px_per_x, 1e-6)
+        elif side == 'right' and btx + block_w + 4.0 < min(xs):
+            new_side = 'left'
+            new_dx = (0.0 if btx + block_w > left_edge_px - 20.0
+                      else (btx - (left_edge_px - 36.0 - block_w)) / max(px_per_x, 1e-6))
+        else:
+            return
+        new_dx = max(-15.0, min(15.0, snap_val(new_dx, 0.1)))
+        for a in group:
+            a.leader_side = new_side
+            a.leader_dx = new_dx
 
     def _handle_key(self, event) -> bool:
         """鍵盤快捷鍵：方向鍵微調（支援多選與跨出邊界）、Ctrl+方向鍵調寬高、Del 刪除框或延伸線、Ctrl+D 複製、Ctrl+Z/Y 復原、Esc 取消。"""

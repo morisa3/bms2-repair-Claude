@@ -2052,3 +2052,72 @@ def test_v223000_click_callout_text_opens_note_and_uhpc_st9b(tmp_path):
     pump(10)
     assert got == [] and next(a for a in ov._items if a.id == 's1').leader_dx != dx0
     panel.deleteLater()
+
+
+def test_v223001_left_callout_dragged_right_flips_side_and_rail_connects(tmp_path):
+    """v2.23.001：左側引線說明被拖到缺失右方時，放開即改為右側引線（文字留在原處），底托線不再穿過整段文字；DXF 同理。"""
+    import ezdxf
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from bridgerepair.core.annotations import VIEW_SECTION, DefectAnnotation
+    from bridgerepair.core.cad.callouts import _place_callout_left, _place_callout_right
+
+    msp = ezdxf.new().modelspace()
+    _place_callout_left(msp, 'No.4', [(1.0, 5.0)], 5.0, t_top=8.0, rail_y=7.5, tw=6.0, ldx=15.0, ldy=0.0, k=1.0,
+                        th=0.3, tx=20.0, gap=0.15, bounds=None, seal=None)
+    ln = [e for e in msp if e.dxftype() == 'LINE'][0]
+    xs = sorted((ln.dxf.start.x, ln.dxf.end.x))
+    assert xs[0] == 1.0 and xs[1] < 1.0 - 6.0 - 2.0 + 15.0          # 由缺失接到文字左側，不穿過文字
+    msp2 = ezdxf.new().modelspace()
+    _place_callout_right(msp2, 'No.4', [(10.0, 5.0)], 5.0, t_top=8.0, rail_y=7.5, tw=3.0, ldx=-15.0, ldy=0.0, k=1.0,
+                         th=0.3, tx=12.0, gap=0.15, bounds=None, seal=None)
+    ln2 = [e for e in msp2 if e.dxftype() == 'LINE'][0]
+    assert sorted((ln2.dxf.start.x, ln2.dxf.end.x)) == [12.0 - 15.0 + 3.0 + 0.15, 10.0]
+
+    QApplication.instance() or QApplication([])
+    lst = tmp_path / 'p.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'girder_height': '1.0', 'girder_width': '0.3', 'cantilever_width': '0.5',
+        'inner_slab_width': '2.35', 'spans': '2', 'length': '30', 'distribution': '2@15M', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1500, 950)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    panel.show()
+    sd = panel.section_diagram
+    sd.show_tab(0)
+    sd.set_annotations([DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=1.0, y=0.0, width=0.6,
+                                         height=0.4, target_no='No.4', leader_side='left')])
+    pump(30)
+    c = sd.bridge_canvas
+    ov = c.overlay
+    ov.edit_requested.disconnect()
+    ov.set_enabled(True)
+    c.repaint()
+    tf = ov.transform()
+    cx = tf.to_px(1.3, 0.2).x()
+    r0 = ov._callout_rects[0][0]
+    assert r0.right() < cx
+    start = r0.center().toPoint()
+    dest = QPoint(int(tf.to_px(tf.max_x_m, 0).x()) + 120, start.y())
+    QTest.mousePress(c, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(c, start + QPoint(10, 0))
+    QTest.mouseMove(c, dest)
+    pump(5)
+    c.repaint()
+    assert ov._callout_rects[0][0].right() > cx      # 拖放中：左側說明已越過缺失
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, dest)
+    pump(10)
+    c.repaint()
+    a = next(x for x in ov._items if x.id == 's1')
+    assert a.leader_side == 'right'
+    tf2 = ov.transform()
+    after = ov._callout_rects[0][0].left()
+    # 拖放時文字仍壓在圖上（左側偏移上限）→ 換邊後歸到右側預設說明欄，不再壓圖
+    assert after > tf2.to_px(tf2.max_x_m, 0).x() and a.leader_dx == 0.0
+    panel.deleteLater()

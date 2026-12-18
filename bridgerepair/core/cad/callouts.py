@@ -478,8 +478,13 @@ def _place_callout_left(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, t
             ltx = bx0 + 0.35 * k
             tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
     _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
+    x_min = min(c[0] for c in pts)
     x_max = max(c[0] for c in pts)
-    msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '1'})
+    if ltx - gap > x_max:
+        # 左側說明被拖到缺失右方：底托線改由最左缺失接到文字左側（不再穿過文字、也不會斷開）
+        msp.add_line((x_min, rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
+    else:
+        msp.add_line((ltx + tw + gap, rail_y), (max(x_max, ltx + tw + gap), rail_y), dxfattribs={'layer': '1'})
     return t_top, rail_y, tw
 
 
@@ -541,7 +546,12 @@ def _place_callout_right(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, 
         rail_y = t_top - th / 2.0
     _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
     x_min = min(c[0] for c in pts)
-    msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
+    x_max = max(c[0] for c in pts)
+    if ltx + tw + gap < x_min:
+        # 右側說明被拖到缺失左方：底托線改由文字右側接到最右缺失
+        msp.add_line((ltx + tw + gap, rail_y), (x_max, rail_y), dxfattribs={'layer': '1'})
+    else:
+        msp.add_line((min(x_min, ltx - gap), rail_y), (ltx - gap, rail_y), dxfattribs={'layer': '1'})
     return t_top, rail_y, tw
 
 
