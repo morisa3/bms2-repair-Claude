@@ -846,8 +846,20 @@ def test_shortcut_explorer_rename_single_and_batch(tmp_path):
     assert len(removed) == 1 and not removed[0].exists()
     assert len(explorer.files) == 2 and explorer.list.count() == 2
     assert len(deleted_events) == 1
-    removed2 = explorer.delete_photos([0, 1], confirm=False)
-    assert len(removed2) == 2 and explorer.files == [] and explorer.list.count() == 0
+    # v2.24.000：按鈕／Delete 鍵直接刪除，不跳確認視窗（移至資源回收筒，刪錯可還原或重新複製）
+    from bridgerepair.ui import photo_viewer as _pv
+
+    def _no_dialog(*_a, **_k):
+        raise AssertionError('刪除不應再跳確認視窗')
+
+    orig_q = _pv.QMessageBox.question
+    _pv.QMessageBox.question = _no_dialog
+    try:
+        explorer.list.selectAll()
+        explorer.delete_selected()
+    finally:
+        _pv.QMessageBox.question = orig_q
+    assert explorer.files == [] and explorer.list.count() == 0 and len(deleted_events) == 3
 
 
 def test_ux_streamlining_collapsible_drawer_filters_and_quick_jump(tmp_path):
@@ -2121,3 +2133,52 @@ def test_v223001_left_callout_dragged_right_flips_side_and_rail_connects(tmp_pat
     # 拖放時文字仍壓在圖上（左側偏移上限）→ 換邊後歸到右側預設說明欄，不再壓圖
     assert after > tf2.to_px(tf2.max_x_m, 0).x() and a.leader_dx == 0.0
     panel.deleteLater()
+
+
+def test_v224000_ctrl_d_copies_selected_photos_to_other_pic(tmp_path):
+    """v2.24.000：自行拍攝照片選取後按 Ctrl+D 直接複製到本橋 05.otherPic（不跳對話框；05.otherPic 內不動作）。"""
+    import time
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtTest import QTest
+    from bridgerepair.ui import photo_viewer as _pv
+
+    folder = tmp_path / '橋梁照片'
+    folder.mkdir()
+    for name in ('DSCN0001.JPG', 'DSCN0002.JPG'):
+        img = QImage(32, 24, QImage.Format.Format_RGB32)
+        img.fill(QColor('#93c5fd'))
+        img.save(str(folder / name))
+    other = tmp_path / '05.otherPic'
+    explorer = _pv.ShortcutPhotoExplorer()
+    explorer.set_root(folder)
+    explorer.set_bridge_context(copy_target=other, bridge_label='測試橋', has_shortcut=False)
+    explorer.show()
+    deadline = time.time() + 4.0
+    while len(explorer.files) < 2 and time.time() < deadline:
+        APP.processEvents()
+        time.sleep(0.02)
+    if explorer.files and explorer.files[0].parent != folder:
+        explorer._navigate_stack([('照片', folder)], record_history=False)
+        deadline = time.time() + 4.0
+        while not (len(explorer.files) == 2 and explorer.files[0].parent == folder) and time.time() < deadline:
+            APP.processEvents()
+            time.sleep(0.02)
+    assert [p.parent for p in explorer.files] == [folder, folder]
+
+    def _no_dialog(*_a, **_k):
+        raise AssertionError('複製不應再跳對話框')
+
+    orig = _pv.QMessageBox.information
+    _pv.QMessageBox.information = _no_dialog
+    try:
+        explorer.list.setFocus()
+        explorer.list.selectAll()
+        QTest.keyClick(explorer.list, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+        pump(20)
+        assert sorted(p.name for p in other.iterdir()) == ['DSCN0001.JPG', 'DSCN0002.JPG']
+        QTest.keyClick(explorer.list, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)   # 同名不覆蓋、不出錯
+        pump(20)
+    finally:
+        _pv.QMessageBox.information = orig
+    assert 'Ctrl+D' in explorer.copy_button.toolTip()
+    explorer.deleteLater()

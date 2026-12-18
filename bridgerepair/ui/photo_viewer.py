@@ -86,6 +86,19 @@ def _is_within_dir(target: Path, parent: Path) -> bool:
         return False
 
 
+COPY_TO_OTHER_PIC_KEY = 'Ctrl+D'
+
+
+def _notify_copied(widget, copied: int, skipped: int, target: Path):
+    """複製到 05.otherPic 的結果以右下提示顯示（快捷鍵連續複製時不被對話框打斷）。"""
+    msg = f'📋 已複製 {copied} 張到 {target.name}' + (f'（{skipped} 張同名已存在，未覆蓋）' if skipped else '')
+    try:
+        from bridgefill.ui import theme
+        theme.show_toast(widget.window(), msg, kind='success' if copied else 'info')
+    except Exception:  # noqa: BLE001 - 無法顯示提示時改用對話框
+        QMessageBox.information(widget, '複製照片', f'{msg}\n{target}')
+
+
 def delete_other_pic_file(path: Path, allowed_root: Path, retries: int = 12, delay: float = 0.05) -> None:
     """安全刪除 05.otherPic 內的照片（優先移至 Windows 資源回收筒，並嚴格禁止刪除 05.otherPic 以外檔案）。"""
     p = Path(path)
@@ -893,7 +906,7 @@ class ShortcutPhotoExplorer(QWidget):
         self.size_slider.sliderReleased.connect(lambda: self.set_thumb(self.size_slider.value()))
 
         self.copy_button = QPushButton(copy_label)
-        self.copy_button.setToolTip('把選取的照片（Ctrl／Shift 可多選）複製到目前橋梁的 05.otherPic')
+        self.copy_button.setToolTip(f'把選取的照片（Ctrl／Shift 可多選）複製到目前橋梁的 05.otherPic（快捷鍵 {COPY_TO_OTHER_PIC_KEY}）')
         self.copy_button.clicked.connect(self.copy_selected)
 
         self.open_folder_button = QPushButton('開啟資料夾')
@@ -971,7 +984,7 @@ class ShortcutPhotoExplorer(QWidget):
         self.rename_btn = QPushButton('✏ 重新命名')
         self.rename_btn.setToolTip('修改選取照片的檔案名稱（快捷鍵 F2；多選 2 張以上自動進入批次編號改名）')
         self.delete_btn = QPushButton('🗑 刪除照片')
-        self.delete_btn.setToolTip('刪除 05.otherPic 中選取的照片（快捷鍵 Delete，移至資源回收筒；僅在 05.otherPic 內顯示）')
+        self.delete_btn.setToolTip('直接刪除 05.otherPic 中選取的照片（快捷鍵 Delete，不再確認；移至資源回收筒，刪錯可還原或重新複製；僅在 05.otherPic 內顯示）')
         self.delete_btn.setStyleSheet('QPushButton{color:#b91c1c;} QPushButton:disabled{color:#94a3b8;}')
         self.delete_btn.hide()
         self.std_btn = QPushButton('📐 統一出圖格式')
@@ -1016,7 +1029,7 @@ class ShortcutPhotoExplorer(QWidget):
         self.splitter.setSizes([230, 440, 420])
 
     def _install_shortcuts(self):
-        """方向鍵／PageUp／PageDown 切換照片、F2 改名、Delete 刪除的快捷鍵。"""
+        """方向鍵／PageUp／PageDown 切換照片、F2 改名、Delete 刪除、Ctrl+D 複製到 05.otherPic 的快捷鍵。"""
         for key, step in ((Qt.Key.Key_Right, 1), (Qt.Key.Key_Left, -1), (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_PageUp, -1)):
             QShortcut(QKeySequence(key), self, lambda s=step: self.step_image(s),
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -1024,6 +1037,13 @@ class ShortcutPhotoExplorer(QWidget):
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self, self._delete_shortcut_triggered,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(COPY_TO_OTHER_PIC_KEY), self, self._copy_shortcut_triggered,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _copy_shortcut_triggered(self):
+        """Ctrl+D：把選取的照片複製到目前橋梁的 05.otherPic（已在 05.otherPic 內時不動作）。"""
+        if self._copy_target and not self.is_in_other_pic() and self._selected_image_rows():
+            self.copy_selected()
 
     def set_detached_state(self, detached: bool):
         """更新「拆到副螢幕／收回主視窗」按鈕文字與提示。"""
@@ -1740,7 +1760,7 @@ class ShortcutPhotoExplorer(QWidget):
         return deleted_paths
 
     def delete_selected(self):
-        """刪除 05.otherPic 中選取的一張或多張照片（含確認對話框）。"""
+        """直接刪除 05.otherPic 中選取的一張或多張照片（不跳確認；移至資源回收筒，刪錯可還原或重新複製）。"""
         if not self.is_in_other_pic():
             QMessageBox.information(self, '刪除照片', '安全保護：僅在 05.otherPic 資料夾內提供刪除照片功能，不會刪除原始照片資料夾檔案。')
             return
@@ -1748,7 +1768,15 @@ class ShortcutPhotoExplorer(QWidget):
         if not rows:
             QMessageBox.information(self, '刪除照片', '請先點選要刪除的照片（Ctrl／Shift 可多選）。')
             return
-        self.delete_photos(rows, confirm=True)
+        removed = self.delete_photos(rows, confirm=False)
+        if removed:
+            try:
+                from bridgefill.ui import theme
+                msg = (f'🗑 已刪除 {removed[0].name}' if len(removed) == 1 else f'🗑 已刪除 {len(removed)} 張照片') + \
+                    '（已移至資源回收筒，可還原）'
+                theme.show_toast(self.window(), msg, kind='info')
+            except Exception:  # noqa: BLE001 - 提示失敗不影響刪除
+                pass
 
     def _show_list_context_menu(self, pos):
         item = self.list.itemAt(pos)
@@ -1766,7 +1794,7 @@ class ShortcutPhotoExplorer(QWidget):
             if len(img_rows) == 1:
                 menu.addAction('以預設程式開啟', self.open_current_file)
             if self._copy_target and not in_other:
-                menu.addAction(self.copy_button.text(), self.copy_selected)
+                menu.addAction(f'{self.copy_button.text()}\t{COPY_TO_OTHER_PIC_KEY}', self.copy_selected)
             menu.addSeparator()
         menu.addAction('開啟資料夾', self.open_current_folder)
         menu.addAction('↻ 重新整理', self.refresh_current)
@@ -1805,10 +1833,7 @@ class ShortcutPhotoExplorer(QWidget):
                 continue
             shutil.copy2(p, dest)
             copied += 1
-        QMessageBox.information(
-            self, '複製照片',
-            f'已複製 {copied} 張到\n{self._copy_target}' + (f'\n（{skipped} 張同名檔已存在，未覆蓋）' if skipped else ''),
-        )
+        _notify_copied(self, copied, skipped, self._copy_target)
 
     def _update_nav_buttons(self):
         self.back_btn.setEnabled(bool(self._history))
@@ -1873,7 +1898,11 @@ class PhotoBrowser(QWidget):
         self.open_button = QPushButton('以預設程式開啟')
         self.open_button.clicked.connect(self.open_current)
         self.copy_button = QPushButton(copy_label)
+        self.copy_button.setToolTip(f'把選取的照片複製到 05.otherPic（快捷鍵 {COPY_TO_OTHER_PIC_KEY}）')
         self.copy_button.clicked.connect(self.copy_selected)
+        QShortcut(QKeySequence(COPY_TO_OTHER_PIC_KEY), self,
+                  lambda: self.copy_selected() if self.copy_target is not None and self.selected_paths() else None,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.size_slider = QSlider(Qt.Orientation.Horizontal)
         self.size_slider.setRange(80, 320)
         self.size_slider.setValue(self.thumb)
@@ -2065,10 +2094,7 @@ class PhotoBrowser(QWidget):
                 continue
             shutil.copy2(p, dest)
             copied += 1
-        QMessageBox.information(
-            self, '複製照片',
-            f'已複製 {copied} 張到\n{self.copy_target}' + (f'\n（{skipped} 張同名檔已存在，未覆蓋）' if skipped else ''),
-        )
+        _notify_copied(self, copied, skipped, self.copy_target)
 
     def _update_buttons(self):
         has = self.current_path() is not None
