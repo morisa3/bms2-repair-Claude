@@ -226,7 +226,6 @@ class SideElevationCanvas(QWidget):
         total_h = below + g_h + deck_t + rail_h
 
         compact = rect.height() < 240
-        vis_anns = self.overlay.visible_items()
         pad_l = 88.0 if compact else 112.0
         pad_r = self.overlay.callout_pad_r(rect.width(), 48.0 if compact else 64.0, lo=220.0, frac=0.28)
         pad_t = 34.0 if compact else 42.0

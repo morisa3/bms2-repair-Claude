@@ -1836,7 +1836,7 @@ def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_pat
         DefectAnnotation(id='s2', view=VIEW_SECTION, span_index=1, x=6.0, y=0.6, width=1.0, height=0.3, target_no='No.3'),
         DefectAnnotation(id='l1', view=VIEW_SIDE_LEFT, span_index=1, x=3.0, y=0.2, width=2.0, height=0.6, target_no='No.4'),
     ])
-    assert ov_sec.callout_pad_r(900.0, 98.0) >= 270.0
+    assert ov_sec.callout_pad_r(900.0, 98.0) >= 260.0
     sd.show_tab(2)
     pump(30)
     assert ov_side.callout_pad_r(900.0, 64.0) >= 220.0
@@ -1850,3 +1850,31 @@ def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_pat
         assert r.right() <= c.width() + 6 and r.bottom() <= c.height() + 6
     assert not rects[0].intersects(rects[1].adjusted(0, 3, 0, -3))
     panel.deleteLater()
+
+
+def test_v221003_callout_font_consistent_and_manual_line_wrap():
+    """v2.21.003：各製圖區引線說明字高一致（上限 13px×放大倍率）；說明文字自行依字寬斷行，不靠 Qt 自動換行。"""
+    from bridgerepair.core.cad.callouts import wrap_text_lines
+    from bridgerepair.ui.annotation_overlay import WorldTransform
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
+
+    QApplication.instance() or QApplication([])
+    measure = lambda s: 10.0 * len(s)  # noqa: E731
+    lines = wrap_text_lines('維修位置:主梁／上構（xR=1.10m, Z=0.60m）\n劣化類型:混凝土剝落鋼筋外露', 120.0, measure)
+    assert all(measure(ln) <= 120.0 for ln in lines)
+    assert ''.join(lines).replace(' ', '') == '維修位置:主梁／上構（xR=1.10m,Z=0.60m）劣化類型:混凝土剝落鋼筋外露'
+    assert '1.10m' in ''.join(lines)          # 英數字串不拆開
+    assert any('1.10m' in ln for ln in lines)
+
+    sd = SectionDiagramWidget()
+    small = WorldTransform(80.0, 60.0, 70.0, 70.0, 8.0, 3.0)        # 橫斷面：每公尺像素多
+    big = WorldTransform(80.0, 60.0, 30.0, 30.0, 8.0, 16.0)         # 平面圖
+    f_sec, w_sec = sd.bridge_canvas.overlay._callout_font_and_wrap(small)
+    f_plan, _w = sd.plan_canvas.overlay._callout_font_and_wrap(big)
+    assert f_sec.pixelSize() <= 13 and f_plan.pixelSize() <= 13
+    assert abs(f_sec.pixelSize() - f_plan.pixelSize()) <= 2
+    assert w_sec < 420.0
+    sd.bridge_zoom.set_zoom(2.0)
+    f_z, _ = sd.bridge_canvas.overlay._callout_font_and_wrap(small)
+    assert f_z.pixelSize() > f_sec.pixelSize()
+    sd.deleteLater()

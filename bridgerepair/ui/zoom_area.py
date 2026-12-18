@@ -69,6 +69,7 @@ class ZoomArea(QScrollArea):
         cy_c = (vs.value() + ay) - old_py
         world = self._world_at_canvas(cx_c, cy_c)
         self._zoom = z
+        self._canvas.setProperty('zoom', float(z))   # 引線說明字高隨放大倍率縮放
         self._apply_size()
         ratio = z / old
         self._scroll_to(self._pad_x + cx_c * ratio - ax, self._pad_y + cy_c * ratio - ay, world=world, anchor=(ax, ay))

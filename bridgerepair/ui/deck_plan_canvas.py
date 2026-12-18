@@ -200,7 +200,7 @@ class DeckPlanCanvas(QWidget):
         has_callouts = self.overlay.show_callouts and bool(vis_anns)
         pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if has_callouts else 64.0
         pad_t = 52.0
-        pad_b = 98.0 if self._flow_dir in (FLOW_L2R, FLOW_R2L) else 84.0
+        pad_b = 112.0 if self._flow_dir in (FLOW_L2R, FLOW_R2L) else 98.0
         avail_w = max(120.0, rect.width() - pad_l - pad_r)
         avail_h = max(140.0, rect.height() - pad_t - pad_b)
 
@@ -514,7 +514,8 @@ class DeckPlanCanvas(QWidget):
         deck_l, deck_r, full_w, m, span_b, sup_h = st.deck_l, st.deck_r, st.full_w, st.m, st.span_b, st.sup_h
         wx = st.wx
         # 下側：內層為各構件寬度（懸臂／主梁／板間距），外層為全寬
-        bot_y_in = span_b + sup_h + 10
+        bot_y_in = span_b + sup_h + 24          # 尺寸線離開橋台帶／橫隔梁編號，不壓圖面
+        ext_from_b = span_b + sup_h + 5         # 尺寸界線由圖形下緣外側起畫，不穿過橋台帶
         comp_xs = [0.0]
         if self._layer_mode == 'upper' and m.railing_width_m > 0.05:
             comp_xs.extend([round(m.railing_width_m, 4), round(full_w - m.railing_width_m, 4)])
@@ -528,10 +529,10 @@ class DeckPlanCanvas(QWidget):
             for xa, xb in zip(comp_xs, comp_xs[1:]):
                 if xb - xa > 0.02:
                     _arrow_h(p, wx(xa), wx(xb), bot_y_in, f'{int(round((xb - xa) * 100))}', _DIM, above=False,
-                             font_size=7.2, ext_from=span_b + 2)
+                             font_size=7.2, ext_from=ext_from_b)
         bot_y_out = bot_y_in + (18 if has_inner else 0)
         _arrow_h(p, deck_l, deck_r, bot_y_out, f'全寬 {fmt_num(full_w, 2)} m', _DIM, above=False,
-                 font_size=8.2, ext_from=span_b + 2)
+                 font_size=8.2, ext_from=ext_from_b)
 
     def _plan_draw_axis(self, p, rect, st):
         """8. 左下角座標軸（紅點＋Y 軸里程增加方向↑＋X 軸由左至右→）。"""
@@ -629,7 +630,7 @@ class DeckPlanCanvas(QWidget):
         is_full_all, m, rot270 = st.is_full_all, st.m, st.rot270
         vis_anns = self.overlay.visible_items()
         has_callouts = self.overlay.show_callouts and bool(vis_anns)
-        pad_l = 128.0
+        pad_l = 142.0
         pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if has_callouts else 92.0
         pad_t = 76.0
         pad_b = 88.0
@@ -861,7 +862,8 @@ class DeckPlanCanvas(QWidget):
         deck_b, deck_t, full_w, m, py_of_x = st.deck_b, st.deck_t, st.full_w, st.m, st.py_of_x
         span_l_px, sup_w = st.span_l_px, st.sup_w
         # 左側：內層構件寬（護欄／淨寬 或 懸臂／主梁／板間距）＋外層全寬
-        left_x_in = span_l_px - sup_w - 12.0
+        left_x_in = span_l_px - sup_w - 26.0       # 尺寸線離開橋台帶，不壓圖面
+        ext_from_l = span_l_px - sup_w - 5.0
         comp_xs = [0.0]
         if self._layer_mode == 'upper' and m.railing_width_m > 0.05:
             comp_xs.extend([round(m.railing_width_m, 4), round(full_w - m.railing_width_m, 4)])
@@ -875,10 +877,10 @@ class DeckPlanCanvas(QWidget):
             for xa, xb in zip(comp_xs, comp_xs[1:]):
                 if xb - xa > 0.02:
                     _arrow_v(p, left_x_in, py_of_x(xb), py_of_x(xa), f'{int(round((xb - xa) * 100))}', _DIM,
-                             right=False, font_size=7.2, ext_from=span_l_px - 2)
+                             right=False, font_size=7.2, ext_from=ext_from_l)
         left_x_out = left_x_in - (26.0 if has_left_w else 0.0)
         _arrow_v(p, left_x_out, deck_t, deck_b, f'全寬 {fmt_num(full_w, 2)} m', _DIM, right=False,
-                 font_size=8.2, ext_from=span_l_px - 2)
+                 font_size=8.2, ext_from=ext_from_l)
 
     def _rot_draw_axis_and_flow(self, p, rect, st):
         """橫向平面圖：座標軸說明文字與水流方向箭頭。"""

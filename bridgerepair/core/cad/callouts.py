@@ -76,6 +76,40 @@ def wrap_formula_lines(text: str, max_w: float, measure) -> str:
     return '\n'.join(out)
 
 
+_BREAK_AFTER = set('、，,；;：:）)]」+=*/ ')
+_BREAK_BEFORE = set('（([「')
+
+
+def wrap_text_lines(text: str, max_w: float, measure) -> list[str]:
+    """逐行依實際字寬斷行（不依賴 Qt 自動換行：Windows 中文字串常不在字間斷行而被截掉）。
+
+    優先在 、，；：）+ = * 等符號後或中文字間斷開；英數連續字串（例 1S2-2、3.00m）盡量不拆開。
+    """
+    out: list[str] = []
+    if max_w <= 0:
+        return str(text).split('\n')
+    for line in str(text).split('\n'):
+        while line and measure(line) > max_w:
+            cut = 0
+            for i in range(1, len(line) + 1):
+                if measure(line[:i]) > max_w:
+                    break
+                cut = i
+            cut = max(1, cut)
+            best = 0
+            for j in range(cut, 0, -1):
+                a, b = line[j - 1], line[j] if j < len(line) else ''
+                if a in _BREAK_AFTER or b in _BREAK_BEFORE or ord(a) > 0x2E80 or (b and ord(b) > 0x2E80):
+                    best = j
+                    break
+            if best < max(1, cut // 3):
+                best = cut
+            out.append(line[:best].rstrip())
+            line = line[best:].lstrip()
+        out.append(line)
+    return out
+
+
 def wrap_callout_for_cad(text: str, char_h: float, width: float) -> str:
     """CAD MTEXT 用：依字寬估算斷開過長算式（ZWCAD／AutoCAD 不會在無空白的英數串中自動換行）。"""
     return wrap_formula_lines(text, width, lambda s: sum(_char_w(c) for c in s) * char_h)

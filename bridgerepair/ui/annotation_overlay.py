@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import math
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen
 
 from ..core.annotations import (
     REPAIR_TYPE_CLEAN,
@@ -232,10 +232,18 @@ class InteractiveAnnotationOverlay(QObject):
         k = max(0.5, float(self._sheet_scale or 100) / 100.0)
         px_per_m = max(1.0, min(float(tf.sx), float(tf.sy)))
         # CAD char_height 為字元頂高，約等於 Qt pixelSize * 0.8，故乘 1.25 對齊實測視覺高度
-        font_px = max(7, min(44, int(round(CALLOUT_TEXT_H * k * px_per_m * 1.25))))
+        raw_px = max(1.0, CALLOUT_TEXT_H * k * px_per_m * 1.25)
+        # 各製圖區（平面／橫斷面／側視／橋墩）字高一致：以畫面字高上限 13px（隨放大倍率等比放大）為準，
+        # 避免橫斷面、側視因圖形較小、每公尺像素較多而文字特別大、壓到圖面；欄寬隨字高同比例縮放（每行字數不變）
+        try:
+            zoom = float(self._canvas.property('zoom') or 1.0)
+        except (TypeError, ValueError):
+            zoom = 1.0
+        cap = max(9.0, 13.0 * zoom)
+        font_px = int(round(max(7.0, min(cap, raw_px))))
         font = QFont('Microsoft JhengHei')
         font.setPixelSize(font_px)
-        wrap_w_px = max(110.0, CALLOUT_RESERVE_W_M * k * px_per_m)
+        wrap_w_px = max(110.0, CALLOUT_RESERVE_W_M * k * px_per_m * (font_px / raw_px))
         return font, wrap_w_px
 
     def callout_pad_r(self, rect_w: float, default: float, *, lo: float = 210.0, hi: float = 330.0, frac: float = 0.30) -> float:
@@ -752,7 +760,7 @@ class InteractiveAnnotationOverlay(QObject):
 
     def _paint_callouts(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation]):
         """與 DXF 相同的配置：連續尺寸（cm）＋同引線群組共用引線＋圖面右側說明文字（防底部裁切）。"""
-        from ..core.cad.callouts import wrap_formula_lines
+        from ..core.cad.callouts import wrap_formula_lines, wrap_text_lines
         from ..core.cad_export import format_group_callout
         p.save()
         dim_pen = QPen(QColor('#b91c1c'), 1.0)
@@ -806,7 +814,7 @@ class InteractiveAnnotationOverlay(QObject):
             return
         callout_font, wrap_w_px = self._callout_font_and_wrap(tf)
         p.setFont(callout_font)
-        fm_c = QFontMetrics(callout_font)
+        fm_c = QFontMetricsF(callout_font, p.device())     # 以實際繪圖裝置量字寬（高 DPI 縮放時與繪出寬度一致）
         lh = fm_c.height() + 1
         left_edge_px = min(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
         right_edge_px = max(tf.to_px(0, 0).x(), tf.to_px(tf.max_x_m, tf.max_y_m).x())
@@ -839,14 +847,12 @@ class InteractiveAnnotationOverlay(QObject):
                     ww = min(wrap_w_px, canvas_w - btx - 8.0)
                 ww = max(110.0, ww)      # 畫布右側空間不足時縮窄欄寬換行，避免文字（含總和）超出畫布被截掉
                 # 過長算式於 + ／ = 後斷行（Qt 不會在無空白英數串中換行，合併多筆時總和會被截掉）
-                full_txt = wrap_formula_lines(format_group_callout(g, tf.max_x_m), ww - 2.0, fm_c.horizontalAdvance)
-                br = fm_c.boundingRect(
-                    QRect(0, 0, int(ww), 2400),
-                    Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-                    full_txt,
-                )
-                block_w = max(60.0, min(ww, float(br.width()) + 4.0))
-                block_h = max(float(lh), float(br.height()) + 2.0)
+                full_txt = wrap_formula_lines(format_group_callout(g, tf.max_x_m), ww - 4.0, fm_c.horizontalAdvance)
+                # 自行依實際字寬逐行斷開（Windows 上 Qt 不一定在中文字間自動換行，長行會被截掉）
+                lines_c = wrap_text_lines(full_txt, ww - 4.0, fm_c.horizontalAdvance)
+                full_txt = '\n'.join(lines_c)
+                block_w = max(60.0, min(ww, max((fm_c.horizontalAdvance(ln) for ln in lines_c), default=0.0) + 4.0))
+                block_h = max(float(lh), fm_c.lineSpacing() * len(lines_c) + 2.0)
                 if lside == 'left':
                     btx = max(6.0, left_edge_px - 36.0 - block_w + dx_px)
                     want_rail = tops_px[key] - 14.0 + dy_px
@@ -871,7 +877,7 @@ class InteractiveAnnotationOverlay(QObject):
             callout_font = QFont(callout_font)
             callout_font.setPixelSize(max(7, int(callout_font.pixelSize() * 0.86)))
             p.setFont(callout_font)
-            fm_c = QFontMetrics(callout_font)
+            fm_c = QFontMetricsF(callout_font, p.device())
             lh = fm_c.height() + 1
 
         # 若最底端說明超出畫布底緣，由下往上微幅推回畫布內（不重疊）
@@ -908,7 +914,7 @@ class InteractiveAnnotationOverlay(QObject):
             p.setPen(QColor('#1e3a8a'))
             p.drawText(
                 QRectF(btx, top, blk['ww'], bh + 4.0),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextDontClip,
                 blk['text'],
             )
         p.restore()
