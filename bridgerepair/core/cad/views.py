@@ -39,6 +39,7 @@ from ..section import (
     KIND_T_GIRDER,
     PCI_TYPES,
     SectionModel,
+    side_railing_lines,
 )
 from ..sheet_layout import (
     DETAIL_MAG,
@@ -1081,6 +1082,9 @@ def _draw_side_elevation(
     _rect(msp, gx0, y_dbot, gx1 - gx0, deck_t, layer=STRUCT_LAYER)
     if show_railing and rail_h > 0.01:
         _rect(msp, gx0, y_dtop, gx1 - gx0, rail_h, layer=STRUCT_LAYER)
+        # 紐澤西 TYPE-B：外凸折點水平線（距護欄頂 0.40m）
+        for h_line in side_railing_lines(sec.railing_type, rail_h):
+            msp.add_line((gx0, y_dtop + h_line), (gx1, y_dtop + h_line), dxfattribs={'layer': STRUCT_LAYER})
 
     # 既有尺寸放左側（護欄高／板厚／主梁高分開標註）與下側（跨長），右側淨空給引線說明
     dim_x = min(ox, ext_left) - 0.95 * k

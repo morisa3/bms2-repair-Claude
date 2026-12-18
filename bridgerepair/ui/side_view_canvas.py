@@ -16,7 +16,7 @@ from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
     PierModel,
 )
-from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num, side_railing_lines
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
@@ -380,10 +380,17 @@ class SideElevationCanvas(QWidget):
             p.setBrush(QColor('#f1f5f9'))
             p.setPen(QPen(_OUTLINE, 1.3))
             p.drawRect(QRectF(gx0, y_rail_top, gx1 - gx0, rail_h_px))
-            if rail_h_px >= 12.0:
+            # 紐澤西 TYPE-B：外凸折點水平線（距護欄頂 0.40m）
+            lbl_rect = QRectF(gx0, y_rail_top, gx1 - gx0, rail_h_px)
+            px_per_m = rail_h_px / max(rail_h, 1e-6)
+            for h_line in side_railing_lines(st.sec.railing_type, rail_h):
+                y_line = y_deck_top - h_line * px_per_m
+                p.drawLine(QPointF(gx0, y_line), QPointF(gx1, y_line))
+                lbl_rect = QRectF(gx0, y_rail_top, gx1 - gx0, max(2.0, y_line - y_rail_top))
+            if lbl_rect.height() >= 12.0:
                 p.setPen(QColor('#334155'))
                 p.setFont(QFont('Microsoft JhengHei', 7.5 if compact else 7.8, QFont.Weight.Bold))
-                p.drawText(QRectF(gx0, y_rail_top, gx1 - gx0, rail_h_px), Qt.AlignmentFlag.AlignCenter, '上構：橋護欄＋橋面板側面')
+                p.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, '上構：橋護欄＋橋面板側面')
 
         for r_lab, txt in labels:
             draw_label_in_block(p, r_lab, txt)

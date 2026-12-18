@@ -2569,3 +2569,34 @@ def test_v225_quantity_split_by_method_and_user_default_methods():
         set_user_method_options({})
     assert default_method(REPAIR_TYPE_REBAR) == '混凝土剝落(鋼筋裸露)修補，詳圖ST-9a'
     assert uhpc in builtin_method_options(REPAIR_TYPE_REBAR)
+
+
+def test_v225001_nj_type_b_side_view_step_line():
+    """v2.25.001：紐澤西 TYPE-B 護欄於側視圖距護欄頂 0.40m 加畫外凸折線（畫面與 DXF）；其他型式不加。"""
+    import ezdxf
+    from bridgerepair.core.cad.views import _draw_side_elevation
+    from bridgerepair.core.diaphragm import DeckPlanModel
+    from bridgerepair.core.section import (
+        RAILING_NJ_A, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE, SectionModel, side_railing_lines,
+    )
+
+    assert side_railing_lines(RAILING_NJ_B, 0.85) == [0.45]
+    assert side_railing_lines('紐澤西護欄 TYPE-B', 0.75) == [0.35]
+    assert side_railing_lines(RAILING_NJ_B_PIPE, 1.10) == [round(1.10 * 0.72 - 0.40, 4)]
+    assert side_railing_lines(RAILING_NJ_A, 0.85) == [] and side_railing_lines(RAILING_OPEN_2PIPE, 1.0) == []
+    assert side_railing_lines(RAILING_NJ_B, 0.40) == []
+
+    def horiz_lines(rail_type):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        sec = SectionModel(railing_type=rail_type, railing_height=0.75, deck_thickness=0.2, girder_height=1.1,
+                           full_width=8.1)
+        _draw_side_elevation(msp, sec, DeckPlanModel(span_length_m=15.0), 0.0, 0.0, [], scale=100, k=1.0)
+        return [e for e in msp if e.dxftype() == 'LINE' and abs(e.dxf.start.y - e.dxf.end.y) < 1e-9]
+
+    base = horiz_lines(RAILING_NJ_A)
+    with_b = horiz_lines(RAILING_NJ_B)
+    extra = len(with_b) - len(base)
+    assert extra == 1
+    ys = {round(e.dxf.start.y, 4) for e in with_b} - {round(e.dxf.start.y, 4) for e in base}
+    assert len(ys) == 1

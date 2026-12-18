@@ -139,6 +139,28 @@ def normalize_railing_type(text: str | None) -> str:
     return RAILING_BLOCK_CONTINUOUS
 
 
+NJ_B_STEP_FROM_TOP_M = 0.40   # 紐澤西 TYPE-B 外側凸出折點距護欄（混凝土）頂 40cm（30＋5 截角＋5 外凸）
+NJ_PIPE_BARRIER_RATIO = 0.72  # 紐澤西＋鋼管：混凝土護欄占總高比例（與橫斷面繪圖一致）
+
+
+def side_railing_lines(railing_type: str | None, railing_height_m: float) -> list[float]:
+    """側視圖護欄立面需另畫的水平線高度（m，自橋面頂起算）。
+
+    紐澤西 TYPE-B 外側有一段外凸，側視時可見其折線：距護欄頂 0.40m 畫一條水平線；
+    TYPE-B＋鋼管以混凝土護欄頂起算。其他型式不加線。
+    """
+    rt = normalize_railing_type(railing_type)
+    h = float(railing_height_m or 0.0)
+    if rt == RAILING_NJ_B:
+        top = h
+    elif rt == RAILING_NJ_B_PIPE:
+        top = h * NJ_PIPE_BARRIER_RATIO
+    else:
+        return []
+    y = top - NJ_B_STEP_FROM_TOP_M
+    return [round(y, 4)] if y > 0.05 else []
+
+
 def nj_type_a_top_width(railing_width_m: float) -> float:
     """紐澤西護欄(Type-A) 頂部寬度 (m)：依單側護欄底寬 (全寬 - 淨寬)/2 動態調整。
 
