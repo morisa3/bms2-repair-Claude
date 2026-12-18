@@ -141,7 +141,7 @@ class PierElevationCanvas(QWidget):
         total_h_m = deck_h + girder_h + bear_h + cap_h + pier_h + foot_h + 0.3
 
         pad_l = 96.0
-        pad_r = 108.0
+        pad_r = self.overlay.callout_pad_r(rect.width(), 108.0)
         pad_t = 58.0
         pad_b = 64.0
         avail_w = max(120.0, rect.width() - pad_l - pad_r)

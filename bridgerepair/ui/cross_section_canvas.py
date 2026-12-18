@@ -466,6 +466,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._show_abut = False
         self._flow_dir = FLOW_NONE
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SECTION, self)
+        self.overlay.callout_gap_px = 80.0   # 右側有板厚／梁高尺寸，引線說明需再往外避開
         self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -588,6 +589,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         # 留白給標註（上下左右）
         pad_l, pad_r, pad_t, pad_b = 86.0, 98.0, 66.0, 74.0
+        pad_r = self.overlay.callout_pad_r(rect.width(), pad_r, lo=270.0, hi=390.0, frac=0.36)   # 含右側板厚／梁高尺寸寬
         avail_w = max(40.0, rect.width() - pad_l - pad_r)
         avail_h = max(40.0, rect.height() - pad_t - pad_b)
         scale = min(avail_w / max(total_w, 0.5), avail_h / max(total_h, 0.5))
@@ -864,6 +866,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             total_h += section_abutment_extra_height(abut)
 
         pad_l, pad_r, pad_t, pad_b = 86.0, 98.0, 74.0, 78.0
+        pad_r = self.overlay.callout_pad_r(rect.width(), pad_r, lo=270.0, hi=390.0, frac=0.36)   # 含右側板厚／梁高尺寸寬
         avail_w = max(40.0, rect.width() - pad_l - pad_r)
         avail_h = max(40.0, rect.height() - pad_t - pad_b)
         scale = min(avail_w / max(total_w, 0.5), avail_h / max(total_h, 0.5))

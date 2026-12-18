@@ -238,6 +238,15 @@ class InteractiveAnnotationOverlay(QObject):
         wrap_w_px = max(110.0, CALLOUT_RESERVE_W_M * k * px_per_m)
         return font, wrap_w_px
 
+    def callout_pad_r(self, rect_w: float, default: float, *, lo: float = 210.0, hi: float = 330.0, frac: float = 0.30) -> float:
+        """有引線說明時右側預留文字欄寬（平面／斷面／側視／橋墩共用，避免說明被畫布右緣裁切）。"""
+        if not self.show_callouts:
+            return default
+        for a in self.visible_items():
+            if normalize_repair_type(a.repair_type) != REPAIR_TYPE_CLEAN and a.leader_side not in ('center', 'left'):
+                return max(default, min(hi, max(lo, float(rect_w) * frac)))
+        return default
+
     def set_enabled(self, enabled: bool):
         self._enabled = bool(enabled)
         if not self._enabled:
@@ -805,56 +814,67 @@ class InteractiveAnnotationOverlay(QObject):
         tops_px = {k: min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in g) for k, g in groups.items()}
         order = sorted(groups, key=lambda k: tops_px[k])
 
-        blocks: list[dict] = []
-        cur_top = 8.0
-        for b_idx, key in enumerate(order):
-            g = groups[key]
-            lead = g[0]
-            lside = lead.leader_side or 'right'
-            px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
-            px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
-            dx_px = float(lead.leader_dx or 0.0) * px_per_x
-            dy_px = -float(lead.leader_dy or 0.0) * px_per_y
-            canvas_w = float(self._canvas.width())
-            if lside == 'left':
-                btx = None
-                ww = min(wrap_w_px, left_edge_px - 42.0 + dx_px)
-            elif lside in ('top', 'bottom'):
-                btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
-                ww = min(wrap_w_px, canvas_w - btx - 8.0)
-            else:
-                btx = tx_default + dx_px
-                ww = min(wrap_w_px, canvas_w - btx - 8.0)
-            ww = max(110.0, ww)      # 畫布右側空間不足時縮窄欄寬換行，避免文字（含總和）超出畫布被截掉
-            # 過長算式於 + ／ = 後斷行（Qt 不會在無空白英數串中換行，合併多筆時總和會被截掉）
-            full_txt = wrap_formula_lines(format_group_callout(g, tf.max_x_m), ww - 2.0, fm_c.horizontalAdvance)
-            br = fm_c.boundingRect(
-                QRect(0, 0, int(ww), 2400),
-                Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-                full_txt,
-            )
-            block_w = max(60.0, min(ww, float(br.width()) + 4.0))
-            block_h = max(float(lh), float(br.height()) + 2.0)
-            if lside == 'left':
-                btx = max(6.0, left_edge_px - 36.0 - block_w + dx_px)
-                want_rail = tops_px[key] - 14.0 + dy_px
-            elif lside == 'top':
-                want_rail = max(8.0, tops_px[key] - block_h - 18.0 + dy_px)
-            elif lside == 'bottom':
-                bot_px = max(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).bottom() for a in g)
-                want_rail = bot_px + 22.0 + dy_px
-            else:
-                want_rail = tops_px[key] - 14.0 + dy_px
-            top = max(want_rail - lh / 2.0, cur_top if b_idx > 0 else 8.0) if lside == 'right' else max(8.0, want_rail)
-            blocks.append({
-                'key': key, 'group': g, 'text': full_txt, 'top': top,
-                'w': block_w, 'h': block_h, 'tx': btx, 'side': lside, 'ww': ww,
-            })
-            if lside == 'right':
-                cur_top = top + block_h + 6.0
+        # 右側說明欄總高超過畫布高度時逐步縮小字高（不低於 7px），避免多組說明互相重疊
+        max_bottom = float(self._canvas.height() - 6)
+        for _shrink in range(10):
+            blocks: list[dict] = []
+            cur_top = 8.0
+            for b_idx, key in enumerate(order):
+                g = groups[key]
+                lead = g[0]
+                lside = lead.leader_side or 'right'
+                px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
+                px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
+                dx_px = float(lead.leader_dx or 0.0) * px_per_x
+                dy_px = -float(lead.leader_dy or 0.0) * px_per_y
+                canvas_w = float(self._canvas.width())
+                if lside == 'left':
+                    btx = None
+                    ww = min(wrap_w_px, left_edge_px - 42.0 + dx_px)
+                elif lside in ('top', 'bottom'):
+                    btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
+                    ww = min(wrap_w_px, canvas_w - btx - 8.0)
+                else:
+                    btx = tx_default + dx_px
+                    ww = min(wrap_w_px, canvas_w - btx - 8.0)
+                ww = max(110.0, ww)      # 畫布右側空間不足時縮窄欄寬換行，避免文字（含總和）超出畫布被截掉
+                # 過長算式於 + ／ = 後斷行（Qt 不會在無空白英數串中換行，合併多筆時總和會被截掉）
+                full_txt = wrap_formula_lines(format_group_callout(g, tf.max_x_m), ww - 2.0, fm_c.horizontalAdvance)
+                br = fm_c.boundingRect(
+                    QRect(0, 0, int(ww), 2400),
+                    Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+                    full_txt,
+                )
+                block_w = max(60.0, min(ww, float(br.width()) + 4.0))
+                block_h = max(float(lh), float(br.height()) + 2.0)
+                if lside == 'left':
+                    btx = max(6.0, left_edge_px - 36.0 - block_w + dx_px)
+                    want_rail = tops_px[key] - 14.0 + dy_px
+                elif lside == 'top':
+                    want_rail = max(8.0, tops_px[key] - block_h - 18.0 + dy_px)
+                elif lside == 'bottom':
+                    bot_px = max(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).bottom() for a in g)
+                    want_rail = bot_px + 22.0 + dy_px
+                else:
+                    want_rail = tops_px[key] - 14.0 + dy_px
+                top = max(want_rail - lh / 2.0, cur_top if b_idx > 0 else 8.0) if lside == 'right' else max(8.0, want_rail)
+                blocks.append({
+                    'key': key, 'group': g, 'text': full_txt, 'top': top,
+                    'w': block_w, 'h': block_h, 'tx': btx, 'side': lside, 'ww': ww,
+                })
+                if lside == 'right':
+                    cur_top = top + block_h + 6.0
+
+            right_h = sum(b['h'] + 6.0 for b in blocks if b['side'] == 'right')
+            if right_h + 8.0 <= max_bottom or callout_font.pixelSize() <= 7:
+                break
+            callout_font = QFont(callout_font)
+            callout_font.setPixelSize(max(7, int(callout_font.pixelSize() * 0.86)))
+            p.setFont(callout_font)
+            fm_c = QFontMetrics(callout_font)
+            lh = fm_c.height() + 1
 
         # 若最底端說明超出畫布底緣，由下往上微幅推回畫布內（不重疊）
-        max_bottom = float(self._canvas.height() - 6)
         if blocks and blocks[-1]['top'] + blocks[-1]['h'] > max_bottom:
             blocks[-1]['top'] = max(24.0, max_bottom - blocks[-1]['h'])
             for i in range(len(blocks) - 2, -1, -1):

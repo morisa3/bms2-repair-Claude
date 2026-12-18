@@ -1782,3 +1782,71 @@ def test_v219_ux_layout_overscroll_manual_side_and_scale_callout():
     sd.plan_canvas.render_to(qp, img.rect())
     qp.end()
     panel.deleteLater()
+
+
+def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_path):
+    """v2.21.002：放大以游標焦點為中心（不再跳回左上角）；橫斷面／側視有引線說明時預留右側文字欄。"""
+    from PySide6.QtCore import QPointF
+    from bridgerepair.core.annotations import VIEW_SECTION, VIEW_SIDE_LEFT, DefectAnnotation
+
+    QApplication.instance() or QApplication([])
+    lst = tmp_path / 'p.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'girder_height': '1.0', 'girder_width': '0.3', 'cantilever_width': '0.5',
+        'inner_slab_width': '2.35', 'spans': '2', 'length': '30', 'distribution': '2@15M', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1500, 950)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    panel.show()
+    sd = panel.section_diagram
+
+    # 1. 放大：焦點下的世界座標不變（首次放大時捲軸範圍尚未更新也不可跳到左上角）
+    sd.show_tab(0)
+    pump(30)
+    za, c = sd.bridge_zoom, sd.bridge_canvas
+    vp = za.viewport()
+    anchor = QPointF(vp.width() * 0.7, vp.height() * 0.6)
+
+    def world_at():
+        pump(10)
+        c.repaint()
+        pc = c.mapFrom(vp, anchor.toPoint())
+        return c.overlay.transform().to_world(pc.x(), pc.y())
+
+    w0 = world_at()
+    for z in (1.25, 1.5625, 2.44):
+        za.set_zoom(z, anchor)
+        w1 = world_at()
+        assert abs(w1[0] - w0[0]) < 0.1 and abs(w1[1] - w0[1]) < 0.1, (z, w0, w1)
+    assert za.horizontalScrollBar().value() > 0
+    za.reset_zoom()
+
+    # 2. 有引線說明時右側預留文字欄（平面已有；橫斷面、側視不再只留 64～98px）
+    ov_sec = sd.bridge_canvas.overlay
+    ov_side = sd.side_canvas.overlay
+    assert ov_sec.callout_pad_r(900.0, 98.0) == 98.0
+    sd.set_annotations([
+        DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=2.0, y=0.0, width=1.5, height=0.5, target_no='No.2'),
+        DefectAnnotation(id='s2', view=VIEW_SECTION, span_index=1, x=6.0, y=0.6, width=1.0, height=0.3, target_no='No.3'),
+        DefectAnnotation(id='l1', view=VIEW_SIDE_LEFT, span_index=1, x=3.0, y=0.2, width=2.0, height=0.6, target_no='No.4'),
+    ])
+    assert ov_sec.callout_pad_r(900.0, 98.0) >= 270.0
+    sd.show_tab(2)
+    pump(30)
+    assert ov_side.callout_pad_r(900.0, 64.0) >= 220.0
+    # 說明文字區塊不超出畫布、多組不重疊
+    sd.show_tab(0)
+    pump(30)
+    c.repaint()
+    rects = [r for r, _g in ov_sec._callout_rects]
+    assert len(rects) == 2
+    for r in rects:
+        assert r.right() <= c.width() + 6 and r.bottom() <= c.height() + 6
+    assert not rects[0].intersects(rects[1].adjusted(0, 3, 0, -3))
+    panel.deleteLater()

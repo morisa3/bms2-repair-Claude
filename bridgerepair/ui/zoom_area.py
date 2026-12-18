@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QScrollArea, QWidget
 
 ZOOM_MIN = 0.5
@@ -67,12 +67,62 @@ class ZoomArea(QScrollArea):
         # 換算為相對於畫布左上角的座標，再乘倍率並加上新留白偏移，確保游標下定點完全不漂移
         cx_c = (hs.value() + ax) - old_px
         cy_c = (vs.value() + ay) - old_py
+        world = self._world_at_canvas(cx_c, cy_c)
         self._zoom = z
         self._apply_size()
         ratio = z / old
-        hs.setValue(int(round(self._pad_x + cx_c * ratio - ax)))
-        vs.setValue(int(round(self._pad_y + cy_c * ratio - ay)))
+        self._scroll_to(self._pad_x + cx_c * ratio - ax, self._pad_y + cy_c * ratio - ay, world=world, anchor=(ax, ay))
         self.zoom_changed.emit(z)
+
+    def _sync_scroll_ranges(self):
+        """立即依舞台尺寸更新捲軸範圍（QScrollArea 原本延後到下一次版面配置才更新，
+        導致放大時 setValue 被夾在舊範圍 0 而跳回左上角）。"""
+        vp = self.viewport()
+        hs, vs = self.horizontalScrollBar(), self.verticalScrollBar()
+        hs.setRange(0, max(0, self._stage.width() - vp.width()))
+        vs.setRange(0, max(0, self._stage.height() - vp.height()))
+        hs.setPageStep(vp.width())
+        vs.setPageStep(vp.height())
+
+    def _transform(self):
+        ov = getattr(self._canvas, 'overlay', None)
+        tf_fn = getattr(ov, 'transform', None)
+        return tf_fn() if callable(tf_fn) else None
+
+    def _world_at_canvas(self, x: float, y: float):
+        tf = self._transform()
+        if tf is None:
+            return None
+        try:
+            return tf.to_world(x, y)
+        except Exception:
+            return None
+
+    def _scroll_to(self, x: float, y: float, *, world=None, anchor=None):
+        self._sync_scroll_ranges()
+        self.horizontalScrollBar().setValue(int(round(x)))
+        self.verticalScrollBar().setValue(int(round(y)))
+        # 捲軸首次出現會讓 viewport 縮小、範圍重算；下一輪事件迴圈再套用一次，
+        # 並以畫布實際座標轉換校正（各圖面留白為固定像素，放大後圖形位置非等比），確保焦點仍在游標下
+        tx, ty = int(round(x)), int(round(y))
+        QTimer.singleShot(0, lambda: self._reapply_scroll(tx, ty, world, anchor))
+
+    def _reapply_scroll(self, x: int, y: int, world=None, anchor=None):
+        self._sync_scroll_ranges()
+        hs, vs = self.horizontalScrollBar(), self.verticalScrollBar()
+        if world is not None and anchor is not None and self._transform() is not None:
+            self._canvas.repaint()            # 依新尺寸重算座標轉換
+            tf = self._transform()
+            try:
+                pt = tf.to_px(*world)
+                x = int(round(self._canvas.x() + pt.x() - anchor[0]))
+                y = int(round(self._canvas.y() + pt.y() - anchor[1]))
+            except Exception:
+                pass
+        if hs.value() != x:
+            hs.setValue(x)
+        if vs.value() != y:
+            vs.setValue(y)
 
     def zoom_in(self):
         self.set_zoom(self._zoom * ZOOM_STEP)

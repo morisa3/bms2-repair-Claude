@@ -208,7 +208,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.bridge_zoom = ZoomArea(self.bridge_canvas)
         self.canvas_split.addWidget(self.bridge_zoom)
         self.canvas_split.addWidget(self.detail_canvas)
-        self.canvas_split.setSizes([280, 260])
+        self.canvas_split.setStretchFactor(0, 3)
+        self.canvas_split.setStretchFactor(1, 1)
+        self.canvas_split.setSizes([480, 180])   # 橫斷面畫布優先（需容納右側引線說明），主梁細部為輔
         sec_lay.addWidget(self.canvas_split, 1)
         self.diagram_tabs.addTab(sec_page, '📐 橫斷面圖')
 
