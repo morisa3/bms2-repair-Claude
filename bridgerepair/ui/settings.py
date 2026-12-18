@@ -38,6 +38,7 @@ class Settings:
     theme_mode: str = 'light'
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
+    method_options: dict = field(default_factory=dict)   # 自訂預設維修工法 {種類: [工法…]}，第一項＝預設
 
     @classmethod
     def load(cls, path: Path = SETTINGS_FILE) -> 'Settings':

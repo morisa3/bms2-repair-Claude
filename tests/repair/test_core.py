@@ -2532,3 +2532,40 @@ def test_v222_component_pick_location_codes_and_abutment_section_groups(tmp_path
     # 梯形外形以多邊形繪製（非矩形：4 點中 y 值有 3 種以上）
     polys = [e for e in msp.query('LWPOLYLINE') if e.dxf.layer == '2']
     assert any(len({round(p[1], 3) for p in e.get_points()}) >= 3 for e in polys)
+
+
+def test_v225_quantity_split_by_method_and_user_default_methods():
+    """v2.25.000：同種類依維修工法分開計算數量；可自訂預設工法（第一項＝工法空白標註的預設）。"""
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, DefectAnnotation, builtin_method_options, default_method,
+        method_options, method_short, set_user_method_options, summarize_annotations, summary_text,
+    )
+    uhpc = 'UHPC混凝土剝落(鋼筋裸露)修補，詳圖ST-9b'
+    anns = [
+        DefectAnnotation(id='1', width=1.0, height=1.0),
+        DefectAnnotation(id='2', width=0.5, height=1.0),
+        DefectAnnotation(id='3', width=2.0, height=1.0, method=uhpc),
+        DefectAnnotation(id='4', width=1.0, height=0.5, repair_type=REPAIR_TYPE_CRACK),
+    ]
+    bt = summarize_annotations(anns)['by_type']
+    rebar = bt[REPAIR_TYPE_REBAR]
+    assert rebar['quantity'] == 3.5
+    by_m = {m['short']: (m['count'], m['quantity']) for m in rebar['by_method']}
+    assert by_m == {'混凝土剝落(鋼筋裸露)修補': (2, 1.5), 'UHPC混凝土剝落(鋼筋裸露)修補': (1, 2.0)}
+    txt = summary_text(anns)
+    assert '鋼筋外露・混凝土剝落(鋼筋裸露)修補 2 處（合計 1.50 m²）' in txt
+    assert '鋼筋外露・UHPC混凝土剝落(鋼筋裸露)修補 1 處（合計 2.00 m²）' in txt
+    assert '混凝土裂縫 1 處' in txt and '・' not in txt.split('｜')[-1]     # 單一工法照舊不拆
+    assert method_short('裂縫修補，詳圖ST-1\n(含灌注)') == '裂縫修補'
+
+    try:
+        clean = set_user_method_options({REPAIR_TYPE_REBAR: ['自訂修補', ' ', '自訂修補', 'UHPC'], 'bogus': ['x']})
+        assert clean == {REPAIR_TYPE_REBAR: ['自訂修補', 'UHPC']}
+        assert default_method(REPAIR_TYPE_REBAR) == '自訂修補'
+        assert method_options(REPAIR_TYPE_REBAR) == ('自訂修補', 'UHPC')
+        assert anns[0].texts()[1] == '自訂修補' and anns[2].texts()[1] == uhpc    # 已填工法者不受影響
+        assert default_method(REPAIR_TYPE_CRACK) == '裂縫寬度大於0.3mm修補'       # 其他種類沿用內建
+    finally:
+        set_user_method_options({})
+    assert default_method(REPAIR_TYPE_REBAR) == '混凝土剝落(鋼筋裸露)修補，詳圖ST-9a'
+    assert uhpc in builtin_method_options(REPAIR_TYPE_REBAR)

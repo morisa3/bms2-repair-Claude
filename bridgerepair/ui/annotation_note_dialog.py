@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
 
 from ..core.annotations import (
     DEFAULT_LOCATIONS,
-    DEFAULT_METHOD_OPTIONS,
     DEFAULT_TEXTS,
     REPAIR_TYPE_CLEAN,
     REPAIR_TYPES,
@@ -39,6 +38,8 @@ from ..core.annotations import (
     DefectAnnotation,
     allowed_wrap_sides,
     callout_group_key,
+    default_method,
+    method_options,
     normalize_repair_type,
     parse_photo_caption,
     unit_of,
@@ -225,8 +226,18 @@ class AnnotationNoteDialog(QDialog):
         self.meth_preset_box = QComboBox()
         self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於左側輸入框自由修改或按 Enter 斷句')
         self.meth_preset_box.activated.connect(self._apply_method_preset)
+        self.meth_edit_presets_btn = QPushButton('✏ 編輯')
+        self.meth_edit_presets_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+        self.meth_edit_presets_btn.setToolTip('自行編輯此種類的預設工法清單（第一行＝預設工法；存於設定檔，所有橋梁通用）')
+        self.meth_edit_presets_btn.clicked.connect(self._edit_method_presets)
+        meth_extra = QWidget()
+        mx = QHBoxLayout(meth_extra)
+        mx.setContentsMargins(0, 0, 0, 0)
+        mx.setSpacing(4)
+        mx.addWidget(self.meth_preset_box)
+        mx.addWidget(self.meth_edit_presets_btn)
         form.addRow('劣化類型', self._with_break_btn(self.det_edit))
-        form.addRow('維修工法', self._with_break_btn(self.meth_edit, self.meth_preset_box))
+        form.addRow('維修工法', self._with_break_btn(self.meth_edit, meth_extra))
 
     def _build_wrap_row(self, ann, form, plan_model):
         """90° 轉折（平面圖：主梁側面 H、懸臂端面 h），依標註位置決定可否啟用。"""
@@ -373,7 +384,8 @@ class AnnotationNoteDialog(QDialog):
 
     def _on_kind_changed(self, *_, init: bool = False):
         rtype = normalize_repair_type(self.kind_box.currentData())
-        det, meth = DEFAULT_TEXTS.get(rtype, ('', ''))
+        det = DEFAULT_TEXTS.get(rtype, ('', ''))[0]
+        meth = default_method(rtype)
         if not init:
             uidx = self.unit_box.findData(unit_of(rtype))
             if uidx >= 0:
@@ -387,7 +399,7 @@ class AnnotationNoteDialog(QDialog):
             self.loc_edit.setPlaceholderText(self._orig.component_code or '例 S1、S2橋面板-中間')
         self.det_edit.setPlaceholderText(det or '劣化類型')
         self.meth_edit.setPlaceholderText(meth or '維修工法')
-        opts = DEFAULT_METHOD_OPTIONS.get(rtype, ())
+        opts = method_options(rtype)
         self.meth_preset_box.blockSignals(True)
         self.meth_preset_box.clear()
         self.meth_preset_box.addItem('預設工法…', '')
@@ -396,6 +408,16 @@ class AnnotationNoteDialog(QDialog):
         self.meth_preset_box.setVisible(len(opts) > 1)
         self.meth_preset_box.blockSignals(False)
         self._refresh_preview()
+
+    def _edit_method_presets(self):
+        """開啟自訂預設工法視窗；儲存後立即更新選單與預覽（工法欄空白者顯示新的預設工法）。"""
+        from .method_preset_dialog import MethodPresetDialog, persist_method_options
+
+        dlg = MethodPresetDialog(str(self.kind_box.currentData() or ''), self)
+        if not dlg.exec():
+            return
+        persist_method_options(dlg.result_options())
+        self._on_kind_changed(init=True)
 
     def _apply_method_preset(self, idx: int):
         val = str(self.meth_preset_box.itemData(idx) or '').strip()

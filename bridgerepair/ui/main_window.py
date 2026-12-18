@@ -65,6 +65,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         super().__init__()
         self.start_url = start_url
         self.settings = settings or Settings.load()
+        from ..core.annotations import set_user_method_options
+        set_user_method_options(self.settings.method_options)
         self.setWindowTitle(f'{APP_TITLE} v{VERSION}')
         self.profile = profile or make_profile(PROFILE_DIR, self)
         self.fetcher = PageFetcher(self.profile, self)

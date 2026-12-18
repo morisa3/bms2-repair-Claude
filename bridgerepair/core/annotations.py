@@ -84,6 +84,63 @@ DEFAULT_METHOD_OPTIONS = {
         '紐澤西護欄重作+金屬橋欄杆，鋼管(單管)加高',
     ),
 }
+# 使用者自訂預設工法（設定檔 method_options；{種類: [工法…]}，第一項＝新標註的預設工法）
+_USER_METHOD_OPTIONS: dict[str, list[str]] = {}
+
+
+def set_user_method_options(data: dict | None) -> dict[str, list[str]]:
+    """套用使用者自訂預設工法清單（空清單或未知種類略過＝沿用內建）。回傳整理後的內容（供存回設定檔）。"""
+    clean: dict[str, list[str]] = {}
+    for key, vals in (data or {}).items():
+        if key not in REPAIR_TYPES or not isinstance(vals, (list, tuple)):
+            continue
+        items = [str(v).strip() for v in vals if str(v or '').strip()]
+        items = list(dict.fromkeys(items))
+        if items:
+            clean[key] = items
+    _USER_METHOD_OPTIONS.clear()
+    _USER_METHOD_OPTIONS.update(clean)
+    return {k: list(v) for k, v in clean.items()}
+
+
+def user_method_options() -> dict[str, list[str]]:
+    return {k: list(v) for k, v in _USER_METHOD_OPTIONS.items()}
+
+
+def method_options(repair_type: str) -> tuple[str, ...]:
+    """此種類可選的預設維修工法（使用者自訂優先，否則內建）。"""
+    rtype = normalize_repair_type(repair_type)
+    user = _USER_METHOD_OPTIONS.get(rtype)
+    if user:
+        return tuple(user)
+    return tuple(DEFAULT_METHOD_OPTIONS.get(rtype, ()))
+
+
+def builtin_method_options(repair_type: str) -> tuple[str, ...]:
+    rtype = normalize_repair_type(repair_type)
+    opts = tuple(DEFAULT_METHOD_OPTIONS.get(rtype, ()))
+    base = DEFAULT_TEXTS.get(rtype, ('', ''))[1]
+    return opts if opts else ((base,) if base else ())
+
+
+def default_method(repair_type: str) -> str:
+    """此種類的預設維修工法（工法欄空白的標註以此顯示與出圖）。"""
+    rtype = normalize_repair_type(repair_type)
+    user = _USER_METHOD_OPTIONS.get(rtype)
+    if user:
+        return user[0]
+    return DEFAULT_TEXTS.get(rtype, ('', ''))[1]
+
+
+def method_short(method: str) -> str:
+    """數量統計用的工法簡稱：去掉「，詳圖ST-9a」等附註與換行。"""
+    txt = ' '.join(str(method or '').split())
+    for sep in ('，詳', ',詳', '(詳', '（詳'):
+        if sep in txt:
+            txt = txt.split(sep)[0]
+    return txt.strip() or '（未填工法）'
+
+
 _TYPE_ALIASES = {'鋼筋外露': REPAIR_TYPE_REBAR, '混凝土裂縫': REPAIR_TYPE_CRACK, '裂縫': REPAIR_TYPE_CRACK,
                  '木本植生': REPAIR_TYPE_VEG, '植生': REPAIR_TYPE_VEG, '金屬護欄': REPAIR_TYPE_RAIL,
                  '護欄損傷': REPAIR_TYPE_RAIL, '橋面清理': REPAIR_TYPE_CLEAN, '積土': REPAIR_TYPE_CLEAN,
@@ -327,8 +384,9 @@ class DefectAnnotation:
 
     def texts(self) -> tuple[str, str]:
         """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
-        det, meth = DEFAULT_TEXTS.get(normalize_repair_type(self.repair_type), ('', ''))
-        return (self.deterioration.strip() or det, self.method.strip() or meth)
+        rtype = normalize_repair_type(self.repair_type)
+        det = DEFAULT_TEXTS.get(rtype, ('', ''))[0]
+        return (self.deterioration.strip() or det, self.method.strip() or default_method(rtype))
 
     @property
     def quantity(self) -> float:
@@ -550,8 +608,21 @@ def summarize_annotations(items: list[DefectAnnotation]) -> dict:
             text = f'{short} {len(sub)} {u_lbl}（{format_quantity(qty, unit) if unit not in COUNT_UNITS else f"共 {len(sub)} {u_lbl}"}）'
             if vol > 0:
                 text += f'（體積 {format_quantity(vol, UNIT_M3)}）'
+            # 同種類依維修工法分開計算（例 一般修補與 UHPC 修補單價不同，不可合計）
+            by_method: dict[str, dict] = {}
+            for a in sub:
+                meth = ' '.join(a.texts()[1].split())
+                m = by_method.setdefault(meth, {'method': meth, 'short': method_short(meth), 'count': 0,
+                                                '_qty': 0.0, '_vol': 0.0})
+                m['count'] += 1
+                if a.unit != UNIT_M3:
+                    m['_qty'] += a.quantity
+                m['_vol'] += a.volume_raw
+            for m in by_method.values():
+                m['quantity'] = _round2(m.pop('_qty'))
+                m['volume_m3'] = round_volume(m.pop('_vol'))
             by_type[rtype] = {'count': len(sub), 'quantity': qty, 'unit': unit, 'short': short,
-                              'volume_m3': vol, 'text': text}
+                              'volume_m3': vol, 'text': text, 'by_method': list(by_method.values())}
     return {
         'repair_type': REPAIR_TYPE_REBAR,
         'unit': UNIT_M2,
@@ -571,24 +642,30 @@ def summary_text(items: list[DefectAnnotation]) -> str:
         return '缺失標註：0 處'
     parts = []
     for v in bt.values():
-        if v['unit'] == UNIT_M2:
-            extra = f"（合計 {v['quantity']:.2f} m²）"
-            u_lbl = '處'
-        elif v['unit'] == UNIT_M:
-            extra = f"（合計長 {v['quantity']:.2f} m）"
-            u_lbl = '處'
-        elif v['unit'] == UNIT_BRIDGE:
-            extra = ''
-            u_lbl = '座'
-        else:
-            extra = ''
-            u_lbl = '處'
-        if v.get('volume_m3', 0) > 0:
-            if v['unit'] in (UNIT_M2, UNIT_M) and not v['quantity']:
-                extra = ''  # 全部改以 m³ 計價
-            extra += f"（體積 {v['volume_m3']:.2f} m³）"
-        parts.append(f"{v['short']} {v['count']} {u_lbl}{extra}")
+        methods = v.get('by_method') or []
+        if len(methods) > 1:
+            # 同種類有多種工法：依工法分開列出數量（不合計）
+            for m in methods:
+                parts.append(_summary_part(f"{v['short']}・{m['short']}", m['count'], m['quantity'], m['volume_m3'], v['unit']))
+            continue
+        parts.append(_summary_part(v['short'], v['count'], v['quantity'], v.get('volume_m3', 0), v['unit']))
     return '｜'.join(parts)
+
+
+def _summary_part(label: str, count: int, qty: float, vol: float, unit: str) -> str:
+    """一段摘要文字，例：鋼筋外露 2 處（合計 1.28 m²）。"""
+    u_lbl = '座' if unit == UNIT_BRIDGE else '處'
+    if unit == UNIT_M2:
+        extra = f'（合計 {qty:.2f} m²）'
+    elif unit == UNIT_M:
+        extra = f'（合計長 {qty:.2f} m）'
+    else:
+        extra = ''
+    if vol > 0:
+        if unit in (UNIT_M2, UNIT_M) and not qty:
+            extra = ''  # 全部改以 m³ 計價
+        extra += f'（體積 {vol:.2f} m³）'
+    return f'{label} {count} {u_lbl}{extra}'
 
 
 def sync_detail_wrap_heights_cm(

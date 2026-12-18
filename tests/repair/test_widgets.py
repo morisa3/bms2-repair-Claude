@@ -2182,3 +2182,40 @@ def test_v224000_ctrl_d_copies_selected_photos_to_other_pic(tmp_path):
         _pv.QMessageBox.information = orig
     assert 'Ctrl+D' in explorer.copy_button.toolTip()
     explorer.deleteLater()
+
+
+def test_v225_method_preset_dialog_and_note_dialog_menu(tmp_path):
+    """v2.25.000：編輯預設工法視窗（一行一個、第一行預設、恢復內建、只存與內建不同者）；備註視窗選單即時更新；設定檔可存回。"""
+    from bridgerepair.core.annotations import (
+        REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, DefectAnnotation, builtin_method_options, set_user_method_options,
+    )
+    from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
+    from bridgerepair.ui.method_preset_dialog import MethodPresetDialog
+    from bridgerepair.ui.settings import Settings
+
+    try:
+        dlg = MethodPresetDialog(REPAIR_TYPE_CRACK)
+        assert dlg.kind_box.currentData() == REPAIR_TYPE_CRACK
+        assert dlg.edit.toPlainText() == '裂縫寬度大於0.3mm修補'
+        dlg.edit.setPlainText('環氧樹脂灌注修補\n\n裂縫寬度大於0.3mm修補\n')
+        dlg.kind_box.setCurrentIndex(dlg.kind_box.findData(REPAIR_TYPE_REBAR))
+        dlg.edit.setPlainText('暫改')
+        dlg._reset_current()                                   # 恢復內建
+        assert tuple(dlg._lines()) == builtin_method_options(REPAIR_TYPE_REBAR)
+        out = dlg.result_options()
+        assert out == {REPAIR_TYPE_CRACK: ['環氧樹脂灌注修補', '裂縫寬度大於0.3mm修補']}
+        set_user_method_options(out)
+
+        note = AnnotationNoteDialog(DefectAnnotation(id='c1', repair_type=REPAIR_TYPE_CRACK, width=1.0, height=0.3))
+        items = [note.meth_preset_box.itemText(i) for i in range(note.meth_preset_box.count())]
+        assert items[1:] == ['環氧樹脂灌注修補', '裂縫寬度大於0.3mm修補']
+        assert note.meth_edit.placeholderText() == '環氧樹脂灌注修補'
+        assert note.meth_edit_presets_btn.isVisibleTo(note)
+
+        st = Settings(method_options=out)
+        st.save(tmp_path / 's.json')
+        assert Settings.load(tmp_path / 's.json').method_options == out
+        note.deleteLater()
+        dlg.deleteLater()
+    finally:
+        set_user_method_options({})
