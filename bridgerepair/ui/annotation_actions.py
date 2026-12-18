@@ -852,6 +852,11 @@ class AnnotationActionsMixin:
             comp = target['code'] if target else ''
             if not comp and v == VIEW_SECTION and hasattr(self, 'bridge_canvas'):
                 comp = self.bridge_canvas.detect_component(x, y, w, h)
+            if not comp and v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and hasattr(self, 'side_canvas'):
+                sc = self.side_canvas_right if (v == VIEW_SIDE_RIGHT and hasattr(self, 'side_canvas_right')) else self.side_canvas
+                if getattr(sc, '_side', '') != ('right' if v == VIEW_SIDE_RIGHT else 'left'):
+                    sc = self.side_canvas
+                comp = sc.detect_component(x, y, w, h)
             side = 'L' if (x + w / 2.0) <= ref_w / 2.0 else 'R'
 
         from ..core.annotations import DEFAULT_LOCATIONS

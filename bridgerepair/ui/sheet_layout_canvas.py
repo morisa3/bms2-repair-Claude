@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -534,15 +535,22 @@ class SheetLayoutComposer(QWidget):
 
         self._build_top_toolbar(root)
 
-        body = QHBoxLayout()
-        body.setSpacing(6)
-        root.addLayout(body, 1)
+        # 左側步驟欄與右側排版畫布以分隔線區隔，可拖曳加寬步驟欄（圖面清單較長時好選）
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setChildrenCollapsible(False)
+        body.setHandleWidth(6)
+        root.addWidget(body, 1)
 
         self._build_steps_panel(body)
 
-        right = QVBoxLayout()
+        right_w = QWidget()
+        right = QVBoxLayout(right_w)
+        right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(4)
-        body.addLayout(right, 1)
+        body.addWidget(right_w)
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setSizes([300, 1200])
 
         self._build_status_and_canvas(right)
 
@@ -617,11 +625,11 @@ class SheetLayoutComposer(QWidget):
         root.addLayout(top)
 
     def _build_steps_panel(self, body):
-        """左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 → ④ 確認配置。"""
-        # ── 左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 → ④ 確認配置 ──
+        """左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版（可拖曳分隔線加寬）。"""
+        # ── 左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版 ──
         steps = QFrame()
         steps.setObjectName('layoutSteps')
-        steps.setFixedWidth(240)
+        steps.setMinimumWidth(260)
         steps.setStyleSheet('QFrame#layoutSteps{background:rgba(148,163,184,0.08);'
                             ' border:1px solid rgba(148,163,184,0.35); border-radius:4px;}')
         sl = QVBoxLayout(steps)
@@ -635,7 +643,7 @@ class SheetLayoutComposer(QWidget):
 
         sl.addWidget(_head('① 出圖數量（圖頁）'))
         self.page_list = QListWidget()
-        self.page_list.setMaximumHeight(118)
+        self.page_list.setMaximumHeight(96)
         self.page_list.currentRowChanged.connect(self._on_page_row_changed)
         sl.addWidget(self.page_list)
         pr = QHBoxLayout()
@@ -655,12 +663,15 @@ class SheetLayoutComposer(QWidget):
 
         self.step2_lbl = _head('② 選擇要插入的圖面')
         sl.addWidget(self.step2_lbl)
-        hint = QLabel('勾選＝放到目前圖頁；已在其他圖頁的圖面勾選後會移過來。')
+        hint = QLabel('點一下整列即可勾選／取消（放到目前圖頁）；已在其他圖頁的圖面勾選後會移過來。')
         hint.setWordWrap(True)
         hint.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
         sl.addWidget(hint)
         self.drawing_list = QListWidget()
+        self.drawing_list.setStyleSheet('QListWidget{font-size:10pt;} QListWidget::item{padding:4px 2px;}')
+        self.drawing_list.setSpacing(1)
         self.drawing_list.itemChanged.connect(self._on_drawing_item_changed)
+        self.drawing_list.itemClicked.connect(self._on_drawing_item_clicked)
         sl.addWidget(self.drawing_list, 1)
 
         sl.addWidget(_head('③ 圖面排版'))
@@ -685,15 +696,12 @@ class SheetLayoutComposer(QWidget):
         self.leader_preset_btn.clicked.connect(self.apply_standard_leader_preset)
         sl.addWidget(self.leader_preset_btn)
 
-        sl.addWidget(_head('④ 確認圖面配置'))
-        self.confirm_btn = QPushButton('✓ 確認本頁配置')
-        self.confirm_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px; font-weight:bold;}')
+        # 原「④ 確認圖面配置」已移除（不影響出圖）；按鈕與標籤保留為隱藏元件供舊呼叫相容
+        self.confirm_btn = QPushButton('✓ 確認本頁配置', steps)
         self.confirm_btn.clicked.connect(self.confirm_current_page)
-        sl.addWidget(self.confirm_btn)
-        self.confirm_lbl = QLabel('')
-        self.confirm_lbl.setWordWrap(True)
-        self.confirm_lbl.setStyleSheet('font-size:9pt; border:none; background:transparent;')
-        sl.addWidget(self.confirm_lbl)
+        self.confirm_btn.hide()
+        self.confirm_lbl = QLabel('', steps)
+        self.confirm_lbl.hide()
         body.addWidget(steps)
 
     def _build_status_and_canvas(self, right):
@@ -1073,7 +1081,8 @@ class SheetLayoutComposer(QWidget):
             on_page = item_placement(self._plan, item)
             suffix = '' if on_page in (None, cur) else f'（在 {page_code(on_page)}）'
             it = QListWidgetItem(f'  {item.title}{suffix}')
-            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            # 不交給 Qt 處理勾選框點擊，改由整列點一下切換（_on_drawing_item_clicked），避免只能點小方框
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled)
             it.setCheckState(Qt.CheckState.Checked if on_page == cur else Qt.CheckState.Unchecked)
             if suffix:
                 it.setForeground(QColor('#94a3b8'))
@@ -1084,6 +1093,12 @@ class SheetLayoutComposer(QWidget):
 
     def _item_by_key(self, key: str) -> DrawingItem | None:
         return next((x for x in self._catalog() if x.key == key), None)
+
+    def _on_drawing_item_clicked(self, it: QListWidgetItem):
+        """點一下圖面清單整列（含文字）即切換勾選；分類標題列不動作。"""
+        if not it.data(Qt.ItemDataRole.UserRole):
+            return
+        it.setCheckState(Qt.CheckState.Unchecked if it.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked)
 
     def _on_drawing_item_changed(self, it: QListWidgetItem):
         if self._syncing:
@@ -1117,17 +1132,13 @@ class SheetLayoutComposer(QWidget):
 
     def _page_row_text(self, i: int) -> str:
         n = len(self._plan.blocks_on_page(i))
-        mark = '✔ 已確認' if i in self._plan.confirmed_pages else '未確認'
-        return f'{page_code(i)}　{n} 張圖面　{mark}'
+        return f'{page_code(i)}　{n} 張圖面'
 
     def _rebuild_page_combos(self):
         self.page_list.blockSignals(True)
         self.page_list.clear()
         for i in range(max(1, self._plan.page_count)):
-            it = QListWidgetItem(self._page_row_text(i))
-            if i in self._plan.confirmed_pages:
-                it.setForeground(QColor('#166534'))
-            self.page_list.addItem(it)
+            self.page_list.addItem(QListWidgetItem(self._page_row_text(i)))
         self.page_list.setCurrentRow(min(self._page, self.page_list.count() - 1))
         self.page_list.blockSignals(False)
         self.remove_page_btn.setEnabled(self._plan.page_count > 1)

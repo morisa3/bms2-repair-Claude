@@ -59,6 +59,32 @@ class SideElevationCanvas(QWidget):
         self._flow_dir = normalize_flow_direction(flow_dir)
         self.update()
 
+    def _girder_h(self) -> float:
+        """側視圖主梁高（m）；實心版梁＝0（無主梁）。"""
+        sec = self._sec
+        if sec.is_widened and sec.segments:
+            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
+            return max(ghs) if ghs else 0.90
+        if sec.kind == KIND_SOLID_SLAB:
+            return 0.0
+        return sec.girder_height if sec.girder_height > 0 else 0.90
+
+    def detect_component(self, x: float, y: float, w: float, h: float, girder_code: str = '') -> str:
+        """側視圖構件判讀：標註中心落在主梁高度範圍（世界座標 y＝0 為主梁底）時回傳主梁編號。
+
+        指定單根主梁時回傳該主梁；全橋外側時依視圖方向取最外側主梁——左側視圖＝G1（例 1G1）、
+        右側視圖＝最後一根（例 1G5）。橋面板／護欄範圍或無主梁（實心版）回傳空字串。
+        """
+        g_h = self._girder_h()
+        if g_h <= 0.02 or (y + h / 2.0) >= g_h:
+            return ''
+        if girder_code:
+            return girder_code
+        girders = sorted(getattr(self._plan, 'girders', None) or [], key=lambda g: g.center_x)
+        if not girders:
+            return ''
+        return (girders[0] if self._side == 'left' else girders[-1]).code
+
     def set_models(self, sec: SectionModel, plan: DeckPlanModel):
         self._sec = sec
         self._plan = plan
@@ -178,12 +204,7 @@ class SideElevationCanvas(QWidget):
         span_l = max(3.0, float(plan.span_length_m or 15.0))
         rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if self._show_railing else 0.0
         deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
-        g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (
-            sec.girder_height if sec.girder_height > 0 else 0.90
-        )
-        if sec.is_widened and sec.segments:
-            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
-            g_h = max(ghs) if ghs else 0.90
+        g_h = self._girder_h()
 
         flip_a1 = bool(getattr(self, '_a1_on_right', False))
         left_is_start = (self._side == 'left') ^ flip_a1

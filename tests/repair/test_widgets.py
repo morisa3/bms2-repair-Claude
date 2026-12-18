@@ -2219,3 +2219,85 @@ def test_v225_method_preset_dialog_and_note_dialog_menu(tmp_path):
         dlg.deleteLater()
     finally:
         set_user_method_options({})
+
+
+def test_v226_side_girder_code_span_labels_layout_list_and_compact_header(tmp_path):
+    """v2.26.000：側視圖主梁範圍自動判讀 1G1／1Gn（依視圖方向）、多跨切換器標示 A1→P1…、
+    出圖排版 ② 點整列即可勾選且移除 ④、收合基本資料時隱藏建檔按鈕列（匯出 ZWCAD 移到第 1 排）。"""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from bridgerepair.core.annotations import VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT
+
+    QApplication.instance() or QApplication([])
+    lst = tmp_path / 'p.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'girder_height': '1.0', 'girder_width': '0.3', 'cantilever_width': '0.5',
+        'inner_slab_width': '2.35', 'spans': '3', 'length': '45', 'distribution': '3@15M', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1500, 950)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    panel.show()
+    pump(30)
+    sd = panel.section_diagram
+
+    # 1. 多跨切換器：第 1 跨 A1→P1、第 2 跨 P1→P2、第 3 跨 P2→A2
+    labels = [sd.span_box.itemText(i) for i in range(sd.span_box.count())]
+    assert any('第 1 跨 A1→P1' in t for t in labels)
+    assert any('第 2 跨 P1→P2' in t for t in labels)
+    assert any('第 3 跨 P2→A2' in t for t in labels)
+
+    # 2. 側視圖：主梁高度範圍內＝最外側主梁（左 G1、右 G5），橋面板／護欄範圍不判讀；指定主梁時用該主梁
+    sd.span_box.setCurrentIndex(sd.span_box.findData(2))
+    pump(10)
+    left, right = sd.side_canvas, sd.side_canvas_right
+    assert left._side == 'left' and right._side == 'right'
+    assert left.detect_component(2.0, 0.2, 1.0, 0.4) == '2G1'
+    assert right.detect_component(2.0, 0.2, 1.0, 0.4) == '2G5'
+    assert left.detect_component(2.0, 1.1, 1.0, 0.4) == ''
+    assert left.detect_component(2.0, 0.2, 1.0, 0.4, '2G3') == '2G3'
+    sd.show_tab(2)
+    pump(10)
+    sd._sync_overlays()
+    assert left.overlay.component_detector(2.0, 0.2, 1.0, 0.4) == '2G1'
+    ann = sd.add_rebar_annotation(view=VIEW_SIDE_LEFT)
+    assert ann.component_code == '2G1' and ann.location_code().startswith('2G1-')
+    ann_r = sd.add_rebar_annotation(view=VIEW_SIDE_RIGHT)
+    assert ann_r.component_code == '2G5'
+
+    # 3. 出圖排版：② 點整列切換勾選、④ 確認區塊不顯示、圖頁清單不再標示確認狀態
+    sd.show_tab(5)
+    pump(10)
+    comp = sd.layout_composer
+    assert comp.confirm_btn.isHidden() and comp.confirm_lbl.isHidden()
+    assert '確認' not in comp.page_list.item(0).text()
+    lw = comp.drawing_list
+    row = next(i for i in range(lw.count()) if lw.item(i).data(Qt.ItemDataRole.UserRole))
+    it = lw.item(row)
+    key = it.data(Qt.ItemDataRole.UserRole)
+    before = it.checkState()
+    rect = lw.visualItemRect(it)
+    QTest.mouseClick(lw.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     rect.center() + QPoint(40, 0))
+    pump(10)
+    it2 = next(lw.item(i) for i in range(lw.count()) if lw.item(i).data(Qt.ItemDataRole.UserRole) == key)
+    assert it2.checkState() != before
+
+    # 4. 收合基本資料：第 2 排隱藏、匯出 ZWCAD／更多移到第 1 排；展開後放回
+    panel.set_form_visible(False)
+    pump(5)
+    assert panel.actions_bar.isHidden()
+    assert panel._title_row.indexOf(panel.export_zwcad_btn) >= 0 and panel._title_row.indexOf(panel.more_btn) >= 0
+    assert panel.export_zwcad_btn.isVisible() and not panel.save_btn.isVisible()
+    panel.set_form_visible(False)          # 重複呼叫不重複搬移
+    panel.set_form_visible(True)
+    pump(5)
+    assert not panel.actions_bar.isHidden()
+    assert panel._actions_row.indexOf(panel.export_zwcad_btn) >= 0 and panel._title_row.indexOf(panel.export_zwcad_btn) < 0
+    assert panel.save_btn.isVisible()
+    panel.deleteLater()

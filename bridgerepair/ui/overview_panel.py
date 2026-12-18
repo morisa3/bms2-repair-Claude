@@ -586,7 +586,10 @@ class OverviewPanel(QWidget):
         actions_row = self._build_actions_row()
 
         hl.addLayout(title_row)
-        hl.addLayout(actions_row)
+        # 第 2 排包成元件：收合基本資料時整排隱藏（建檔用按鈕），匯出／更多移到第 1 排
+        self.actions_bar = QWidget()
+        self.actions_bar.setLayout(actions_row)
+        hl.addWidget(self.actions_bar)
         da_lay.addWidget(header_card)
 
         # 中欄：緊湊總表欄位編輯區
@@ -709,6 +712,7 @@ class OverviewPanel(QWidget):
         self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
         self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時斷面製圖區，以騰出更多空間編輯欄位')
         self.diagram_toggle_btn.clicked.connect(self.toggle_diagram)
+        self._title_row = title_row
         title_row.addWidget(self.detail_title)
         title_row.addWidget(self.detail_meta, 1)
         title_row.addWidget(self.dirty_badge)
@@ -758,7 +762,26 @@ class OverviewPanel(QWidget):
         actions_row.addWidget(self.export_zwcad_btn)
         actions_row.addWidget(self.more_btn)
         actions_row.addStretch(1)
+        self._actions_row = actions_row
         return actions_row
+
+    def _sync_header_compact(self, compact: bool):
+        """收合基本資料時隱藏標頭第 2 排（儲存回總表、位置圖、更新 cad.json 等建檔用），
+        「🚀 匯出 ZWCAD」與「⋯ 更多」移到第 1 排繼續使用；展開時放回第 2 排。"""
+        if not hasattr(self, 'actions_bar') or bool(compact) == getattr(self, '_header_compact', False):
+            return
+        self._header_compact = bool(compact)
+        tr, ar = self._title_row, self._actions_row
+        if compact:
+            idx = tr.indexOf(self.form_toggle_btn)
+            tr.insertWidget(idx, self.more_btn)
+            tr.insertWidget(idx, self.export_zwcad_btn)
+            self.actions_bar.hide()
+        else:
+            stretch_at = ar.count() - 1
+            ar.insertWidget(stretch_at, self.export_zwcad_btn)
+            ar.insertWidget(stretch_at + 1, self.more_btn)
+            self.actions_bar.show()
 
     def _build_form_scroll(self):
         """中欄：緊湊總表欄位編輯區（可捲動）。"""
@@ -829,6 +852,7 @@ class OverviewPanel(QWidget):
                 self._saved_detail_sizes = sizes
         self._form_visible = visible
         self.scroll.setVisible(visible)
+        self._sync_header_compact(not visible)
         if hasattr(self, 'form_toggle_btn'):
             self.form_toggle_btn.blockSignals(True)
             self.form_toggle_btn.setChecked(visible)

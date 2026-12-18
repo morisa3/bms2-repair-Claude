@@ -118,7 +118,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.detail_seg_box.currentIndexChanged.connect(self._on_detail_seg_changed)
         self.detail_seg_box.hide()
         self.span_box = WheelSafeCombo()
-        self.span_box.setToolTip('多跨橋可切換檢視各跨之橋面板與橫隔梁構件編碼（S1～Sn）')
+        self.span_box.setToolTip('多跨橋切換平面圖／側視圖的跨別（例 第 1 跨 A1→P1、第 2 跨 P1→P2、第 3 跨 P2→A2；各跨分別標註、出圖）')
         self.span_box.currentIndexChanged.connect(self._on_span_box_changed)
         self.span_box.hide()
         self.show_abut_cb = QCheckBox('顯示橋台')
@@ -663,7 +663,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             new_items.append((f'全橋簡單版 (S1～S{sc}, {fmt_num(sum(self._span_lengths_cache), 1)}m)', 0))
         for i in range(1, sc + 1):
             sl = self._span_lengths_cache[i - 1]
-            new_items.append((f'第 {i} 跨 (S{i}, {fmt_num(sl, 1)}m)', i))
+            a_lbl = 'A1' if i == 1 else f'P{i - 1}'
+            b_lbl = 'A2' if i == sc else f'P{i}'
+            new_items.append((f'第 {i} 跨 {a_lbl}→{b_lbl} (S{i}, {fmt_num(sl, 1)}m)', i))
         cur_items = [(self.span_box.itemText(k), self.span_box.itemData(k)) for k in range(self.span_box.count())]
         if new_items != cur_items:
             self.span_box.blockSignals(True)
@@ -1433,6 +1435,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         sec_grp = self._section_group()
         self.bridge_canvas.set_component_span(self._section_component_span())
         self.bridge_canvas.overlay.component_detector = self.bridge_canvas.detect_component
+        for sc in (self.side_canvas, self.side_canvas_right):
+            sc.overlay.component_detector = (
+                lambda x, y, w, h, _c=sc: _c.detect_component(x, y, w, h, str(self.side_girder_box.currentData() or '').strip()))
         self.bridge_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
             extension_lines=exts, group_filter=sec_grp,
