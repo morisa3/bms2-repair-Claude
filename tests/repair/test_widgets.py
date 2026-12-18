@@ -1951,7 +1951,16 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     pb = sd.add_rebar_annotation()
     assert pb.output_group == '圖面2'
     assert ('plan_lower', 1, '圖面2') in output_groups_of(sd._annotations)
+    assert [a.id for a in sd._current_view_items()] == [pb.id]      # 「本圖」清單與畫布一致
     sd.plan_page_box.setCurrentIndex(0)
     pump(10)
     assert pa.id in {a.id for a in sd.plan_canvas.overlay.visible_items()}
+    assert pb.id not in {a.id for a in sd.plan_canvas.overlay.visible_items()}
+    # 既有自訂輸出分組（非「圖面N」）的平面標註仍顯示在圖面1，不可因更新而消失
+    legacy = sd.add_rebar_annotation()
+    legacy.output_group = '橋面板'
+    sd._sync_overlays()
+    vis = {a.id for a in sd.plan_canvas.overlay.visible_items()}
+    assert legacy.id in vis and vis == {a.id for a in sd._current_view_items()}
+    assert [sd.plan_page_box.itemData(i) for i in range(sd.plan_page_box.count())] == ['', '圖面2', '__new__']
     panel.deleteLater()

@@ -493,6 +493,14 @@ def _num_txt(v: float) -> str:
     return f'{round(float(v), 2):.2f}'.rstrip('0').rstrip('.')
 
 
+_PLAN_PAGE_RE = re.compile(r'^圖面\d+$')
+
+
+def is_plan_page_group(group: str) -> bool:
+    """平面圖「新增圖面」分頁的分組名稱（圖面2、圖面3…）；其他自訂輸出分組仍顯示在圖面1。"""
+    return bool(_PLAN_PAGE_RE.match(str(group or '').strip()))
+
+
 def is_section_abut_group(ann) -> bool:
     return getattr(ann, 'view', '') == VIEW_SECTION and str(getattr(ann, 'output_group', '') or '') in SECTION_ABUT_GROUPS
 

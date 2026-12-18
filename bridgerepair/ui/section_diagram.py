@@ -17,7 +17,7 @@ from ..core.annotations import (
     FLOW_CHOICES, FLOW_NONE,
     PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction,
-    SECTION_ABUT_GROUPS, side_wrap_strips,
+    SECTION_ABUT_GROUPS, is_plan_page_group, side_wrap_strips,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
@@ -779,6 +779,20 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         d = self.plan_page_box.currentData()
         return '' if d in (None, '__new__') else str(d)
 
+    def _plan_page_filter(self) -> dict:
+        """圖面1＝除其他「圖面N」分頁以外的全部標註（含既有自訂輸出分組）；圖面N＝只顯示該分頁。"""
+        page = self._plan_page_group()
+        if page:
+            return {'group_filter': page}
+        pages = {a.output_group for a in self._annotations if is_plan_page_group(a.output_group)}
+        return {'group_filter': None, 'exclude_groups': pages}
+
+    def _section_filter(self) -> dict:
+        grp = self._section_group()
+        if grp:
+            return {'group_filter': grp}
+        return {'group_filter': None, 'exclude_groups': SECTION_ABUT_GROUPS}
+
     def _plan_page_view(self) -> str:
         return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
 
@@ -787,7 +801,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if not hasattr(self, 'plan_page_box'):
             return
         v = self._plan_page_view()
-        groups = {a.output_group for a in self._annotations if a.view == v and a.output_group}
+        groups = {a.output_group for a in self._annotations if a.view == v and is_plan_page_group(a.output_group)}
         groups |= set(self._plan_pages_extra)
 
         def _key(g: str):
@@ -1371,8 +1385,15 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         v = self._current_view_kind()
         si = self.current_span_index()
         if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
-            return [a for a in self._annotations if a.view == v and a.span_index == si]
-        return [a for a in self._annotations if a.view == v]
+            out = [a for a in self._annotations if a.view == v and a.span_index == si]
+        else:
+            out = [a for a in self._annotations if a.view == v]
+        # 「本圖」清單與畫布一致：平面圖分頁／橫斷面 A1、A2 圖面只列出目前圖面的標註
+        flt = self._plan_page_filter() if v in PLAN_VIEWS else (self._section_filter() if v == VIEW_SECTION else None)
+        if flt:
+            gf, ex = flt.get('group_filter'), set(flt.get('exclude_groups') or ())
+            out = [a for a in out if (gf is None or (a.output_group or '') == gf) and (a.output_group or '') not in ex]
+        return out
 
     def _active_selected_ids(self) -> list[str]:
         vis_ids = {a.id for a in self._current_view_items()}
@@ -1397,7 +1418,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         )
         self.plan_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
-            plan_model=self._plan_model, extension_lines=exts, group_filter=self._plan_page_group(),
+            plan_model=self._plan_model, extension_lines=exts, **self._plan_page_filter(),
         )
         self.pier_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
