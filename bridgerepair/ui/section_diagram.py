@@ -1148,6 +1148,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.plan_canvas.set_flow_offset_rel(flow_offset_rel)
         if diagram_state is not None:
             self.apply_diagram_state(diagram_state)
+        self._migrate_section_abut_groups(diagram_state)
         self._latest_scan = latest_scan
         self._rebar_targets = extract_rebar_targets(latest_scan, min_u=2 if self._u_filter else 0)
         self.layout_composer.set_output_groups(output_groups_of(self._annotations))
@@ -1206,7 +1207,28 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'side_view_mode': str(self.side_view_box.currentData() or 'left'),
             'abut_end': str(self.abut_end_box.currentData() or 'A1'),
             'section_abut_end': str(self.sec_abut_end_box.currentData() or 'A1'),
+            'section_groups_v222': bool(getattr(self, '_section_groups_migrated', True)),
         }
+
+    def _migrate_section_abut_groups(self, state: dict | None) -> int:
+        """v2.22 起橫斷面 A1／A2 各為獨立圖面：先前在「顯示橋台」狀態下做的橫斷面標註（未分組）一次性歸到 A1。
+
+        只在本橋儲存的製圖狀態為顯示橋台、且尚未轉換過時執行（diagram_state['section_groups_v222']）。
+        """
+        self._section_groups_migrated = True
+        st = state or {}
+        if not st or st.get('section_groups_v222') or not st.get('show_abutment'):
+            return 0
+        n = 0
+        for a in self._annotations:
+            if a.view == VIEW_SECTION and not (a.output_group or '').strip():
+                a.output_group = 'A1'
+                n += 1
+        if n:
+            from PySide6.QtCore import QTimer
+            # 載入完成後再寫回（annotations.json＋製圖狀態旗標），避免載入途中觸發存檔
+            QTimer.singleShot(0, lambda: self.annotations_changed.emit(list(self._annotations)))
+        return n
 
     def apply_diagram_state(self, state: dict | None):
         """套用本橋已儲存的製圖區按鈕狀態（無紀錄時一律恢復乾淨預設值，避免上一座橋的橫向90°等狀態殘留）。"""

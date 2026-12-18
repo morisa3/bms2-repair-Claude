@@ -1964,3 +1964,34 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     assert legacy.id in vis and vis == {a.id for a in sd._current_view_items()}
     assert [sd.plan_page_box.itemData(i) for i in range(sd.plan_page_box.count())] == ['', '圖面2', '__new__']
     panel.deleteLater()
+
+
+def test_v222002_legacy_section_annotations_move_to_a1_once():
+    """v2.22.002：先前在「顯示橋台」狀態下做的橫斷面標註（未分組）載入時一次性歸到 A1；已轉換或未顯示橋台者不動。"""
+    from bridgerepair.core.annotations import VIEW_PLAN, VIEW_SECTION, DefectAnnotation
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
+
+    QApplication.instance() or QApplication([])
+    sd = SectionDiagramWidget()
+    emitted = []
+    sd.annotations_changed.connect(emitted.append)
+
+    def anns():
+        return [DefectAnnotation(id='s1', view=VIEW_SECTION, target_no='No.1'),
+                DefectAnnotation(id='s2', view=VIEW_SECTION, target_no='No.2', output_group='A2'),
+                DefectAnnotation(id='p1', view=VIEW_PLAN, target_no='No.3')]
+
+    sd.set_annotations(anns(), diagram_state={'show_abutment': True})
+    pump(20)
+    got = {a.id: a.output_group for a in sd.annotations()}
+    assert got == {'s1': 'A1', 's2': 'A2', 'p1': ''}
+    assert emitted and sd.diagram_state()['section_groups_v222'] is True     # 寫回存檔且標記已轉換
+
+    emitted.clear()
+    sd.set_annotations(anns(), diagram_state={'show_abutment': True, 'section_groups_v222': True})
+    pump(20)
+    assert {a.id: a.output_group for a in sd.annotations()}['s1'] == '' and not emitted
+    sd.set_annotations(anns(), diagram_state={'show_abutment': False})
+    pump(20)
+    assert {a.id: a.output_group for a in sd.annotations()}['s1'] == '' and not emitted
+    sd.deleteLater()
