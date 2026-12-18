@@ -1121,6 +1121,22 @@ class InteractiveAnnotationOverlay(QObject):
                 self._drag_mode = ''
                 self.edit_requested.emit(ann.id)
                 return True
+            # 連點兩下引線說明文字：同樣選取該缺失並開啟備註視窗
+            pos = event.position()
+            for crect, cgroup in self._callout_rects:
+                if crect.contains(pos) and cgroup:
+                    cid = cgroup[0].id
+                    self._drag_callout = None
+                    self._drag_moved = False
+                    self._canvas.unsetCursor()
+                    self._selected_id = cid
+                    self._selected_ids = [cid]
+                    self._selected_line_id = ''
+                    self.selection_changed.emit(cid)
+                    self.multi_selection_changed.emit([cid])
+                    self._canvas.update()
+                    self.edit_requested.emit(cid)
+                    return True
             return False
 
         if et == QEvent.Type.KeyPress:
@@ -1304,6 +1320,9 @@ class InteractiveAnnotationOverlay(QObject):
         pos = event.position()
         if self._drag_callout is not None and self._transform is not None:
             if not self._drag_moved:
+                # 手抖小於 4px 仍視為點選（含連點兩下開備註），不開始拖曳
+                if (pos - self._drag_callout_start_px).manhattanLength() < 4:
+                    return True
                 self._drag_moved = True
                 self.drag_started.emit()
             step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.1

@@ -1995,3 +1995,60 @@ def test_v222002_legacy_section_annotations_move_to_a1_once():
     pump(20)
     assert {a.id: a.output_group for a in sd.annotations()}['s1'] == '' and not emitted
     sd.deleteLater()
+
+
+def test_v223000_click_callout_text_opens_note_and_uhpc_st9b(tmp_path):
+    """v2.23.000：連點兩下引線說明文字即選取並開啟備註視窗（同缺失框）；點一下／拖曳仍只移動說明框。UHPC 預設工法改詳圖 ST-9b。"""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from bridgerepair.core.annotations import DEFAULT_METHOD_OPTIONS, REPAIR_TYPE_REBAR, VIEW_SECTION, DefectAnnotation
+
+    assert 'UHPC混凝土剝落(鋼筋裸露)修補，詳圖ST-9b' in DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_REBAR]
+    assert not any('UHPC' in m and 'ST-9a' in m for m in DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_REBAR])
+
+    QApplication.instance() or QApplication([])
+    lst = tmp_path / 'p.xlsx'
+    repair_list.create_workbook(lst, [('斗六待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
+        'girder_count': '5', 'girder_height': '1.0', 'girder_width': '0.3', 'cantilever_width': '0.5',
+        'inner_slab_width': '2.35', 'spans': '2', 'length': '30', 'distribution': '2@15M', 'railing': '0.85',
+    })
+    bridges, sheets = repair_list.read_workbook(lst)
+    panel = OverviewPanel()
+    panel.resize(1500, 950)
+    panel.set_workbook(bridges, sheets, has_file=True)
+    panel.show_bridge_detail(bridges[0], None)
+    panel.show()
+    sd = panel.section_diagram
+    sd.show_tab(0)
+    sd.set_annotations([
+        DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=2.0, y=0.0, width=1.5, height=0.5, target_no='No.2'),
+    ])
+    pump(30)
+    c = sd.bridge_canvas
+    ov = c.overlay
+    ov.edit_requested.disconnect()          # 不開真正的對話框（exec 會卡住測試）
+    got = []
+    ov.edit_requested.connect(got.append)
+    ov.set_enabled(True)
+    c.repaint()
+    crect = ov._callout_rects[0][0]
+    pt = crect.center().toPoint()
+    QTest.mouseClick(c, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
+    pump(10)
+    assert got == []                         # 點一下不開
+    QTest.mouseDClick(c, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
+    pump(10)
+    assert got == ['s1'] and ov.selected_ids() == ['s1']
+
+    got.clear()
+    ann = sd.annotations()[0]
+    dx0 = ann.leader_dx
+    QTest.mousePress(c, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
+    QTest.mouseMove(c, pt + QPoint(60, 0))
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt + QPoint(60, 0))
+    pump(10)
+    assert got == [] and next(a for a in ov._items if a.id == 's1').leader_dx != dx0
+    panel.deleteLater()

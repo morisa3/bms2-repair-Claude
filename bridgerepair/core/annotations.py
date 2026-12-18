@@ -64,7 +64,7 @@ DEFAULT_TEXTS = {
 DEFAULT_METHOD_OPTIONS = {
     REPAIR_TYPE_REBAR: (
         '混凝土剝落(鋼筋裸露)修補，詳圖ST-9a',
-        'UHPC混凝土剝落(鋼筋裸露)修補，詳圖ST-9a',
+        'UHPC混凝土剝落(鋼筋裸露)修補，詳圖ST-9b',
     ),
     REPAIR_TYPE_CRACK: (
         '裂縫寬度大於0.3mm修補',
