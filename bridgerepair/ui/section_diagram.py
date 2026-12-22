@@ -695,6 +695,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.diagram_tabs.setCurrentIndex(0)
         self.diagram_tabs.setTabVisible(2, bool(visible))
 
+    def set_abut_tab_visible(self, visible: bool):
+        """箱涵沒有橋台：隱藏橋台立面圖（縱向剖面）分頁。"""
+        if not visible and self.diagram_tabs.currentIndex() == TAB_ABUT:
+            self.diagram_tabs.setCurrentIndex(TAB_SECTION)
+        self.diagram_tabs.setTabVisible(TAB_ABUT, bool(visible))
+
     def current_span_index(self) -> int:
         data = self.span_box.currentData()
         return int(data) if data else 1

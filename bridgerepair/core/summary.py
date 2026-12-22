@@ -346,6 +346,7 @@ def _cad_dims(_pick, cad):
     """斷面／設計尺寸欄（總表優先，否則取掃描值），並補參考地標與腐蝕等級到橋梁資料。"""
     dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
                                   'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+                                  'culvert_haunch_width', 'culvert_haunch_height',
                                   'structure_type', 'girder_type', 'girder_material', 'girder_count',
                                   'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
                                   'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',

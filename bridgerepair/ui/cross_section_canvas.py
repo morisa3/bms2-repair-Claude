@@ -1677,11 +1677,21 @@ class _GirderDetailCanvas(QWidget):
         p.setFont(QFont('Microsoft JhengHei', 9, QFont.Weight.Bold))
         p.drawText(QPointF(rect.left() + 10, rect.top() + 18), '箱涵構造斷面參數摘要（四方體＋上下三角形截角）')
         n_sp = max(1, int(getattr(m, 'culvert_spans', 1) or 1))
+        geo = culvert_geometry(m)
+        if m.culvert_haunch_w is None and m.culvert_haunch_h is None:
+            haunch = '未輸入（示意截角）'
+        elif geo['haunch_top_w'] <= 0:
+            haunch = '無'
+        else:
+            haunch = f"寬 {fmt_num(geo['haunch_top_w'], 3)} m × 高 {fmt_num(geo['haunch_top_h'], 3)} m"
+            if (m.culvert_haunch_w or 0.0) > geo['haunch_top_w'] + 1e-6 or (m.culvert_haunch_h or 0.0) > geo['haunch_top_h'] + 1e-6:
+                haunch += '（輸入值超過半孔，已截至上限）'
         lines = [
             f'構造型式：箱涵（{n_sp} 孔／{"多跨含中隔板 P1…" if n_sp >= 2 else "單孔"}）',
             f'頂板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　底板厚：{fmt_num(m.bottom_slab_thickness, 2) or "—"} m',
             f'端牆厚度（A1／A2）：{fmt_num(m.headwall_thickness, 2) or "—"} m'
             + (f'　｜　中隔板厚度（P1…）：{fmt_num(m.midwall_thickness, 2) or "—"} m' if n_sp >= 2 else ''),
+            f'連接角斜板：{haunch}',
             f'箱涵淨高：{fmt_num(m.culvert_clear_h, 2) or "—"} m　｜　全寬：{fmt_num(m.full_width, 2) or "—"} m',
         ]
         p.setPen(_OUTLINE)

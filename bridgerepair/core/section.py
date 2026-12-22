@@ -860,7 +860,8 @@ def hidden_section_fields(kind: str, girder_type: str = '') -> set[str]:
     """
     if kind == KIND_BOX_CULVERT:
         return set(SOLID_SLAB_HIDDEN_FIELDS)
-    culvert_only = {'bottom_slab', 'headwall_thickness', 'midwall_thickness'}
+    culvert_only = {'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+                    'culvert_haunch_width', 'culvert_haunch_height'}
     if kind == KIND_SOLID_SLAB:
         return set(SOLID_SLAB_HIDDEN_FIELDS) | culvert_only
     if kind == KIND_T_GIRDER:
@@ -986,6 +987,8 @@ class SectionModel:
     bottom_slab_thickness: float = 0.0
     headwall_thickness: float = 0.0
     midwall_thickness: float = 0.0
+    culvert_haunch_w: float | None = None   # 箱涵連接角斜板寬（只由使用者輸入；None＝未填，0＝無斜板）
+    culvert_haunch_h: float | None = None   # 箱涵連接角斜板高（同上）
     culvert_clear_h: float = 0.0
     culvert_spans: int = 1
 
@@ -1180,11 +1183,20 @@ def culvert_geometry(m: SectionModel) -> dict:
     if n >= 2 and m.span_m and m.span_m > 0:
         tot_w = max(tot_w, m.span_m * n)
     cell_w = max(0.6, (tot_w - 2.0 * hw_t - (n - 1) * mw_t) / n)
+    hw, hh = m.culvert_haunch_w, m.culvert_haunch_h
+    if hw is None and hh is None:                     # 未輸入：示意截角
+        top_w, top_h = min(cell_w * 0.22, 0.60), min(clr_h * 0.16, 0.25)
+        bot_w = bot_h = min(cell_w * 0.14, clr_h * 0.14, 0.20)
+    else:                                             # 已輸入：四角同尺寸；只填一項時以 45° 繪製
+        hw, hh = (hh if hw is None else hw), (hw if hh is None else hh)
+        if hw <= 0 or hh <= 0:
+            hw = hh = 0.0
+        top_w = bot_w = min(hw, cell_w / 2.0)
+        top_h = bot_h = min(hh, clr_h / 2.0)
     return {
         'cells': n, 'total_width': tot_w, 'total_height': top_t + clr_h + bot_t, 'cell_width': cell_w,
         'top_slab': top_t, 'bottom_slab': bot_t, 'headwall': hw_t, 'midwall': mw_t, 'clear_height': clr_h,
-        'haunch_top_w': min(cell_w * 0.22, 0.60), 'haunch_top_h': min(clr_h * 0.16, 0.25),
-        'haunch_bottom': min(cell_w * 0.14, clr_h * 0.14, 0.20),
+        'haunch_top_w': top_w, 'haunch_top_h': top_h, 'haunch_bottom_w': bot_w, 'haunch_bottom_h': bot_h,
     }
 
 
@@ -1202,9 +1214,11 @@ def culvert_cell_polygon(geo: dict, index: int) -> list[tuple[float, float]]:
     x_r = x_l + geo['cell_width']
     y_b = geo['bottom_slab']
     y_t = y_b + geo['clear_height']
-    ctw, cth, cb = geo['haunch_top_w'], geo['haunch_top_h'], geo['haunch_bottom']
-    return [(x_l + ctw, y_t), (x_r - ctw, y_t), (x_r, y_t - cth), (x_r, y_b + cb),
-            (x_r - cb, y_b), (x_l + cb, y_b), (x_l, y_b + cb), (x_l, y_t - cth)]
+    ctw, cth, cbw, cbh = (geo[f'haunch_{k}'] for k in ('top_w', 'top_h', 'bottom_w', 'bottom_h'))
+    pts = [(x_l + ctw, y_t), (x_r - ctw, y_t), (x_r, y_t - cth), (x_r, y_b + cbh),
+           (x_r - cbw, y_b), (x_l + cbw, y_b), (x_l, y_b + cbh), (x_l, y_t - cth)]
+    # 無斜板或斜板占滿半孔時相鄰頂點重合，去除重複點
+    return [p for i, p in enumerate(pts) if max(abs(p[0] - pts[i - 1][0]), abs(p[1] - pts[i - 1][1])) > 1e-6]
 
 
 def _compute_segment_model(
@@ -1554,6 +1568,8 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
         bottom_slab_thickness=bot_slab,
         headwall_thickness=headwall_t,
         midwall_thickness=midwall_t,
+        culvert_haunch_w=to_float(values.get('culvert_haunch_width')),
+        culvert_haunch_h=to_float(values.get('culvert_haunch_height')),
         culvert_clear_h=culv_h,
         culvert_spans=culv_spans,
         girder_origin=origin,

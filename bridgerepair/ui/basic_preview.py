@@ -126,6 +126,12 @@ class BasicPreviewWidget(QWidget):
         self.show_diaph_cb.setVisible(idx == self.TAB_SECTION)
         self.show_detail_cb.setVisible(idx == self.TAB_SECTION)
 
+    def set_abut_tab_visible(self, visible: bool):
+        """箱涵沒有橋台：隱藏橋台立面圖分頁。"""
+        if not visible and self.tabs.currentIndex() == self.TAB_ABUT:
+            self.tabs.setCurrentIndex(self.TAB_SECTION)
+        self.tabs.setTabVisible(self.TAB_ABUT, bool(visible))
+
     def show_tab(self, idx: int):
         if 0 <= idx < self.tabs.count():
             self.tabs.setCurrentIndex(idx)

@@ -37,7 +37,7 @@ from ..core.section import (
     ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, RAILING_BLOCK_SPACED, RAILING_TYPES, SectionModel,
     auto_distribute_widths, build_default_widened_spec,
     build_pci_spec, classify_section_kind, compute_section_model, fmt_num, format_pci_dimensions,
-    format_widened_spec, hidden_section_fields, is_solid_slab, layout_girder_height, max_span_from_text,
+    format_widened_spec, hidden_section_fields, is_box_culvert, is_solid_slab, layout_girder_height, max_span_from_text,
     normalize_railing_type, parse_section_group, parse_widened_spec, spacing_from_cantilever, to_float,
 )
 from ..core.summary import detect_widened_hints, site_cad
@@ -91,7 +91,8 @@ COMPACT_MULTILINE_KEYS = {'height_prior', 'height_now'}
 SHORT_NUMERIC_KEYS = {
     'serial', 'spans', 'length', 'width_min', 'width_max', 'full_width',
     'girder_count', 'railing', 'railing_spacing', 'deck', 'bottom_slab',
-    'headwall_thickness', 'midwall_thickness', 'girder_height', 'girder_width',
+    'headwall_thickness', 'midwall_thickness', 'culvert_haunch_width', 'culvert_haunch_height',
+    'girder_height', 'girder_width',
     'girder_spacing', 'cantilever_width', 'inner_slab_width', 't_haunch_height',
 }
 
@@ -112,7 +113,7 @@ FIELD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         'spans', 'length', 'full_width',
         'width_min', 'width_max', 'girder_count',
         'railing', 'railing_spacing', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
-        'girder_height',
+        'culvert_haunch_width', 'culvert_haunch_height', 'girder_height',
         'girder_width', 'girder_spacing', 'cantilever_width',
         'inner_slab_width', 't_haunch_height',
         'distribution', 'structure_type', 'girder_type', 'girder_material', 'railing_type',
@@ -158,6 +159,8 @@ SHORT_LABELS: dict[str, str] = {
     'bottom_slab': '底板厚(m)',
     'headwall_thickness': '端牆厚(m)',
     'midwall_thickness': '中隔板厚(m)',
+    'culvert_haunch_width': '斜板寬(m)',
+    'culvert_haunch_height': '斜板高(m)',
     'girder_height': '大梁高(m)',
     'girder_width': '大梁寬(m)',
     'girder_spacing': '梁間距(m)',
@@ -362,10 +365,15 @@ class _CollapsibleGroupBox(QGroupBox):
 _CAD_FALLBACK_KEYS: tuple[str, ...] = (
     'section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data', 'railing_type',
     'railing_spacing', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+    'culvert_haunch_width', 'culvert_haunch_height',
 )
 
 # 舊總表沒有這些欄時仍顯示（值取自建檔 JSON／cad.json）；使用者改過才於總表補欄
-_CULVERT_FIELDS: tuple[str, ...] = ('bottom_slab', 'headwall_thickness', 'midwall_thickness')
+_CULVERT_FIELDS: tuple[str, ...] = (
+    'bottom_slab', 'headwall_thickness', 'midwall_thickness', 'culvert_haunch_width', 'culvert_haunch_height',
+)
+_DIAPHRAGM_GROUP = '橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）'
+_ABUT_GROUP = '橋台設計（橋台立面圖）'
 
 
 class _DetachedDiagramWindow(QWidget):
@@ -450,6 +458,7 @@ class OverviewPanel(QWidget):
         self._section_short_grid: QGridLayout | None = None
         self._section_short_pairs: list[tuple[str, QLabel, QWidget]] = []
         self._section_multi_pairs: list[tuple[str, QLabel, QWidget]] = []
+        self._medium_pairs: dict[str, tuple[QGridLayout, QLabel, QWidget]] = {}
         self._last_visible_short_keys: tuple[str, ...] | None = None
         self._widened_hint_lbl: QLabel | None = None
         self._group_edit: QLineEdit | None = None
@@ -684,6 +693,8 @@ class OverviewPanel(QWidget):
                 if i == 2:
                     sc = int(getattr(self.section_diagram._plan_model, 'span_count', 1) or 1)
                     dtabs.setTabVisible(i, sc >= 2)
+                elif i == TAB_ABUT:
+                    dtabs.setTabVisible(i, not self._section_model.is_culvert)
                 else:
                     dtabs.setTabVisible(i, True)
         if not is_draw and self._form_visible and self._diagram_visible:
@@ -1361,6 +1372,7 @@ class OverviewPanel(QWidget):
         self._section_short_pairs = []
         self._resp_grids = []
         self._section_multi_pairs = []
+        self._medium_pairs = {}
         self._last_visible_short_keys = None
         self._widened_hint_lbl = None
         self._group_edit = None
@@ -1816,6 +1828,10 @@ class OverviewPanel(QWidget):
             elif key == 'railing_spacing':
                 ed.setPlaceholderText('0.5')
                 ed.setToolTip('塊狀護欄(間隔式) 兩座護欄間之淨距（預設 0.5 m 一處）')
+            elif key in ('culvert_haunch_width', 'culvert_haunch_height'):
+                ed.setPlaceholderText('手動')
+                ed.setToolTip('箱涵連接角斜板的水平寬／垂直高，斜度依兩者繪製，各角同尺寸；只能手動輸入。\n'
+                              '只填一項以 45° 繪製；填 0 為無斜板；兩項空白時僅畫示意截角')
             elif key in _CULVERT_FIELDS:
                 ed.setPlaceholderText('同頂板' if key == 'bottom_slab' else '0.35')
                 ed.setToolTip('箱涵專用；空白時以灰字預設值繪圖，請依竣工圖或現場量測填入')
@@ -1884,6 +1900,7 @@ class OverviewPanel(QWidget):
                 self._virtual_editors[key] = ed
                 self._virtual_originals[key] = self._widget_text(ed)
             self._by_key[key] = ed
+            self._medium_pairs[key] = (g2, lbl, ed)
         g2.setColumnStretch(1, 1)
         g2.setColumnStretch(3, 1)
         outer.addLayout(g2)
@@ -2282,7 +2299,8 @@ class OverviewPanel(QWidget):
                     f'📌 擴建分段模式（{model.section_group}，共 {len(model.segments)} 段）：各段可獨立選橋型、左右懸臂與主梁起始點{extra}'
                 )
             elif model.is_culvert:
-                self._rule_hint_lbl.setText('📌 箱涵構造：請確認頂板厚、底板厚、端牆厚（多孔另填中隔板厚）；空白時底板同頂板、牆厚以 0.35 m 繪製')
+                self._rule_hint_lbl.setText('📌 箱涵構造：請確認頂板厚、底板厚、端牆厚（多孔另填中隔板厚）；空白時底板同頂板、牆厚以 0.35 m 繪製；'
+                                            '連接角斜板寬、高請手動輸入')
             elif model.kind == KIND_SOLID_SLAB:
                 self._rule_hint_lbl.setText('📌 實心板梁：主梁數量與大梁高度自動設為 0，僅需確認橋面板厚')
             elif model.kind == KIND_PCI:
@@ -2321,7 +2339,7 @@ class OverviewPanel(QWidget):
             self._virtual_originals['diaphragm_data'] = dd_val
         self._by_key['diaphragm_data'] = self._diaphragm_store_edit
 
-        d_title = '橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）'
+        d_title = _DIAPHRAGM_GROUP
         d_box = _CollapsibleGroupBox(d_title, self.form_host, collapsed=d_title in self._collapsed_groups)
         self._group_boxes[d_title] = d_box
         d_box.toggled_collapse.connect(
@@ -2382,7 +2400,7 @@ class OverviewPanel(QWidget):
             self._virtual_originals['abutment_data'] = ad_val
         self._by_key['abutment_data'] = self._abut_store_edit
 
-        a_title = '橋台設計（橋台立面圖）'
+        a_title = _ABUT_GROUP
         a_box = _CollapsibleGroupBox(a_title, self.form_host, collapsed=a_title in self._collapsed_groups)
         self._group_boxes[a_title] = a_box
         a_box.toggled_collapse.connect(
@@ -2510,12 +2528,12 @@ class OverviewPanel(QWidget):
         self.section_diagram.set_abutment_model(model, abut_model, af_blocks=af_blocks, af_height_m=af_h)
         if hasattr(self, 'basic_preview'):
             self.basic_preview.set_abutment_model(model, abut_model, af_height_m=af_h)
-        a_box = self._group_boxes.get('橋台設計（橋台立面圖）')
+        a_box = self._group_boxes.get(_ABUT_GROUP)
         if a_box is not None:
             af_txt = '含防落' if abut_model.has_anti_fall else '無防落'
             a_box.set_summary(f'{abut_model.abut_type}　｜　{abut_model.seat_label} '
                               f'{fmt_num(abut_model.seat_w * 100, 1)}cm　｜　{af_txt}')
-        d_box = self._group_boxes.get('橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）')
+        d_box = self._group_boxes.get(_DIAPHRAGM_GROUP)
         if d_box is not None:
             d_cnt = len(plan_model.diaphragms)
             d_box.set_summary(f'{plan_model.bridge_kind_label}　｜　{d_cnt} 道橫隔梁' if d_cnt else f'{plan_model.bridge_kind_label}　｜　無橫隔梁')
@@ -2577,6 +2595,28 @@ class OverviewPanel(QWidget):
             self.diagram_visibility_changed.emit(True)
         self.section_diagram.show_tab(2)
 
+    def _apply_culvert_visibility(self, is_culv: bool):
+        """箱涵沒有主梁、橫隔梁與橋台：隱藏主梁型式／材質、橫隔梁配置、橋台設計與橋台立面圖分頁（只隱藏，不清除資料）。"""
+        # 只靠「主梁型式」填箱涵時保留該欄，否則無從改回其他橋型
+        gt_decides = bool(self._text_of_key('girder_type')) and not is_box_culvert(self._text_of_key('structure_type'))
+        regrid = []
+        for key, show in (('girder_type', not is_culv or gt_decides), ('girder_material', not is_culv)):
+            grid, lbl, ed = self._medium_pairs.get(key, (None, None, None))
+            if grid is not None and ed.isHidden() == show:
+                lbl.setVisible(show)
+                ed.setVisible(show)
+                regrid.append(grid)
+        for entry in self._resp_grids:
+            if any(entry['grid'] is g for g in regrid):
+                self._layout_resp_grid(entry, entry['cols'])
+        for title in (_DIAPHRAGM_GROUP, _ABUT_GROUP):
+            box = self._group_boxes.get(title)
+            if box is not None:
+                box.setVisible(not is_culv)
+        self.section_diagram.set_abut_tab_visible(not is_culv)
+        if hasattr(self, 'basic_preview'):
+            self.basic_preview.set_abut_tab_visible(not is_culv)
+
     def _apply_section_field_visibility(self, model: SectionModel):
         """依橋型與是否為擴建分段，隱藏不相關斷面欄位並即時重排 3 欄網格：
         - 擴建分段模式：隱藏單一斷面的大梁細部輸入，交由分段編輯區逐段設定
@@ -2598,6 +2638,7 @@ class OverviewPanel(QWidget):
                 if k_ == 'deck':
                     lbl_.setText('頂板厚(m)' if is_culv else '面板厚(m)')
                     break
+        self._apply_culvert_visibility(is_culv)
         if model.is_widened:
             hidden = set(hidden) | {
                 'girder_height', 'girder_width', 'girder_spacing',
@@ -2668,6 +2709,7 @@ class OverviewPanel(QWidget):
         self._section_short_pairs = []
         self._resp_grids = []
         self._section_multi_pairs = []
+        self._medium_pairs = {}
         self._last_visible_short_keys = None
         self._widened_hint_lbl = None
         self._group_edit = None

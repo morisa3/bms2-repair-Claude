@@ -2972,6 +2972,85 @@ def test_v390_dual_screen_shows_span_grouped_positions():
     win.deleteLater()
 
 
+def test_v420_culvert_hides_girder_fields_and_manual_haunch(tmp_path):
+    """v4.20：箱涵隱藏主梁型式／材質、橫隔梁與橋台設計；連接角斜度依手動輸入的斜板寬、高繪製。"""
+    import ezdxf
+    from bridgerepair.core import repair_list, section, summary
+    from bridgerepair.core.cad.primitives import _setup_doc
+    from bridgerepair.core.cad.views import _draw_cross_section
+    from bridgerepair.core.workspace import BridgeData
+    from bridgerepair.ui.overview_panel import _ABUT_GROUP, _DIAPHRAGM_GROUP
+    from bridgerepair.ui.section_diagram import TAB_ABUT
+
+    QApplication.instance() or QApplication([])
+    vals = {'name': '測試箱涵', 'spans': '1', 'length': '5', 'full_width': '10', 'structure_type': '矩形箱涵', 'girder_type': '',
+            'girder_material': '鋼筋混凝土', 'deck': '0.4', 'height_now': '2.5'}
+    heads = [(i + 1, k, repair_list.COLUMNS[k][0]) for i, k in enumerate(vals)]
+    row = repair_list.BridgeRow('b', 's', 2, '1', '測試箱涵', '1', '', vals, True, heads,
+                                {i + 1: v for i, v in enumerate(vals.values())})
+    panel = OverviewPanel()
+    panel.show_bridge_detail(row, BridgeData(tmp_path))
+    haunch = ('culvert_haunch_width', 'culvert_haunch_height')
+
+    def state():
+        tabs = panel.section_diagram.diagram_tabs
+        return ([not panel._by_key[k].isHidden() for k in ('girder_type', 'girder_material')]
+                + [not panel._group_boxes[t].isHidden() for t in (_DIAPHRAGM_GROUP, _ABUT_GROUP)]
+                + [tabs.isTabVisible(TAB_ABUT), panel.basic_preview.tabs.isTabVisible(2)])
+
+    assert state() == [False] * 6 and all(not panel._by_key[k].isHidden() for k in haunch)
+    panel.set_workspace_mode('draw')
+    assert state() == [False] * 6
+    panel.set_workspace_mode('basic')
+    assert [panel._text_of_key(k) for k in haunch] == ['', ''] and not panel._collect_edits()      # 不自動填值
+
+    # 改回其他橋型即恢復；只靠主梁型式填箱涵時保留該欄
+    panel._by_key['structure_type'].setText('梁式橋')
+    assert state() == [True] * 6 and all(panel._by_key[k].isHidden() for k in haunch)
+    panel._by_key['girder_type'].setText('箱涵')
+    assert state() == [True] + [False] * 5
+    panel._by_key['girder_type'].setText('')
+    panel._by_key['structure_type'].setText('矩形箱涵')
+    assert state() == [False] * 6 and panel._text_of_key('girder_material') == '鋼筋混凝土'
+
+    # 手動輸入：四角同尺寸，畫面模型、cad.json、DXF 一致
+    panel._by_key[haunch[0]].setText('0.6')
+    panel._by_key[haunch[1]].setText('0.2')
+    assert panel._collect_edits() == {haunch[0]: '0.6', haunch[1]: '0.2'}
+    geo = section.culvert_geometry(panel._section_model)
+    assert [geo[f'haunch_{k}'] for k in ('top_w', 'top_h', 'bottom_w', 'bottom_h')] == [0.6, 0.2, 0.6, 0.2]
+    cad = summary.cad_data('1', {}, None, excel_values=panel.current_form_values())
+    assert cad['dimensions'][haunch[0]] == '0.6'
+    assert cad['cad_geometry']['section_model']['culvert']['haunch_top_h'] == 0.2
+    doc = ezdxf.new('R2010')
+    _setup_doc(doc)
+    _draw_cross_section(doc.modelspace(), panel._section_model, 0.0, 0.0, [], scale=100, k=1.0)
+    cell = next(e for e in doc.modelspace().query('LWPOLYLINE') if len(e) == 8)
+    pts = [p[:2] for p in cell.get_points()]
+    slopes = [(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(pts, pts[1:] + pts[:1])]
+    assert sum(abs(dx - 0.6) < 1e-6 and abs(dy - 0.2) < 1e-6 for dx, dy in slopes) == 4
+    panel.deleteLater()
+
+    def poly(**kw):
+        m = section.compute_section_model({**vals, **kw})
+        g = section.culvert_geometry(m)
+        return g, section.culvert_cell_polygon(g, 0)
+    g, p = poly(culvert_haunch_width='0.3')
+    assert g['haunch_top_h'] == 0.3 and len(p) == 8                                  # 只填一項＝45°
+    assert len(poly(culvert_haunch_width='0', culvert_haunch_height='0')[1]) == 4    # 0＝無斜板
+    g, p = poly(culvert_haunch_width='99', culvert_haunch_height='0.2')
+    assert abs(g['haunch_top_w'] - g['cell_width'] / 2) < 1e-9 and len(p) == 6       # 不超過半孔
+    assert poly()[0]['haunch_top_h'] == 0.25                                         # 空白＝原示意截角
+
+    # 舊總表存檔自動補欄並讀回
+    lst = tmp_path / 'l.xlsx'
+    repair_list.create_workbook(lst, [('待維修', ['測試箱涵'])])
+    b = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b, {haunch[0]: '0.6', haunch[1]: '0.2'})
+    got = repair_list.read_list(lst)[0].values
+    assert [float(got[k]) for k in haunch] == [0.6, 0.2]
+
+
 def test_v410_culvert_detected_from_structure_type(tmp_path):
     """v4.10：網站箱涵「主梁型式」空白、「結構型式＝矩形箱涵」；舊總表沒有新欄也要啟用箱涵欄位、斷面與 DXF。"""
     import ezdxf
