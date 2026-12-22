@@ -817,6 +817,10 @@ def test_section_detail_partial_cross_section(tmp_path):
               and bx <= e.dxf.start[0] <= bx + blk.width and by <= e.dxf.start[1] <= by + blk.height]
     ox = bx + 1.2 * plan.k
     x_cut = ox + cut * sl.DETAIL_MAG
+    # v4.10.001：示意圖要有護欄與橋面板輪廓（圖層 4），不只截斷線
+    y_top = max(max(e.dxf.start[1], e.dxf.end[1]) for e in inside if e.dxf.layer == '4')
+    y_bot = min(min(e.dxf.start[1], e.dxf.end[1]) for e in inside if e.dxf.layer in ('2', '4'))
+    assert abs((y_top - y_bot) - cad_export.detail_section_height(sec) * sl.DETAIL_MAG) < 1e-6
     assert inside and max(max(e.dxf.start[0], e.dxf.end[0]) for e in inside) <= x_cut + 1e-6
     mt = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
     assert any('H平均20cm、h平均12cm' in t for t in mt)

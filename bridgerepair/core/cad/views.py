@@ -107,7 +107,7 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
         return ox + pt[0] * mag, oy + pt[1] * mag
 
     for e in tmp_msp:
-        if e.dxf.layer in ('DIM', 'TEXT', '3', '4', '1'):
+        if e.dxf.layer not in (STRUCT_LAYER, '2') or e.dxf.linetype == 'DASHED':   # 只留結構輪廓（護欄、橋面板、主梁）
             continue
         if e.dxftype() == 'LINE':
             segs = [((e.dxf.start[0], e.dxf.start[1]), (e.dxf.end[0], e.dxf.end[1]))]
