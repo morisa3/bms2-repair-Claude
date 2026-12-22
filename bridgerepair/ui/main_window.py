@@ -961,7 +961,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             if hasattr(self._detached_photo_win, 'set_bridge_summary'):
                 vals = dict(self.current.values or {})
                 vals.update(self.overview_panel.current_form_values())
-                self._detached_photo_win.set_bridge_summary(self.current.name, self.current.sheet, vals)
+                self._detached_photo_win.set_bridge_summary(self.current.name, self.current.sheet, vals, self.data)
         else:
             self._detached_photo_win.setWindowTitle(f'📺 副螢幕：比對資料＋現場照片 — {APP_TITLE}')
             if hasattr(self._detached_photo_win, 'set_bridge_summary'):

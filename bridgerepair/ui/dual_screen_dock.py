@@ -4,10 +4,15 @@
 """
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTextEdit, QVBoxLayout, QWidget,
 )
+
+from ..core.span_defects import group_by_span, render_html
+from ..core.wording import roc_year, uninspected_lines
 
 
 class DualScreenComparePhotosWindow(QWidget):
@@ -52,8 +57,8 @@ class DualScreenComparePhotosWindow(QWidget):
         nl.setContentsMargins(0, 0, 0, 0)
         nl.setSpacing(6)
 
-        self.u3_box = self._make_section(nl, '🔴 U≧3 優先維修項目（本期新增／前期觀測）', '#fff5f5', '#dc2626')
-        self.u2_box = self._make_section(nl, '🟠 U=2 可併同修繕構件（本期新增／前期觀測）', '#fffbeb', '#b45309')
+        self.u3_box = self._make_section(nl, '🔴 U≧3 優先維修項目（依橋跨；粗體＝新增／U升級）', '#fff5f5', '#dc2626')
+        self.u2_box = self._make_section(nl, '🟠 U=2 可併同修繕構件（依橋跨；粗體＝新增／U升級）', '#fffbeb', '#b45309')
         self.history_box = self._make_section(nl, '📜 過去維修紀錄・已維修狀況・梁下淨高', '#f8fafc', '#475569', stretch=1)
 
         self.photo_host = QWidget()
@@ -69,7 +74,7 @@ class DualScreenComparePhotosWindow(QWidget):
         root.addWidget(self.splitter, 1)
 
     @staticmethod
-    def _make_section(parent_lay: QVBoxLayout, title: str, bg: str, accent: str, *, stretch: int = 2) -> QPlainTextEdit:
+    def _make_section(parent_lay: QVBoxLayout, title: str, bg: str, accent: str, *, stretch: int = 2) -> QTextEdit:
         card = QFrame()
         card.setStyleSheet(f'QFrame{{background:{bg}; border:1px solid {accent}; border-radius:5px;}}')
         cl = QVBoxLayout(card)
@@ -77,9 +82,9 @@ class DualScreenComparePhotosWindow(QWidget):
         cl.setSpacing(3)
         lbl = QLabel(title)
         lbl.setStyleSheet(f'color:{accent}; font-weight:bold; font-size:9.3pt; border:none; background:transparent;')
-        ed = QPlainTextEdit()
+        ed = QTextEdit()
         ed.setReadOnly(True)
-        ed.setStyleSheet('QPlainTextEdit{background:transparent; border:none; font-size:9.3pt;}')
+        ed.setStyleSheet('QTextEdit{background:transparent; border:none; font-size:9.3pt;}')
         cl.addWidget(lbl)
         cl.addWidget(ed, 1)
         parent_lay.addWidget(card, stretch)
@@ -89,8 +94,10 @@ class DualScreenComparePhotosWindow(QWidget):
         self.notes_pane.setVisible(bool(visible))
         self.toggle_notes_btn.setText('📊 隱藏比對說明' if visible else '📊 顯示比對說明')
 
-    def set_bridge_summary(self, bridge_name: str, sheet_name: str, values: dict | None):
-        """同步目前橋梁的 U≧3、U=2 劣化說明、過去維修紀錄與梁下淨高。"""
+    def set_bridge_summary(self, bridge_name: str, sheet_name: str, values: dict | None, data=None):
+        """同步目前橋梁的 U≧3、U=2 維修位置、過去維修紀錄與梁下淨高。
+
+        data（workspace.BridgeData）有最新期檢測時，依橋跨→構件→樣態列出精確位置；沒有時沿用總表的劣化條列。"""
         v = dict(values or {})
         self.header_lbl.setText(f'📺 副螢幕：比對資料 ＋ 現場照片｜{bridge_name}（{sheet_name}）' if bridge_name else '📺 副螢幕：比對資料 ＋ 現場照片')
 
@@ -102,6 +109,29 @@ class DualScreenComparePhotosWindow(QWidget):
                     out.append(f'【{tag}】\n{s}')
             return '\n\n'.join(out) if out else '（無紀錄）'
 
+        latest = getattr(data, 'latest', None)
+        if latest:
+            prior = data.prior
+            groups = group_by_span(prior, latest, v.get('spans'))
+            none = '<p>（無紀錄）</p>'
+            self.u3_box.setHtml(render_html(groups[3]) or none)
+            u2 = render_html(groups[2])
+            missed = uninspected_lines(prior, roc_year(((prior or {}).get('header') or {}).get('檢測日期')))
+            if missed:
+                u2 += '<p style="margin:6px 0 2px 0;"><b>【前期檢測提醒】</b></p>' + ''.join(
+                    f'<p style="margin:1px 0 1px 4px;">{escape(line)}</p>' for line in missed)
+            self.u2_box.setHtml(u2 or none)
+        else:
+            self._set_list_texts(v, _join)
+        h_prior, h_now = ('、'.join(str(v.get(k) or '').split()) or '未記錄' for k in ('height_prior', 'height_now'))
+        self.history_box.setPlainText(_join([
+            ('梁下淨高', f'前期：{h_prior} m\n本期：{h_now} m'),
+            ('已維修構件狀況', v.get('repaired', '')),
+            ('過去維修紀錄', v.get('repairs', '')),
+        ]))
+
+    def _set_list_texts(self, v: dict, _join):
+        """尚無檢測資料：顯示總表的劣化條列。"""
         self.u3_box.setPlainText(_join([
             ('本期新增劣化 U≧3', v.get('new3', '')),
             ('前期觀測劣化 U≧3', v.get('prior3', '')),
@@ -109,13 +139,6 @@ class DualScreenComparePhotosWindow(QWidget):
         self.u2_box.setPlainText(_join([
             ('本期新增劣化 U=2', v.get('new2', '')),
             ('前期觀測劣化 U=2', v.get('prior2', '')),
-        ]))
-        h_prior = str(v.get('height_prior') or '').strip() or '未記錄'
-        h_now = str(v.get('height_now') or '').strip() or '未記錄'
-        self.history_box.setPlainText(_join([
-            ('梁下淨高', f'前期：{h_prior} m ／ 本期：{h_now} m'),
-            ('已維修構件狀況', v.get('repaired', '')),
-            ('過去維修紀錄', v.get('repairs', '')),
         ]))
 
     def closeEvent(self, event):

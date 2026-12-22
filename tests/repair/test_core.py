@@ -2717,3 +2717,64 @@ def test_v380_repair_root_per_sheet(tmp_path):
         assert workspace.load(north).repair_folder == default / '過港橋'
     finally:
         workspace.set_repair_root('')
+
+
+def _span_scan(items, date='2026-01-30'):
+    """items：[(構件, 欄位, 備註, U)] → 掃描檔。"""
+    from repair.samples import defect, row
+    rows = [row(c, c + '/'.join(cols.values()), [defect(f'{date}{i}', '混凝土剝落、破碎、鋼筋外露', remark, u)], '', cols)
+            for i, (c, cols, remark, u) in enumerate(items)]
+    return {'header': {'檢測日期': date}, 'rows': rows}
+
+
+def _span_text(groups):
+    import re
+    from bridgerepair.core.span_defects import render_html
+    return [re.sub(r'<[^>]+>', '', p) for p in render_html(groups).split('</p>') if p]
+
+
+def test_v390_defects_grouped_by_span_component_and_exact_position():
+    """v3.90：U≧3／U=2 依橋跨（S1＝A1、S1、P1；S2＝P2、S2；Sn＝Sn、A2）→ 構件 → 樣態列出精確位置。"""
+    from bridgerepair.core.span_defects import group_by_span, render_html
+
+    def girder(span, code):
+        return '主梁', {'位置': f'S{span:03d}', '編號': code}
+    latest = _span_scan([
+        ('橋面板', {'編號': 'S003'}, 'S3 混凝土裂縫(0.3mm*2m)', 3),
+        (*girder(3, '3G5'), 'S3G5-All 混凝土剝落鋼筋外露 (15處)', 3),
+        (*girder(3, '3G1'), 'S3G1-All 混凝土剝落鋼筋外露 (15處)', 3),
+        (*girder(3, '3G4'), 'S3G4-All 混凝土剝落鋼筋外露 (15處)', 3),
+        (*girder(4, '4G1'), 'S4G1-All 混凝土剝落鋼筋外露 (15處)', 3),
+        (*girder(4, '4G3'), 'S4G3-All 混凝土剝落鋼筋外露 (15處)', 2),
+        ('墩柱與帽梁', {'位置': '橋墩', '編號': 'P001'}, 'P1-1 混凝土剝落(1m*1m)', 3),
+        ('墩柱與帽梁', {'位置': '橋墩', '編號': 'P003'}, 'P3 混凝土剝落(1m*1m)', 3),
+        ('引道路堤護欄', {'位置': '橋頭'}, 'A1-1L 破裂 (1m*0.2m)', 2),
+        ('橋台', {'位置': '橋尾'}, 'A2-中間 混凝土剝落 (3處)', 2),
+        ('其他', {'設施類別': '鋪面'}, '龜裂', 2),
+        (*girder(1, '1G1'), 'S1G1 混凝土剝落', 1),
+    ])
+    groups = group_by_span(None, latest, '4')
+    assert _span_text(groups[3]) == [
+        '【S1（A1、S1、P1）】', '墩柱與帽梁', '混凝土剝落', 'P1-1',
+        '【S3（P3、S3）】', '墩柱與帽梁', '混凝土剝落', 'P3',
+        '主梁', '混凝土剝落鋼筋外露', 'S3/3G1、3G4、3G5', '橋面板', '混凝土裂縫', 'S3',
+        '【S4（S4、A2）】', '主梁', '混凝土剝落鋼筋外露', 'S4/4G1']
+    assert _span_text(groups[2]) == [
+        '【S1（A1、S1、P1）】', '引道路堤護欄', '破裂', 'A1-1L',
+        '【S4（S4、A2）】', '橋台', '混凝土剝落', 'A2-中間', '主梁', '混凝土剝落鋼筋外露', 'S4/4G3',
+        '【未標示橋跨】', '其他（鋪面）', '龜裂', '鋪面']
+    # 單跨：A1、S1、A2 都在 S1
+    one = group_by_span(None, _span_scan([('橋台', {'位置': '橋尾'}, 'A2 混凝土剝落', 3)]), 1)
+    assert one[3][0].title == 'S1（A1、S1、A2）'
+    # 與前期比對：前期已有且 U 沒升級＝一般字；U 升級或新增＝粗體
+    prior = _span_scan([(*girder(3, '3G1'), 'S3G1-All 混凝土剝落鋼筋外露 (15處)', 3),
+                        (*girder(3, '3G4'), 'S3G4-All 混凝土剝落鋼筋外露 (15處)', 2)], '2024-09-30')
+    html = render_html(group_by_span(prior, latest, 4)[3])
+    assert 'S3/3G1、<b>3G4</b>、<b>3G5</b>' in html
+    assert group_by_span(None, None) == {3: [], 2: []}
+
+
+def test_v390_multi_position_remark_goes_to_each_span():
+    from bridgerepair.core.span_defects import group_by_span
+    scan = _span_scan([('橋梁排水設施', {}, 'P1~P3 阻塞', 2)])
+    assert [g.span for g in group_by_span(None, scan)[2]] == [1, 2, 3]

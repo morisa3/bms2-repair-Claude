@@ -2953,3 +2953,20 @@ def test_v380_repair_root_dialog_per_sheet(tmp_path):
     dlg.accept()
     assert dlg.result() == 0 and '沒有' in dlg.warn_lbl.text()                            # 資料夾不存在不儲存
     dlg.deleteLater()
+
+
+def test_v390_dual_screen_shows_span_grouped_positions():
+    from types import SimpleNamespace
+    from bridgerepair.ui.dual_screen_dock import DualScreenComparePhotosWindow
+
+    prior, latest = scans()
+    win = DualScreenComparePhotosWindow()
+    values = {'new3': '1.S1主梁混凝土剝落', 'spans': '1', 'height_prior': 'P01=1.65\nP02=4.05', 'height_now': ''}
+    win.set_bridge_summary('四湖N40', '北港', values, SimpleNamespace(prior=prior, latest=latest))
+    assert '【S1（A1、S1、A2）】\n主梁\n混凝土剝落鋼筋外露\n' in win.u3_box.toPlainText()
+    assert 'S1主梁' not in win.u3_box.toPlainText() and 'A1-R' in win.u2_box.toPlainText()
+    assert '前期：P01=1.65、P02=4.05 m\n本期：未記錄 m' in win.history_box.toPlainText()
+    win.set_bridge_summary('四湖N40', '北港', values, None)          # 尚未建檔：沿用總表條列
+    assert '1.S1主梁混凝土剝落' in win.u3_box.toPlainText()
+    win.close()
+    win.deleteLater()
