@@ -43,6 +43,7 @@ from ..core.section import (
 from ..core.summary import detect_widened_hints
 from .diaphragm_editor import DiaphragmEditor
 from .abutment_editor import AbutmentEditor
+from .page_stack import CurrentPageStack
 from .pier_editor import PierEditor
 from .section_diagram import TAB_ABUT, SectionDiagramWidget
 from .basic_preview import BasicPreviewWidget
@@ -609,7 +610,7 @@ class OverviewPanel(QWidget):
         # 右欄：依四軌模式自動切換「基本資料精簡預覽（橫斷面／橋跨平面／橋台立面）」與「繪圖工作完整製圖區」
         self._build_section_diagram()
         self.basic_preview = BasicPreviewWidget()
-        self._diagram_stack = QStackedWidget()
+        self._diagram_stack = CurrentPageStack()
         self._diagram_stack.addWidget(self.basic_preview)
         self._diagram_stack.addWidget(self.section_diagram)
         self._diagram_stack.setCurrentWidget(self.basic_preview)

@@ -2686,3 +2686,34 @@ def test_v227_repair_root_auto_matches_bridge_folder(tmp_path):
     finally:
         workspace.set_repair_root('')
     assert workspace.load(f3).cad_export_dir() == f3 / folders.BASIC / 'cad_export'
+
+
+def test_v380_repair_root_per_sheet(tmp_path):
+    """v3.80：維修資料夾根目錄可依工作表分別指定；未指定或資料夾不存在時用預設根目錄。"""
+    from bridgerepair.core import folders, workspace
+
+    default, own = tmp_path / '預設', tmp_path / '北港成果'
+    for r in (default, own):
+        (r / '過港橋').mkdir(parents=True)
+
+    def bridge(book, sheet, name='過港橋'):
+        f = folders.ensure(tmp_path / 'work' / book / sheet / name)
+        workspace.save_meta(f, name=name, book=book, sheet=sheet)
+        return f
+
+    north, south = bridge('115年', '北港'), bridge('115年', '斗六')
+    other_year, new = bridge('116年', '北港'), bridge('115年', '北港', '新橋')
+    key = workspace.sheet_root_key('115年', '北港')
+    try:
+        workspace.set_repair_root(str(default), {key: str(own)})
+        assert workspace.load(north).repair_folder == own / '過港橋'
+        assert workspace.load(south).repair_folder == default / '過港橋'
+        assert workspace.load(other_year).repair_folder == default / '過港橋'      # 不同總表的同名工作表不受影響
+        assert workspace.load(new).cad_export_dir() == own / '新橋' / 'cad_export'
+        workspace.set_repair_root('', {key: str(own)})                             # 只設工作表、沒有預設
+        assert workspace.load(north).repair_folder == own / '過港橋'
+        assert workspace.load(south).repair_folder is None
+        workspace.set_repair_root(str(default), {key: str(tmp_path / '不存在')})
+        assert workspace.load(north).repair_folder == default / '過港橋'
+    finally:
+        workspace.set_repair_root('')

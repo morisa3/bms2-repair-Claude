@@ -19,6 +19,7 @@ class DualScreenComparePhotosWindow(QWidget):
         super().__init__(None, Qt.WindowType.Window)
         self._closing_for_exit = False
         self.setWindowTitle('📺 副螢幕：比對資料 ＋ 現場照片')
+        self.setMinimumSize(900, 520)      # 明確下限：避免內容把視窗撐出副螢幕外
         self.resize(1380, 860)
 
         root = QVBoxLayout(self)

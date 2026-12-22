@@ -7,6 +7,7 @@ bridge.json（橋梁資料夾根目錄）  系統ID、縣市、總表／工作�
 
 維修資料夾（選用）：例 D:\\…\\橋梁資料\\{橋名}\\。可每座橋各自設定，或設定「維修資料夾根目錄」後
   未個別設定的橋梁自動使用根目錄內名稱符合本橋（二代系統ID／橋梁編號／橋名）的子資料夾（兩層內），
+  根目錄可依總表工作表分別指定（未指定的工作表用預設根目錄）。
   找不到時 ZWCAD 匯出放到 {根目錄}\\{橋名}\\cad_export（匯出時建立）。設定後
   - 位置圖與入圖照片優先讀取維修資料夾的 04.location／05.otherPic（找不到才用工作資料夾），
     兩邊都有位置圖時取較新的一份；新增的入圖照片放進目前使用的 05.otherPic；
@@ -42,15 +43,28 @@ _IMG_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff')
 
 # 維修資料夾根目錄（設定檔 repair_root；由主視窗啟動／變更時設定，load() 自動對應本橋子資料夾）
 _REPAIR_ROOT = ''
+_SHEET_ROOTS: dict[str, str] = {}      # {總表/工作表: 根目錄}（設定檔 repair_sheet_roots），優先於 _REPAIR_ROOT
 
 
-def set_repair_root(root) -> None:
-    global _REPAIR_ROOT
+def sheet_root_key(book, sheet) -> str:
+    """工作表根目錄的設定鍵（含總表檔名，不同年度總表的同名工作表互不影響）。"""
+    return f'{str(book or "").strip()}/{str(sheet or "").strip()}'
+
+
+def set_repair_root(root, sheet_roots: dict | None = None) -> None:
+    global _REPAIR_ROOT, _SHEET_ROOTS
     _REPAIR_ROOT = str(root or '').strip().strip('"')
+    _SHEET_ROOTS = {str(k): str(v).strip().strip('"') for k, v in (sheet_roots or {}).items() if str(v or '').strip()}
 
 
 def repair_root() -> str:
     return _REPAIR_ROOT
+
+
+def repair_root_for(book, sheet) -> str:
+    """該工作表使用的根目錄：有個別設定且資料夾存在時用它，否則用預設根目錄。"""
+    own = _SHEET_ROOTS.get(sheet_root_key(book, sheet), '')
+    return own if own and Path(own).is_dir() else _REPAIR_ROOT
 
 
 def find_repair_folder(root, *, name='', code='', inventory='', sheet='') -> Path | None:
@@ -260,7 +274,7 @@ def load(folder) -> BridgeData:
     data.diagram_state = dict(extras.get('diagram_state') or {})
     data.extension_lines = extras['extension_lines']
     data.sheet_layout = load_sheet_layout(folder)
-    root = _REPAIR_ROOT
+    root = repair_root_for(data.meta.get('book'), data.meta.get('sheet'))
     if root:
         data.repair_root = root
         manual = str(data.meta.get(REPAIR_FOLDER_KEY) or '').strip()

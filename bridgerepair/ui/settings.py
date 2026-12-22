@@ -39,6 +39,7 @@ class Settings:
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
     repair_root: str = ''               # 維修資料夾根目錄（未個別設定的橋梁自動對應根目錄內同名資料夾）
+    repair_sheet_roots: dict = field(default_factory=dict)   # {總表/工作表: 根目錄}，優先於 repair_root
     method_options: dict = field(default_factory=dict)   # 自訂預設維修工法 {種類: [工法…]}，第一項＝預設
 
     @classmethod

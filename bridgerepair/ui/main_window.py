@@ -20,7 +20,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShor
 from PySide6.QtWidgets import (
     QApplication, QFileDialog,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-    QSplitter, QStackedWidget, QTabWidget, QToolButton,
+    QSplitter, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -38,6 +38,8 @@ from .dual_screen_dock import DualScreenComparePhotosWindow
 from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
 from .photo_viewer import ShortcutPhotoExplorer
+from .page_stack import CurrentPageStack
+from .repair_root_dialog import RepairRootDialog
 from .settings import PROFILE_DIR, Settings
 from .wheel_guard import WheelSafeCombo
 from .main_dialogs import (
@@ -51,6 +53,7 @@ from .site_build_actions import SiteBuildMixin
 from .site_build_actions import name_variants  # noqa: F401
 from .cad_export_actions import CadExportActionsMixin
 MIN_SITE_WIDTH = 420        # 內嵌 BMS2 網站最小寬度（確保登入頁帳密與驗證碼完整可操作）
+MIN_CENTRAL_SIZE = (960, 520)
 DEFAULT_SITE_WIDTH = 480    # 內嵌 BMS2 網站預設寬度
 
 
@@ -68,7 +71,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.settings = settings or Settings.load()
         from ..core.annotations import set_user_method_options
         set_user_method_options(self.settings.method_options)
-        workspace.set_repair_root(self.settings.repair_root)
+        workspace.set_repair_root(self.settings.repair_root, self.settings.repair_sheet_roots)
         self.setWindowTitle(f'{APP_TITLE} v{VERSION}')
         self.profile = profile or make_profile(PROFILE_DIR, self)
         self.fetcher = PageFetcher(self.profile, self)
@@ -146,6 +149,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         layout.setSpacing(6)
         layout.addWidget(top_card)
         layout.addWidget(self.vsplitter, 1)
+        # 明確下限：內容再寬也不得把（最大化的）視窗撐出螢幕外，否則右側會被切掉
+        central.setMinimumSize(*MIN_CENTRAL_SIZE)
         self.setCentralWidget(central)
 
         self.set_work_mode(self.settings.site_visible, toast=False)
@@ -172,8 +177,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         list_menu.addAction('📂 開啟目前橋梁資料夾', self.open_bridge_folder)
         list_menu.addAction('📂 開啟總表所在資料夾', self.open_list_folder)
         list_menu.addSeparator()
-        list_menu.addAction('📁 設定維修資料夾根目錄（自動依橋名對應）…', self.set_repair_root)
-        list_menu.addAction('✕ 取消維修資料夾根目錄', self.clear_repair_root)
+        list_menu.addAction('📁 設定維修資料夾根目錄（可依工作表分別設定）…', self.set_repair_root)
         list_menu.addAction('📌 設定本橋維修資料夾（個別指定）…', self.set_repair_folder)
         list_menu.addAction('📂 開啟本橋維修資料夾', self.open_repair_folder)
         list_menu.addAction('✕ 取消本橋維修資料夾', self.clear_repair_folder)
@@ -451,7 +455,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
 
         self._build_own_photos_detached_page()
 
-        self._own_tab_stack = QStackedWidget()
+        self._own_tab_stack = CurrentPageStack()
         self._own_tab_stack.addWidget(self._own_dock_page)
         self._own_tab_stack.addWidget(self._own_detached_page)
         self.tabs.addTab(self._own_tab_stack, '📷 自行拍攝照片')
@@ -464,11 +468,11 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         t = theme.tokens()
         act_css = (
             f'QPushButton{{background:{t["accent"]}; color:#ffffff; font-weight:bold; '
-            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}}'
+            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}'
         )
         idle_css = (
             f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
-            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}}'
+            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}'
             f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}'
         )
         for rk, rb in self.rail_btns.items():
@@ -1059,37 +1063,39 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.show_bridge()
 
     def set_repair_root(self):
-        """設定維修資料夾根目錄：未個別設定的橋梁自動使用根目錄內名稱符合本橋的子資料夾（位置圖、入圖照片、ZWCAD 匯出）。"""
-        start = self.settings.repair_root or str(Path(self.settings.list_path).parent if self.settings.list_path else '')
-        picked = QFileDialog.getExistingDirectory(self, '選擇維修資料夾根目錄（內含各橋名稱的資料夾）', start)
-        if not picked:
-            return
-        self.apply_repair_root(picked)
+        """設定維修資料夾根目錄（預設＋各工作表）：未個別指定的橋梁自動使用根目錄內名稱符合本橋的子資料夾。"""
+        s = self.settings
+        sheets = list(dict.fromkeys((b.book, b.sheet) for b in self.bridges))
+        dlg = RepairRootDialog(sheets, s.repair_root, s.repair_sheet_roots,
+                               start_dir=str(Path(s.list_path).parent) if s.list_path else '', parent=self)
+        if dlg.exec() == RepairRootDialog.DialogCode.Accepted:
+            self.apply_repair_root(*dlg.result_roots())
 
-    def apply_repair_root(self, root: str) -> tuple[int, int]:
-        """套用並儲存根目錄，回報總表中有幾座橋找到對應資料夾。"""
-        self.settings.repair_root = str(root or '').strip()
-        self.settings.save()
-        workspace.set_repair_root(self.settings.repair_root)
-        if not self.settings.repair_root:
-            self.log('已取消維修資料夾根目錄：未個別設定的橋梁改回工作資料夾讀取照片與匯出')
-            if self.current is not None:
-                self.show_bridge()
-            return 0, len(self.bridges)
-        matched = 0
+    def apply_repair_root(self, root: str, sheet_roots: dict | None = None) -> tuple[int, int]:
+        """套用並儲存根目錄（sheet_roots 省略＝各工作表都用預設），逐工作表回報有幾座橋找到對應資料夾。"""
+        s = self.settings
+        s.repair_root = str(root or '').strip()
+        s.repair_sheet_roots = dict(sheet_roots or {})
+        s.save()
+        workspace.set_repair_root(s.repair_root, s.repair_sheet_roots)
+        counts: dict[tuple[str, str], list[int]] = {}
         for b in self.bridges:
-            if workspace.find_repair_folder(self.settings.repair_root, name=b.name, code=b.code,
-                                            inventory=b.inventory_id, sheet=b.sheet) is not None:
-                matched += 1
-        self.log(f'維修資料夾根目錄 → {self.settings.repair_root}（總表 {len(self.bridges)} 座中 {matched} 座找到同名資料夾；'
-                 f'其餘匯出時自動建立 {{根目錄}}\\{{橋名}}\\cad_export；個別設定的橋梁仍以個別設定為準）')
+            c = counts.setdefault((b.book, b.sheet), [0, 0])
+            c[1] += 1
+            sheet_root = workspace.repair_root_for(b.book, b.sheet)
+            if sheet_root and workspace.find_repair_folder(sheet_root, name=b.name, code=b.code,
+                                                           inventory=b.inventory_id, sheet=b.sheet) is not None:
+                c[0] += 1
+        if not s.repair_root and not s.repair_sheet_roots:
+            self.log('已取消維修資料夾根目錄：未個別指定的橋梁改回工作資料夾讀取照片與匯出')
+        else:
+            for (book, sheet), (hit, total) in counts.items():
+                sheet_root = workspace.repair_root_for(book, sheet)
+                self.log(f'維修資料夾根目錄｜{sheet} → '
+                         + (f'{sheet_root}（{total} 座中 {hit} 座找到同名資料夾）' if sheet_root else '未設定（使用工作資料夾）'))
         if self.current is not None:
             self.show_bridge()
-        return matched, len(self.bridges)
-
-    def clear_repair_root(self):
-        if self.settings.repair_root:
-            self.apply_repair_root('')
+        return sum(c[0] for c in counts.values()), len(self.bridges)
 
     def clear_repair_folder(self):
         if self.current is None or self.data is None or not self.data.repair_folder_setting:
@@ -1115,11 +1121,11 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         t = theme.tokens()
         active_css = (
             f'QPushButton{{background:{t["accent"]}; color:#ffffff; font-weight:bold; '
-            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}}'
+            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}'
         )
         idle_css = (
             f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
-            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}}'
+            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}'
             f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}'
         )
         online = bool(self.settings.site_visible)

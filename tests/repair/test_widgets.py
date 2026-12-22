@@ -2923,3 +2923,33 @@ def test_v360_rearrange_photos_and_adjacent_photo_swap():
     assert not comp.photo_swap_lbl.isHidden()
     assert comp.swap_selected_photo('right') is True
     comp.deleteLater()
+
+
+def test_v380_hidden_page_does_not_widen_window():
+    """v3.80：堆疊只依目前頁計算最小寬度；基本資料軌不再被隱藏的繪圖工作頁撐寬而超出螢幕。"""
+    panel = OverviewPanel()
+    stack = panel._diagram_stack
+    panel.set_workspace_mode('basic')
+    assert stack.minimumSizeHint().width() == panel.basic_preview.minimumSizeHint().width()
+    assert stack.minimumSizeHint().width() < panel.section_diagram.minimumSizeHint().width()
+    panel.set_workspace_mode('draw')
+    assert stack.minimumSizeHint().width() == panel.section_diagram.minimumSizeHint().width()
+    panel.deleteLater()
+
+
+def test_v380_repair_root_dialog_per_sheet(tmp_path):
+    from bridgerepair.ui.repair_root_dialog import RepairRootDialog
+
+    a, b = tmp_path / 'A', tmp_path / 'B'
+    a.mkdir()
+    b.mkdir()
+    dlg = RepairRootDialog([('115年', '斗六'), ('115年', '北港')], str(a),
+                           {'115年/北港': str(b), '114年/北港': 'X:/舊'})
+    assert dlg.sheet_edits['115年/斗六'].text() == '' and dlg.sheet_edits['115年/北港'].text() == str(b)
+    dlg.sheet_edits['115年/斗六'].setText(f'"{b}"')
+    dlg.sheet_edits['115年/北港'].clear()
+    assert dlg.result_roots() == (str(a), {'114年/北港': 'X:/舊', '115年/斗六': str(b)})   # 其他總表保留
+    dlg.sheet_edits['115年/斗六'].setText(str(tmp_path / '沒有'))
+    dlg.accept()
+    assert dlg.result() == 0 and '沒有' in dlg.warn_lbl.text()                            # 資料夾不存在不儲存
+    dlg.deleteLater()
