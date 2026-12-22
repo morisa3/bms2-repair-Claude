@@ -37,6 +37,10 @@ from .canvas_common import (
 )
 
 
+_BAND_TEXT_MIN = 12.0     # 支承帶窄於此（px）時，名稱改寫在帶外
+_BAND_TEXT_H = 15.0
+
+
 class DeckPlanCanvas(QWidget):
     """橋面板平面圖畫布（主梁＋橫隔梁＋橋面板＋圖 3.2-2 構件編碼）。"""
 
@@ -268,7 +272,7 @@ class DeckPlanCanvas(QWidget):
                 is_abut = str(lbl).startswith('橋台')
                 if is_abut:
                     real_m = gy0 if at_start else span_l - gy1
-                    bh = max(real_m * sy, 18.0)
+                    bh = real_m * sy if real_m > 0 else 18.0      # 依真實比例：與左側尺寸線、虛線對齊
                     y_edge = deck_b if at_start else deck_t
                     band = QRectF(deck_l, y_edge if at_start else y_edge - bh, draw_w, bh)   # 橋台寬＝全寬（不外凸）
                     txt = support_end_label(lbl, upper=False)      # 下構寫 A1橋台／A2橋台
@@ -277,18 +281,21 @@ class DeckPlanCanvas(QWidget):
                 else:
                     # 帽梁另一半投影（S2 銜接處）：與跨內虛線投影同寬同高
                     cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
-                    bh = max(cap * sy, 26.0) if cap > 0 else 18.0
+                    bh = cap * sy if cap > 0 else 18.0
                     band = QRectF(deck_l, span_b if at_start else span_t - bh, draw_w, bh)   # 帽梁投影寬＝全寬（不外凸）
                     code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
                     txt = f'{code}帽梁投影'
                     if cap > 0:
                         side_dims.append((band.top(), band.bottom(), f'帽梁/2 {fmt_num(cap * 100, 1)}'))
-                    sup_h = max(sup_h, bh)
+                    sup_h = max(sup_h, bh + (0.0 if bh >= _BAND_TEXT_MIN else _BAND_TEXT_H + 2.0))
                 p.setBrush(_SUPPORT_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 1.3))
                 p.drawRect(band)
                 fsz = 8.8
                 p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
+                if band.height() < _BAND_TEXT_MIN:              # 縮小後放不下：名稱移到支承帶外側
+                    band = QRectF(deck_l, band.bottom() + 1.0 if at_start else band.top() - _BAND_TEXT_H - 1.0,
+                                  draw_w, _BAND_TEXT_H)
                 while fsz > 6.0 and QFontMetrics(p.font()).height() > band.height() + 1:
                     fsz -= 0.5
                     p.setFont(QFont('Microsoft JhengHei', fsz, QFont.Weight.Bold))
@@ -394,7 +401,7 @@ class DeckPlanCanvas(QWidget):
             else:
                 lbl_cy = deck_t + draw_h * 0.5
             for g in m.girders:
-                gw_px = max(14.0, g.width * sx)
+                gw_px = max(3.0, g.width * sx)
                 cx_px = wx(g.center_x)
                 g_rect = QRectF(cx_px - gw_px / 2.0, deck_t, gw_px, draw_h)
                 p.setBrush(_GIRDER_PLAN_FILL)
@@ -446,7 +453,7 @@ class DeckPlanCanvas(QWidget):
             cap = float((m.start_cap_m if at_start else m.end_cap_m) or 0.0)
             if cap <= 0:
                 continue
-            cap_px = max(cap * sy, 26.0)
+            cap_px = cap * sy
             y0 = deck_b - cap_px if at_start else deck_t
             p.setBrush(QColor(120, 113, 108, 38))
             p.setPen(QPen(QColor('#57534e'), 1.1, Qt.PenStyle.DashLine))
@@ -704,21 +711,24 @@ class DeckPlanCanvas(QWidget):
                 on_right = (not at_start) if rot270 else at_start
                 if is_abut:
                     real_m = gy0 if at_start else span_l - gy1
-                    bw = max(real_m * sy, 20.0)
+                    bw = real_m * sy if real_m > 0 else 20.0
                     band = QRectF(deck_r if on_right else deck_l - bw, deck_t, bw, draw_h)
                     txt = support_end_label(lbl, upper=False)
                 else:
                     cap = (m.start_cap_m if at_start else m.end_cap_m) or 0.0
-                    bw = max(cap * sy, 22.0) if cap > 0 else 20.0
+                    bw = cap * sy if cap > 0 else 20.0
                     band = QRectF(span_r_px if on_right else span_l_px - bw, deck_t, bw, draw_h)
                     code = str(lbl).split()[-1] if str(lbl).split() else str(lbl)
                     txt = f'{code}'
-                sup_w = max(sup_w, band.width())
+                sup_w = max(sup_w, band.width() + (0.0 if bw >= _BAND_TEXT_MIN else _BAND_TEXT_H + 2.0))
                 p.setBrush(_SUPPORT_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 1.3))
                 p.drawRect(band)
                 p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
                 p.setPen(QColor('#1e3a8a'))
+                if bw < _BAND_TEXT_MIN:                         # 縮小後放不下：名稱移到支承帶外側
+                    band = QRectF(band.right() + 1.0 if on_right else band.left() - _BAND_TEXT_H - 1.0, deck_t,
+                                  _BAND_TEXT_H, draw_h)
                 p.save()
                 p.translate(band.center())
                 p.rotate(-90)
@@ -771,7 +781,7 @@ class DeckPlanCanvas(QWidget):
                 ya_d = py_of_x(d.x0)
                 yb_d = py_of_x(d.x1)
                 y_top, y_bot = min(ya_d, yb_d), max(ya_d, yb_d)
-                dw_px = max(4.0, min(18.0, d.thickness_m * sy))
+                dw_px = max(4.0, d.thickness_m * sy)
                 if d.y_ratio <= 1e-6:
                     x_left = deck_l if rot270 else (deck_r - dw_px)
                 elif d.y_ratio >= 1.0 - 1e-6:
@@ -783,7 +793,7 @@ class DeckPlanCanvas(QWidget):
                 p.setPen(QPen(_DIAPHRAGM_CANT_EDGE if d.is_cantilever else _DIAPHRAGM_EDGE, 1.1))
                 p.drawRect(d_rect)
             for g in m.girders:
-                gh_px = max(10.0, g.width * sx)
+                gh_px = max(3.0, g.width * sx)
                 cy_px = py_of_x(g.center_x)
                 p.setBrush(_GIRDER_PLAN_FILL)
                 p.setPen(QPen(_GIRDER_PLAN_EDGE, 1.2))

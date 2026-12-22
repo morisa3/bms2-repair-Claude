@@ -3126,3 +3126,33 @@ def test_v410_culvert_detected_from_structure_type(tmp_path):
 
     got = deck_thickness('1', lambda _u: '<a href="/basic/member/list/extended_id,7/">x</a>', call)
     assert (got['value'], got['bottom'], got['problems']) == ('0.60', '0.55', [])
+
+
+def test_v43001_plan_supports_follow_dimension_scale(monkeypatch):
+    """v4.30.001：平面圖縮小時，背牆與橋座投影須與左側尺寸線同比例（不得有最小像素造成錯位）。"""
+    from bridgerepair.core.abutment import compute_abutment_model
+    from bridgerepair.core.diaphragm import compute_deck_plan_model
+    from bridgerepair.core.section import compute_section_model
+    from bridgerepair.ui.deck_plan_canvas import DeckPlanCanvas
+
+    QApplication.instance() or QApplication([])
+    sec = compute_section_model({'girder_type': 'T型梁', 'length': '20.2', 'full_width': '9.7', 'deck': '0.25', 'girder_count': '5',
+                                 'girder_height': '1', 'girder_width': '0.42', 'cantilever_width': '0.5'})
+    plan = compute_deck_plan_model(sec, '', span_index=1, span_count=1, span_lengths=[20.2],
+                                   abut_backwall_m=0.3, abut_seat_m=0.4)
+    canvas = DeckPlanCanvas()
+    canvas.set_abutment(compute_abutment_model(sec, ''))
+    canvas.set_model(plan)
+    seen = []
+    orig = DeckPlanCanvas._plan_draw_span_dims
+    monkeypatch.setattr(DeckPlanCanvas, '_plan_draw_span_dims',
+                        lambda self, p, rect, st: (seen.append(st), orig(self, p, rect, st))[1])
+    for size in ((460, 560), (480, 1000), (1400, 2400)):
+        seen.clear()
+        canvas.resize(*size)
+        canvas.grab()
+        st = seen[-1]
+        got = sorted(round(v, 3) for a, b, _t in st.side_dims for v in (a, b))
+        want = sorted(round(st.wy(y), 3) for y in (0.0, 0.3, 0.3, 0.7, 19.5, 19.9, 19.9, 20.2))
+        assert got == want, size
+    canvas.deleteLater()
