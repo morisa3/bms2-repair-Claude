@@ -45,7 +45,7 @@ from .diaphragm_editor import DiaphragmEditor
 from .abutment_editor import AbutmentEditor
 from .page_stack import CurrentPageStack
 from .pier_editor import PierEditor
-from .section_diagram import TAB_ABUT, SectionDiagramWidget
+from .section_diagram import TAB_ABUT, TAB_PIER, TAB_PLAN, TAB_SECTION, SectionDiagramWidget
 from .basic_preview import BasicPreviewWidget
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .widened_editor import WidenedSectionEditor
@@ -1635,7 +1635,17 @@ class OverviewPanel(QWidget):
             if '斷面尺寸' in title:
                 self._refresh_section_view()
             if diagram_tab is not None and self._diagram_visible:
-                self.section_diagram.show_tab(diagram_tab)
+                self._show_diagram_tab(diagram_tab)
+
+    def _show_diagram_tab(self, tab: int):
+        """切換右側圖面分頁（tab 為繪圖工作的分頁編號）：基本資料頁換成即時幾何預覽的對應分頁。"""
+        if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
+            bp = BasicPreviewWidget
+            basic_tab = {TAB_SECTION: bp.TAB_SECTION, TAB_PLAN: bp.TAB_PLAN, TAB_PIER: bp.TAB_PIER, TAB_ABUT: bp.TAB_ABUT}.get(tab)
+            if basic_tab is not None:
+                self.basic_preview.show_tab(basic_tab)
+        else:
+            self.section_diagram.show_tab(tab)
 
     def _add_group(
         self, title: str, items: list[tuple[int, str, str]], val_fn, *,
@@ -2473,6 +2483,8 @@ class OverviewPanel(QWidget):
         if self._pier_group_box is not None:
             self._pier_group_box.setVisible(has_pier)
         self.section_diagram.set_pier_tab_visible(has_pier)
+        if hasattr(self, 'basic_preview'):
+            self.basic_preview.set_pier_tab_visible(has_pier)
         pd_raw = self._text_of_key('pier_data')
         pier_model = None
         if has_pier:
@@ -2521,6 +2533,8 @@ class OverviewPanel(QWidget):
 
         if pier_model is not None:
             self.section_diagram.set_pier_model(model, pier_model)
+            if hasattr(self, 'basic_preview'):
+                self.basic_preview.set_pier_model(model, pier_model)
             p_box = self._group_boxes.get('橋墩與防落設施設計（下構立面圖）')
             if p_box is not None:
                 af_txt = '含防落' if pier_model.has_anti_fall else '無防落'
@@ -2555,10 +2569,7 @@ class OverviewPanel(QWidget):
         self._set_text_of_key('diaphragm_data', format_diaphragm_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
         if self._diagram_visible:
-            if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
-                self.basic_preview.show_tab(BasicPreviewWidget.TAB_PLAN)
-            else:
-                self.section_diagram.show_tab(1)
+            self._show_diagram_tab(TAB_PLAN)
         self._set_dirty(bool(self._collect_edits()))
 
     def _on_pier_spec_changed(self, spec: dict):
@@ -2566,8 +2577,8 @@ class OverviewPanel(QWidget):
             return
         self._set_text_of_key('pier_data', format_pier_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
-        if self._diagram_visible and self._workspace_mode == 'draw':
-            self.section_diagram.show_tab(2)
+        if self._diagram_visible:
+            self._show_diagram_tab(TAB_PIER)
         self._set_dirty(bool(self._collect_edits()))
 
     def _on_abut_spec_changed(self, spec: dict):
@@ -2576,35 +2587,26 @@ class OverviewPanel(QWidget):
         self._set_text_of_key('abutment_data', format_abutment_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
         if self._diagram_visible:
-            if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
-                self.basic_preview.show_tab(BasicPreviewWidget.TAB_ABUT)
-            else:
-                self.section_diagram.show_tab(TAB_ABUT)
+            self._show_diagram_tab(TAB_ABUT)
         self._set_dirty(bool(self._collect_edits()))
 
     def _open_abut_diagram_tab(self):
         if not self._diagram_visible:
             self.set_diagram_visible(True)
             self.diagram_visibility_changed.emit(True)
-        if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
-            self.basic_preview.show_tab(BasicPreviewWidget.TAB_ABUT)
-        else:
-            self.section_diagram.show_tab(TAB_ABUT)
+        self._show_diagram_tab(TAB_ABUT)
 
     def _open_plan_diagram_tab(self):
         if not self._diagram_visible:
             self.set_diagram_visible(True)
             self.diagram_visibility_changed.emit(True)
-        if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
-            self.basic_preview.show_tab(BasicPreviewWidget.TAB_PLAN)
-        else:
-            self.section_diagram.show_tab(1)
+        self._show_diagram_tab(TAB_PLAN)
 
     def _open_pier_diagram_tab(self):
         if not self._diagram_visible:
             self.set_diagram_visible(True)
             self.diagram_visibility_changed.emit(True)
-        self.section_diagram.show_tab(2)
+        self._show_diagram_tab(TAB_PIER)
 
     def _apply_culvert_visibility(self, is_culv: bool):
         """箱涵沒有主梁、橫隔梁與橋台：隱藏主梁型式／材質、橫隔梁配置、橋台設計與橋台立面圖分頁（只隱藏，不清除資料）。"""

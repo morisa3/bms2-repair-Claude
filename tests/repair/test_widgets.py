@@ -678,8 +678,8 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
     pm = panel.section_diagram._pier_model
     assert pm.has_anti_fall and len(pm.anti_fall_blocks) == 3  # 2 梁間(板寬2.7) + 1 左懸臂(0.35x0.45)
     assert any(b.position == 'left_cant' and abs(b.width - 0.35) < 0.001 for b in pm.anti_fall_blocks)
-    pe.view_btn.click()
-    assert panel.section_diagram.diagram_tabs.currentIndex() == 2
+    pe.view_btn.click()      # 基本資料頁：切換即時幾何預覽的橋墩分頁
+    assert panel.basic_preview.tabs.currentIndex() == panel.basic_preview.TAB_PIER
 
     # 3. 兩張新畫布離屏渲染無誤
     img = QImage(900, 620, QImage.Format.Format_ARGB32)
@@ -2620,10 +2620,10 @@ def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path
     assert icons.split_emoji('↻ 重新載入總表')[0] == 'refresh-cw'
     assert icons.split_emoji('📌 設定本橋維修資料夾…')[0] == 'map-pin'
 
-    # 2. 基本資料獨立精簡預覽（3 分頁：橫斷面／橋跨平面／橋台立面）與「看橋台圖」直達
+    # 2. 基本資料獨立精簡預覽（4 分頁：橫斷面／橋跨平面／橋台立面／橋墩立面）與「看橋台圖」直達
     panel = OverviewPanel()
     assert isinstance(panel.basic_preview, BasicPreviewWidget)
-    assert panel.basic_preview.tabs.count() == 3
+    assert panel.basic_preview.tabs.count() == 4
     assert panel.form_toggle_btn.isHidden() and panel.folder_btn.isHidden() and panel.more_btn.isHidden()
     panel.set_workspace_mode('basic')
     assert panel._diagram_stack.currentWidget() is panel.basic_preview
@@ -3156,3 +3156,45 @@ def test_v43001_plan_supports_follow_dimension_scale(monkeypatch):
         want = sorted(round(st.wy(y), 3) for y in (0.0, 0.3, 0.3, 0.7, 19.5, 19.9, 19.9, 20.2))
         assert got == want, size
     canvas.deleteLater()
+
+
+def test_v43002_basic_preview_pier_tab(tmp_path):
+    """v4.30.002：基本資料頁「看橋墩圖」切到預覽的橋墩立面圖，資料與繪圖工作一致；單跨隱藏。"""
+    from bridgerepair.core import repair_list
+    from bridgerepair.core.workspace import BridgeData
+    from bridgerepair.ui.section_diagram import TAB_PIER
+
+    QApplication.instance() or QApplication([])
+    vals = {'name': '測試橋', 'spans': '3', 'length': '45', 'distribution': '3@15', 'full_width': '9.7', 'girder_type': 'T型梁',
+            'girder_count': '5', 'girder_height': '1', 'girder_width': '0.42', 'deck': '0.25', 'height_now': '4'}
+    heads = [(i + 1, k, repair_list.COLUMNS[k][0]) for i, k in enumerate(vals)]
+    row = repair_list.BridgeRow('b', 's', 2, '1', '測試橋', '1', '', vals, True, heads,
+                                {i + 1: v for i, v in enumerate(vals.values())})
+    panel = OverviewPanel()
+    panel.show_bridge_detail(row, BridgeData(tmp_path))
+    bp, sd = panel.basic_preview, panel.section_diagram
+    assert bp.tabs.isTabVisible(bp.TAB_PIER) and bp.tabs.currentIndex() == bp.TAB_SECTION
+    panel._pier_editor.view_btn.click()
+    assert bp.tabs.currentIndex() == bp.TAB_PIER
+    assert bp.pier_canvas._pier is sd.pier_canvas._pier
+
+    # 修改橋墩設計：切到橋墩圖並更新
+    bp.show_tab(bp.TAB_SECTION)
+    box = panel._pier_editor.type_box
+    old = bp.pier_canvas._pier.pier_type
+    box.setCurrentIndex((box.currentIndex() + 1) % box.count())
+    assert bp.tabs.currentIndex() == bp.TAB_PIER and bp.pier_canvas._pier.pier_type != old
+    bp.grab()
+
+    # 繪圖工作模式仍切換製圖區
+    panel.set_workspace_mode('draw')
+    panel._pier_editor.view_btn.click()
+    assert sd.diagram_tabs.currentIndex() == TAB_PIER
+    panel.set_workspace_mode('basic')
+
+    # 改為單跨：分頁隱藏並回到橫斷面
+    for key, val in (('distribution', ''), ('spans', '1'), ('length', '15')):
+        panel._set_text_of_key(key, val)
+    panel._refresh_section_view()
+    assert not bp.tabs.isTabVisible(bp.TAB_PIER) and bp.tabs.currentIndex() == bp.TAB_SECTION
+    panel.deleteLater()
