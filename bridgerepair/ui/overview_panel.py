@@ -92,6 +92,7 @@ SHORT_NUMERIC_KEYS = {
     'serial', 'spans', 'length', 'width_min', 'width_max', 'full_width',
     'girder_count', 'railing', 'railing_spacing', 'deck', 'bottom_slab',
     'headwall_thickness', 'midwall_thickness', 'culvert_haunch_width', 'culvert_haunch_height',
+    'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height',
     'girder_height', 'girder_width',
     'girder_spacing', 'cantilever_width', 'inner_slab_width', 't_haunch_height',
 }
@@ -113,7 +114,8 @@ FIELD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         'spans', 'length', 'full_width',
         'width_min', 'width_max', 'girder_count',
         'railing', 'railing_spacing', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
-        'culvert_haunch_width', 'culvert_haunch_height', 'girder_height',
+        'culvert_haunch_width', 'culvert_haunch_height',
+        'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height', 'girder_height',
         'girder_width', 'girder_spacing', 'cantilever_width',
         'inner_slab_width', 't_haunch_height',
         'distribution', 'structure_type', 'girder_type', 'girder_material', 'railing_type',
@@ -159,8 +161,10 @@ SHORT_LABELS: dict[str, str] = {
     'bottom_slab': '底板厚(m)',
     'headwall_thickness': '端牆厚(m)',
     'midwall_thickness': '中隔板厚(m)',
-    'culvert_haunch_width': '斜板寬(m)',
-    'culvert_haunch_height': '斜板高(m)',
+    'culvert_haunch_width': '上斜板寬(m)',
+    'culvert_haunch_height': '上斜板高(m)',
+    'culvert_haunch_bottom_width': '下斜板寬(m)',
+    'culvert_haunch_bottom_height': '下斜板高(m)',
     'girder_height': '大梁高(m)',
     'girder_width': '大梁寬(m)',
     'girder_spacing': '梁間距(m)',
@@ -366,11 +370,18 @@ _CAD_FALLBACK_KEYS: tuple[str, ...] = (
     'section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data', 'railing_type',
     'railing_spacing', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
     'culvert_haunch_width', 'culvert_haunch_height',
+    'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height',
+)
+
+# 箱涵連接角斜板：只能手動輸入
+_HAUNCH_FIELDS: tuple[str, ...] = (
+    'culvert_haunch_width', 'culvert_haunch_height',
+    'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height',
 )
 
 # 舊總表沒有這些欄時仍顯示（值取自建檔 JSON／cad.json）；使用者改過才於總表補欄
 _CULVERT_FIELDS: tuple[str, ...] = (
-    'bottom_slab', 'headwall_thickness', 'midwall_thickness', 'culvert_haunch_width', 'culvert_haunch_height',
+    'bottom_slab', 'headwall_thickness', 'midwall_thickness', *_HAUNCH_FIELDS,
 )
 _DIAPHRAGM_GROUP = '橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）'
 _ABUT_GROUP = '橋台設計（橋台立面圖）'
@@ -1828,10 +1839,10 @@ class OverviewPanel(QWidget):
             elif key == 'railing_spacing':
                 ed.setPlaceholderText('0.5')
                 ed.setToolTip('塊狀護欄(間隔式) 兩座護欄間之淨距（預設 0.5 m 一處）')
-            elif key in ('culvert_haunch_width', 'culvert_haunch_height'):
+            elif key in _HAUNCH_FIELDS:
                 ed.setPlaceholderText('手動')
-                ed.setToolTip('箱涵連接角斜板的水平寬／垂直高，斜度依兩者繪製，各角同尺寸；只能手動輸入。\n'
-                              '只填一項以 45° 繪製；填 0 為無斜板；兩項空白時僅畫示意截角')
+                ed.setToolTip('箱涵連接角斜板的水平寬／垂直高，斜度依兩者繪製，上、下分別輸入；只能手動輸入。\n'
+                              '只填一項以 45° 繪製；填 0 為無斜板；只填上或下一組時另一組同尺寸；全部空白時僅畫示意截角')
             elif key in _CULVERT_FIELDS:
                 ed.setPlaceholderText('同頂板' if key == 'bottom_slab' else '0.35')
                 ed.setToolTip('箱涵專用；空白時以灰字預設值繪圖，請依竣工圖或現場量測填入')
@@ -2300,7 +2311,7 @@ class OverviewPanel(QWidget):
                 )
             elif model.is_culvert:
                 self._rule_hint_lbl.setText('📌 箱涵構造：請確認頂板厚、底板厚、端牆厚（多孔另填中隔板厚）；空白時底板同頂板、牆厚以 0.35 m 繪製；'
-                                            '連接角斜板寬、高請手動輸入')
+                                            '上、下斜板寬高請手動輸入')
             elif model.kind == KIND_SOLID_SLAB:
                 self._rule_hint_lbl.setText('📌 實心板梁：主梁數量與大梁高度自動設為 0，僅需確認橋面板厚')
             elif model.kind == KIND_PCI:

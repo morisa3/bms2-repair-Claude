@@ -861,7 +861,8 @@ def hidden_section_fields(kind: str, girder_type: str = '') -> set[str]:
     if kind == KIND_BOX_CULVERT:
         return set(SOLID_SLAB_HIDDEN_FIELDS)
     culvert_only = {'bottom_slab', 'headwall_thickness', 'midwall_thickness',
-                    'culvert_haunch_width', 'culvert_haunch_height'}
+                    'culvert_haunch_width', 'culvert_haunch_height',
+                    'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height'}
     if kind == KIND_SOLID_SLAB:
         return set(SOLID_SLAB_HIDDEN_FIELDS) | culvert_only
     if kind == KIND_T_GIRDER:
@@ -987,8 +988,10 @@ class SectionModel:
     bottom_slab_thickness: float = 0.0
     headwall_thickness: float = 0.0
     midwall_thickness: float = 0.0
-    culvert_haunch_w: float | None = None   # 箱涵連接角斜板寬（只由使用者輸入；None＝未填，0＝無斜板）
-    culvert_haunch_h: float | None = None   # 箱涵連接角斜板高（同上）
+    culvert_haunch_w: float | None = None   # 箱涵上斜板寬（只由使用者輸入；None＝未填，0＝無斜板）
+    culvert_haunch_h: float | None = None   # 箱涵上斜板高（同上）
+    culvert_haunch_bot_w: float | None = None   # 箱涵下斜板寬（同上）
+    culvert_haunch_bot_h: float | None = None   # 箱涵下斜板高（同上）
     culvert_clear_h: float = 0.0
     culvert_spans: int = 1
 
@@ -1171,6 +1174,16 @@ class SectionModel:
         return out
 
 
+def _culvert_haunch(w: float | None, h: float | None, cell_w: float, clr_h: float) -> tuple[float, float] | None:
+    """手動輸入的斜板寬、高（不超過半孔）；兩項未填回傳 None，只填一項以 45° 計，任一為 0 視為無斜板。"""
+    if w is None and h is None:
+        return None
+    w, h = (h if w is None else w), (w if h is None else h)
+    if w <= 0 or h <= 0:
+        return 0.0, 0.0
+    return min(w, cell_w / 2.0), min(h, clr_h / 2.0)
+
+
 def culvert_geometry(m: SectionModel) -> dict:
     """箱涵四方體尺寸（m）：畫面橫斷面與 DXF 共用。橫向為 A1→A2（跨距方向），原點為底板底左緣。"""
     n = max(1, int(m.culvert_spans or 1))
@@ -1183,16 +1196,13 @@ def culvert_geometry(m: SectionModel) -> dict:
     if n >= 2 and m.span_m and m.span_m > 0:
         tot_w = max(tot_w, m.span_m * n)
     cell_w = max(0.6, (tot_w - 2.0 * hw_t - (n - 1) * mw_t) / n)
-    hw, hh = m.culvert_haunch_w, m.culvert_haunch_h
-    if hw is None and hh is None:                     # 未輸入：示意截角
+    top = _culvert_haunch(m.culvert_haunch_w, m.culvert_haunch_h, cell_w, clr_h)
+    bot = _culvert_haunch(m.culvert_haunch_bot_w, m.culvert_haunch_bot_h, cell_w, clr_h)
+    if top is None and bot is None:                   # 上下都未輸入：示意截角
         top_w, top_h = min(cell_w * 0.22, 0.60), min(clr_h * 0.16, 0.25)
         bot_w = bot_h = min(cell_w * 0.14, clr_h * 0.14, 0.20)
-    else:                                             # 已輸入：四角同尺寸；只填一項時以 45° 繪製
-        hw, hh = (hh if hw is None else hw), (hw if hh is None else hh)
-        if hw <= 0 or hh <= 0:
-            hw = hh = 0.0
-        top_w = bot_w = min(hw, cell_w / 2.0)
-        top_h = bot_h = min(hh, clr_h / 2.0)
+    else:                                             # 只填上或下一組時，另一組同尺寸
+        (top_w, top_h), (bot_w, bot_h) = top or bot, bot or top
     return {
         'cells': n, 'total_width': tot_w, 'total_height': top_t + clr_h + bot_t, 'cell_width': cell_w,
         'top_slab': top_t, 'bottom_slab': bot_t, 'headwall': hw_t, 'midwall': mw_t, 'clear_height': clr_h,
@@ -1570,6 +1580,8 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
         midwall_thickness=midwall_t,
         culvert_haunch_w=to_float(values.get('culvert_haunch_width')),
         culvert_haunch_h=to_float(values.get('culvert_haunch_height')),
+        culvert_haunch_bot_w=to_float(values.get('culvert_haunch_bottom_width')),
+        culvert_haunch_bot_h=to_float(values.get('culvert_haunch_bottom_height')),
         culvert_clear_h=culv_h,
         culvert_spans=culv_spans,
         girder_origin=origin,

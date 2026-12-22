@@ -2998,7 +2998,7 @@ def test_v420_culvert_hides_girder_fields_and_manual_haunch(tmp_path):
                 + [not panel._group_boxes[t].isHidden() for t in (_DIAPHRAGM_GROUP, _ABUT_GROUP)]
                 + [tabs.isTabVisible(TAB_ABUT), panel.basic_preview.tabs.isTabVisible(2)])
 
-    assert state() == [False] * 6 and all(not panel._by_key[k].isHidden() for k in haunch)
+    assert state() == [False] * 6 and all(not panel._by_key[k].isHidden() for k in (*haunch, *(k.replace('haunch_', 'haunch_bottom_') for k in haunch)))
     panel.set_workspace_mode('draw')
     assert state() == [False] * 6
     panel.set_workspace_mode('basic')
@@ -3042,13 +3042,23 @@ def test_v420_culvert_hides_girder_fields_and_manual_haunch(tmp_path):
     assert abs(g['haunch_top_w'] - g['cell_width'] / 2) < 1e-9 and len(p) == 6       # 不超過半孔
     assert poly()[0]['haunch_top_h'] == 0.25                                         # 空白＝原示意截角
 
+    # v4.30：上、下分別輸入；單側 0＝該側無斜板；只填下斜板時上斜板同尺寸
+    keys = ('top_w', 'top_h', 'bottom_w', 'bottom_h')
+    bot = ('culvert_haunch_bottom_width', 'culvert_haunch_bottom_height')
+    g, p = poly(**dict(zip(haunch + bot, ('0.6', '0.2', '0.3', '0.4'))))
+    assert [g[f'haunch_{k}'] for k in keys] == [0.6, 0.2, 0.3, 0.4] and len(p) == 8
+    g, p = poly(**dict(zip(haunch + bot, ('0.6', '0.2', '0', '0'))))
+    assert [g[f'haunch_{k}'] for k in keys] == [0.6, 0.2, 0.0, 0.0] and len(p) == 6
+    assert [poly(**{bot[0]: '0.3', bot[1]: '0.4'})[0][f'haunch_{k}'] for k in keys] == [0.3, 0.4, 0.3, 0.4]
+    assert repair_list.column_map(['橋梁名稱', '箱涵斜板寬(m)', '箱涵下斜板寬(m)']).keys() >= {haunch[0], bot[0]}   # v4.20 舊欄名
+
     # 舊總表存檔自動補欄並讀回
     lst = tmp_path / 'l.xlsx'
     repair_list.create_workbook(lst, [('待維修', ['測試箱涵'])])
     b = repair_list.read_list(lst)[0]
-    repair_list.save_manual_edits(lst, b, {haunch[0]: '0.6', haunch[1]: '0.2'})
+    repair_list.save_manual_edits(lst, b, {haunch[0]: '0.6', haunch[1]: '0.2', bot[0]: '0.3', bot[1]: '0.4'})
     got = repair_list.read_list(lst)[0].values
-    assert [float(got[k]) for k in haunch] == [0.6, 0.2]
+    assert [float(got[k]) for k in haunch + bot] == [0.6, 0.2, 0.3, 0.4]
 
 
 def test_v410_culvert_detected_from_structure_type(tmp_path):

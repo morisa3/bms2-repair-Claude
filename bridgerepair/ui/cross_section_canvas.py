@@ -1678,14 +1678,19 @@ class _GirderDetailCanvas(QWidget):
         p.drawText(QPointF(rect.left() + 10, rect.top() + 18), '箱涵構造斷面參數摘要（四方體＋上下三角形截角）')
         n_sp = max(1, int(getattr(m, 'culvert_spans', 1) or 1))
         geo = culvert_geometry(m)
-        if m.culvert_haunch_w is None and m.culvert_haunch_h is None:
+        ins = {'top': (m.culvert_haunch_w, m.culvert_haunch_h), 'bottom': (m.culvert_haunch_bot_w, m.culvert_haunch_bot_h)}
+
+        def _haunch_txt(part: str) -> str:
+            w, h = geo[f'haunch_{part}_w'], geo[f'haunch_{part}_h']
+            if w <= 0:
+                return '無'
+            over = (ins[part][0] or 0.0) > w + 1e-6 or (ins[part][1] or 0.0) > h + 1e-6
+            return f'寬 {fmt_num(w, 3)} × 高 {fmt_num(h, 3)} m' + ('（超過半孔，已截至上限）' if over else '')
+
+        if all(v is None for pair in ins.values() for v in pair):
             haunch = '未輸入（示意截角）'
-        elif geo['haunch_top_w'] <= 0:
-            haunch = '無'
         else:
-            haunch = f"寬 {fmt_num(geo['haunch_top_w'], 3)} m × 高 {fmt_num(geo['haunch_top_h'], 3)} m"
-            if (m.culvert_haunch_w or 0.0) > geo['haunch_top_w'] + 1e-6 or (m.culvert_haunch_h or 0.0) > geo['haunch_top_h'] + 1e-6:
-                haunch += '（輸入值超過半孔，已截至上限）'
+            haunch = f"上 {_haunch_txt('top')}　｜　下 {_haunch_txt('bottom')}"
         lines = [
             f'構造型式：箱涵（{n_sp} 孔／{"多跨含中隔板 P1…" if n_sp >= 2 else "單孔"}）',
             f'頂板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　底板厚：{fmt_num(m.bottom_slab_thickness, 2) or "—"} m',
