@@ -182,27 +182,40 @@ def _add_text(msp, text: str, x: float, y: float, height: float, *, layer: str =
     return ent
 
 
+_NO_LINE_START = frozenset('。，、；：！？）」』】》〉%％.,;:!?)')
+
+
 def _wrap_cjk_text(text: str, char_h: float, max_w: float) -> str:
-    """依標楷體全形/半形字寬將中文長句預先斷行至 max_w 內（解決 ezdxf 預覽僅依空白換行導致通則超出框的問題）。"""
+    """依標楷體全形/半形字寬將中文長句斷行至 max_w 內（含標點避頭點與連續英數單位不斷詞）。"""
     if max_w <= 0.1 or char_h <= 0.01 or not text:
         return text
+
+    def _tok_w(tok: str) -> float:
+        return sum((1.10 if (ord(c) > 0x2E7F or '\uff00' <= c <= '\uffef') else 0.58) * char_h for c in tok)
+
+    # 將連續英數／小數點／單位切為不可拆 token，其餘中文逐字
+    tok_re = re.compile(r"[A-Za-z0-9_.'/+=-]+(?:[A-Za-z0-9_.²³/%°]*)|.", re.DOTALL)
     out_lines: list[str] = []
     for raw_ln in text.split('\n'):
         if not raw_ln:
             out_lines.append('')
             continue
-        # 保留開頭縮排（如 "  1."）的續行對齊
         cur = ''
         cur_w = 0.0
-        for ch in raw_ln:
-            cw = (1.10 if (ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef') else 0.58) * char_h
-            if cur and cur_w + cw > max_w + 1e-6:
+        for tok in tok_re.findall(raw_ln):
+            tw = _tok_w(tok)
+            # 避頭點：標點符號不落於行首（允許輕微超出 max_w 留在行尾）
+            if cur and len(tok) == 1 and tok in _NO_LINE_START:
+                cur += tok
+                cur_w += tw
+                continue
+            if cur and cur_w + tw > max_w + 1e-6:
                 out_lines.append(cur)
-                cur = ch
-                cur_w = cw
+                cur = tok.lstrip() if tok.isspace() else tok
+                cur_w = _tok_w(cur)
             else:
-                cur += ch
-                cur_w += cw
+                cur += tok
+                cur_w += tw
         if cur:
             out_lines.append(cur)
     return '\n'.join(out_lines)

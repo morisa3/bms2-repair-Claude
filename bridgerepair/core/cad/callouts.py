@@ -282,26 +282,31 @@ def _draw_vegetation_mark(msp, rx, ry, rw, rh):
     msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '2'})
 
 
-def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot):
-    """橋面清理（算座）：不框選面積，直接由左右兩側拉紅色雙引線並於中間顯示完整 No.x 與相關敘述說明。"""
+def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot, *, plan_model=None):
+    """橋面清理（算座）：直向平面圖由左右護欄內緣拉紅色雙引線置中顯示；橫向多跨旋轉圖面省略長引線直接置中（S-1 風格）。"""
     cy = ry + rh / 2.0
-    left_x = origin_x
-    right_x = origin_x + ref_width_m * scale_x
+    rail_in = 0.0
+    if plan_model is not None:
+        fw_pm = float(getattr(plan_model, 'full_width_m', 0.0) or 0.0)
+        nw_pm = float(getattr(plan_model, 'net_width_m', 0.0) or 0.0)
+        if fw_pm > 0 and 0 < nw_pm < fw_pm:
+            rail_in = max(0.0, (fw_pm - nw_pm) / 2.0) * scale_x
+    left_x = origin_x + rail_in
+    right_x = origin_x + ref_width_m * scale_x - rail_in
     mid_x = (left_x + right_x) / 2.0
     lbl_txt = format_group_callout([ann], ref_width_m)
     rot90 = int(round(abs(text_rot))) % 180 == 90
     if rot90:
         txt_w = max(8.5 * k, 11.0 * k)
-        gap_half = min(2.0 * k, max(0.4, ref_width_m * scale_x * 0.36))
     else:
-        txt_w = max(3.0 * k, min(ref_width_m * scale_x * 0.72, 6.8 * k))
-        gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, ref_width_m * scale_x * 0.38))
-    if mid_x - gap_half > left_x + 0.15:
-        msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '1'})
-        _leader_dot(msp, left_x, cy, 0.06 * k, layer='1')
-    if mid_x + gap_half < right_x - 0.15:
-        msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '1'})
-        _leader_dot(msp, right_x, cy, 0.06 * k, layer='1')
+        txt_w = max(3.0 * k, min(max(1.0, right_x - left_x) * 0.72, 6.8 * k))
+        gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, (right_x - left_x) * 0.38))
+        if mid_x - gap_half > left_x + 0.15:
+            msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '1'})
+            _leader_dot(msp, left_x, cy, 0.06 * k, layer='1')
+        if mid_x + gap_half < right_x - 0.15:
+            msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '1'})
+            _leader_dot(msp, right_x, cy, 0.06 * k, layer='1')
     rad = math.radians(float(text_rot or 0.0))
     ins_x = mid_x - (txt_w / 2.0) * math.cos(rad)
     ins_y = cy - (txt_w / 2.0) * math.sin(rad)
@@ -403,7 +408,7 @@ def _draw_annotations_in_view(
         elif rtype == REPAIR_TYPE_VEG:
             _draw_vegetation_mark(msp, rx, ry, rw, rh)
         elif rtype == REPAIR_TYPE_CLEAN:
-            _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot)
+            _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot, plan_model=plan_model)
             continue
         else:
             poly = None

@@ -1,0 +1,169 @@
+"""基本資料頁專用的精簡幾何預覽區（BasicPreviewWidget）。
+
+與「📐 繪圖工作」的完整 SectionDiagramWidget 分離，僅提供純檢視用途的 3 個分頁：
+- 0: 📐 橫斷面圖（不含橋台，即時檢核全寬／淨寬／護欄／主梁／懸臂配置）
+- 1: 🗺 橋跨平面圖（即時檢核跨徑與橫隔梁配置）
+- 2: 🏗 橋台立面圖（v2.26 獨立橋台縱向剖面檢視，支援「看橋台圖」按鈕直達與 A1/A2 切換）
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from ..core.abutment import AbutmentModel
+from ..core.diaphragm import DeckPlanModel
+from ..core.section import SectionModel
+from .abutment_canvas import AbutmentElevationCanvas
+from .cross_section_canvas import _BridgeCrossSectionCanvas, _GirderDetailCanvas
+from .deck_plan_canvas import DeckPlanCanvas
+from .wheel_guard import WheelSafeCombo
+from .zoom_area import ZoomArea
+
+
+class BasicPreviewWidget(QWidget):
+    """基本資料右側精簡即時幾何預覽（無標註／排版工具干擾）。"""
+
+    TAB_SECTION, TAB_PLAN, TAB_ABUT = 0, 1, 2
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sec = SectionModel()
+        self._abut = AbutmentModel()
+        self._diaph_thk = 0.30
+        self._diaph_h = 0.0
+        self._af_h = 0.40
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(4, 2, 4, 0)
+        head.setSpacing(6)
+        lbl = QLabel('📐 即時幾何預覽')
+        lbl.setStyleSheet('font-weight:bold; font-size:9.5pt;')
+        self.title_hint = QLabel('（隨左欄基本資料即時更新）')
+        self.title_hint.setStyleSheet('color:#64748b; font-size:8.5pt;')
+        head.addWidget(lbl)
+        head.addWidget(self.title_hint, 1)
+
+        self.show_diaph_cb = QCheckBox('顯示橫隔梁')
+        self.show_diaph_cb.setToolTip('於橫斷面圖顯示梁間橫隔梁（T 梁同步繪製與主梁同高之 45° 斜板高）')
+        self.show_diaph_cb.toggled.connect(lambda on: self.sec_canvas.set_show_diaphragms(on))
+        head.addWidget(self.show_diaph_cb)
+
+        self.show_detail_cb = QCheckBox('單梁詳圖')
+        self.show_detail_cb.setChecked(True)
+        self.show_detail_cb.setToolTip('顯示／隱藏橫斷面下方之單支主梁細部斷面圖')
+        self.show_detail_cb.toggled.connect(lambda on: self.girder_detail.setVisible(on))
+        head.addWidget(self.show_detail_cb)
+
+        self.abut_end_box = WheelSafeCombo()
+        self.abut_end_box.addItems(['起點橋台 A1', '終點橋台 A2'])
+        self.abut_end_box.setMinimumWidth(110)
+        self.abut_end_box.currentIndexChanged.connect(self._sync_abut_label)
+        self.abut_end_box.hide()
+        head.addWidget(self.abut_end_box)
+
+        zm_out = QPushButton('-')
+        zm_rst = QPushButton('100%')
+        zm_in = QPushButton('+')
+        for b, w in ((zm_out, 24), (zm_rst, 46), (zm_in, 24)):
+            b.setFixedWidth(w)
+            b.setStyleSheet('QPushButton{padding:1px 4px; min-width:0px; font-size:8.5pt;}')
+        zm_out.clicked.connect(lambda: self._step_zoom(-0.20))
+        zm_rst.clicked.connect(self._reset_zoom)
+        zm_in.clicked.connect(lambda: self._step_zoom(0.20))
+        head.addWidget(zm_out)
+        head.addWidget(zm_rst)
+        head.addWidget(zm_in)
+        outer.addLayout(head)
+
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+
+        # 0. 純橫斷面圖（不含橋台）＋ 下方單支主梁細部斷面圖
+        self.sec_canvas = _BridgeCrossSectionCanvas()
+        self.sec_canvas.set_show_abutment(False)
+        self.sec_zoom = ZoomArea(self.sec_canvas, self)
+        self.girder_detail = _GirderDetailCanvas()
+        self.sec_split = QSplitter(Qt.Orientation.Vertical)
+        self.sec_split.addWidget(self.sec_zoom)
+        self.sec_split.addWidget(self.girder_detail)
+        self.sec_split.setStretchFactor(0, 6)
+        self.sec_split.setStretchFactor(1, 4)
+        self.sec_split.setSizes([380, 220])
+        self.tabs.addTab(self.sec_split, '📐 橫斷面圖')
+
+        # 1. 橋跨平面圖
+        self.plan_canvas = DeckPlanCanvas()
+        self.plan_zoom = ZoomArea(self.plan_canvas, self)
+        self.tabs.addTab(self.plan_zoom, '🗺 橋跨平面圖')
+
+        # 2. 橋台立面圖（縱向剖面）
+        self.abut_canvas = AbutmentElevationCanvas()
+        self.abut_zoom = ZoomArea(self.abut_canvas, self)
+        self.tabs.addTab(self.abut_zoom, '🏗 橋台立面圖')
+
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        outer.addWidget(self.tabs, 1)
+
+    def _active_zoom(self) -> ZoomArea:
+        idx = self.tabs.currentIndex()
+        return (self.sec_zoom, self.plan_zoom, self.abut_zoom)[max(0, min(2, idx))]
+
+    def _step_zoom(self, delta: float):
+        za = self._active_zoom()
+        za.set_zoom(za.zoom() + delta)
+
+    def _reset_zoom(self):
+        self._active_zoom().set_zoom(1.0)
+
+    def _on_tab_changed(self, idx: int):
+        self.abut_end_box.setVisible(idx == self.TAB_ABUT)
+        self.show_diaph_cb.setVisible(idx == self.TAB_SECTION)
+        self.show_detail_cb.setVisible(idx == self.TAB_SECTION)
+
+    def show_tab(self, idx: int):
+        if 0 <= idx < self.tabs.count():
+            self.tabs.setCurrentIndex(idx)
+
+    def set_model(self, model: SectionModel, bridge_name: str = ''):
+        self._sec = model
+        self.sec_canvas.set_model(model)
+        self.sec_canvas.set_show_abutment(False)
+        self.girder_detail.set_model(model)
+        self._refresh_abut()
+
+    def set_plan_model(self, plan_model: DeckPlanModel):
+        self.plan_canvas.set_model(plan_model)
+        end_d = [d for d in (plan_model.diaphragms or []) if getattr(d, 'is_end', False)]
+        if end_d:
+            self._diaph_thk = float(getattr(end_d[0], 'thickness', 0.30) or 0.30)
+            self._diaph_h = float(getattr(end_d[0], 'height', 0.0) or 0.0)
+        else:
+            self._diaph_h = -1.0
+        self.sec_canvas._diaph_h = max(0.0, self._diaph_h)
+        self.sec_canvas.update()
+        self._refresh_abut()
+
+    def set_abutment_model(self, sec: SectionModel, abut: AbutmentModel, *, af_height_m: float = 0.40):
+        self._sec = sec
+        self._abut = abut
+        self._af_h = max(0.15, float(af_height_m or 0.40))
+        self._refresh_abut()
+
+    def _sync_abut_label(self):
+        self._refresh_abut()
+
+    def _refresh_abut(self):
+        lbl = '橋台 A2' if self.abut_end_box.currentIndex() == 1 else '橋台 A1'
+        self.abut_canvas.set_models(
+            self._sec, self._abut,
+            diaphragm_thickness_m=self._diaph_thk,
+            diaphragm_height_m=self._diaph_h,
+            af_height_m=self._af_h,
+            support_label=lbl,
+        )

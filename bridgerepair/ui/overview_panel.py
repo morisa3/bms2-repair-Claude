@@ -45,6 +45,7 @@ from .diaphragm_editor import DiaphragmEditor
 from .abutment_editor import AbutmentEditor
 from .pier_editor import PierEditor
 from .section_diagram import TAB_ABUT, SectionDiagramWidget
+from .basic_preview import BasicPreviewWidget
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .widened_editor import WidenedSectionEditor
 
@@ -88,7 +89,8 @@ COMPACT_MULTILINE_KEYS = {'height_prior', 'height_now'}
 # 單一數字／短代碼欄位（縮減寬度、每列並排 3 欄）
 SHORT_NUMERIC_KEYS = {
     'serial', 'spans', 'length', 'width_min', 'width_max', 'full_width',
-    'girder_count', 'railing', 'railing_spacing', 'deck', 'girder_height', 'girder_width',
+    'girder_count', 'railing', 'railing_spacing', 'deck', 'bottom_slab',
+    'headwall_thickness', 'midwall_thickness', 'girder_height', 'girder_width',
     'girder_spacing', 'cantilever_width', 'inner_slab_width', 't_haunch_height',
 }
 
@@ -108,7 +110,8 @@ FIELD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('斷面尺寸與橫斷面估算（即時繪圖）', (
         'spans', 'length', 'full_width',
         'width_min', 'width_max', 'girder_count',
-        'railing', 'railing_spacing', 'deck', 'girder_height',
+        'railing', 'railing_spacing', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+        'girder_height',
         'girder_width', 'girder_spacing', 'cantilever_width',
         'inner_slab_width', 't_haunch_height',
         'distribution', 'girder_type', 'girder_material', 'railing_type',
@@ -150,6 +153,9 @@ SHORT_LABELS: dict[str, str] = {
     'railing': '欄杆高(m)',
     'railing_spacing': '護欄間隔(m)',
     'deck': '面板厚(m)',
+    'bottom_slab': '底板厚(m)',
+    'headwall_thickness': '端牆厚(m)',
+    'midwall_thickness': '中隔板厚(m)',
     'girder_height': '大梁高(m)',
     'girder_width': '大梁寬(m)',
     'girder_spacing': '梁間距(m)',
@@ -305,12 +311,20 @@ class _CollapsibleGroupBox(QGroupBox):
         self._outer.addLayout(bar)
         self._header_widgets.update({self._toggle_btn, self._summary_lbl})
 
+        # v3.20：內容統一放在獨立 _body 容器中，收合時僅隱藏 _body，避免 _reflow_entry 誤把收合狀態子元件逐出格線
+        self._body = QWidget(self)
+        self._body_lay = QVBoxLayout(self._body)
+        self._body_lay.setContentsMargins(0, 0, 0, 0)
+        self._body_lay.setSpacing(5)
+        self._outer.addWidget(self._body)
+
         if collapsed:
             self._collapsed = True
             self._toggle_btn.setText('▸ 展開')
+            self._body.setVisible(False)
 
     def body_layout(self) -> QVBoxLayout:
-        return self._outer
+        return self._body_lay
 
     def mark_always_hidden(self, widget: QWidget):
         self._always_hidden.add(widget)
@@ -323,14 +337,10 @@ class _CollapsibleGroupBox(QGroupBox):
         return self._collapsed
 
     def apply_initial_collapse(self):
-        if self._collapsed:
-            self._apply_visibility(True)
+        self._body.setVisible(not self._collapsed)
 
     def _apply_visibility(self, collapsed: bool):
-        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
-            if child in self._header_widgets or child in self._always_hidden:
-                continue
-            child.setVisible(not collapsed)
+        self._body.setVisible(not collapsed)
         self._toggle_btn.setText('▸ 展開' if collapsed else '▾ 收合')
         self._summary_lbl.setVisible(bool(self._summary_text))
 
@@ -573,11 +583,12 @@ class OverviewPanel(QWidget):
         da_lay.setContentsMargins(0, 0, 0, 0)
         da_lay.setSpacing(5)
 
-        header_card = QFrame()
-        header_card.setObjectName('BasicBar')
-        hl = QVBoxLayout(header_card)
-        hl.setContentsMargins(8, 5, 8, 5)
-        hl.setSpacing(4)
+        self.header_card = QFrame()
+        self.header_card.setObjectName('BasicBar')
+        self._header_layout = QVBoxLayout(self.header_card)
+        self._header_layout.setContentsMargins(8, 5, 8, 5)
+        self._header_layout.setSpacing(4)
+        hl = self._header_layout
 
         # 標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換
         title_row = self._build_title_row()
@@ -590,35 +601,43 @@ class OverviewPanel(QWidget):
         self.actions_bar = QWidget()
         self.actions_bar.setLayout(actions_row)
         hl.addWidget(self.actions_bar)
-        da_lay.addWidget(header_card)
+        da_lay.addWidget(self.header_card)
 
         # 中欄：緊湊總表欄位編輯區
         self._build_form_scroll()
 
-        # 右欄：專屬即時工程製圖區（橫斷面＋橋面板平面圖＋橋墩立面圖；預設 60% 寬度，支援放大與拆出獨立視窗）
+        # 右欄：依四軌模式自動切換「基本資料精簡預覽（橫斷面／橋跨平面／橋台立面）」與「繪圖工作完整製圖區」
         self._build_section_diagram()
+        self.basic_preview = BasicPreviewWidget()
+        self._diagram_stack = QStackedWidget()
+        self._diagram_stack.addWidget(self.basic_preview)
+        self._diagram_stack.addWidget(self.section_diagram)
+        self._diagram_stack.setCurrentWidget(self.basic_preview)
 
         self.detail_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.detail_splitter.addWidget(self.scroll)
-        self.detail_splitter.addWidget(self.section_diagram)
-        self.detail_splitter.setStretchFactor(0, 4)
-        self.detail_splitter.setStretchFactor(1, 6)
-        self.detail_splitter.setSizes([400, 680])
+        self.detail_splitter.addWidget(self._diagram_stack)
+        self.detail_splitter.setStretchFactor(0, 5)
+        self.detail_splitter.setStretchFactor(1, 5)
+        self.detail_splitter.setSizes([640, 580])
         da_lay.addWidget(self.detail_splitter, 1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self._left_pane)
         self.splitter.addWidget(detail_area)
         self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 6)
-        self.splitter.setSizes([185, 930])
+        self.splitter.setStretchFactor(1, 7)
+        self.splitter.setSizes([175, 1180])
         outer.addWidget(self.splitter, 1)
         self._apply_filter_pill_styles()
         return page
 
     def _build_sheet_row(self, outer):
         """工作表切換列（左側附一鍵收合橋名清單鈕 Ctrl+B）與工作表摘要。"""
-        sheet_row = QHBoxLayout()
+        self._workspace_mode: str = 'basic'   # 'basic' (基本資料三分切版) | 'draw' (繪圖工作全畫面)
+        self._sheet_row_wrap = QWidget()
+        sheet_row = QHBoxLayout(self._sheet_row_wrap)
+        sheet_row.setContentsMargins(0, 0, 0, 0)
         sheet_row.setSpacing(6)
         self.list_toggle_btn = QPushButton('☰ 清單')
         self.list_toggle_btn.setCheckable(True)
@@ -639,7 +658,31 @@ class OverviewPanel(QWidget):
         self.sheet_summary = QLabel('')
         self.sheet_summary.setStyleSheet('color:#57606a; font-size:9pt;')
         sheet_row.addWidget(self.sheet_summary)
-        outer.addLayout(sheet_row)
+        outer.addWidget(self._sheet_row_wrap)
+
+    def set_workspace_mode(self, mode: str):
+        """切換四軌工作區模式：'basic'（v2.26 三分切版：清單＋基本資料＋精簡預覽）或 'draw'（全畫面完整製圖區）。"""
+        m = 'draw' if mode == 'draw' else 'basic'
+        self._workspace_mode = m
+        is_draw = m == 'draw'
+        self._sheet_row_wrap.setVisible(not is_draw)
+        self._left_pane.setVisible((not is_draw) and self._list_visible)
+        self.header_card.setVisible(not is_draw)
+        self.scroll.setVisible((not is_draw) and self._form_visible)
+        if hasattr(self, '_diagram_stack'):
+            self._diagram_stack.setCurrentWidget(self.section_diagram if is_draw else self.basic_preview)
+            self._diagram_stack.setVisible(True if is_draw else self._diagram_visible)
+        # 繪圖工作模式：展開完整 7 分頁（多跨才顯示橋墩立面）
+        if is_draw:
+            dtabs = self.section_diagram.diagram_tabs
+            for i in range(dtabs.count()):
+                if i == 2:
+                    sc = int(getattr(self.section_diagram._plan_model, 'span_count', 1) or 1)
+                    dtabs.setTabVisible(i, sc >= 2)
+                else:
+                    dtabs.setTabVisible(i, True)
+        if not is_draw and self._form_visible and self._diagram_visible:
+            self.detail_splitter.setSizes(self._saved_detail_sizes or [640, 580])
 
     def _build_left_pane(self):
         """左欄：可收合的純橋名清單、篩選框／新增鈕與狀態快篩膠囊（全部／已建檔／待建檔）。"""
@@ -705,23 +748,24 @@ class OverviewPanel(QWidget):
         self.form_toggle_btn.setCheckable(True)
         self.form_toggle_btn.setChecked(True)
         self.form_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
-        self.form_toggle_btn.setToolTip('建檔完成後可一鍵收合左側基本資料輸入區，讓製圖區直接全寬操作（Ctrl+Shift+F）')
+        self.form_toggle_btn.setToolTip('建檔完成後可一鍵收合左側基本資料輸入區（Ctrl+Shift+F）')
         self.form_toggle_btn.clicked.connect(lambda: self.toggle_form())
+        # v3.30：四軌滑軌已拆出「📐 繪圖工作」，基本資料頁不再顯示重複的隱藏基本資料按鈕
+        self.form_toggle_btn.hide()
         QShortcut(QKeySequence('Ctrl+Shift+F'), self, self.toggle_form)
-        self.diagram_toggle_btn = QPushButton('隱藏斷面圖')
+        self.diagram_toggle_btn = QPushButton('隱藏預覽')
         self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
-        self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時斷面製圖區，以騰出更多空間編輯欄位')
+        self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時幾何預覽區，以騰出更多空間編輯欄位')
         self.diagram_toggle_btn.clicked.connect(self.toggle_diagram)
         self._title_row = title_row
         title_row.addWidget(self.detail_title)
         title_row.addWidget(self.detail_meta, 1)
         title_row.addWidget(self.dirty_badge)
-        title_row.addWidget(self.form_toggle_btn)
         title_row.addWidget(self.diagram_toggle_btn)
         return title_row
 
     def _build_actions_row(self):
-        """標頭第 2 排：儲存、位置圖、更新 cad.json、匯出 ZWCAD 與「⋯ 更多」選單。"""
+        """標頭第 2 排：攤平基本資料常用動作（取消「⋯ 更多」折疊與重複的開啟資料夾鈕）。"""
         actions_row = QHBoxLayout()
         actions_row.setContentsMargins(0, 0, 0, 0)
         actions_row.setSpacing(5)
@@ -743,45 +787,53 @@ class OverviewPanel(QWidget):
         self.export_zwcad_btn.setToolTip('匯出 ZWCAD 標準版可用的 .dxf 向量工程圖（含鋼筋外露標註與標準說明）與 .scr 貼圖腳本')
         self.export_zwcad_btn.clicked.connect(self.export_zwcad_requested)
         theme.primary(self.export_zwcad_btn)
+        self.export_zwcad_btn.hide()
 
+        self.import_cad_btn = QPushButton('📥 還原設定')
+        self.import_cad_btn.setToolTip('從外部或備份 cad.json 還原此橋斷面與標註設定')
+        self.import_cad_btn.clicked.connect(self.import_cad_json_dialog)
+
+        self.revert_btn = QPushButton('↺ 還原修改')
+        self.revert_btn.setToolTip('放棄目前表單尚未儲存的修改')
+        self.revert_btn.clicked.connect(self._revert_edits)
+
+        self.rewrite_btn = QPushButton('🔄 重填總表列')
+        self.rewrite_btn.setToolTip('依建檔資料（data.json）重新填入總表對應欄位')
+        self.rewrite_btn.clicked.connect(self.rewrite_requested)
+
+        # 保留隱藏物件相容既有呼叫端（開啟資料夾已整合於頂部「總表」選單）
         self.more_btn = QToolButton()
         self.more_btn.setText('⋯ 更多')
-        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        more_menu = QMenu(self.more_btn)
-        self.import_cad_btn = more_menu.addAction('📥 從 cad.json 還原設定…', self.import_cad_json_dialog)
-        more_menu.addSeparator()
-        self.revert_btn = more_menu.addAction('↺ 還原未儲存修改', self._revert_edits)
-        self.rewrite_btn = more_menu.addAction('🔄 依建檔資料重填總表列', self.rewrite_requested)
-        more_menu.addSeparator()
-        self.folder_btn = more_menu.addAction('📂 開啟本橋工作資料夾', self.open_folder_requested)
-        self.more_btn.setMenu(more_menu)
+        self.more_btn.hide()
+        self.folder_btn = QPushButton('📂 開啟本橋工作資料夾')
+        self.folder_btn.clicked.connect(self.open_folder_requested)
+        self.folder_btn.hide()
 
         actions_row.addWidget(self.save_btn)
         actions_row.addWidget(self.location_btn)
         actions_row.addWidget(self.cad_btn)
-        actions_row.addWidget(self.export_zwcad_btn)
-        actions_row.addWidget(self.more_btn)
+        actions_row.addWidget(self.import_cad_btn)
+        actions_row.addWidget(self.revert_btn)
+        actions_row.addWidget(self.rewrite_btn)
         actions_row.addStretch(1)
         self._actions_row = actions_row
         return actions_row
 
     def _sync_header_compact(self, compact: bool):
-        """收合基本資料時隱藏標頭第 2 排（儲存回總表、位置圖、更新 cad.json 等建檔用），
-        「🚀 匯出 ZWCAD」與「⋯ 更多」移到第 1 排繼續使用；展開時放回第 2 排。"""
+        """收合基本資料時隱藏標頭第 2 排並收緊邊距。"""
         if not hasattr(self, 'actions_bar') or bool(compact) == getattr(self, '_header_compact', False):
             return
         self._header_compact = bool(compact)
-        tr, ar = self._title_row, self._actions_row
         if compact:
-            idx = tr.indexOf(self.form_toggle_btn)
-            tr.insertWidget(idx, self.more_btn)
-            tr.insertWidget(idx, self.export_zwcad_btn)
             self.actions_bar.hide()
+            if hasattr(self, '_header_layout'):
+                self._header_layout.setContentsMargins(6, 2, 6, 2)
+                self._header_layout.setSpacing(2)
         else:
-            stretch_at = ar.count() - 1
-            ar.insertWidget(stretch_at, self.export_zwcad_btn)
-            ar.insertWidget(stretch_at + 1, self.more_btn)
             self.actions_bar.show()
+            if hasattr(self, '_header_layout'):
+                self._header_layout.setContentsMargins(8, 5, 8, 5)
+                self._header_layout.setSpacing(4)
 
     def _build_form_scroll(self):
         """中欄：緊湊總表欄位編輯區（可捲動）。"""
@@ -795,7 +847,7 @@ class OverviewPanel(QWidget):
         self.scroll.setWidget(self.form_host)
         self._resp_grids: list[dict] = []
         self.scroll.viewport().installEventFilter(self)
-        self.scroll.setMinimumWidth(300)
+        self.scroll.setMinimumWidth(460)
 
     def _build_section_diagram(self):
         """右欄：即時工程製圖區及其訊號連接、Ctrl+Shift+D 放大快捷鍵。"""
@@ -826,8 +878,11 @@ class OverviewPanel(QWidget):
             if len(sizes) == 2 and sizes[1] > 0:
                 self._saved_detail_sizes = sizes
         self._diagram_visible = visible
-        self.section_diagram.setVisible(visible)
-        self.diagram_toggle_btn.setText('隱藏斷面圖' if visible else '顯示斷面圖')
+        if hasattr(self, '_diagram_stack'):
+            self._diagram_stack.setVisible(True if self._workspace_mode == 'draw' else visible)
+        else:
+            self.section_diagram.setVisible(visible)
+        self.diagram_toggle_btn.setText('隱藏預覽' if visible else '顯示預覽')
         if not visible and not self._form_visible:
             self.set_form_visible(True, emit=emit)
         if visible and self._form_visible:
@@ -949,9 +1004,16 @@ class OverviewPanel(QWidget):
         self._detached_diagram_win = None
         win._closing_for_exit = True
         win.content_layout.removeWidget(self.section_diagram)
-        self.detail_splitter.addWidget(self.section_diagram)
+        if hasattr(self, '_diagram_stack'):
+            self._diagram_stack.addWidget(self.section_diagram)
+            self._diagram_stack.setCurrentWidget(self.section_diagram if self._workspace_mode == 'draw' else self.basic_preview)
+        else:
+            self.detail_splitter.addWidget(self.section_diagram)
         self.section_diagram.set_detached_state(False)
-        self.section_diagram.setVisible(self._diagram_visible)
+        if hasattr(self, '_diagram_stack'):
+            self._diagram_stack.setVisible(True if self._workspace_mode == 'draw' else self._diagram_visible)
+        else:
+            self.section_diagram.setVisible(self._diagram_visible)
         self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
         win.close()
         win.deleteLater()
@@ -1199,6 +1261,8 @@ class OverviewPanel(QWidget):
             self.detail_title.setText('請從左側點選橋梁名稱')
             self.detail_meta.setText('')
             self.section_diagram.set_model(SectionModel(), '')
+            if hasattr(self, 'basic_preview'):
+                self.basic_preview.set_model(SectionModel(), '')
             self._set_dirty(False)
             for b in (self.save_btn, self.revert_btn, self.rewrite_btn, self.location_btn, self.cad_btn, self.export_zwcad_btn, self.folder_btn):
                 b.setEnabled(False)
@@ -2076,8 +2140,8 @@ class OverviewPanel(QWidget):
             self._set_text_of_key('girder_height', fmt_num(float(spec['GHT']) / 100.0, 2))
         self._set_text_of_key('pci_dimensions', format_pci_dimensions(spec))
         self._set_text_of_key('girder_width', fmt_num(float(spec['GTF']) / 100.0, 2))
-        # 同步更新梁與梁間距（若已填懸臂板寬且未填梁間板寬，依剩餘長度自動換算）
-        if self._text_of_key('cantilever_width') and not self._text_of_key('inner_slab_width'):
+        # 同步更新梁與梁間距與梁間板寬（只要已填懸臂板寬，即依最新全寬／梁寬／懸臂即時重算）
+        if to_float(self._text_of_key('cantilever_width')) is not None:
             self._sync_from_cantilever()
         else:
             gw = to_float(self._text_of_key('girder_width'))
@@ -2156,6 +2220,8 @@ class OverviewPanel(QWidget):
         self._section_model = model
         bname = self._current_bridge.name if self._current_bridge else ''
         self.section_diagram.set_model(model, bname)
+        if hasattr(self, 'basic_preview'):
+            self.basic_preview.set_model(model, bname)
         self.section_diagram.set_crossover(str(vals.get('crossover') or ''))
 
         # 依橋型與擴建模式動態隱藏不相關欄位並重新緊密排列網格（不留空白格）
@@ -2380,6 +2446,8 @@ class OverviewPanel(QWidget):
             **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
         )
         self.section_diagram.set_plan_model(plan_model, span_lengths)
+        if hasattr(self, 'basic_preview'):
+            self.basic_preview.set_plan_model(plan_model)
         # A1／A2 端橫斷面：頭尾橫隔梁編號取第 1 跨頭端／末跨尾端
         end_plans = {si: plan_model}
         for s_no in {1, max(1, span_count)} - {si}:
@@ -2407,6 +2475,8 @@ class OverviewPanel(QWidget):
             af_blocks = abutment_anti_fall_blocks(abut_model, af_pm.anti_fall_blocks)
             af_h = max((b.height for b in af_blocks), default=0.40)
         self.section_diagram.set_abutment_model(model, abut_model, af_blocks=af_blocks, af_height_m=af_h)
+        if hasattr(self, 'basic_preview'):
+            self.basic_preview.set_abutment_model(model, abut_model, af_height_m=af_h)
         a_box = self._group_boxes.get('橋台設計（橋台立面圖）')
         if a_box is not None:
             af_txt = '含防落' if abut_model.has_anti_fall else '無防落'
@@ -2423,7 +2493,10 @@ class OverviewPanel(QWidget):
         self._set_text_of_key('diaphragm_data', format_diaphragm_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
         if self._diagram_visible:
-            self.section_diagram.show_tab(1)
+            if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
+                self.basic_preview.show_tab(BasicPreviewWidget.TAB_PLAN)
+            else:
+                self.section_diagram.show_tab(1)
         self._set_dirty(bool(self._collect_edits()))
 
     def _on_pier_spec_changed(self, spec: dict):
@@ -2431,7 +2504,7 @@ class OverviewPanel(QWidget):
             return
         self._set_text_of_key('pier_data', format_pier_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
-        if self._diagram_visible:
+        if self._diagram_visible and self._workspace_mode == 'draw':
             self.section_diagram.show_tab(2)
         self._set_dirty(bool(self._collect_edits()))
 
@@ -2441,20 +2514,29 @@ class OverviewPanel(QWidget):
         self._set_text_of_key('abutment_data', format_abutment_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
         if self._diagram_visible:
-            self.section_diagram.show_tab(TAB_ABUT)
+            if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
+                self.basic_preview.show_tab(BasicPreviewWidget.TAB_ABUT)
+            else:
+                self.section_diagram.show_tab(TAB_ABUT)
         self._set_dirty(bool(self._collect_edits()))
 
     def _open_abut_diagram_tab(self):
         if not self._diagram_visible:
             self.set_diagram_visible(True)
             self.diagram_visibility_changed.emit(True)
-        self.section_diagram.show_tab(TAB_ABUT)
+        if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
+            self.basic_preview.show_tab(BasicPreviewWidget.TAB_ABUT)
+        else:
+            self.section_diagram.show_tab(TAB_ABUT)
 
     def _open_plan_diagram_tab(self):
         if not self._diagram_visible:
             self.set_diagram_visible(True)
             self.diagram_visibility_changed.emit(True)
-        self.section_diagram.show_tab(1)
+        if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
+            self.basic_preview.show_tab(BasicPreviewWidget.TAB_PLAN)
+        else:
+            self.section_diagram.show_tab(1)
 
     def _open_pier_diagram_tab(self):
         if not self._diagram_visible:
@@ -2470,9 +2552,19 @@ class OverviewPanel(QWidget):
         - 預力 I 型梁：隱藏 T 梁斜板高
         - 鋼結構 I 型梁：隱藏 T 梁斜板高與預力I梁尺寸資料
         """
+        from ..core.section import KIND_BOX_CULVERT
+        is_culv = model.kind == KIND_BOX_CULVERT
         hidden = hidden_section_fields(model.kind, model.girder_type)
         if model.railing_type != RAILING_BLOCK_SPACED:
             hidden = set(hidden) | {'railing_spacing'}
+        if is_culv and int(getattr(model, 'culvert_spans', 1) or 1) < 2:
+            hidden = set(hidden) | {'midwall_thickness'}
+        # 箱涵構造：將「面板厚(m)」動態改標為「頂板厚(m)」
+        if self._section_short_pairs:
+            for k_, lbl_, _ed in self._section_short_pairs:
+                if k_ == 'deck':
+                    lbl_.setText('頂板厚(m)' if is_culv else '面板厚(m)')
+                    break
         if model.is_widened:
             hidden = set(hidden) | {
                 'girder_height', 'girder_width', 'girder_spacing',
@@ -2480,9 +2572,9 @@ class OverviewPanel(QWidget):
             }
 
         if self._auto_w_btn is not None:
-            self._auto_w_btn.setVisible(not model.is_widened and model.kind != KIND_SOLID_SLAB)
+            self._auto_w_btn.setVisible(not model.is_widened and model.kind not in (KIND_SOLID_SLAB, KIND_BOX_CULVERT))
 
-        show_single_origin = not model.is_widened and model.kind != KIND_SOLID_SLAB
+        show_single_origin = not model.is_widened and model.kind not in (KIND_SOLID_SLAB, KIND_BOX_CULVERT)
         if self._single_origin_lbl is not None:
             self._single_origin_lbl.setVisible(show_single_origin)
         if self._single_origin_box is not None:
@@ -2606,10 +2698,10 @@ class OverviewPanel(QWidget):
                 self._apply_pci_from_height(force=False)
         if key == 'cantilever_width':
             self._sync_from_cantilever()
-        elif key == 'girder_width':
-            if self._text_of_key('cantilever_width') and not self._text_of_key('inner_slab_width'):
+        elif key in ('girder_width', 'full_width', 'girder_count'):
+            if to_float(self._text_of_key('cantilever_width')) is not None:
                 self._sync_from_cantilever()
-            else:
+            elif key == 'girder_width':
                 self._sync_spacing_and_slab(key)
         elif key in ('girder_spacing', 'inner_slab_width'):
             self._sync_spacing_and_slab(key)

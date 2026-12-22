@@ -125,6 +125,8 @@ class PierModel:
     pier_height_m: float = 3.0
     bearing_height_m: float = 0.15
     col_count: int = 1
+    col_rows: int = 1                 # 多柱式排數：1＝單排柱、2＝雙排柱（順橋向雙排）
+    row_spacing_m: float = 0.0        # 雙排柱縱向中心距（順橋向，m）
     col_width_m: float = 1.20
     col_spacing_m: float = 0.0
     has_footing: bool = True
@@ -169,6 +171,8 @@ class PierModel:
             'pier_height_m': round(self.pier_height_m, 3),
             'bearing_height_m': round(self.bearing_height_m, 3),
             'col_count': self.col_count,
+            'col_rows': self.col_rows,
+            'row_spacing_m': round(self.row_spacing_m, 3),
             'col_width_m': round(self.col_width_m, 3),
             'col_spacing_m': round(self.col_spacing_m, 3),
             'has_footing': self.has_footing,
@@ -315,6 +319,8 @@ def default_pier_spec(
         'pier_height_m': pier_h,
         'bearing_height_m': 0.15,
         'col_count': col_count,
+        'col_rows': 1,
+        'row_spacing_m': 0.0,
         'col_width_m': col_w,
         'col_spacing_m': 0.0,  # 0 = 依帽梁寬自動均分
         'has_footing': has_footing,
@@ -424,6 +430,9 @@ def compute_pier_model(
     else:  # PIER_MULTI_COL
         col_cnt = max(2, min(8, int(round(to_float(spec.get('col_count')) or 2))))
 
+    col_rows = 2 if (ptype == PIER_MULTI_COL and int(round(to_float(spec.get('col_rows')) or 1)) >= 2) else 1
+    raw_row_sp = to_float(spec.get('row_spacing_m')) or 0.0
+    row_sp = round(raw_row_sp if raw_row_sp > 0 else (max(1.5, col_w * 2.0) if col_rows >= 2 else 0.0), 3)
     col_sp = max(0.0, to_float(spec.get('col_spacing_m')) or 0.0)
     has_footing = bool(spec.get('has_footing', ptype != PIER_PILE_BENT))
     has_tie_beam = bool(spec.get('has_tie_beam', False)) if ptype == PIER_PILE_BENT else False
@@ -463,8 +472,9 @@ def compute_pier_model(
     brk_h, brk_h_on, brk_v, brk_v_on = _pier_break_lines(full_w, pier_h, spec, warnings)
 
     span_tag = f'單跨橋（無中間橋墩，以下為下構／防落示意）' if pier_cnt == 0 else f'{sc} 跨橋（共 {pier_cnt} 座橋墩：P1～P{pier_cnt}）'
+    row_tag = f'｜雙排柱（2×{col_cnt} 支，縱距 {fmt_num(row_sp, 2)}m）' if (ptype == PIER_MULTI_COL and col_rows >= 2) else ''
     af_tag = f'｜防落設施 {len(af_blocks)} 處' if has_af else '｜無防落設施'
-    note = f'{ptype}｜{span_tag}{af_tag}'
+    note = f'{ptype}{row_tag}｜{span_tag}{af_tag}'
 
     return PierModel(
         pier_type=ptype,
@@ -481,6 +491,8 @@ def compute_pier_model(
         pier_height_m=pier_h,
         bearing_height_m=bearing_h,
         col_count=col_cnt,
+        col_rows=col_rows,
+        row_spacing_m=row_sp,
         col_width_m=col_w,
         col_spacing_m=round(eff_spacing, 3),
         has_footing=has_footing,

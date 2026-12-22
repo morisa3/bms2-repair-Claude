@@ -58,13 +58,51 @@ class PierElevationCanvas(QWidget):
         self._sec = SectionModel()
         self._pier = PierModel()
         self._flow_dir = FLOW_NONE
+        self._flow_rel = [0.0, 0.0]
+        self._flow_rect: QRectF | None = None
+        self._flow_dragging = False
+        self._flow_drag_start = QPointF()
+        self._flow_drag_orig = (0.0, 0.0)
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_PIER, self)
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_flow_direction(self, flow_dir: str):
+        prev = self._flow_dir
         self._flow_dir = normalize_flow_direction(flow_dir)
+        if prev == FLOW_NONE and self._flow_dir != FLOW_NONE:
+            self._flow_rel = [0.0, 0.0]
         self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._flow_rect is not None and self._flow_rect.contains(event.position()):
+            self._flow_dragging = True
+            self._flow_drag_start = event.position()
+            self._flow_drag_orig = (self._flow_rel[0], self._flow_rel[1])
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._flow_dragging:
+            d = event.position() - self._flow_drag_start
+            rw, rh = max(80.0, float(self.width())), max(80.0, float(self.height()))
+            self._flow_rel = [self._flow_drag_orig[0] + d.x() / rw, self._flow_drag_orig[1] + d.y() / rh]
+            self.update()
+            event.accept()
+            return
+        if self._flow_rect is not None and self._flow_rect.contains(event.position()):
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._flow_dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._flow_dragging = False
+            self.unsetCursor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0, cant_diaphs=None):
         self._sec = sec
@@ -90,7 +128,8 @@ class PierElevationCanvas(QWidget):
         self._pier_draw_anti_fall(p, rect, st)
         self._pier_draw_cut_line(p, rect, st)
         self._pier_draw_dims(p, rect, st)
-        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation')
+        f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
+        self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
         self.overlay.paint(p)
 
     def _pier_draw_frame(self, p, rect, st):
@@ -106,7 +145,8 @@ class PierElevationCanvas(QWidget):
         p.setFont(QFont('Microsoft JhengHei', 9.0, QFont.Weight.Bold))
         p.setPen(_OUTLINE)
         af_title = '＋防落設施' if pm.has_anti_fall else ''
-        p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'橋墩立面圖（{pm.pier_type}{af_title}）')
+        row_title = f'・雙排柱 2×{pm.col_count}支 (縱距{fmt_num(pm.row_spacing_m, 2)}m)' if (pm.pier_type == PIER_MULTI_COL and getattr(pm, 'col_rows', 1) >= 2) else ''
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'橋墩立面圖（{pm.pier_type}{row_title}{af_title}）')
         self._draw_legend(p, rect, pm.has_anti_fall)
         st.pm, st.sec = pm, sec
 
@@ -248,7 +288,16 @@ class PierElevationCanvas(QWidget):
                 bw_px = max(6.0, br.width * scale)
                 p.drawRect(QRectF(px(br.center_x) - bw_px / 2.0, y_cap_top - bh_px, bw_px, bh_px))
 
-        # 3. 墩身（先畫於帽梁與基礎之間）
+        # 3. 墩身（先畫於帽梁與基礎之間；雙排柱先畫後排虛線偏移輪廓以清楚辨識）
+        is_dbl_row = (pm.pier_type == PIER_MULTI_COL and getattr(pm, 'col_rows', 1) >= 2)
+        if is_dbl_row:
+            for sh in pm.shafts:
+                sx0 = px(sh.x_left) + 5.0
+                sw_px = max(8.0, sh.width * scale)
+                back_rect = QRectF(sx0, y_cap_bot, sw_px, max(12.0, y_pier_bot - y_cap_bot))
+                p.setBrush(QColor(203, 213, 225, 110))
+                p.setPen(QPen(QColor('#64748b'), 1.0, Qt.PenStyle.DashLine))
+                p.drawRect(back_rect)
         for sh in pm.shafts:
             sx0 = px(sh.x_left)
             sw_px = max(8.0, sh.width * scale)

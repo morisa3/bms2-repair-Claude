@@ -23,10 +23,12 @@ from ..core.annotations import (
 )
 from ..core.abutment import AbutmentModel
 from ..core.section import (
-    DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
+    DEFAULT_RAILING_SPACING, KIND_BOX_CULVERT, KIND_CONCRETE_BOX, KIND_PCI, KIND_SOLID_SLAB,
+    KIND_STEEL_BOX, KIND_STEEL_I, KIND_T_GIRDER,
     ORIGIN_CUSTOM, ORIGIN_RIGHT, PCI_TYPES, RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED,
     RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE,
-    RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel, fmt_num, nj_type_a_top_width,
+    RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel,
+    default_concrete_box_spec, fmt_num, match_h_beam_spec, match_steel_box_spec, nj_type_a_top_width,
 )
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .abutment_canvas import draw_abutment_in_section, section_abutment_extra_height
@@ -188,11 +190,20 @@ def _t_girder_polygon_points(
     return [(cx + x * scale, top_y + y * scale) for x, y in pts_m]
 
 
-def _steel_i_polygon_points(cx: float, top_y: float, bw_m: float, gh_m: float, scale: float):
-    """鋼結構 I 型梁多邊形（scale = px/m；翼板與腹板厚採工程視覺比例）。"""
+def _steel_i_polygon_points(
+    cx: float, top_y: float, bw_m: float, gh_m: float, scale: float,
+    steel_spec: dict | None = None,
+):
+    """鋼結構 H 型鋼多邊形（scale = px/m；優先使用 CNS／錦德公稱 t1/t2，並保底可視厚度）。"""
     hw = bw_m / 2.0
-    tf = max(0.02, min(gh_m * 0.09, 0.06))
-    tw = max(0.015, min(bw_m * 0.12, 0.04)) / 2.0
+    if steel_spec:
+        tf_real = float(steel_spec.get('t2') or 14.0) / 1000.0
+        tw_real = float(steel_spec.get('t1') or 9.0) / 1000.0
+        tf = max(tf_real, min(gh_m * 0.06, 0.035))
+        tw = max(tw_real, min(bw_m * 0.08, 0.028)) / 2.0
+    else:
+        tf = max(0.02, min(gh_m * 0.09, 0.06))
+        tw = max(0.015, min(bw_m * 0.12, 0.04)) / 2.0
     pts_m = [
         (-hw, 0.0), (hw, 0.0),
         (hw, tf), (tw, tf),
@@ -202,6 +213,68 @@ def _steel_i_polygon_points(cx: float, top_y: float, bw_m: float, gh_m: float, s
         (-tw, tf), (-hw, tf),
     ]
     return [(cx + x * scale, top_y + y * scale) for x, y in pts_m]
+
+
+def _draw_steel_box_girder(
+    p: QPainter, cx_px: float, top_y: float, bw_m: float, gh_m: float,
+    scale: float, steel_spec: dict | None = None,
+):
+    """鋼結構箱型梁（外框 B×H ＋ 內空腔，壁厚 t 採用同梁高 H 型鋼之 t2）。"""
+    w_px = bw_m * scale
+    h_px = gh_m * scale
+    t_real = (float((steel_spec or {}).get('t') or (steel_spec or {}).get('t2') or 16.0)) / 1000.0
+    t_px = max(2.5, min(min(w_px, h_px) * 0.22, max(t_real * scale, 3.0)))
+    outer = QRectF(cx_px - w_px / 2.0, top_y, w_px, h_px)
+    inner = outer.adjusted(t_px, t_px, -t_px, -t_px)
+    p.save()
+    p.setPen(QPen(_STEEL_OUTLINE, 1.3))
+    p.setBrush(QBrush(_STEEL_FILL))
+    p.drawRect(outer)
+    p.setBrush(QBrush(_BG))
+    p.drawRect(inner)
+    p.restore()
+
+
+def _draw_concrete_box_girder(
+    p: QPainter, cx_px: float, deck_bot_y: float, bw_m: float, gh_m: float,
+    scale: float, box_spec: dict | None = None,
+):
+    """混凝土箱型梁（梯形 1:4 斜腹板＋頂底版＋空心箱室，對應 p03-1）。"""
+    bs = box_spec or {}
+    slope = float(bs.get('web_slope') or 0.25)
+    top_w = max(bw_m, 1.6)
+    bot_w = max(top_w * 0.45, float(bs.get('bot_w') or (top_w - 2.0 * gh_m * slope)))
+    web_t = max(0.25, float(bs.get('web_t') or 0.35))
+    bot_t = max(0.20, float(bs.get('bot_t') or 0.25))
+    top_haunch = min(0.25, gh_m * 0.14)
+    hw_t = top_w * scale / 2.0
+    hw_b = bot_w * scale / 2.0
+    h_px = gh_m * scale
+    wt_px = web_t * scale
+    bt_px = bot_t * scale
+    th_px = top_haunch * scale
+    outer = QPolygonF([
+        QPointF(cx_px - hw_t, deck_bot_y),
+        QPointF(cx_px + hw_t, deck_bot_y),
+        QPointF(cx_px + hw_b, deck_bot_y + h_px),
+        QPointF(cx_px - hw_b, deck_bot_y + h_px),
+    ])
+    p.save()
+    p.setPen(QPen(_OUTLINE, 1.3))
+    p.setBrush(QBrush(_GIRDER_FILL))
+    p.drawPolygon(outer)
+    if hw_b - wt_px > 6 and h_px - bt_px - th_px > 8:
+        inner = QPolygonF([
+            QPointF(cx_px - hw_t + wt_px + th_px, deck_bot_y),
+            QPointF(cx_px + hw_t - wt_px - th_px, deck_bot_y),
+            QPointF(cx_px + hw_t - wt_px, deck_bot_y + th_px),
+            QPointF(cx_px + hw_b - wt_px, deck_bot_y + h_px - bt_px),
+            QPointF(cx_px - hw_b + wt_px, deck_bot_y + h_px - bt_px),
+            QPointF(cx_px - hw_t + wt_px, deck_bot_y + th_px),
+        ])
+        p.setBrush(QBrush(_BG))
+        p.drawPolygon(inner)
+    p.restore()
 
 
 def _map_rail_uv(
@@ -464,15 +537,54 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._abut: AbutmentModel | None = None
         self._af_blocks: list = []
         self._show_abut = False
+        self._show_diaphragms = False
         self._flow_dir = FLOW_NONE
+        self._flow_rel = [0.0, 0.0]
+        self._flow_rect: QRectF | None = None
+        self._flow_dragging = False
+        self._flow_drag_start = QPointF()
+        self._flow_drag_orig = (0.0, 0.0)
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SECTION, self)
         self.overlay.callout_gap_px = 80.0   # 右側有板厚／梁高尺寸，引線說明需再往外避開
         self.setMinimumSize(260, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_flow_direction(self, flow_dir: str):
+        prev = self._flow_dir
         self._flow_dir = normalize_flow_direction(flow_dir)
+        if prev == FLOW_NONE and self._flow_dir != FLOW_NONE:
+            self._flow_rel = [0.0, 0.0]
         self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._flow_rect is not None and self._flow_rect.contains(event.position()):
+            self._flow_dragging = True
+            self._flow_drag_start = event.position()
+            self._flow_drag_orig = (self._flow_rel[0], self._flow_rel[1])
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._flow_dragging:
+            d = event.position() - self._flow_drag_start
+            rw, rh = max(80.0, float(self.width())), max(80.0, float(self.height()))
+            self._flow_rel = [self._flow_drag_orig[0] + d.x() / rw, self._flow_drag_orig[1] + d.y() / rh]
+            self.update()
+            event.accept()
+            return
+        if self._flow_rect is not None and self._flow_rect.contains(event.position()):
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._flow_dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._flow_dragging = False
+            self.unsetCursor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def set_model(self, model: SectionModel):
         self._model = model
@@ -524,6 +636,16 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._show_railing = bool(on)
         self.update()
 
+    def set_show_diaphragms(self, on: bool):
+        """開關橫斷面圖的梁間橫隔梁顯示（含 T 梁 45° 斜板高）。"""
+        on = bool(on)
+        if getattr(self, '_show_diaphragms', False) != on:
+            self._show_diaphragms = on
+            self.update()
+
+    def diaphragms_shown(self) -> bool:
+        return bool(getattr(self, '_show_diaphragms', False))
+
     def show_railing(self) -> bool:
         return getattr(self, '_show_railing', True)
 
@@ -569,9 +691,17 @@ class _BridgeCrossSectionCanvas(QWidget):
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, '請填入「全寬」及斷面尺寸以即時繪製橫斷面圖')
             return
 
+        if m.kind == KIND_BOX_CULVERT:
+            self._render_box_culvert(p, rect, m)
+            f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
+            self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+            self.overlay.paint(p)
+            return
+
         if m.is_widened:
             self._render_widened(p, rect, m)
-            draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
+            f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
+            self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
             self.overlay.paint(p)
             return
         st = SimpleNamespace(m=m)
@@ -581,7 +711,8 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._xs_draw_abutment_front(p, rect, st)
         self._xs_draw_top_side_dims(p, rect, st)
         self._xs_draw_bottom_dims(p, rect, st)
-        draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation')
+        f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
+        self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
         self.overlay.paint(p)
 
     def _xs_layout(self, p, rect, st):
@@ -685,11 +816,38 @@ class _BridgeCrossSectionCanvas(QWidget):
                     diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
                     cant_diaphs_px=self._cant_px(origin_x, scale),
                 )
+            elif getattr(self, '_show_diaphragms', False) and g_cnt >= 2:
+                # 一般橫斷面勾選「顯示橫隔梁」：繪製梁間橫隔梁；T 梁同步繪製與主梁同高之 45° 斜板高
+                dh_m = float(getattr(self, '_diaph_h', 0.0) or 0.0)
+                if dh_m <= 0.05:
+                    dh_m = min(g_h * 0.78, 0.70)
+                dh_px = min(g_h * scale, dh_m * scale)
+                ht_px = (m.t_haunch_height * scale) if (m.kind == KIND_T_GIRDER and m.t_haunch_height > 0) else 0.0
+                p.save()
+                p.setPen(QPen(QColor('#92400e'), 1.1, Qt.PenStyle.DashLine))
+                p.setBrush(QBrush(QColor(253, 230, 138, 120)))
+                for idx_d in range(g_cnt - 1):
+                    x_l = girder_centers_x[idx_d] + (g_w * scale) / 2.0
+                    x_r = girder_centers_x[idx_d + 1] - (g_w * scale) / 2.0
+                    if x_r <= x_l + 2:
+                        continue
+                    if ht_px > 1.0:
+                        poly_d = QPolygonF([
+                            QPointF(x_l, deck_bot_y), QPointF(x_r, deck_bot_y),
+                            QPointF(x_r, deck_bot_y + dh_px), QPointF(x_l, deck_bot_y + dh_px),
+                        ])
+                        p.drawPolygon(poly_d)
+                        y_h = deck_bot_y + min(ht_px, dh_px * 0.85)
+                        p.drawLine(QPointF(x_l, y_h), QPointF(x_r, y_h))
+                    else:
+                        p.drawRect(QRectF(x_l, deck_bot_y, x_r - x_l, dh_px))
+                p.restore()
             for i, cx_px in enumerate(girder_centers_x):
                 # T 梁：最左梁左側（懸臂側）垂直、最右梁右側（懸臂側）垂直，其餘面向梁間板側採 45° 斜板
                 self._draw_one_girder(
                     p, m.kind, cx_px, deck_bot_y, g_w, g_h, m.t_haunch_height, m.pci_spec, scale,
                     left_haunch=(i > 0), right_haunch=(i < g_cnt - 1),
+                    steel_spec=m.steel_spec, box_spec=m.box_spec,
                 )
                 # 主梁編號標註（G1, G2...）
                 if i < len(m.girder_labels) and abut is None:
@@ -801,6 +959,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         self, p: QPainter, kind: str, cx_px: float, deck_bot_y: float,
         g_w: float, g_h: float, t_haunch: float, pci_spec: dict | None, scale: float,
         *, left_haunch: bool = True, right_haunch: bool = True,
+        steel_spec: dict | None = None, box_spec: dict | None = None,
     ):
         if kind == KIND_PCI:
             spec = dict(pci_spec or PCI_TYPES['Type II'])
@@ -818,10 +977,14 @@ class _BridgeCrossSectionCanvas(QWidget):
             p.setBrush(QBrush(_T_GIRDER_FILL))
             p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
         elif kind == KIND_STEEL_I:
-            pts = _steel_i_polygon_points(cx_px, deck_bot_y, g_w, g_h, scale)
+            pts = _steel_i_polygon_points(cx_px, deck_bot_y, g_w, g_h, scale, steel_spec=steel_spec)
             p.setPen(QPen(_STEEL_OUTLINE, 1.2))
             p.setBrush(QBrush(_STEEL_FILL))
             p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+        elif kind == KIND_STEEL_BOX:
+            _draw_steel_box_girder(p, cx_px, deck_bot_y, g_w, g_h, scale, steel_spec=steel_spec)
+        elif kind == KIND_CONCRETE_BOX:
+            _draw_concrete_box_girder(p, cx_px, deck_bot_y, g_w, g_h, scale, box_spec=box_spec)
         else:
             rect_g = QRectF(cx_px - (g_w * scale) / 2.0, deck_bot_y, g_w * scale, g_h * scale)
             p.setPen(QPen(_OUTLINE, 1.2))
@@ -855,6 +1018,86 @@ class _BridgeCrossSectionCanvas(QWidget):
         tw = fm.horizontalAdvance(txt)
         p.drawText(QPointF(rect.right() - tw - 12, rect.top() + 18), txt)
         p.restore()
+
+    def _render_box_culvert(self, p: QPainter, rect, m: SectionModel):
+        """繪製箱涵四方體構造：頂板＋底板＋兩側端牆(A1/A2)＋多跨中隔板(P1…)，內緣上下三角形截角。"""
+        n_cells = max(1, int(getattr(m, 'culvert_spans', 1) or 1))
+        top_t = max(0.20, float(m.deck_thickness or 0.35))
+        bot_t = max(0.20, float(getattr(m, 'bottom_slab_thickness', 0.0) or top_t))
+        hw_t = max(0.20, float(getattr(m, 'headwall_thickness', 0.0) or 0.35))
+        mw_t = max(0.20, float(getattr(m, 'midwall_thickness', 0.0) or 0.35))
+        clr_h = max(1.0, float(getattr(m, 'culvert_clear_h', 0.0) or 2.0))
+        tot_w = max(2.5, float(m.span_m or m.full_width or (3.2 * n_cells + 0.7)))
+        if n_cells >= 2 and m.span_m and m.span_m > 0:
+            tot_w = max(tot_w, m.span_m * n_cells)
+        tot_h = top_t + clr_h + bot_t
+
+        pad_l, pad_r, pad_t, pad_b = 76.0, 90.0, 62.0, 56.0
+        avail_w = max(80.0, rect.width() - pad_l - pad_r)
+        avail_h = max(80.0, rect.height() - pad_t - pad_b)
+        scale = min(avail_w / tot_w, avail_h / tot_h)
+        ox = rect.left() + pad_l + (avail_w - tot_w * scale) / 2.0
+        oy = rect.top() + pad_t + (avail_h - tot_h * scale) / 2.0
+        w_px, h_px = tot_w * scale, tot_h * scale
+        self.overlay.set_transform(WorldTransform(ox, oy + h_px, scale, scale, tot_w, max(0.5, tot_h)))
+
+        # 外框（四方體混凝土本體）
+        p.save()
+        p.setPen(QPen(_OUTLINE, 1.5))
+        p.setBrush(QBrush(_CONCRETE_FILL))
+        p.drawRect(QRectF(ox, oy, w_px, h_px))
+
+        # 逐孔內室（含上下緣三角形截角）
+        wall_total = 2.0 * hw_t + max(0, n_cells - 1) * mw_t
+        cell_w = max(0.6, (tot_w - wall_total) / n_cells)
+        ch_top_w = min(cell_w * 0.22, 0.60)
+        ch_top_h = min(clr_h * 0.16, 0.25)
+        ch_bot = min(cell_w * 0.14, clr_h * 0.14, 0.20)
+        y_it = oy + top_t * scale
+        y_ib = oy + (top_t + clr_h) * scale
+        p.setBrush(QBrush(_BG))
+        cursor_m = hw_t
+        for i in range(n_cells):
+            x_l = ox + cursor_m * scale
+            x_r = ox + (cursor_m + cell_w) * scale
+            ctw, cth, cb = ch_top_w * scale, ch_top_h * scale, ch_bot * scale
+            cell_poly = QPolygonF([
+                QPointF(x_l + ctw, y_it),
+                QPointF(x_r - ctw, y_it),
+                QPointF(x_r, y_it + cth),
+                QPointF(x_r, y_ib - cb),
+                QPointF(x_r - cb, y_ib),
+                QPointF(x_l + cb, y_ib),
+                QPointF(x_l, y_ib - cb),
+                QPointF(x_l, y_it + cth),
+            ])
+            p.drawPolygon(cell_poly)
+            # 孔編號
+            p.setPen(_MUTED)
+            p.setFont(QFont('Microsoft JhengHei', 8.5, QFont.Weight.Bold))
+            p.drawText(QRectF(x_l, y_it, x_r - x_l, y_ib - y_it), Qt.AlignmentFlag.AlignCenter, f'S{i + 1}')
+            p.setPen(QPen(_OUTLINE, 1.5))
+            if i < n_cells - 1:
+                mx = ox + (cursor_m + cell_w + mw_t / 2.0) * scale
+                p.setPen(_ORIGIN_COLOR)
+                p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
+                p.drawText(QPointF(mx - 10, oy + h_px + 15), f'中隔板 P{i + 1}')
+                p.setPen(QPen(_OUTLINE, 1.5))
+            cursor_m += cell_w + mw_t
+
+        # 端牆 A1 / A2 標籤
+        p.setPen(_ORIGIN_COLOR)
+        p.setFont(QFont('Microsoft JhengHei', 8.0, QFont.Weight.Bold))
+        p.drawText(QPointF(ox - 6, oy + h_px + 15), '端牆 A1')
+        p.drawText(QPointF(ox + w_px - 36, oy + h_px + 15), '端牆 A2')
+        p.restore()
+
+        # 尺寸標註
+        _draw_hdim(p, ox, ox + w_px, oy - 24, f'總寬 {fmt_num(tot_w, 2)} m', ext_from_y=oy, above=True)
+        _draw_hdim(p, ox, ox + hw_t * scale, oy - 8, f'端牆{fmt_num(hw_t, 2)}', ext_from_y=oy, above=True, color=_DIM_SEC)
+        _draw_vdim(p, ox + w_px + 14, oy, y_it, f'頂板 {fmt_num(top_t, 2)}m', ext_from_x=ox + w_px, right_side=True)
+        _draw_vdim(p, ox + w_px + 14, y_it, y_ib, f'淨高 {fmt_num(clr_h, 2)}m', ext_from_x=ox + w_px, right_side=True)
+        _draw_vdim(p, ox + w_px + 14, y_ib, oy + h_px, f'底板 {fmt_num(bot_t, 2)}m', ext_from_x=ox + w_px, right_side=True)
 
     def _render_widened(self, p: QPainter, rect, m: SectionModel):
         """繪製多段擴建／併聯橫斷面（含獨立橋面板、接縫虛線標註、各段不同橋型與主梁起點編號）。"""
@@ -1167,6 +1410,12 @@ class _GirderDetailCanvas(QWidget):
             self._draw_t_detail(p, rect, m)
         elif m.kind == KIND_STEEL_I:
             self._draw_steel_i_detail(p, rect, m)
+        elif m.kind == KIND_STEEL_BOX:
+            self._draw_steel_box_detail(p, rect, m)
+        elif m.kind == KIND_CONCRETE_BOX:
+            self._draw_concrete_box_detail(p, rect, m)
+        elif m.kind == KIND_BOX_CULVERT:
+            self._draw_box_culvert_detail(p, rect, m)
         elif m.kind == KIND_SOLID_SLAB:
             self._draw_slab_detail(p, rect, m)
         else:
@@ -1175,7 +1424,7 @@ class _GirderDetailCanvas(QWidget):
             p.drawText(QPointF(rect.left() + 10, rect.top() + 18), '單支大梁細部尺寸圖')
             p.setPen(_MUTED)
             p.setFont(QFont('Microsoft JhengHei', 9))
-            msg = '請確認「主梁型式」與「主梁材質」\n（支援：實心板梁／預力混凝土 I 型梁／T 型梁／鋼結構 I 型梁）'
+            msg = '請確認「主梁型式」與「主梁材質」\n（支援：實心板梁／預力 I 梁／T 型梁／鋼結構 H 型鋼／鋼箱型梁／混凝土箱型梁）'
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, msg)
 
     def _draw_pci_detail(self, p: QPainter, rect, m: SectionModel):
@@ -1345,22 +1594,17 @@ class _GirderDetailCanvas(QWidget):
                    f'高{fmt_num(gh, 2)}', ext_from_x=cx - bw * scale / 2.0, right_side=False)
 
     def _draw_steel_i_detail(self, p: QPainter, rect, m: SectionModel):
+        sp = m.steel_spec or match_h_beam_spec(m.girder_height or 0.50, m.girder_width)
         p.setPen(_TITLE_COLOR)
         p.setFont(QFont('Microsoft JhengHei', 9, QFont.Weight.Bold))
-        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), '鋼結構 I 型梁單支細部尺寸圖（單位：m）')
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f"鋼結構 H 型鋼細部詳圖 — {sp['label']}（mm）")
 
-        gh = m.girder_height
-        bw = m.girder_width
-        if gh <= 0 or bw <= 0:
-            p.setPen(_MUTED)
-            p.setFont(QFont('Microsoft JhengHei', 9))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, '請手動輸入「大梁高度(m)」與「大梁寬度(m)」\n即時顯示鋼結構 I 型梁詳圖')
-            return
-
+        gh = m.girder_height if m.girder_height > 0 else float(sp['H']) / 1000.0
+        bw = m.girder_width if m.girder_width > 0 else float(sp['B']) / 1000.0
         deck_t = m.deck_thickness if m.deck_thickness > 0 else 0.20
-        slab_show_w = max(bw * 2.2, 1.0)
+        slab_show_w = max(bw * 2.2, 0.9)
         total_h = deck_t + gh
-        pad_l, pad_r, pad_t, pad_b = 88.0, 96.0, 46.0, 42.0
+        pad_l, pad_r, pad_t, pad_b = 88.0, 128.0, 44.0, 40.0
         avail_w = max(40.0, rect.width() - pad_l - pad_r)
         avail_h = max(40.0, rect.height() - pad_t - pad_b)
         scale = min(avail_w / slab_show_w, avail_h / max(total_h, 0.3))
@@ -1374,17 +1618,100 @@ class _GirderDetailCanvas(QWidget):
         p.setBrush(QBrush(_CONCRETE_FILL))
         p.drawRect(QRectF(cx - slab_show_w * scale / 2.0, slab_top_y, slab_show_w * scale, deck_t * scale))
 
-        pts = _steel_i_polygon_points(cx, slab_bot_y, bw, gh, scale)
+        pts = _steel_i_polygon_points(cx, slab_bot_y, bw, gh, scale, steel_spec=sp)
         p.setPen(QPen(_STEEL_OUTLINE, 1.3))
         p.setBrush(QBrush(_STEEL_FILL))
         p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
 
         _draw_hdim(p, cx - bw * scale / 2.0, cx + bw * scale / 2.0, girder_bot_y + 14,
-                   f'翼板寬 {fmt_num(bw, 2)} m', ext_from_y=girder_bot_y, above=False)
+                   f"B={fmt_num(sp['B'], 0)}mm", ext_from_y=girder_bot_y, above=False)
         _draw_vdim(p, cx - slab_show_w * scale / 2.0 - 14, slab_top_y, slab_bot_y,
                    f'板厚 {fmt_num(deck_t, 2)}m', ext_from_x=cx - slab_show_w * scale / 2.0, right_side=False)
         _draw_vdim(p, cx - slab_show_w * scale / 2.0 - 14, slab_bot_y, girder_bot_y,
-                   f'梁高 {fmt_num(gh, 2)}m', ext_from_x=cx - bw * scale / 2.0, right_side=False)
+                   f"H={fmt_num(sp['H'], 0)}mm", ext_from_x=cx - bw * scale / 2.0, right_side=False)
+        p.setPen(_MUTED)
+        p.setFont(QFont('Microsoft JhengHei', 8.2))
+        p.drawText(QPointF(cx + bw * scale / 2.0 + 14, slab_bot_y + gh * scale * 0.38), f"腹板 t1 = {fmt_num(sp['t1'], 1)} mm")
+        p.drawText(QPointF(cx + bw * scale / 2.0 + 14, slab_bot_y + gh * scale * 0.60), f"翼緣 t2 = {fmt_num(sp['t2'], 1)} mm")
+        p.drawText(QPointF(cx + bw * scale / 2.0 + 14, slab_bot_y + gh * scale * 0.82), '公稱對應' if sp.get('nominal') else '非公稱推估(可手動改)')
+
+    def _draw_steel_box_detail(self, p: QPainter, rect, m: SectionModel):
+        sp = m.steel_spec or match_steel_box_spec(m.girder_height or 0.80, m.girder_width)
+        p.setPen(_TITLE_COLOR)
+        p.setFont(QFont('Microsoft JhengHei', 9, QFont.Weight.Bold))
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f"鋼結構箱型梁細部詳圖 — {sp['label']}（壁厚 t 採型鋼 t2）")
+
+        gh = m.girder_height if m.girder_height > 0 else float(sp['H']) / 1000.0
+        bw = m.girder_width if m.girder_width > 0 else float(sp['B']) / 1000.0
+        deck_t = m.deck_thickness if m.deck_thickness > 0 else 0.20
+        slab_show_w = max(bw * 1.8, 1.0)
+        total_h = deck_t + gh
+        pad_l, pad_r, pad_t, pad_b = 88.0, 128.0, 44.0, 40.0
+        avail_w = max(40.0, rect.width() - pad_l - pad_r)
+        avail_h = max(40.0, rect.height() - pad_t - pad_b)
+        scale = min(avail_w / slab_show_w, avail_h / max(total_h, 0.3))
+
+        cx = rect.left() + pad_l + avail_w / 2.0
+        slab_top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0
+        slab_bot_y = slab_top_y + deck_t * scale
+        girder_bot_y = slab_bot_y + gh * scale
+
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_CONCRETE_FILL))
+        p.drawRect(QRectF(cx - slab_show_w * scale / 2.0, slab_top_y, slab_show_w * scale, deck_t * scale))
+        _draw_steel_box_girder(p, cx, slab_bot_y, bw, gh, scale, steel_spec=sp)
+        _draw_hdim(p, cx - bw * scale / 2.0, cx + bw * scale / 2.0, girder_bot_y + 14,
+                   f"B={fmt_num(sp['B'], 0)}mm", ext_from_y=girder_bot_y, above=False)
+        _draw_vdim(p, cx - slab_show_w * scale / 2.0 - 14, slab_bot_y, girder_bot_y,
+                   f"H={fmt_num(sp['H'], 0)}mm", ext_from_x=cx - bw * scale / 2.0, right_side=False)
+        p.setPen(_MUTED)
+        p.setFont(QFont('Microsoft JhengHei', 8.2))
+        p.drawText(QPointF(cx + bw * scale / 2.0 + 14, slab_bot_y + gh * scale * 0.45), f"壁厚 t = {fmt_num(sp['t'], 1)} mm")
+        p.drawText(QPointF(cx + bw * scale / 2.0 + 14, slab_bot_y + gh * scale * 0.68), '（依型鋼 t2 套用）')
+
+    def _draw_concrete_box_detail(self, p: QPainter, rect, m: SectionModel):
+        bs = m.box_spec or default_concrete_box_spec(m.girder_height or 2.2, m.full_width or 10.0, m.cantilever_width, m.deck_thickness)
+        p.setPen(_TITLE_COLOR)
+        p.setFont(QFont('Microsoft JhengHei', 9, QFont.Weight.Bold))
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 18),
+                   f"混凝土箱型梁示意詳圖 — H={fmt_num(bs['H'], 2)}m｜頂版{fmt_num(bs['top_t'], 2)}｜底版{fmt_num(bs['bot_t'], 2)}｜腹板{fmt_num(bs['web_t'], 2)}m")
+        fw = float(bs['full_w'])
+        gh = float(bs['H'])
+        top_t = float(bs['top_t'])
+        total_h = top_t + gh
+        pad_l, pad_r, pad_t, pad_b = 76.0, 76.0, 44.0, 42.0
+        avail_w = max(60.0, rect.width() - pad_l - pad_r)
+        avail_h = max(40.0, rect.height() - pad_t - pad_b)
+        scale = min(avail_w / max(fw, 4.0), avail_h / max(total_h, 1.0))
+        cx = rect.left() + pad_l + avail_w / 2.0
+        top_y = rect.top() + pad_t + (avail_h - total_h * scale) / 2.0
+        bot_y = top_y + top_t * scale
+        p.setPen(QPen(_OUTLINE, 1.2))
+        p.setBrush(QBrush(_CONCRETE_FILL))
+        p.drawRect(QRectF(cx - fw * scale / 2.0, top_y, fw * scale, top_t * scale))
+        _draw_concrete_box_girder(p, cx, bot_y, float(bs['top_box_w']), gh, scale, box_spec=bs)
+        _draw_vdim(p, cx - fw * scale / 2.0 - 14, top_y, bot_y + gh * scale, f"H={fmt_num(gh, 2)}m", ext_from_x=cx - fw * scale / 2.0, right_side=False)
+        _draw_hdim(p, cx - float(bs['bot_w']) * scale / 2.0, cx + float(bs['bot_w']) * scale / 2.0,
+                   bot_y + gh * scale + 14, f"底寬 {fmt_num(bs['bot_w'], 2)}m", ext_from_y=bot_y + gh * scale, above=False)
+
+    def _draw_box_culvert_detail(self, p: QPainter, rect, m: SectionModel):
+        p.setPen(_TITLE_COLOR)
+        p.setFont(QFont('Microsoft JhengHei', 9, QFont.Weight.Bold))
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), '箱涵構造斷面參數摘要（四方體＋上下三角形截角）')
+        n_sp = max(1, int(getattr(m, 'culvert_spans', 1) or 1))
+        lines = [
+            f'構造型式：箱涵（{n_sp} 孔／{"多跨含中隔板 P1…" if n_sp >= 2 else "單孔"}）',
+            f'頂板厚：{fmt_num(m.deck_thickness, 2) or "—"} m　｜　底板厚：{fmt_num(m.bottom_slab_thickness, 2) or "—"} m',
+            f'端牆厚度（A1／A2）：{fmt_num(m.headwall_thickness, 2) or "—"} m'
+            + (f'　｜　中隔板厚度（P1…）：{fmt_num(m.midwall_thickness, 2) or "—"} m' if n_sp >= 2 else ''),
+            f'箱涵淨高：{fmt_num(m.culvert_clear_h, 2) or "—"} m　｜　全寬：{fmt_num(m.full_width, 2) or "—"} m',
+        ]
+        p.setPen(_OUTLINE)
+        p.setFont(QFont('Microsoft JhengHei', 9.5))
+        y = rect.top() + 56
+        for line in lines:
+            p.drawText(QPointF(rect.left() + 20, y), line)
+            y += 26
 
     def _draw_slab_detail(self, p: QPainter, rect, m: SectionModel):
         p.setPen(_TITLE_COLOR)

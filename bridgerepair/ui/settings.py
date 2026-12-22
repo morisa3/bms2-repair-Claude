@@ -5,7 +5,7 @@ import json
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from bridgefill.core.local_files import USER_DATA_DIR, WORKSPACE_DIR
+from bridgefill.core.local_files import APP_DIR, SHEETS_DIR, USER_DATA_DIR, WORKSPACE_DIR
 
 SETTINGS_FILE = USER_DATA_DIR / 'repair_settings.json'
 PROFILE_DIR = USER_DATA_DIR / 'repair-browser-profile'     # 與填報助手分開，兩個程式可同時開啟
@@ -38,17 +38,74 @@ class Settings:
     theme_mode: str = 'light'
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
-    repair_root: str = ''               # 維修資料夾根目錄（未個別設定的橋梁自動對應根目錄內同名資料夾）
     method_options: dict = field(default_factory=dict)   # 自訂預設維修工法 {種類: [工法…]}，第一項＝預設
 
     @classmethod
-    def load(cls, path: Path = SETTINGS_FILE) -> 'Settings':
+    def load(
+        cls,
+        path: Path = SETTINGS_FILE,
+        *,
+        app_dir: Path = APP_DIR,
+        default_root: Path = DEFAULT_ROOT,
+    ) -> 'Settings':
         try:
             raw = json.loads(Path(path).read_text(encoding='utf-8'))
         except (OSError, ValueError):
             raw = {}
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in raw.items() if k in known})
+        s = cls(**{k: v for k, v in raw.items() if k in known})
+        s.resolve_portable_paths(app_dir=app_dir, default_root=default_root)
+        return s
+
+    def resolve_portable_paths(
+        self,
+        *,
+        app_dir: Path = APP_DIR,
+        default_root: Path = DEFAULT_ROOT,
+    ) -> list[str]:
+        """跨電腦遷移防呆：若設定檔內舊電腦的 work_root／list_path 不存在，自動回退至程式目錄下對應路徑。"""
+        notes: list[str] = []
+        app_dir = Path(app_dir)
+        default_root = Path(default_root)
+
+        # 1. work_root：原路徑不存在時，優先嘗試相對路徑，否則自動回退至本機預設 workspace/repair
+        wr = str(self.work_root or '').strip()
+        if not wr:
+            self.work_root = str(default_root)
+        else:
+            p_wr = Path(wr)
+            if not p_wr.is_absolute():
+                p_wr = app_dir / p_wr
+            if p_wr.is_dir():
+                self.work_root = str(p_wr)
+            else:
+                self.work_root = str(default_root)
+                notes.append(f'工作資料夾原路徑不存在（{wr}），已自動切換至本機 {default_root}')
+
+        # 2. list_path：原總表檔案不存在時，自動於本機 sheet/、templates/sheets/ 或程式根目錄尋找同名總表
+        lp = str(self.list_path or '').strip()
+        if lp:
+            p_lp = Path(lp)
+            if not p_lp.is_absolute():
+                p_lp = app_dir / p_lp
+            if p_lp.is_file():
+                self.list_path = str(p_lp)
+            else:
+                fname = Path(lp).name
+                if fname:
+                    candidates = (
+                        app_dir / 'sheet' / fname,
+                        app_dir / 'templates' / 'sheets' / fname,
+                        SHEETS_DIR / fname,
+                        app_dir / fname,
+                    )
+                    hit = next((c for c in candidates if c.is_file()), None)
+                    if hit is not None:
+                        self.list_path = str(hit)
+                        notes.append(f'總表原路徑不存在（{lp}），已自動切換至本機 {hit}')
+
+        self._portable_notes = notes
+        return notes
 
     def photo_roots(self) -> list[str]:
         """所有捷徑根資料夾（舊設定只有 shortcut_root 時自動沿用）。"""

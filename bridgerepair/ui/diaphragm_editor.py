@@ -149,6 +149,7 @@ class DiaphragmEditor(QWidget):
         ed.setMinimumWidth(48)
         ed.setToolTip(tip)
         ed.textChanged.connect(self._on_dim_changed)
+        ed.editingFinished.connect(self._on_dim_finished)
         return ed
 
     def set_context_and_spec(
@@ -254,11 +255,14 @@ class DiaphragmEditor(QWidget):
                 f'✓ {rule_txt}；目前 {rc} 排（均分間距約 {fmt_num(sp_m, 2)} m，跨長 {fmt_num(self._span_len, 1)} m），可調整排數至 15 排或逐格勾選微調。'
             )
 
-        self.end_w_edit.setText(fmt_num(self._spec.get('end_width_m'), 2))
-        self.mid_w_edit.setText(fmt_num(self._spec.get('mid_width_m'), 2))
-        self.height_edit.setText(fmt_num(self._spec.get('height_m'), 2))
-        tip = self._spec.get('cant_tip_m')
-        self.cant_tip_edit.setText(fmt_num(0.10 if tip is None else tip, 2))
+        for ed_, val_ in (
+            (self.end_w_edit, self._spec.get('end_width_m')),
+            (self.mid_w_edit, self._spec.get('mid_width_m')),
+            (self.height_edit, self._spec.get('height_m')),
+            (self.cant_tip_edit, 0.10 if self._spec.get('cant_tip_m') is None else self._spec.get('cant_tip_m')),
+        ):
+            if not ed_.hasFocus():
+                ed_.setText(fmt_num(val_, 2))
 
         active_rows = set(self._spec.get('rows') or [])
         cells = self._spec.get('cells') or {}
@@ -433,7 +437,19 @@ class DiaphragmEditor(QWidget):
             self._loading = False
         self._collect_and_emit()
 
-    def _on_dim_changed(self, _text: str = ''):
+    def _on_dim_changed(self, text: str = ''):
+        if self._loading:
+            return
+        # 允許使用者先清空或輸入 "0" / "0." 過程值，不搶寫輸入框內容
+        s = str(text or '').strip()
+        if not s or s.endswith('.') or to_float(s) is None:
+            return
+        v = to_float(s)
+        if v is not None and v <= 0 and self.sender() is not self.cant_tip_edit:
+            return
+        self._collect_and_emit()
+
+    def _on_dim_finished(self):
         if self._loading:
             return
         self._collect_and_emit()

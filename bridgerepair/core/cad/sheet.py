@@ -51,10 +51,14 @@ from ..sheet_layout import (
     BLOCK_PLAN_UPPER_ALL,
     BLOCK_SECTION,
     BLOCK_ABUT_ELEV,
+    BLOCK_LOCAL_DETAIL,
+    BLOCK_QTY_TABLE,
     BLOCK_SECTION_ABUT,
     BLOCK_SECTION_DETAIL,
+    DEFAULT_LOCAL_BREAK_CM,
     DEFAULT_SIDE_BREAK_M,
     DETAIL_MAG,
+    LOCAL_DETAIL_BY_REF,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
     NOTE_TEXT_H,
@@ -70,28 +74,87 @@ from ..workspace import BridgeData, collect_other_photos
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES, _BASIC_PHOTO_KW, _DEFECT_PHOTO_KW
 from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
-from .views import _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper, _draw_pier_elevation, _draw_section_detail, _draw_side_elevation, detail_section_height
+from .views import (
+    _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper,
+    _draw_local_bent_detail, _draw_pier_elevation, _draw_qty_table, _draw_section_detail, _draw_side_elevation,
+    detail_section_height,
+)
 from . import _state
 
 
+def _dynamic_general_note(anns: list[DefectAnnotation]) -> str:
+    """依 S-1~S-6 實作風格自動組合通則說明：有鋼筋外露缺失時於第 2 點列出維修構件提醒，否則維持 2 點精簡通則。"""
+    from ..annotations import REPAIR_TYPE_REBAR, normalize_repair_type
+    from ..sheet_layout import DEFAULT_GENERAL_NOTE
+    members: list[str] = []
+
+    def _add(m: str):
+        if m not in members:
+            members.append(m)
+
+    for a in (anns or []):
+        if normalize_repair_type(a.repair_type) != REPAIR_TYPE_REBAR:
+            continue
+        txt = f'{a.location_text or ""} {a.component_code or ""}'.replace('版', '板')
+        up = txt.upper()
+        if '橋台' in txt or re.search(r'(?<![A-Z0-9])A\d+', up):
+            _add('橋台')
+        if '橋墩' in txt or '帽梁' in txt or re.search(r'(?<![A-Z0-9])P\d+', up):
+            _add('橋墩')
+        if '主梁' in txt or re.search(r'\d+G\d+', up):
+            _add('主梁')
+        if '隔梁' in txt or re.search(r'\d+D\d+', up):
+            _add('橫隔梁')
+        if '橋面板' in txt or '懸臂' in txt or re.search(r'\d+S\d+|S\d+-[LR]', up):
+            _add('橋面板')
+        if '護欄' in txt or '欄杆' in txt:
+            _add('護欄')
+    if not members:
+        return DEFAULT_GENERAL_NOTE
+    joined = members[0] if len(members) == 1 else f'{"、".join(members[:-1])}與{members[-1]}'
+    return (
+        '說明:\n'
+        '  1.各維修構件維修工法，報經工地工程司同意後，得依現地實際狀況於契約既有工項內調整，數量依實作數量結算。\n'
+        f'  2.本橋鋼筋外露維修構件為{joined}，請承包商若於該構件之未標註位置發現劣化，也麻煩一併修繕。\n'
+        '  3.除另有註明外，平面及斷面尺寸單位為cm，高程及里程為m。'
+    )
+
+
 def _photo_ref_key(val: str) -> str:
-    """照片關聯比對鍵：去 %%U 與副檔名，底線／連續空白視為一個空白（照片標題由檔名底線轉空白而來），忽略大小寫。"""
-    t = str(val or '').strip()
+    """照片關聯比對鍵：去路徑、%%U 與副檔名，底線／連續空白視為一個空白，正規化全半形與異體字（版→板），忽略大小寫。"""
+    import unicodedata
+    t = unicodedata.normalize('NFKC', str(val or '').strip())
+    if '/' in t or '\\' in t:
+        t = Path(t).name
     if t.upper().startswith('%%U'):
         t = t[3:].strip()
     t = re.sub(r'\.(jpg|jpeg|png|bmp|webp|tif|tiff|mpo)$', '', t, flags=re.IGNORECASE)
-    return re.sub(r'[_\s]+', ' ', t).strip().lower()
+    t = t.replace('版', '板')
+    return re.sub(r'[_\-\s]+', ' ', t).strip().lower()
+
+
+def _photo_ref_stem_key(val: str) -> str:
+    """比對鍵進階版：額外去除開頭排序編號（01. / 02_）與舊 No.x，避免照片重新編號後失去關聯。"""
+    k = _photo_ref_key(val)
+    k = re.sub(r'^\d{1,3}\s*[.、)）]?\s*', '', k).strip()
+    k = re.sub(r'^no\.\s*\d+\s*', '', k, flags=re.IGNORECASE).strip()
+    return k
 
 
 def _linked_photo_nos(nos_order: list[str], by_no: dict[str, list[DefectAnnotation]],
-                      keys: set[str], filename: str) -> list[str]:
+                      keys: set[str], stem_keys: set[str], filename: str) -> list[str]:
     """備註彈窗「帶入」手動關聯此照片的缺失編號（依編號順序；同一照片可關聯多個編號）。"""
     fn_l = str(filename or '').strip().lower()
     linked: list[str] = []
     for no in nos_order:
         for a in by_no[no]:
             refs = getattr(a, 'photo_refs', None) or ()
-            if any((fn_l and ref.strip().lower() == fn_l) or _photo_ref_key(ref) in keys for ref in refs):
+            if any(
+                (fn_l and Path(ref.strip()).name.lower() == Path(fn_l).name)
+                or _photo_ref_key(ref) in keys
+                or (stem_keys and _photo_ref_stem_key(ref) in stem_keys and len(_photo_ref_stem_key(ref)) >= 2)
+                for ref in refs
+            ):
                 linked.append(no)
                 break
     return linked
@@ -128,41 +191,48 @@ def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation], fil
         return f'%%U{clean_no_prefix or clean}'
     # 最優先：備註彈窗「帶入」已明確關聯之照片（檔名或標題；隨缺失編號 No.x 即時變動，蓋過檔名內的舊 No.x）
     keys = {k for k in (_photo_ref_key(s), _photo_ref_key(clean), _photo_ref_key(filename)) if k}
-    linked = _linked_photo_nos(nos_order, by_no, keys, filename)
+    stem_keys = {k for k in (_photo_ref_stem_key(s), _photo_ref_stem_key(clean), _photo_ref_stem_key(filename)) if k}
+    linked = _linked_photo_nos(nos_order, by_no, keys, stem_keys, filename)
     if linked:
         body = re.sub(r'^\s*No\.\s*\d+\s*', '', clean, flags=re.IGNORECASE).strip() or clean
         return f'%%U{"、".join(linked)} {body}'
     # 若標題本身已含 No.x，直接保留
     if re.match(r'^\s*No\.\s*\d+', clean, flags=re.IGNORECASE):
         return f'%%U{clean}'
-    # 橋梁基本現況照（不含任何劣化關鍵字）不加 No.x
-    if any(k in clean for k in _BASIC_PHOTO_KW) and not any(k in clean for k in _DEFECT_PHOTO_KW):
+    # 橋梁基本現況照（不含任何劣化關鍵字且無構件編號）不加 No.x
+    clean_norm = clean.replace('版', '板')
+    _code_pat = r'(?:\d+[GDS]\d+(?:-\d+)?|S\d+-[LR][A-Z0-9]*|(?<![A-Z0-9])[AP]\d+(?![A-Z0-9]))'
+    clean_codes = set(re.findall(_code_pat, clean_norm.upper()))
+    if (not clean_codes) and any(k in clean_norm for k in _BASIC_PHOTO_KW) and not any(k in clean_norm for k in _DEFECT_PHOTO_KW):
         return f'%%U{clean}'
-    # 依各缺失群組的維修位置／構件編號（如 1G1、1D1、1S1）／劣化類型比對最佳 No.x（以群組為單位不重複計分）
-    clean_codes = set(re.findall(r'\d+[GDSgdspP]\d+', clean.upper()))
+    # 依各缺失群組的維修位置／構件編號（1G1、1D1、1S1、A1、A2、P1、S1-L…）／構件詞／劣化類型比對最佳 No.x
+    _member_kw = ('主梁', '橫隔梁', '隔梁', '橋面板', '護欄', '欄杆', '橋台', '橋墩', '帽梁', '伸縮縫', '排水孔', '洩水孔', '路面')
     best_no = ''
     best_score = 0
     for no in nos_order:
         score = 0
-        locs = list(dict.fromkeys((a.location_text or '').strip() for a in by_no[no] if (a.location_text or '').strip()))
-        comps = list(dict.fromkeys((a.component_code or '').strip() for a in by_no[no] if (a.component_code or '').strip()))
+        locs = list(dict.fromkeys((a.location_text or '').strip().replace('版', '板') for a in by_no[no] if (a.location_text or '').strip()))
+        comps = list(dict.fromkeys((a.component_code or '').strip().replace('版', '板') for a in by_no[no] if (a.component_code or '').strip()))
         pool_parts = list(locs) + list(comps)
         for a in by_no[no]:
             det, meth = a.texts()
-            pool_parts.extend([det, meth, a.repair_type])
+            pool_parts.extend([det.replace('版', '板'), meth.replace('版', '板'), a.repair_type.replace('版', '板')])
         pool = ' '.join(pool_parts)
-        group_codes = set(re.findall(r'\d+[GDSgdspP]\d+', pool.upper()))
+        group_codes = set(re.findall(_code_pat, pool.upper()))
         for loc in locs:
-            if len(loc) >= 2 and loc in clean:
+            if len(loc) >= 2 and loc in clean_norm:
                 score += 120
         for comp in comps:
-            if len(comp) >= 2 and comp in clean:
+            if len(comp) >= 2 and comp in clean_norm:
                 score += 80
         shared_codes = clean_codes & group_codes
         if shared_codes:
             score += 90 * len(shared_codes)
+        for mk in _member_kw:
+            if mk in clean_norm and mk in pool:
+                score += 25
         for kw in _DEFECT_PHOTO_KW:
-            if kw in clean and kw in pool:
+            if kw in clean_norm and kw in pool:
                 score += 10
         if score > best_score:
             best_score = score
@@ -406,6 +476,7 @@ class _SheetBuilder:
         self.draw_full_bridge_plans()
         self.draw_cross_sections()
         self.draw_section_detail()
+        self.draw_local_details()
         self.draw_abutment_sections()
         self.draw_abutment_elevations()
         self.draw_piers()
@@ -413,6 +484,7 @@ class _SheetBuilder:
         self.draw_projection_lines()
         self.draw_cross_view_callouts()
         self.draw_notes()
+        self.draw_qty_table()
         return {
             'doc': self.doc,
             'active_plan': self.active_plan,
@@ -749,8 +821,8 @@ class _SheetBuilder:
             # 0° 在左；90° 在圖塊右(轉後在上)；270° 在圖塊左(轉後在上)，均不與下側尺寸重疊
             lbl_x = (ox + fw_d + 0.55 * k) if rot90_f else (ox - (0.55 if rot270_f else 0.35) * k)
             lbl_align = TextEntityAlignment.MIDDLE_LEFT if rot90_f else TextEntityAlignment.MIDDLE_RIGHT
-            _add_text(target, 'A1橋台', lbl_x, oy, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
-            _add_text(target, 'A2橋台', lbl_x, oy + sl_d, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
+            _add_text(target, 'A1', lbl_x, oy, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
+            _add_text(target, 'A2', lbl_x, oy + sl_d, 0.40 * k, layer='TEXT', align=lbl_align, rotation=trot)
             acc_y = oy
             for pi, sl_i in enumerate(span_lens, 1):
                 seg_h = sl_i * syb
@@ -896,6 +968,42 @@ class _SheetBuilder:
             _draw_section_detail(msp, sec, bx + 1.2 * k, by + blk_det.height - 0.6 * k - g_top,
                                  h_girder_cm=h_g_cm, h_slab_cm=h_s_cm, k=k,
                                  note_w=max(4.0 * k, blk_det.width - 2.0 * k), title=self._title_for(blk_det))
+
+    def draw_local_details(self):
+        """Zone 4c-2：使用者勾選之局部彎折斷面圖（中間隔梁／紐澤西 TYPE-B／橋面板兩側／主梁兩側）。"""
+        active_plan, anns, k, msp, sec = self.active_plan, self.anns, self.k, self.msp, self.sec
+        h_g_cm, h_s_cm = sync_detail_wrap_heights_cm(anns, active_plan.detail_h_girder_cm, active_plan.detail_h_slab_cm)
+        breaks = getattr(active_plan, 'detail_break_cm', None) or {}
+        positions = getattr(active_plan, 'detail_positions', None) or {}
+        for blk in active_plan.blocks_of(BLOCK_LOCAL_DETAIL):
+            if not blk.visible:
+                continue
+            d_key, _lbl = LOCAL_DETAIL_BY_REF.get(blk.ref_no, ('detail_girder_sides', ''))
+            bx, by = active_plan.block_model_origin(blk)
+            self._place_scaled(
+                f'{self.block_base}_LOCAL_{blk.ref_no}', blk, bx + 1.2 * k, by + 1.8 * k,
+                lambda t, ox, oy, kt, _k=d_key, _b=blk: _draw_local_bent_detail(
+                    t, sec, _k, ox, oy, k=kt, h_girder_cm=h_g_cm, h_slab_cm=h_s_cm,
+                    break_cm=int(breaks.get(_k, DEFAULT_LOCAL_BREAK_CM)),
+                    repair_pos=str(positions.get(_k, 'default') or 'default'),
+                    title=self._title_for(_b),
+                ),
+            )
+
+    def draw_qty_table(self):
+        """Zone 6b：維修數量統計表圖（若排版有插入則輸出 DXF 表格）。"""
+        active_plan, anns, k, msp = self.active_plan, self.anns, self.k, self.msp
+        blk_qt = active_plan.block_of(BLOCK_QTY_TABLE)
+        if blk_qt is None or not blk_qt.visible:
+            return
+        bx, by = active_plan.block_model_origin(blk_qt)
+        self._place_scaled(
+            f'{self.block_base}_QTY_TABLE', blk_qt, bx + 0.4 * k, by + 1.8 * k,
+            lambda t, ox, oy, kt: _draw_qty_table(
+                t, anns, ox, oy, width_m=max(18.0 * k, blk_qt.width - 0.8 * k), k=kt,
+                title=self._title_for(blk_qt),
+            ),
+        )
 
     def draw_abutment_sections(self):
         """Zone 4b：A1／A2 橋台端橫斷面（含橋台、頭尾橫隔梁、支承、防落與截斷線）。"""
@@ -1087,8 +1195,11 @@ class _SheetBuilder:
                 bx, by = active_plan.sheet_width_m - 24.0 * k, active_plan.title_bar_h_m + 2.2 * k
                 notes_w = 22.0 * k
             note_top_y = by + (blk_notes.height if blk_notes else 10.0 * k) - 0.5 * k
-            _add_mtext(msp, active_plan.general_note, bx, note_top_y, NOTE_TEXT_H * k, layer='TEXT',
-                       width=notes_w, wrap_cjk=True)
+            note_txt = active_plan.general_note
+            if not active_plan.notes_text.strip() and self.anns:
+                note_txt = _dynamic_general_note(self.anns)
+            _add_mtext(msp, note_txt, bx, note_top_y, NOTE_TEXT_H * k, layer='TEXT',
+                       width=notes_w, wrap_cjk=False)
 
 
 def _build_dxf_document(

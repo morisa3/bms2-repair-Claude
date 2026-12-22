@@ -75,10 +75,141 @@ PCI_TYPE_ORDER: tuple[str, ...] = tuple(PCI_TYPES.keys())
 PCI_DIM_KEYS: tuple[str, ...] = ('GHT', 'GTF', 'GBF', 'GWB', 'TFT', 'BFT', 'H1', 'H2', 'H3', 'F1', 'F2', 'GBL', 'GBH')
 
 KIND_SOLID_SLAB = 'solid_slab'
+KIND_BOX_CULVERT = 'box_culvert'
 KIND_PCI = 'pci'
 KIND_T_GIRDER = 't_girder'
 KIND_STEEL_I = 'steel_i'
+KIND_STEEL_BOX = 'steel_box'
+KIND_CONCRETE_BOX = 'concrete_box'
 KIND_OTHER = 'other'
+
+# CNS / 錦德鋼鐵標準 H 型鋼公稱尺寸表（單位 mm：(H, B, t1腹板厚, t2翼緣厚, r圓角)）
+H_BEAM_SPECS: tuple[tuple[int, int, float, float, float], ...] = (
+    (100, 100, 6.0, 8.0, 8.0),
+    (125, 125, 6.5, 9.0, 8.0),
+    (150, 75, 5.0, 7.0, 8.0),
+    (150, 150, 7.0, 10.0, 8.0),
+    (175, 90, 5.0, 8.0, 8.0),
+    (175, 175, 7.5, 11.0, 13.0),
+    (200, 100, 5.5, 8.0, 8.0),
+    (200, 200, 8.0, 12.0, 13.0),
+    (250, 125, 6.0, 9.0, 8.0),
+    (250, 250, 9.0, 14.0, 16.0),
+    (300, 150, 6.5, 9.0, 13.0),
+    (300, 300, 10.0, 15.0, 18.0),
+    (350, 175, 7.0, 11.0, 13.0),
+    (350, 350, 12.0, 19.0, 20.0),
+    (400, 200, 8.0, 13.0, 16.0),
+    (400, 400, 13.0, 21.0, 22.0),
+    (450, 200, 9.0, 14.0, 18.0),
+    (500, 200, 10.0, 16.0, 18.0),
+    (600, 200, 11.0, 17.0, 22.0),
+    (600, 300, 12.0, 20.0, 22.0),
+    (700, 300, 13.0, 24.0, 28.0),
+    (800, 300, 14.0, 26.0, 28.0),
+    (900, 300, 16.0, 28.0, 28.0),
+)
+
+
+def match_h_beam_spec(height_m: float, width_m: float = 0.0, manual_text: str = '') -> dict:
+    """依梁高 (m) 對照 CNS／錦德型鋼公稱尺寸表回傳 H×B×t1×t2×r (mm)；
+    若輸入梁高不在公稱表內，依相鄰公稱尺寸線性內插／比例推算合理值，並支援手動覆寫。
+    """
+    h_mm = max(100.0, round(float(height_m or 0.50) * 1000.0, 1))
+    b_hint = round(float(width_m or 0.0) * 1000.0, 1)
+    exact = [row for row in H_BEAM_SPECS if abs(row[0] - h_mm) <= 5.0]
+    if exact:
+        best = min(exact, key=lambda r: abs(r[1] - b_hint)) if b_hint > 10 else exact[0]
+        spec = {
+            'nominal': True,
+            'H': float(best[0]), 'B': float(best[1]),
+            't1': float(best[2]), 't2': float(best[3]), 'r': float(best[4]),
+            'label': f'H{best[0]}×{best[1]}×{fmt_num(best[2], 1)}×{fmt_num(best[3], 1)}',
+        }
+    else:
+        by_h: list[tuple[int, int, float, float, float]] = []
+        seen_h: set[int] = set()
+        for row in H_BEAM_SPECS:
+            if row[0] not in seen_h:
+                seen_h.add(row[0])
+                by_h.append(row)
+        by_h.sort(key=lambda r: r[0])
+        if h_mm <= by_h[0][0]:
+            r0 = by_h[0]
+            est_b, est_t1, est_t2, est_r = float(r0[1]), float(r0[2]), float(r0[3]), float(r0[4])
+        elif h_mm >= by_h[-1][0]:
+            r_last = by_h[-1]
+            ratio = h_mm / float(r_last[0])
+            est_b = round(min(600.0, max(300.0, r_last[1] * (ratio ** 0.5))) / 10.0) * 10.0
+            est_t1 = round(min(32.0, r_last[2] * (ratio ** 0.7)), 1)
+            est_t2 = round(min(50.0, r_last[3] * (ratio ** 0.7)), 1)
+            est_r = float(r_last[4])
+        else:
+            lo = max((r for r in by_h if r[0] < h_mm), key=lambda r: r[0])
+            hi = min((r for r in by_h if r[0] > h_mm), key=lambda r: r[0])
+            f = (h_mm - lo[0]) / max(1.0, float(hi[0] - lo[0]))
+            est_b = round((lo[1] + (hi[1] - lo[1]) * f) / 5.0) * 5.0
+            est_t1 = round(lo[2] + (hi[2] - lo[2]) * f, 1)
+            est_t2 = round(lo[3] + (hi[3] - lo[3]) * f, 1)
+            est_r = round(lo[4] + (hi[4] - lo[4]) * f, 1)
+        if b_hint > 10:
+            est_b = b_hint
+        spec = {
+            'nominal': False,
+            'H': h_mm, 'B': float(est_b),
+            't1': float(est_t1), 't2': float(est_t2), 'r': float(est_r),
+            'label': f'推估 H{fmt_num(h_mm, 0)}×{fmt_num(est_b, 0)}×{fmt_num(est_t1, 1)}×{fmt_num(est_t2, 1)}',
+        }
+    if manual_text:
+        for k_ in ('H', 'B', 't1', 't2', 'r'):
+            m_ = re.search(rf'\b{k_}\s*[=:]\s*(\d+(?:\.\d+)?)', manual_text, re.I)
+            if m_:
+                spec[k_] = float(m_.group(1))
+        tag = 'H' if spec['nominal'] else '自訂 H'
+        spec['label'] = f"{tag}{fmt_num(spec['H'], 0)}×{fmt_num(spec['B'], 0)}×{fmt_num(spec['t1'], 1)}×{fmt_num(spec['t2'], 1)}"
+    return spec
+
+
+def match_steel_box_spec(height_m: float, width_m: float = 0.0, manual_text: str = '') -> dict:
+    """鋼結構箱型梁尺寸參數（H×B×t，mm）：厚度 t 預設採用同梁高 H 型鋼之 t2（翼緣厚），支援手動覆寫。"""
+    hb = match_h_beam_spec(height_m, width_m)
+    h_mm = max(150.0, round(float(height_m or 0.80) * 1000.0, 1))
+    b_mm = round(float(width_m or 0.0) * 1000.0, 1) if (width_m and width_m > 0.05) else round(max(300.0, min(h_mm, 1200.0)), 1)
+    t_mm = float(hb['t2'])
+    spec = {
+        'nominal': bool(hb['nominal']),
+        'H': h_mm, 'B': b_mm, 't': t_mm, 't1': t_mm, 't2': t_mm,
+        'label': f"BOX {fmt_num(h_mm, 0)}×{fmt_num(b_mm, 0)}×t{fmt_num(t_mm, 1)}",
+    }
+    if manual_text:
+        for k_ in ('H', 'B', 't'):
+            m_ = re.search(rf'\b{k_}\s*[=:]\s*(\d+(?:\.\d+)?)', manual_text, re.I)
+            if m_:
+                spec[k_] = float(m_.group(1))
+        spec['t1'] = spec['t2'] = spec['t']
+        spec['label'] = f"BOX {fmt_num(spec['H'], 0)}×{fmt_num(spec['B'], 0)}×t{fmt_num(spec['t'], 1)}"
+    return spec
+
+
+def default_concrete_box_spec(
+    height_m: float, full_width_m: float, cant_w_m: float = 0.0, deck_t_m: float = 0.25,
+) -> dict:
+    """混凝土箱型梁基本參數推估（對照 p03-1 標準單室梯形腹板箱型梁）。"""
+    h = max(1.0, float(height_m or 2.2))
+    fw = max(4.0, float(full_width_m or 10.0))
+    top_t = max(0.20, float(deck_t_m or 0.25))
+    bot_t = round(max(0.20, min(0.35, h * 0.10)), 2)
+    web_t = round(max(0.30, min(0.50, h * 0.16)), 2)
+    cant_w = float(cant_w_m) if (cant_w_m and cant_w_m > 0.2) else round(max(1.0, min(3.0, fw * 0.22)), 2)
+    web_slope = 0.25  # 1:4 傾斜腹板
+    top_box_w = max(2.0, fw - 2.0 * cant_w)
+    bot_w = max(1.4, round(top_box_w - 2.0 * h * web_slope, 2))
+    return {
+        'H': round(h, 2), 'full_w': round(fw, 2),
+        'top_t': round(top_t, 2), 'bot_t': bot_t, 'web_t': web_t,
+        'cant_w': round(cant_w, 2), 'top_box_w': round(top_box_w, 2),
+        'bot_w': bot_w, 'web_slope': web_slope,
+    }
 
 
 def to_float(value) -> float | None:
@@ -223,27 +354,43 @@ def is_solid_slab(girder_type: str) -> bool:
     return bool(re.search(r'實心[板版]|solid\s*slab', t, re.I))
 
 
+def is_box_culvert(girder_type: str, bridge_code: str = '') -> bool:
+    """判斷是否為箱涵構造（主梁型式／結構型式含「箱涵」或「涵洞」）。"""
+    gt = str(girder_type or '').strip()
+    bc = str(bridge_code or '').strip()
+    return bool(re.search(r'箱涵|涵洞|box\s*culvert', gt, re.I) or re.search(r'箱涵', bc))
+
+
 def classify_section_kind(girder_type: str, girder_material: str = '', bridge_code: str = '') -> str:
     """依主梁型式與主梁材質判斷橫斷面種類：
+    - box_culvert：箱涵構造（四方體，頂板＋底板＋端牆A1/A2＋多跨中隔板P1，上下緣三角形截角）
     - solid_slab：實心板梁
     - pci：I型梁 + 預力混凝土（或主梁型式含 PCI／預力I）
-    - steel_i：I型梁 + 鋼結構（或主梁型式含鋼I／H型鋼）
+    - steel_i：I型梁／H型鋼 + 鋼結構
+    - steel_box：箱型梁 + 鋼結構
+    - concrete_box：箱型梁 + 混凝土／預力
     - t_girder：T型梁
     - other：其他
     """
     gt = str(girder_type or '').strip()
     gm = str(girder_material or '').strip()
+    is_steel_mat = bool(re.search(r'鋼|steel', gm, re.I) and not re.search(r'鋼筋|預力', gm, re.I))
+    if is_box_culvert(gt, bridge_code):
+        return KIND_BOX_CULVERT
     if is_solid_slab(gt):
         return KIND_SOLID_SLAB
+    if re.search(r'箱', gt) and '箱涵' not in gt:
+        if is_steel_mat or (re.search(r'鋼', gt) and not re.search(r'鋼筋', gt)):
+            return KIND_STEEL_BOX
+        return KIND_CONCRETE_BOX
     if re.search(r'T\s*型|T\s*梁|T\s*樑', gt, re.I):
         return KIND_T_GIRDER
-    is_i = bool(re.search(r'I\s*型|I\s*梁|I\s*樑|PCI|工字', gt, re.I))
+    is_i = bool(re.search(r'I\s*型|I\s*梁|I\s*樑|H\s*型|PCI|工字', gt, re.I))
     if is_i:
-        if re.search(r'鋼|steel', gm, re.I) and not re.search(r'鋼筋|預力', gm, re.I):
+        if is_steel_mat or re.search(r'H\s*型', gt, re.I):
             return KIND_STEEL_I
         if re.search(r'預力|PC', gm, re.I) or re.search(r'PCI|預力', gt, re.I):
             return KIND_PCI
-        # 材質欄尚未填入時，若有鋼字眼於型式判鋼I，否則暫歸 other（待填入材質或手動選）
         if re.search(r'鋼', gt) and not re.search(r'鋼筋', gt):
             return KIND_STEEL_I
         return KIND_OTHER
@@ -709,20 +856,23 @@ def hidden_section_fields(kind: str, girder_type: str = '') -> set[str]:
     - I 型梁（鋼結構）：不列出 T 梁斜板高與預力I梁尺寸資料。
     - 其他型式：依型式字樣隱藏不相關專屬欄位。
     """
-    if kind == KIND_SOLID_SLAB:
+    if kind == KIND_BOX_CULVERT:
         return set(SOLID_SLAB_HIDDEN_FIELDS)
+    culvert_only = {'bottom_slab', 'headwall_thickness', 'midwall_thickness'}
+    if kind == KIND_SOLID_SLAB:
+        return set(SOLID_SLAB_HIDDEN_FIELDS) | culvert_only
     if kind == KIND_T_GIRDER:
-        return {'pci_dimensions'}
+        return {'pci_dimensions'} | culvert_only
     if kind == KIND_PCI:
-        return {'t_haunch_height'}
+        return {'t_haunch_height'} | culvert_only
     if kind == KIND_STEEL_I:
-        return {'t_haunch_height', 'pci_dimensions'}
+        return {'t_haunch_height', 'pci_dimensions'} | culvert_only
     gt = str(girder_type or '').upper()
     if 'I' in gt:
-        return {'t_haunch_height'}
+        return {'t_haunch_height'} | culvert_only
     if 'T' in gt:
-        return {'pci_dimensions'}
-    return {'t_haunch_height', 'pci_dimensions'}
+        return {'pci_dimensions'} | culvert_only
+    return {'t_haunch_height', 'pci_dimensions'} | culvert_only
 
 
 @dataclass
@@ -828,6 +978,14 @@ class SectionModel:
     girder_spacing: float = 0.0       # 中心距 = girder_width + inner_slab_width
     t_haunch_height: float = 0.0      # T 梁 45° 斜板高 (m)
     pci_spec: dict[str, float | str] | None = None
+    steel_spec: dict[str, float | str | bool] | None = None   # H型鋼 / 鋼箱型梁規格 (mm)
+    box_spec: dict[str, float] | None = None                  # 混凝土箱型梁參數 (m)
+    # 箱涵專用參數（類似實心板梁：頂板厚 = deck_thickness，另增底板厚、端牆厚 A1/A2、多跨中隔板厚 P1…）
+    bottom_slab_thickness: float = 0.0
+    headwall_thickness: float = 0.0
+    midwall_thickness: float = 0.0
+    culvert_clear_h: float = 0.0
+    culvert_spans: int = 1
 
     # 擴建／分段與主梁起始點標註
     section_group: str = ''
@@ -855,6 +1013,14 @@ class SectionModel:
         return self.girder_height if self.kind != KIND_SOLID_SLAB else 0.0
 
     @property
+    def is_steel(self) -> bool:
+        """主梁是否為純鋼結構（H型鋼、鋼箱型梁或材質為鋼結構，不含鋼筋／預力混凝土）。"""
+        if self.kind in (KIND_STEEL_I, KIND_STEEL_BOX):
+            return True
+        gm = str(self.girder_material or '')
+        return bool(re.search(r'鋼|steel', gm, re.I) and not re.search(r'鋼筋|預力', gm, re.I))
+
+    @property
     def kind_label(self) -> str:
         if self.is_widened:
             seg_txt = '+'.join(
@@ -863,10 +1029,13 @@ class SectionModel:
             )
             return f'擴建分段（{self.section_group or seg_txt}）'
         return {
+            KIND_BOX_CULVERT: '箱涵構造',
             KIND_SOLID_SLAB: '實心板梁（板橋）',
             KIND_PCI: '預力混凝土 I 型梁（PCI）',
             KIND_T_GIRDER: 'T 型梁',
-            KIND_STEEL_I: '鋼結構 I 型梁',
+            KIND_STEEL_I: '鋼結構 H 型鋼梁',
+            KIND_STEEL_BOX: '鋼結構箱型梁',
+            KIND_CONCRETE_BOX: '混凝土箱型梁',
             KIND_OTHER: self.girder_type or '一般斷面',
         }.get(self.kind, self.girder_type or '一般斷面')
 
@@ -1249,13 +1418,33 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
     if origin not in (ORIGIN_LEFT, ORIGIN_RIGHT):
         origin = ORIGIN_LEFT
 
-    if kind == KIND_SOLID_SLAB:
+    if kind in (KIND_SOLID_SLAB, KIND_BOX_CULVERT):
         g_cnt = 0
         g_h = 0.0
         g_w = 0.0
 
-    # PCI 尺寸解析或依跨徑推算
-    pci_spec = parse_pci_dimensions(str(values.get('pci_dimensions') or ''))
+    # 箱涵專用參數（頂板厚=deck_thickness，底板厚、端牆厚 A1/A2、中隔板厚 P1…、淨高、孔數）
+    bot_slab = to_float(values.get('bottom_slab')) or 0.0
+    headwall_t = to_float(values.get('headwall_thickness')) or 0.0
+    midwall_t = to_float(values.get('midwall_thickness')) or 0.0
+    culv_h = to_float(values.get('height_now')) or to_float(values.get('height_prior')) or 0.0
+    raw_sp = to_float(values.get('spans'))
+    culv_spans = max(1, int(round(raw_sp))) if (raw_sp is not None and raw_sp >= 1) else 1
+    if kind == KIND_BOX_CULVERT:
+        if bot_slab <= 0:
+            bot_slab = common['deck_thickness'] if common['deck_thickness'] > 0 else 0.35
+        if headwall_t <= 0:
+            headwall_t = 0.35
+        if midwall_t <= 0:
+            midwall_t = 0.35
+        if culv_h <= 0:
+            culv_h = 2.0
+
+    # PCI / H型鋼 / 鋼箱型梁 / 混凝土箱型梁規格解析與推算
+    pci_raw = str(values.get('pci_dimensions') or '')
+    pci_spec = parse_pci_dimensions(pci_raw)
+    steel_spec = None
+    box_spec = None
     if kind == KIND_PCI:
         if pci_spec is None and g_h > 0:
             pci_spec = build_pci_spec(span_m, g_h)
@@ -1263,6 +1452,24 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
             pci_spec['GHT'] = round(g_h * 100.0, 1)
         if pci_spec is not None and g_w <= 0:
             g_w = round(float(pci_spec.get('GTF', 0)) / 100.0, 3)
+    elif kind == KIND_STEEL_I:
+        steel_spec = match_h_beam_spec(g_h or 0.50, g_w, manual_text=pci_raw)
+        if g_w <= 0:
+            g_w = round(float(steel_spec['B']) / 1000.0, 3)
+    elif kind == KIND_STEEL_BOX:
+        steel_spec = match_steel_box_spec(g_h or 0.80, g_w, manual_text=pci_raw)
+        if g_w <= 0:
+            g_w = round(float(steel_spec['B']) / 1000.0, 3)
+    elif kind == KIND_CONCRETE_BOX:
+        box_spec = default_concrete_box_spec(g_h or 2.2, full_w or 10.0, cant_w, common['deck_thickness'])
+        if g_cnt <= 0:
+            g_cnt = 1
+        if g_h <= 0:
+            g_h = float(box_spec['H'])
+        if g_w <= 0:
+            g_w = float(box_spec['top_box_w'])
+        if cant_w <= 0:
+            cant_w = float(box_spec['cant_w'])
 
     # 梁與梁間距 <-> 梁與梁間板寬 互算
     if spacing > 0 and inner_w <= 0 and g_w > 0:
@@ -1287,6 +1494,13 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
         girder_spacing=spacing,
         t_haunch_height=t_haunch,
         pci_spec=pci_spec,
+        steel_spec=steel_spec,
+        box_spec=box_spec,
+        bottom_slab_thickness=bot_slab,
+        headwall_thickness=headwall_t,
+        midwall_thickness=midwall_t,
+        culvert_clear_h=culv_h,
+        culvert_spans=culv_spans,
         girder_origin=origin,
         girder_labels=g_labels,
         girder_centers_x=centers_x,

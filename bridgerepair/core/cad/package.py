@@ -40,6 +40,7 @@ class ExportResult:
     sheet_no: int = 1
     block_name: str = ''
     photo_issues: dict = field(default_factory=dict)   # 檔名 → 原始照片格式問題（已於出圖副本中修正）
+    backup_export_dir: Path | None = None              # 設定維修資料夾時同步備份於程式端工作資料夾的路徑
 
 
 def _scr_path(path: Path) -> str:
@@ -379,6 +380,34 @@ def export_zwcad_package(
     readme_path = export_dir / 'ZWCAD使用說明.txt'
     readme_path.write_text(readme_text, encoding='utf-8')
 
+    # 若有設定本橋維修資料夾（export_dir != 程式端工作資料夾 cad_export），同步備份一份於程式端資料夾
+    backup_dir: Path | None = None
+    if data is not None and hasattr(data, 'work_cad_export_dir'):
+        try:
+            work_exp = data.work_cad_export_dir()
+            if work_exp.resolve() != export_dir.resolve():
+                import shutil
+                work_exp.mkdir(parents=True, exist_ok=True)
+                bk_img_dir = work_exp / IMAGE_SUBDIR
+                if bk_img_dir.is_dir():
+                    for old in bk_img_dir.iterdir():
+                        if old.is_file():
+                            try:
+                                old.unlink()
+                            except OSError:
+                                pass
+                if img_dir.is_dir():
+                    bk_img_dir.mkdir(parents=True, exist_ok=True)
+                    for img_f in img_dir.iterdir():
+                        if img_f.is_file():
+                            shutil.copy2(img_f, bk_img_dir / img_f.name)
+                shutil.copy2(dxf_path, work_exp / dxf_path.name)
+                shutil.copy2(template_scr, work_exp / template_scr.name)
+                shutil.copy2(readme_path, work_exp / readme_path.name)
+                backup_dir = work_exp
+        except OSError:
+            backup_dir = None
+
     return ExportResult(
         export_dir=export_dir,
         dxf_path=dxf_path,
@@ -393,4 +422,5 @@ def export_zwcad_package(
         sheet_no=sheet_no,
         block_name=block_name,
         photo_issues=photo_issues,
+        backup_export_dir=backup_dir,
     )

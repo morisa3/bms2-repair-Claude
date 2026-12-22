@@ -23,7 +23,8 @@ EMOJI_ICONS = {
     '🌙': 'moon', '☀': 'sun', '📜': 'scroll-text', '📄': 'file-text', '☰': 'menu', '🗺': 'map',
     '⚙': 'settings', '👤': 'user', '📊': 'chart-column', '🗖': 'app-window', '📝': 'notebook-pen',
     '📤': 'image-down', '📏': 'ruler', '🏛': 'landmark', '⛶': 'maximize-2', '⬅': 'arrow-left',
-    '⬆': 'arrow-up', '🏠': 'house', '🌐': 'globe', '↺': 'rotate-ccw', '✕': 'x',
+    '⬆': 'arrow-up', '🏠': 'house', '🌐': 'globe', '↺': 'rotate-ccw', '↻': 'refresh-cw',
+    '📌': 'map-pin', '✕': 'x',
 }
 
 _PROP = '_lucide_icon'

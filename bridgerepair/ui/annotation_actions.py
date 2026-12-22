@@ -885,7 +885,7 @@ class AnnotationActionsMixin:
             component_code=side_gcode or comp or (target['code'] if target else ''),
             location_text=loc_default,
             output_group=out_grp,
-            note=(target['label'] if target else ''),
+            note='',
             repair_type=rtype,
             unit=unit_of(rtype),
             depth_m=float((target or {}).get('depth') or 0.0),

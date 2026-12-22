@@ -34,6 +34,7 @@ from ..core.repair_list import BridgeRow, RepairListError
 from ..version import VERSION
 from . import icons
 from .compare_view import CompareView
+from .dual_screen_dock import DualScreenComparePhotosWindow
 from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
 from .photo_viewer import ShortcutPhotoExplorer
@@ -67,7 +68,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.settings = settings or Settings.load()
         from ..core.annotations import set_user_method_options
         set_user_method_options(self.settings.method_options)
-        workspace.set_repair_root(self.settings.repair_root)
         self.setWindowTitle(f'{APP_TITLE} v{VERSION}')
         self.profile = profile or make_profile(PROFILE_DIR, self)
         self.fetcher = PageFetcher(self.profile, self)
@@ -150,6 +150,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.set_work_mode(self.settings.site_visible, toast=False)
         self._sync_theme_button()
         self.update_paths()
+        for note in getattr(self.settings, '_portable_notes', ()) or ():
+            self.log(f'設定自動對齊：{note}')
         self.resize(1520, 920)
         self._apply_site_splitter_sizes()
 
@@ -169,9 +171,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         list_menu.addAction('📂 開啟目前橋梁資料夾', self.open_bridge_folder)
         list_menu.addAction('📂 開啟總表所在資料夾', self.open_list_folder)
         list_menu.addSeparator()
-        list_menu.addAction('📁 設定維修資料夾根目錄（自動依橋名對應）…', self.set_repair_root)
-        list_menu.addAction('✕ 取消維修資料夾根目錄', self.clear_repair_root)
-        list_menu.addAction('📌 設定本橋維修資料夾（個別指定）…', self.set_repair_folder)
+        list_menu.addAction('📌 設定本橋維修資料夾…', self.set_repair_folder)
         list_menu.addAction('📂 開啟本橋維修資料夾', self.open_repair_folder)
         list_menu.addAction('✕ 取消本橋維修資料夾', self.clear_repair_folder)
         list_btn.setMenu(list_menu)
@@ -181,6 +181,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.list_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         prev_b, next_b = QPushButton('◀'), QPushButton('▶')
+        self._prev_bridge_btn, self._next_bridge_btn = prev_b, next_b
         prev_b.setFixedWidth(28)
         next_b.setFixedWidth(28)
         prev_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
@@ -203,7 +204,37 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.search_box.setClearButtonEnabled(True)
         self.search_box.returnPressed.connect(self.search_local)
         self.search_box.setMinimumWidth(160)
+        # v3.10：平時整理好總表直接從側邊欄選橋，隱藏頂列搜尋框釋放空間（仍保留 Ctrl+K 快速跳轉）
+        self.search_box.hide()
         QShortcut(QKeySequence('Ctrl+K'), self, self.open_quick_jump)
+
+        # v3.20：採用填報助手風格四軌分段滑軌（基本資料／繪圖工作／比對資料／照片挑選），移除重複側邊欄按鈕
+        self._active_track: str = 'basic'
+        rail_wrap = QFrame()
+        rail_wrap.setStyleSheet('QFrame{background:#e2e8f0; border:1px solid #cbd5e1; border-radius:8px; padding:1px;}')
+        rail_lay = QHBoxLayout(rail_wrap)
+        rail_lay.setContentsMargins(2, 2, 2, 2)
+        rail_lay.setSpacing(2)
+        self.rail_btns: dict[str, QPushButton] = {}
+        for rk, rlbl, rtip in (
+            ('basic', '📋 基本資料', '三分切版：左側清單＋中間基本資料表單＋右側橫斷面／平面即時預覽'),
+            ('draw', '📐 繪圖工作', '全畫面最大化製圖區（隱藏清單、表單與重複標頭列）'),
+            ('compare', '📊 比對資料', '前後期劣化比對模式（離線）'),
+            ('photos', '📷 照片挑選', '自行拍攝照片瀏覽與挑選至 05.otherPic'),
+        ):
+            rb = QPushButton(rlbl)
+            rb.setCheckable(True)
+            rb.setChecked(rk == 'basic')
+            rb.setToolTip(rtip)
+            rb.clicked.connect(lambda _c=False, k=rk: self.switch_workspace_track(k))
+            self.rail_btns[rk] = rb
+            rail_lay.addWidget(rb)
+
+        self.dual_screen_btn = QPushButton('📺 副螢幕：比對＋照片')
+        self.dual_screen_btn.setCheckable(True)
+        self.dual_screen_btn.setStyleSheet('QPushButton{padding:2px 9px; min-width:0px; font-size:9pt;}')
+        self.dual_screen_btn.setToolTip('一鍵將「U≧3／U=2 檢測劣化比對說明 ＋ 現場照片」整合成獨立視窗拆至副螢幕，主螢幕全畫面標註')
+        self.dual_screen_btn.clicked.connect(self.toggle_own_photos_detached)
 
         # 雙模式切換（Segmented Control）：🌐 連網建檔 ｜ 📐 離線設計
         mode_wrap = QFrame()
@@ -271,10 +302,19 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         row1.addWidget(list_btn)
         row1.addWidget(self.list_label)
         row1.addSpacing(4)
-        row1.addWidget(prev_b)
-        row1.addWidget(self.bridge_box)
-        row1.addWidget(next_b)
-        row1.addWidget(self.search_box, 1)
+        self._bridge_nav_wrap = QWidget()
+        nav_lay = QHBoxLayout(self._bridge_nav_wrap)
+        nav_lay.setContentsMargins(0, 0, 0, 0)
+        nav_lay.setSpacing(4)
+        nav_lay.addWidget(prev_b)
+        nav_lay.addWidget(self.bridge_box)
+        nav_lay.addWidget(next_b)
+        self._bridge_nav_wrap.hide()  # v3.30 方案A：基本資料軌使用左側工作表分頁清單，隱藏重複的頂部選橋器
+        row1.addWidget(self._bridge_nav_wrap)
+        row1.addSpacing(6)
+        row1.addWidget(rail_wrap)
+        row1.addStretch(1)
+        row1.addWidget(self.dual_screen_btn)
         row1.addWidget(mode_wrap)
         row1.addWidget(self.online_tools_btn)
         row1.addWidget(self.theme_toggle)
@@ -412,6 +452,45 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._own_tab_stack.addWidget(self._own_dock_page)
         self._own_tab_stack.addWidget(self._own_detached_page)
         self.tabs.addTab(self._own_tab_stack, '📷 自行拍攝照片')
+        self.tabs.tabBar().hide()
+        self._apply_rail_styles()
+
+    def _apply_rail_styles(self):
+        if not hasattr(self, 'rail_btns'):
+            return
+        t = theme.tokens()
+        act_css = (
+            f'QPushButton{{background:{t["accent"]}; color:#ffffff; font-weight:bold; '
+            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}}'
+        )
+        idle_css = (
+            f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
+            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}}'
+            f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}'
+        )
+        for rk, rb in self.rail_btns.items():
+            on = rk == getattr(self, '_active_track', 'basic')
+            rb.blockSignals(True)
+            rb.setChecked(on)
+            rb.setStyleSheet(act_css if on else idle_css)
+            rb.blockSignals(False)
+
+    def switch_workspace_track(self, track: str):
+        """四軌滑軌切換：'basic'（基本資料）／'draw'（繪圖工作）／'compare'（比對資料）／'photos'（照片挑選）。"""
+        if track not in ('basic', 'draw', 'compare', 'photos'):
+            return
+        self._active_track = track
+        # v3.30 方案A：基本資料軌保留左側清單、隱藏頂部選橋器；其餘三軌隱藏清單、顯示頂部選橋器
+        if hasattr(self, '_bridge_nav_wrap'):
+            self._bridge_nav_wrap.setVisible(track != 'basic')
+        if track in ('basic', 'draw'):
+            self.tabs.setCurrentWidget(self.overview_panel)
+            self.overview_panel.set_workspace_mode(track)
+        elif track == 'compare':
+            self.tabs.setCurrentWidget(self.compare)
+        elif track == 'photos':
+            self.tabs.setCurrentWidget(self._own_tab_stack)
+        self._apply_rail_styles()
 
     def _build_own_photos_detached_page(self):
         """照片拆出至獨立視窗時，主視窗分頁內顯示的提示卡（帶到最前／收回主視窗）。"""
@@ -519,6 +598,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
 
     def toggle_bridge_list(self, on: bool):
         self.settings.list_visible = bool(on)
+        if hasattr(self, 'sidebar_toggle_btn'):
+            self.sidebar_toggle_btn.blockSignals(True)
+            self.sidebar_toggle_btn.setChecked(bool(on))
+            self.sidebar_toggle_btn.blockSignals(False)
         self.settings.save()
 
     def open_quick_jump(self):
@@ -810,15 +893,19 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         if self._detached_photo_win is not None:
             self._focus_detached_own_photos()
             return
-        win = _DetachedPhotoWindow()
+        win = DualScreenComparePhotosWindow()
         win.reattach_requested.connect(self._on_detached_photo_closed)
         self._own_dock_lay.removeWidget(self.own_explorer)
-        self.own_explorer.setParent(win)
+        self.own_explorer.setParent(win.photo_host)
         win.content_layout.addWidget(self.own_explorer)
         self.own_explorer.show()
         self.own_explorer.set_detached_state(True)
         self._own_tab_stack.setCurrentWidget(self._own_detached_page)
         self._detached_photo_win = win
+        if hasattr(self, 'dual_screen_btn'):
+            self.dual_screen_btn.blockSignals(True)
+            self.dual_screen_btn.setChecked(True)
+            self.dual_screen_btn.blockSignals(False)
         self._update_detached_photo_title()
         self._place_on_secondary_screen(win)
         win.show()
@@ -834,6 +921,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             return
         self._detached_photo_geom = win.geometry()
         self._detached_photo_win = None
+        if hasattr(self, 'dual_screen_btn'):
+            self.dual_screen_btn.blockSignals(True)
+            self.dual_screen_btn.setChecked(False)
+            self.dual_screen_btn.blockSignals(False)
         win._closing_for_exit = True
         win.content_layout.removeWidget(self.own_explorer)
         self.own_explorer.setParent(self._own_dock_page)
@@ -859,9 +950,15 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         if self._detached_photo_win is None:
             return
         if self.current is not None:
-            self._detached_photo_win.setWindowTitle(f'📷 自行拍攝照片 — {self.current.name}（{self.current.sheet}）')
+            self._detached_photo_win.setWindowTitle(f'📺 副螢幕：比對資料＋現場照片 — {self.current.name}（{self.current.sheet}）')
+            if hasattr(self._detached_photo_win, 'set_bridge_summary'):
+                vals = dict(self.current.values or {})
+                vals.update(self.overview_panel.current_form_values())
+                self._detached_photo_win.set_bridge_summary(self.current.name, self.current.sheet, vals)
         else:
-            self._detached_photo_win.setWindowTitle(f'📷 自行拍攝照片 — {APP_TITLE}')
+            self._detached_photo_win.setWindowTitle(f'📺 副螢幕：比對資料＋現場照片 — {APP_TITLE}')
+            if hasattr(self._detached_photo_win, 'set_bridge_summary'):
+                self._detached_photo_win.set_bridge_summary('', '', {})
 
     def _place_on_secondary_screen(self, win: QWidget):
         """若偵測到多個螢幕，自動將獨立視窗擺放至副螢幕中央（保留上次拖移位置）。"""
@@ -958,39 +1055,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
                  + (f'（找到 {"、".join(found)}）' if found else '（尚無 04.location／05.otherPic，暫時沿用工作資料夾）'))
         self.show_bridge()
 
-    def set_repair_root(self):
-        """設定維修資料夾根目錄：未個別設定的橋梁自動使用根目錄內名稱符合本橋的子資料夾（位置圖、入圖照片、ZWCAD 匯出）。"""
-        start = self.settings.repair_root or str(Path(self.settings.list_path).parent if self.settings.list_path else '')
-        picked = QFileDialog.getExistingDirectory(self, '選擇維修資料夾根目錄（內含各橋名稱的資料夾）', start)
-        if not picked:
-            return
-        self.apply_repair_root(picked)
-
-    def apply_repair_root(self, root: str) -> tuple[int, int]:
-        """套用並儲存根目錄，回報總表中有幾座橋找到對應資料夾。"""
-        self.settings.repair_root = str(root or '').strip()
-        self.settings.save()
-        workspace.set_repair_root(self.settings.repair_root)
-        if not self.settings.repair_root:
-            self.log('已取消維修資料夾根目錄：未個別設定的橋梁改回工作資料夾讀取照片與匯出')
-            if self.current is not None:
-                self.show_bridge()
-            return 0, len(self.bridges)
-        matched = 0
-        for b in self.bridges:
-            if workspace.find_repair_folder(self.settings.repair_root, name=b.name, code=b.code,
-                                            inventory=b.inventory_id, sheet=b.sheet) is not None:
-                matched += 1
-        self.log(f'維修資料夾根目錄 → {self.settings.repair_root}（總表 {len(self.bridges)} 座中 {matched} 座找到同名資料夾；'
-                 f'其餘匯出時自動建立 {{根目錄}}\\{{橋名}}\\cad_export；個別設定的橋梁仍以個別設定為準）')
-        if self.current is not None:
-            self.show_bridge()
-        return matched, len(self.bridges)
-
-    def clear_repair_root(self):
-        if self.settings.repair_root:
-            self.apply_repair_root('')
-
     def clear_repair_folder(self):
         if self.current is None or self.data is None or not self.data.repair_folder_setting:
             return
@@ -1001,7 +1065,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
     def open_repair_folder(self):
         rf = self.data.repair_folder if self.data is not None else None
         if rf is None:
-            QMessageBox.information(self, '維修資料夾', '本橋尚未設定維修資料夾，維修資料夾根目錄內也找不到同名資料夾。')
+            QMessageBox.information(self, '維修資料夾', '本橋尚未設定維修資料夾（或資料夾已不存在）。')
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(rf)))
 

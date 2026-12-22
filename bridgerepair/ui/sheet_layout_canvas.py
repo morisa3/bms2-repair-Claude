@@ -60,6 +60,8 @@ from ..core.sheet_layout import (
     align_plan_and_side,
     apply_leader_standard_layout,
     auto_arrange_page,
+    rearrange_page_photos,
+    swap_adjacent_photo,
     block_size_for,
     build_default_layout,
     confirm_page,
@@ -99,6 +101,7 @@ class SheetLayoutCanvas(QWidget):
 
     block_selected = Signal(str)
     layout_changed = Signal()
+    block_context_menu = Signal(object, str)   # (QPoint global_pos, block_id)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -430,6 +433,15 @@ class SheetLayoutCanvas(QWidget):
         return None
 
     def mousePressEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.RightButton:
+            pos = event.position()
+            hit = self._hit_test(pos)
+            if hit is not None:
+                self._selected_id = hit.id
+                self.block_selected.emit(hit.id)
+                self.update()
+                self.block_context_menu.emit(event.globalPosition().toPoint(), hit.id)
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -579,6 +591,12 @@ class SheetLayoutComposer(QWidget):
         self.refresh_photos_btn.clicked.connect(self.refresh_photos_requested)
         top.addWidget(self.refresh_photos_btn)
 
+        self.rearrange_photos_btn = QPushButton('📐 重排照片')
+        self.rearrange_photos_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.rearrange_photos_btn.setToolTip('依預設照片網格重新排列本頁所有照片（補齊照片後一鍵消除重疊，不動本頁其他圖面）')
+        self.rearrange_photos_btn.clicked.connect(self.rearrange_current_page_photos)
+        top.addWidget(self.rearrange_photos_btn)
+
         self.notes_btn = QPushButton('✏ 編輯說明')
         self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
         self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整），'
@@ -715,10 +733,56 @@ class SheetLayoutComposer(QWidget):
         sf_lay.addWidget(self.status_lbl)
         right.addWidget(self.status_frame)
 
-        # ── 互動畫布（支援 Ctrl＋滾輪縮放 50%～800%、中鍵平移、方向鍵微調圖塊）──
+        # ── 便捷單塊比例快捷條（不影響整頁比例，選取圖塊即可一鍵縮放／旋轉）──
+        self.quick_scale_bar = QFrame()
+        self.quick_scale_bar.setStyleSheet(
+            'QFrame{background:rgba(29,78,216,0.06); border:1px solid rgba(29,78,216,0.25); border-radius:4px;}'
+        )
+        qs_lay = QHBoxLayout(self.quick_scale_bar)
+        qs_lay.setContentsMargins(6, 2, 6, 2)
+        qs_lay.setSpacing(4)
+        self.quick_scale_lbl = QLabel('🎯 本塊比例（不動整頁）:')
+        self.quick_scale_lbl.setStyleSheet('color:#1e3a8a; font-weight:bold; font-size:8.6pt; border:none;')
+        qs_lay.addWidget(self.quick_scale_lbl)
+        self._quick_scale_btns: dict[float, QPushButton] = {}
+        for sv in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0):
+            pb = QPushButton(f'{sv:g}x')
+            pb.setCheckable(True)
+            pb.setStyleSheet('QPushButton{padding:1px 7px; min-width:0px; font-size:8.5pt;}')
+            pb.setToolTip(f'將目前選取圖塊個別縮放為 {sv:g}x（不影響整頁其他圖面與字高）')
+            pb.clicked.connect(lambda _c=False, v=sv: self.set_selected_block_scale(v))
+            self._quick_scale_btns[sv] = pb
+            qs_lay.addWidget(pb)
+        self.quick_rot_btn = QPushButton('↻ 90°')
+        self.quick_rot_btn.setStyleSheet('QPushButton{padding:1px 7px; min-width:0px; font-size:8.5pt;}')
+        self.quick_rot_btn.clicked.connect(self.rotate_selected_block)
+        qs_lay.addWidget(self.quick_rot_btn)
+
+        # 照片上下左右相鄰互換快捷鈕（選取照片框時顯示）
+        self.photo_swap_lbl = QLabel('｜📷 相鄰互換:')
+        self.photo_swap_lbl.setStyleSheet('color:#92400e; font-weight:bold; font-size:8.5pt; border:none;')
+        qs_lay.addWidget(self.photo_swap_lbl)
+        self._photo_swap_btns: dict[str, QPushButton] = {}
+        for d_key, d_txt, d_tip in (
+            ('left', '⬅ 左', '與左側相鄰照片互換位置'),
+            ('right', '➡ 右', '與右側相鄰照片互換位置'),
+            ('up', '⬆ 上', '與上方相鄰照片互換位置'),
+            ('down', '⬇ 下', '與下方相鄰照片互換位置'),
+        ):
+            sb = QPushButton(d_txt)
+            sb.setStyleSheet('QPushButton{padding:1px 6px; min-width:0px; font-size:8.5pt;}')
+            sb.setToolTip(d_tip)
+            sb.clicked.connect(lambda _c=False, dk=d_key: self.swap_selected_photo(dk))
+            self._photo_swap_btns[d_key] = sb
+            qs_lay.addWidget(sb)
+        qs_lay.addStretch(1)
+        right.addWidget(self.quick_scale_bar)
+
+        # ── 互動畫布（支援 Ctrl＋滾輪縮放 50%～800%、中鍵平移、方向鍵微調圖塊、右鍵單塊比例選單）──
         self.canvas = SheetLayoutCanvas()
         self.canvas.block_selected.connect(self._on_canvas_block_selected)
         self.canvas.layout_changed.connect(self._on_canvas_layout_changed)
+        self.canvas.block_context_menu.connect(self._show_block_context_menu)
         self.canvas_zoom = ZoomArea(self.canvas)
         self.canvas_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
         self.zoom_out_btn.clicked.connect(self.canvas_zoom.zoom_out)
@@ -1051,8 +1115,12 @@ class SheetLayoutComposer(QWidget):
         self._rebuild_drawing_list()
 
     def _catalog(self) -> list[DrawingItem]:
-        return drawing_catalog(int(self._context.get('span_count', 1) or 1), self._context.get('photos') or [],
-                               getattr(self, '_out_groups', []))
+        return drawing_catalog(
+            int(self._context.get('span_count', 1) or 1),
+            self._context.get('photos') or [],
+            getattr(self, '_out_groups', []),
+            enabled_local_details=list(getattr(self._plan, 'enabled_local_details', None) or []),
+        )
 
     def set_output_groups(self, groups: list[tuple[str, int, str]]):
         """缺失標註的輸出分組變更 → 圖面清單同步列出可重複出圖的分組圖面。"""
@@ -1248,6 +1316,24 @@ class SheetLayoutComposer(QWidget):
             self.rotate_btn.setText(f'↻ 旋轉 ({blk.rotation}°)' if can_rot else '↻ 旋轉 90°')
             self.block_scale_spin.setEnabled(can_scale)
             self.block_title_edit.setEnabled(can_scale)
+            if hasattr(self, '_quick_scale_btns'):
+                cur_cs = round(float(getattr(blk, 'custom_scale', 1.0) or 1.0), 2) if blk is not None else 1.0
+                for sv, pb in self._quick_scale_btns.items():
+                    pb.setEnabled(can_scale)
+                    pb.blockSignals(True)
+                    pb.setChecked(can_scale and abs(cur_cs - sv) < 0.02)
+                    pb.blockSignals(False)
+                self.quick_rot_btn.setEnabled(can_rot)
+                is_photo = bool(blk is not None and blk.kind == BLOCK_PHOTO)
+                if hasattr(self, 'photo_swap_lbl'):
+                    self.photo_swap_lbl.setVisible(is_photo)
+                    for sb in self._photo_swap_btns.values():
+                        sb.setVisible(is_photo)
+                        sb.setEnabled(is_photo)
+                if blk is not None:
+                    self.quick_scale_lbl.setText(f'🎯 本塊（{blk.label}）比例:')
+                else:
+                    self.quick_scale_lbl.setText('🎯 本塊比例（不動整頁）:')
             for w in (self.sx_lbl, self.sx_spin, self.sy_lbl, self.sy_spin):
                 w.setVisible(can_rot)
                 w.setEnabled(can_rot)
@@ -1492,6 +1578,66 @@ class SheetLayoutComposer(QWidget):
         blk.visible = bool(checked)
         unconfirm_page(self._plan, blk.page)
         self._after_page_content_changed()
+
+    def set_selected_block_scale(self, value: float):
+        """一鍵設定目前選取圖塊的個別比例（不影響整頁其他圖面）。"""
+        blk = self._selected_block()
+        if blk is None or blk.kind in (BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_NOTES):
+            return
+        self.block_scale_spin.setValue(round(float(value), 3))
+
+    def rearrange_current_page_photos(self):
+        """依預設照片網格重新排列目前圖頁的照片（補齊照片後消除重疊，不動非照片區塊）。"""
+        if not rearrange_page_photos(self._plan, self._current_page):
+            return
+        self._mark_page_changed(self._current_page)
+        self._sync_block_inspector()
+        self.canvas.update()
+        self._refresh_status()
+        self._schedule_cad_preview()
+        self.layout_changed.emit(self._plan)
+
+    def swap_selected_photo(self, direction: str) -> bool:
+        """將目前選取照片與上／下／左／右相鄰照片互換位置。"""
+        blk = self._selected_block()
+        if blk is None or blk.kind != BLOCK_PHOTO:
+            return False
+        swapped_id = swap_adjacent_photo(self._plan, blk.id, direction)
+        if swapped_id is None:
+            return False
+        self._mark_page_changed(blk.page)
+        self._sync_block_inspector()
+        self.canvas.update()
+        self._refresh_status()
+        self._schedule_cad_preview()
+        self.layout_changed.emit(self._plan)
+        return True
+
+    def _show_block_context_menu(self, global_pos, block_id: str):
+        from PySide6.QtWidgets import QMenu
+        blk = self._selected_block()
+        if blk is None or blk.id != block_id:
+            return
+        menu = QMenu(self)
+        can_scale = blk.kind not in (BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_NOTES)
+        if can_scale:
+            sm = menu.addMenu(f'🎯 單塊比例（目前 {float(getattr(blk, "custom_scale", 1.0) or 1.0):g}x）')
+            for sv in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0):
+                act = sm.addAction(f'{sv:g}x', lambda _c=False, v=sv: self.set_selected_block_scale(v))
+                act.setCheckable(True)
+                act.setChecked(abs(float(getattr(blk, 'custom_scale', 1.0) or 1.0) - sv) < 0.02)
+        if blk.kind == BLOCK_PHOTO:
+            swm = menu.addMenu('📷 與相鄰照片互換')
+            swm.addAction('⬅ 與左側照片互換', lambda: self.swap_selected_photo('left'))
+            swm.addAction('➡ 與右側照片互換', lambda: self.swap_selected_photo('right'))
+            swm.addAction('⬆ 與上方照片互換', lambda: self.swap_selected_photo('up'))
+            swm.addAction('⬇ 與下方照片互換', lambda: self.swap_selected_photo('down'))
+            menu.addAction('📐 重排本頁照片（預設網格）', self.rearrange_current_page_photos)
+        if blk.kind in ROTATABLE_KINDS:
+            menu.addAction(f'↻ 旋轉 90°（目前 {blk.rotation}°）', self.rotate_selected_block)
+        menu.addSeparator()
+        menu.addAction('👁 隱藏此區塊（不出圖）', lambda: self.visible_chk.setChecked(False))
+        menu.exec(global_pos)
 
     def _on_block_scale_edited(self, *_):
         if self._syncing:

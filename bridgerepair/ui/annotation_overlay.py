@@ -1473,7 +1473,14 @@ class InteractiveAnnotationOverlay(QObject):
         self.drag_started.emit()
         step = 0.01 if (mods & Qt.KeyboardModifier.ShiftModifier) else 0.05
         sdx, sdy = moves[key]
-        dx, dy = (sdy, -sdx) if tf.rotation_deg == 90 else (sdx, sdy)
+        if tf.rotation_deg == 90:
+            dx, dy = (sdy, -sdx)
+        elif tf.rotation_deg == 270:
+            dx, dy = (-sdy, sdx)
+        elif tf.flip_x:
+            dx, dy = (-sdx, sdy)
+        else:
+            dx, dy = (sdx, sdy)
         mx, my = self._outer_margin(tf)
         for ann in targets:
             if mods & Qt.KeyboardModifier.ControlModifier:
@@ -1514,7 +1521,14 @@ class InteractiveAnnotationOverlay(QObject):
                         other.y = round(max(-my, min(tf.max_y_m + my - other.height, o_y + applied_dy)), 2)
                         self._auto_component(other, tf)
         else:
-            wmode = ''.join({'l': 't', 'r': 'b', 't': 'r', 'b': 'l'}.get(c, c) for c in mode) if tf.rotation_deg == 90 else mode
+            if tf.rotation_deg == 90:
+                wmode = ''.join({'l': 't', 'r': 'b', 't': 'r', 'b': 'l'}.get(c, c) for c in mode)
+            elif tf.rotation_deg == 270:
+                wmode = ''.join({'l': 'b', 'r': 't', 't': 'l', 'b': 'r'}.get(c, c) for c in mode)
+            elif tf.flip_x:
+                wmode = ''.join({'l': 'r', 'r': 'l'}.get(c, c) for c in mode)
+            else:
+                wmode = mode
             if 'l' in wmode:
                 right = ox + ow
                 nx = max(-mx, min(right - min_sz, snap_val(ox + dx, step)))

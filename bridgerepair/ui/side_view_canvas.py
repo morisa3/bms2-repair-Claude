@@ -50,6 +50,7 @@ class SideElevationCanvas(QWidget):
         self._a1_on_right = False
         self._break_m = 1.2      # 水平折斷線：主梁底以下顯示深度（m；0＝不截斷）
         self._flow_dir = FLOW_NONE
+        self._full_bridge_spans: list[float] = []
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_SIDE_LEFT, self)
         self.overlay.callout_gap_px = 42.0   # 既有尺寸改放左側與下側，右側淨空給引線說明
         self.setMinimumHeight(340)
@@ -130,6 +131,12 @@ class SideElevationCanvas(QWidget):
         self._a1_on_right = bool(flag)
         self.update()
 
+    def set_full_bridge_spans(self, span_lengths: list[float] | None):
+        """多跨全橋側視圖模式（傳入各跨跨長清單；空清單回復單跨模式）。"""
+        self._full_bridge_spans = [float(x) for x in (span_lengths or []) if float(x) > 0]
+        self.overlay.set_full_bridge_spans(self._full_bridge_spans)
+        self.update()
+
     def a1_on_right(self) -> bool:
         return self._a1_on_right
 
@@ -172,11 +179,18 @@ class SideElevationCanvas(QWidget):
         p.setPen(QPen(_BORDER, 1.0))
         p.drawRect(rect.adjusted(0, 0, -1, -1))
 
-        side_lbl = '左側視圖（上／下構）' if self._side == 'left' else '右側視圖（上／下構）'
-        if self._girder_code:
-            side_lbl = f'主梁 {self._girder_code} {"左側視圖" if self._side == "left" else "右側視圖"}'
+        is_full = len(self._full_bridge_spans) >= 2
+        if is_full:
+            side_lbl = f'全橋側視圖（{"左側" if self._side == "left" else "右側"}・S1～S{len(self._full_bridge_spans)}）'
+        else:
+            side_lbl = '左側視圖（上／下構）' if self._side == 'left' else '右側視圖（上／下構）'
+            if self._girder_code:
+                side_lbl = f'主梁 {self._girder_code} {"左側視圖" if self._side == "left" else "右側視圖"}'
         flow_tag = side_flow_tag(self._flow_dir, self._side)
-        title_txt = f'{side_lbl}（{flow_tag}） — 第 {plan.span_index} 跨' if flow_tag else f'{side_lbl} — 第 {plan.span_index} 跨'
+        if is_full:
+            title_txt = f'{side_lbl}（{flow_tag}）' if flow_tag else side_lbl
+        else:
+            title_txt = f'{side_lbl}（{flow_tag}） — 第 {plan.span_index} 跨' if flow_tag else f'{side_lbl} — 第 {plan.span_index} 跨'
         p.setFont(QFont('Microsoft JhengHei', 9.0, QFont.Weight.Bold))
         p.setPen(_OUTLINE)
         p.drawText(QPointF(rect.left() + 10, rect.top() + 19), title_txt)
@@ -201,20 +215,23 @@ class SideElevationCanvas(QWidget):
     def _side_layout(self, p, rect, st):
         """決定左右支承、主梁範圍、高度組成與左右外擴，算出比例、各標高並設定標註座標轉換。"""
         abut, pier, plan, sec = st.abut, st.pier, st.plan, st.sec
-        span_l = max(3.0, float(plan.span_length_m or 15.0))
+        is_full = len(self._full_bridge_spans) >= 2
+        span_l = sum(self._full_bridge_spans) if is_full else max(3.0, float(plan.span_length_m or 15.0))
         rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if self._show_railing else 0.0
         deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
         g_h = self._girder_h()
 
         flip_a1 = bool(getattr(self, '_a1_on_right', False))
         left_is_start = (self._side == 'left') ^ flip_a1
-        left_sup_lbl = plan.start_support if left_is_start else plan.end_support
-        right_sup_lbl = plan.end_support if left_is_start else plan.start_support
+        start_lbl = '橋台 A1' if is_full else plan.start_support
+        end_lbl = '橋台 A2' if is_full else plan.end_support
+        left_sup_lbl = start_lbl if left_is_start else end_lbl
+        right_sup_lbl = end_lbl if left_is_start else start_lbl
         l_abut = str(left_sup_lbl).startswith('橋台')
         r_abut = str(right_sup_lbl).startswith('橋台')
         # 主梁範圍（跨長含背牆；橋墩端主梁伸至墩中心）
-        gy0 = float(plan.girder_y0_m or 0.0)
-        gy1 = float(plan.girder_y1_m or span_l)
+        gy0 = 0.0 if is_full else float(plan.girder_y0_m or 0.0)
+        gy1 = span_l if is_full else float(plan.girder_y1_m or span_l)
         if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
             gy0, gy1 = 0.0, span_l
         off_l = gy0 if left_is_start else span_l - gy1
@@ -272,6 +289,7 @@ class SideElevationCanvas(QWidget):
                            max(1.0, g_h + deck_t + rail_h), flip_x=flip_a1)
         )
         st.bear_pier, st.cap_h_pier, st.cap_l, st.cap_r, st.clear = bear_pier, cap_h_pier, cap_l, cap_r, clear
+        st.flip_a1 = flip_a1
         st.compact, st.deck_t, st.draw_w, st.ext_l, st.ext_r, st.g_h = compact, deck_t, draw_w, ext_l, ext_r, g_h
         st.gx0, st.gx1, st.l_abut, st.left_sup_lbl, st.ox, st.r_abut = gx0, gx1, l_abut, left_sup_lbl, ox, r_abut
         st.rail_h, st.right_sup_lbl, st.span_l, st.sx, st.sy, st.y_bot = rail_h, right_sup_lbl, span_l, sx, sy, y_bot
@@ -352,6 +370,32 @@ class SideElevationCanvas(QWidget):
                                                            max(10.0, y_cut - y_cap_bot))
                 labels.append((lab_r if lab_r.height() >= 12 else cap_rect, str(lbl)))
             diaph_x.append((end_x, at_left))
+        # 多跨全橋側視圖：於各跨交界繪製中間橋墩 P1..Pn-1
+        if len(self._full_bridge_spans) >= 2:
+            acc = 0.0
+            pier_m = st.pier
+            cap_w_m = max(1.0, float(getattr(pier_m, 'cap_width_m', 0) or 1.4))
+            col_w_m = max(0.6, min(cap_w_m * 0.72, float(getattr(pier_m, 'column_width_m', 0) or 0.9)))
+            y_cap_top = y_girder_bot + bear_pier * sy
+            y_cap_bot = y_cap_top + cap_h_pier * sy
+            col_bot_y = y_cut if st.cut else y_ground
+            for p_idx, sl_i in enumerate(self._full_bridge_spans[:-1], 1):
+                acc += sl_i
+                px_c = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
+                cap_r_p = QRectF(px_c - cap_w_m * sx / 2.0, y_cap_top, cap_w_m * sx, cap_h_pier * sy)
+                col_r_p = QRectF(px_c - col_w_m * sx / 2.0, y_cap_bot, col_w_m * sx, max(4.0, col_bot_y - y_cap_bot))
+                p.setBrush(_SUPPORT_FILL)
+                p.setPen(QPen(_SUPPORT_EDGE, 1.1))
+                p.drawRect(cap_r_p)
+                if col_bot_y > y_cap_bot + 1.0:
+                    p.drawRect(col_r_p)
+                    if st.cut:
+                        breaks.append((col_r_p.left(), col_r_p.right()))
+                p.setBrush(_BEARING_FILL)
+                p.setPen(QPen(_SUPPORT_EDGE, 0.9))
+                bwp = max(3.0, min(cap_w_m * sx * 0.6, 0.4 * sx))
+                p.drawRect(QRectF(px_c - bwp / 2.0, y_girder_bot, bwp, bear_pier * sy))
+                labels.append((col_r_p if col_r_p.height() >= 14 else cap_r_p, f'P{p_idx}'))
         p.restore()
         for x1, x2 in breaks:
             p.save()
@@ -432,8 +476,20 @@ class SideElevationCanvas(QWidget):
         if g_h > 0.02:
             _arrow_v(p, dim_x, y_deck_bot, y_girder_bot, f'主梁 {fmt_num(g_h, 2)}m', _DIM, right=False, font_size=7.6,
                      ext_from=gx0 - 2)
-        _arrow_h(p, ox, ox + draw_w, y_bot + (10 if compact else 14), f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=False,
-                 font_size=7.8 if compact else 8.2, ext_from=y_ground)
+        if len(self._full_bridge_spans) >= 2:
+            acc = 0.0
+            y_sp = y_bot + (10 if compact else 14)
+            for sl_i in self._full_bridge_spans:
+                x_a = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
+                acc += sl_i
+                x_b = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
+                _arrow_h(p, min(x_a, x_b), max(x_a, x_b), y_sp, f'{fmt_num(sl_i, 1)}m', _DIM, above=False,
+                         font_size=7.4 if compact else 7.8)
+            _arrow_h(p, ox, ox + draw_w, y_sp + (14 if compact else 18), f'全橋長 {fmt_num(span_l, 2)} m', _DIM,
+                     above=False, font_size=7.8 if compact else 8.2, ext_from=y_ground)
+        else:
+            _arrow_h(p, ox, ox + draw_w, y_bot + (10 if compact else 14), f'跨長 {fmt_num(span_l, 2)} m', _DIM, above=False,
+                     font_size=7.8 if compact else 8.2, ext_from=y_ground)
 
     def _side_draw_wrap_strips(self, p, rect, st):
         """平面圖缺失 90° 轉折到側面的範圍（主梁側面 H／懸臂端面 h）。"""

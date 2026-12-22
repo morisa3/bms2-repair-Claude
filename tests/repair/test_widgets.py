@@ -353,16 +353,16 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     panel.section_diagram.detail_canvas.render_to(p, img.rect())
     p.end()
 
-    # 4. 即時斷面製圖區可切換隱藏／顯示
+    # 4. 即時斷面預覽區可切換隱藏／顯示
     vis_events = []
     panel.diagram_visibility_changed.connect(vis_events.append)
-    assert panel.is_diagram_visible() and panel.diagram_toggle_btn.text() == '隱藏斷面圖'
+    assert panel.is_diagram_visible() and panel.diagram_toggle_btn.text() == '隱藏預覽'
     panel.diagram_toggle_btn.click()
-    assert not panel.is_diagram_visible() and panel.section_diagram.isHidden()
-    assert panel.diagram_toggle_btn.text() == '顯示斷面圖' and vis_events == [False]
+    assert not panel.is_diagram_visible() and panel._diagram_stack.isHidden()
+    assert panel.diagram_toggle_btn.text() == '顯示預覽' and vis_events == [False]
     panel.diagram_toggle_btn.click()
-    assert panel.is_diagram_visible() and not panel.section_diagram.isHidden()
-    assert panel.diagram_toggle_btn.text() == '隱藏斷面圖' and vis_events == [False, True]
+    assert panel.is_diagram_visible() and not panel._diagram_stack.isHidden()
+    assert panel.diagram_toggle_btn.text() == '隱藏預覽' and vis_events == [False, True]
 
     # 5. 擴建分段模式（方案 B：2+3、輸入後需按「✓ 套用」確認執行不誤觸、進度表提示、鎖定梁間距連動、主梁起算模式切換、即時繪圖）
     panel._group_edit.setText('2+')  # 輸入中：尚未確認不切換、亮起套用鈕並顯示引導提示
@@ -496,8 +496,8 @@ def test_overview_ux_adjustments_v13(tmp_path):
     # 2. 梁下淨高已移入「前後期劣化、梁下淨高與維修紀錄」群組，且單跨數字僅佔精簡單行高度（< 52px）
     groups = panel.form_host.findChildren(QGroupBox)
     det_group = next(g for g in groups if '前後期劣化、梁下淨高與維修紀錄' in g.title())
-    assert panel._by_key['height_prior'].parentWidget() is det_group
-    assert panel._by_key['height_now'].parentWidget() is det_group
+    assert det_group.isAncestorOf(panel._by_key['height_prior'])
+    assert det_group.isAncestorOf(panel._by_key['height_now'])
     assert panel._by_key['height_prior'].height() < 52
     assert panel._by_key['height_now'].height() < 52
 
@@ -640,7 +640,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
 
     assert not panel._dirty
     assert panel._diaphragm_editor is not None and panel._pier_editor is not None
-    assert panel.section_diagram.diagram_tabs.count() == 6
+    assert panel.section_diagram.diagram_tabs.count() == 7
 
     # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
     de = panel._diaphragm_editor
@@ -657,7 +657,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
     assert de._cell_checks[('r0', 'L')].isChecked() and not de._cell_checks[('r3', 'L')].isChecked()
     assert de._cell_checks[('r6', 'R')].isChecked()
     de.view_btn.click()
-    assert panel.section_diagram.diagram_tabs.currentIndex() == 1
+    assert panel.basic_preview.tabs.currentIndex() == 1
 
     # 2. 橋墩表單切換 4 種型式並勾選防落設施（含左懸臂手動寬高）
     pe = panel._pier_editor
@@ -1065,7 +1065,7 @@ def test_sheet_layout_composer_v112(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
 
     sd = panel.section_diagram
-    assert sd.diagram_tabs.count() == 6
+    assert sd.diagram_tabs.count() == 7
 
     # 測試 Tab 1 平面圖上構/下構切換與繪製
     sd.show_tab(1)
@@ -1187,11 +1187,13 @@ def test_abutment_editor_tab_and_section_toggle():
     sd.set_model(sec, '測試橋')
     abut = compute_abutment_model(sec, got[-1])
     sd.set_abutment_model(sec, abut)
-    assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('橋台立面圖')
+    assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('局部斷面圖')
     sd.show_tab(TAB_ABUT)
     assert sd.diagram_tabs.currentIndex() == TAB_ABUT and not sd.annotate_btn.isVisible()
     assert '懸臂式' in sd.abut_status_lbl.text()
     sd.show_tab(0)
+    assert sd.bridge_canvas.abutment_shown()   # v3.30：繪圖工作橋台立面圖預設顯示橋台
+    sd.show_abut_cb.setChecked(False)
     assert not sd.bridge_canvas.abutment_shown()
     sd.show_abut_cb.setChecked(True)
     assert sd.bridge_canvas.abutment_shown()
@@ -1796,6 +1798,299 @@ def test_v219_ux_layout_overscroll_manual_side_and_scale_callout():
     panel.deleteLater()
 
 
+def test_v226_001_settings_portable_path_fallback(tmp_path):
+    """v2.26.001：跨電腦遷移時，不存在的 work_root 與 list_path 自動回退至本機對應路徑；存在者保持不變。"""
+    import json
+    from pathlib import Path
+    from bridgerepair.ui.settings import Settings
+
+    app_dir = tmp_path / 'bms2-repair'
+    local_wr = app_dir / 'workspace' / 'repair'
+    local_wr.mkdir(parents=True)
+    local_sheet = app_dir / 'sheet' / '115年待維修橋梁總表.xlsx'
+    local_sheet.parent.mkdir(parents=True)
+    local_sheet.write_bytes(b'dummy')
+
+    # 1. 舊電腦絕對路徑不存在 → 自動回退本機 workspace/repair 與 sheet/同名總表
+    cfg = tmp_path / 'repair_settings.json'
+    cfg.write_text(json.dumps({
+        'work_root': 'Z:/不存在的舊電腦路徑/workspace/repair',
+        'list_path': 'Z:/不存在的舊電腦路徑/sheet/115年待維修橋梁總表.xlsx',
+    }, ensure_ascii=False), encoding='utf-8')
+    s = Settings.load(cfg, app_dir=app_dir, default_root=local_wr)
+    assert Path(s.work_root) == local_wr
+    assert Path(s.list_path) == local_sheet
+    assert len(getattr(s, '_portable_notes', [])) == 2
+
+    # 2. 原路徑存在時維持原設定不亂改
+    custom_wr = tmp_path / 'custom_workspace'
+    custom_wr.mkdir()
+    cfg2 = tmp_path / 'repair_settings_2.json'
+    cfg2.write_text(json.dumps({
+        'work_root': str(custom_wr),
+        'list_path': str(local_sheet),
+    }, ensure_ascii=False), encoding='utf-8')
+    s2 = Settings.load(cfg2, app_dir=app_dir, default_root=local_wr)
+    assert Path(s2.work_root) == custom_wr
+    assert Path(s2.list_path) == local_sheet
+    assert getattr(s2, '_portable_notes', []) == []
+
+
+def test_v227_phase1_backup_photo_match_notes_and_flipped_drag(tmp_path):
+    """v2.27.000 Phase 1：cad_export 備份、空資料夾回退、照片 No. 配對、續頁 5 張排版、側視反轉拉縮與全橋側視圖。"""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from bridgerepair.core import cad_export, folders, sheet_layout as sl, workspace
+    from bridgerepair.core.annotations import DefectAnnotation, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, VIEW_SIDE_LEFT
+    from bridgerepair.core.cad.sheet import _dynamic_general_note, format_cad_photo_caption
+    from bridgerepair.core.diaphragm import compute_deck_plan_model
+    from bridgerepair.core.section import compute_section_model
+    from bridgerepair.ui.annotation_overlay import WorldTransform
+
+    QApplication.instance() or QApplication([])
+
+    # 1. 維修資料夾 cad_export 雙份備份 ＋ 空 05.otherPic 自動回退程式工作資料夾
+    work = folders.ensure(tmp_path / 'work' / '01.備份測試橋')
+    rep = tmp_path / 'repair' / '備份測試橋'
+    (rep / folders.OTHER).mkdir(parents=True)
+    im0 = QImage(320, 240, QImage.Format.Format_RGB32)
+    im0.fill(QColor('#64748b'))
+    im0.save(str(work / folders.OTHER / '01_橋頭照.jpg'))
+    workspace.set_repair_folder(work, str(rep))
+    d = workspace.load(work)
+    assert d.other_photos == work / folders.OTHER   # 維修資料夾 05.otherPic 為空時自動回退工作資料夾
+    res = cad_export.export_zwcad_package(
+        d, '備份測試橋', {'spans': '1', 'length': '15', 'full_width': '8.5', 'girder_type': 'T型梁', 'girder_count': '4'},
+        export_dir=d.cad_export_dir(),
+    )
+    assert res.backup_export_dir == d.work_cad_export_dir()
+    assert (d.work_cad_export_dir() / res.dxf_path.name).is_file()
+
+    # 2. 照片 No. 配對（A2 / 橋面版↔橋面板）＋ 動態鋼筋外露通則說明
+    anns = [
+        DefectAnnotation(id='a1', view=VIEW_PLAN, target_no='No.1', component_code='1S1', location_text='1S1橋面板', repair_type=REPAIR_TYPE_REBAR),
+        DefectAnnotation(id='a2', view=VIEW_PLAN, target_no='No.2', component_code='A2', location_text='A2-下游', repair_type=REPAIR_TYPE_VEG),
+    ]
+    assert format_cad_photo_caption('02_1S1橋面版剝落', anns, '02_1S1橋面版剝落.jpg').startswith('%%UNo.1 ')
+    assert format_cad_photo_caption('03_A2下游植生', anns, '03_A2下游植生.jpg').startswith('%%UNo.2 ')
+    note = _dynamic_general_note(anns)
+    assert '本橋鋼筋外露維修構件為橋面板' in note and '開挖機工時' not in note
+
+    # 3. 續頁 5 張照片單列整齊對齊（同 S-5a）
+    plan = sl.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1, photo_count=11, scale=100)
+    p1_photos = [b for b in plan.blocks_on_page(1) if b.kind == sl.BLOCK_PHOTO]
+    for b in plan.blocks_of(sl.BLOCK_PHOTO):
+        if b.page >= 1:
+            b.page = 1
+    sl.auto_arrange_page(plan, 1)
+    p1_photos = [b for b in plan.blocks_on_page(1) if b.kind == sl.BLOCK_PHOTO]
+    assert len(p1_photos) == 5 and len({round(b.y, 2) for b in p1_photos}) == 1
+
+    # 4. 側視圖 A1在右側（flip_x=True）拉右緣控制點應往右擴大（減少世界 x、增加 width），不再左右顛倒
+    panel = OverviewPanel()
+    sd = panel.section_diagram
+    sec = compute_section_model({'spans': '2', 'length': '32', 'distribution': '2@16M', 'full_width': '8.5',
+                                 'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25'})
+    pm = compute_deck_plan_model(sec, None, span_index=1, span_count=2, span_lengths=[16.0, 16.0])
+    sd.set_model(sec)
+    sd.set_plan_model(pm, span_lengths=[16.0, 16.0])
+    sd.show_tab(3)
+    assert sd.span_box.itemText(0).startswith('全橋側視圖')
+    sd.span_box.setCurrentIndex(0)   # 切到全橋側視圖並渲染驗證不報錯
+    img_full = QImage(900, 420, QImage.Format.Format_ARGB32)
+    qp = QPainter(img_full)
+    sd.side_canvas.render_to(qp, img_full.rect())
+    qp.end()
+
+    # 劣化帶入不寫入備註欄
+    imp = sd.add_rebar_annotation(target={'target_no': 'No.1', 'der_id': 'D1', 'code': '1G1',
+                                          'label': '1G1鋼筋外露', 'width': 1.0, 'height': 0.5, 'repair_type': REPAIR_TYPE_REBAR})
+    assert imp.note == ''
+
+    # flip_x 拖曳右側控制點 'r' → 往右移動 (+20px) 在 flip_x 下應縮減 world x (dx < 0) 並擴大寬度
+    ov = sd.side_canvas.overlay
+    tf = WorldTransform(500.0, 300.0, 20.0, 20.0, 16.0, 4.0, flip_x=True)
+    ov.set_transform(tf)
+    a_flip = DefectAnnotation(id='af', view=VIEW_SIDE_LEFT, span_index=1, x=4.0, y=0.5, width=2.0, height=0.6)
+    ov._drag_ann = a_flip
+    ov._drag_mode = 'r'
+    ov._drag_orig_box = (a_flip.x, a_flip.y, a_flip.width, a_flip.height)
+    p_start = tf.to_px(a_flip.x, a_flip.y)
+    ov._drag_start_world = tf.to_world(p_start.x(), p_start.y())
+    ov._apply_drag(QPointF(p_start.x() + 20.0, p_start.y()), 0.05)   # 螢幕往右拉 1m
+    assert abs(a_flip.x - 3.0) < 1e-6 and abs(a_flip.width - 3.0) < 1e-6
+    panel.deleteLater()
+
+
+def test_v300_qty_table_local_details_tabs_and_girder_side():
+    """v3.00 Phase 2：維修數量統計表 DXF、局部彎折斷面勾選入排版、橫斷面預設全橋整體與獨立主梁兩側視圖。"""
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core import cad_export, sheet_layout as sl
+    from bridgerepair.core.annotations import DefectAnnotation, REPAIR_TYPE_CLEAN, REPAIR_TYPE_REBAR, VIEW_PLAN
+    from bridgerepair.core.diaphragm import compute_deck_plan_model
+    from bridgerepair.core.qty_table import build_repair_qty_rows
+    from bridgerepair.core.section import compute_section_model
+    from bridgerepair.ui.section_diagram import TAB_ABUT, TAB_GIRDER_SIDE, TAB_PLAN, TAB_SECTION, TAB_SIDE
+
+    QApplication.instance() or QApplication([])
+
+    # 1. 維修數量統計表彙整（同種不同工法分列）＋ DXF 匯出
+    anns = [
+        DefectAnnotation(id='q1', view=VIEW_PLAN, target_no='No.1', component_code='1G1',
+                         width=1.0, height=1.5, repair_type=REPAIR_TYPE_REBAR,
+                         method='混凝土剝落(鋼筋裸露)修補，詳圖ST-9a'),
+        DefectAnnotation(id='q2', view=VIEW_PLAN, target_no='No.2', component_code='1D1',
+                         width=1.0, height=2.0, repair_type=REPAIR_TYPE_REBAR,
+                         method='UHPC混凝土剝落(鋼筋裸露)修補，詳圖ST-9b'),
+        DefectAnnotation(id='q3', view=VIEW_PLAN, target_no='No.3', repair_type=REPAIR_TYPE_CLEAN),
+    ]
+    rows = build_repair_qty_rows(anns)
+    assert len(rows) == 3
+    assert rows[0].qty_text == '1.50' and rows[1].qty_text == '2.00' and rows[2].qty_text == '1'
+
+    # 2. 分頁重組、預設全橋橫斷面、局部斷面勾選入排版與獨立主梁兩側視圖（隱藏護欄）
+    panel = OverviewPanel()
+    sd = panel.section_diagram
+    assert sd.diagram_tabs.tabText(TAB_SECTION).endswith('橋台立面圖')
+    assert sd.diagram_tabs.tabText(TAB_PLAN).endswith('橋跨平面圖')
+    assert sd.diagram_tabs.tabText(TAB_SIDE).endswith('橋跨側視圖')
+    assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('局部斷面圖')
+    assert sd.diagram_tabs.tabText(TAB_GIRDER_SIDE).endswith('主梁兩側視圖')
+    assert sd.detail_canvas.isHidden()
+
+    sec = compute_section_model({'spans': '1', 'length': '15', 'full_width': '8.5',
+                                 'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25'})
+    pm = compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[15.0])
+    sd.set_model(sec)
+    sd.set_plan_model(pm)
+    assert not sd.girder_left_canvas.show_railing() and not sd.girder_right_canvas.show_railing()
+    assert sd.girder_only_box.count() == 4
+
+    # 預設未勾選局部斷面 → 排版清單不含 local_detail；勾選紐澤西 TYPE-B 與主梁兩側後 → 立即出現在排版清單
+    cat0 = {it.key for it in sd.layout_composer._catalog()}
+    assert sl.BLOCK_QTY_TABLE in cat0
+    assert 'local_detail_2' not in cat0
+    sd._local_detail_chks['detail_nj_typeb'].setChecked(True)
+    sd._local_detail_chks['detail_girder_sides'].setChecked(True)
+    sd.local_break_spin.setValue(55)
+    cat1 = {it.key for it in sd.layout_composer._catalog()}
+    assert {'local_detail_2', 'local_detail_4'} <= cat1
+
+    # 渲染 LocalDetailCanvas 與 DXF（含統計表＋局部斷面）皆零錯誤
+    im_loc = QImage(720, 480, QImage.Format.Format_ARGB32)
+    qp = QPainter(im_loc)
+    sd.local_detail_canvas.render_to(qp, im_loc.rect())
+    qp.end()
+
+    plan = sd.layout_composer.plan()
+    cat_map = {it.key: it for it in sd.layout_composer._catalog()}
+    sl.place_drawing(plan, cat_map[sl.BLOCK_QTY_TABLE], 0, context={'full_width_m': 8.5, 'span_length_m': 15.0})
+    sl.place_drawing(plan, cat_map['local_detail_2'], 0, context={'full_width_m': 8.5, 'span_length_m': 15.0})
+    doc, _active = cad_export.build_preview_dxf_doc(
+        None, '統計表測試橋', {'spans': '1', 'length': '15', 'full_width': '8.5', 'girder_type': 'T型梁', 'girder_count': '4'},
+        scale=100, annotations=anns, layout_plan=plan,
+    )
+    assert len(doc.audit().errors) == 0
+    txts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
+    assert any('維修數量統計表' in t for t in txts)
+    assert any('護欄橫斷面修補示意圖' in t for t in txts)
+    panel.deleteLater()
+
+
+def test_v310_phase3_ui_quick_scale_dual_screen_and_no_dup_export():
+    """v3.10 Phase 3：隱藏重複匯出鈕、出圖排版單塊快捷比例條、副螢幕比對資料＋照片整合視窗。"""
+    from bridgerepair.core import sheet_layout as sl
+    from bridgerepair.ui.dual_screen_dock import DualScreenComparePhotosWindow
+    from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
+
+    QApplication.instance() or QApplication([])
+
+    # 1. 重複的「匯出 ZWCAD」按鈕已隱藏，統一由出圖排版頁匯出
+    panel = OverviewPanel()
+    assert panel.export_zwcad_btn.isHidden()
+
+    # 2. 出圖排版「本塊比例快捷條」獨立調整單一圖塊比例而不影響整頁比例
+    comp = SheetLayoutComposer()
+    comp.set_bridge_context(bridge_name='快捷比例橋', full_width_m=8.5, span_length_m=15.0, span_count=1)
+    lo = comp.plan().block_of(sl.BLOCK_PLAN_LOWER)
+    assert lo is not None
+    comp._selected_id = lo.id
+    comp._sync_block_inspector()
+    comp._quick_scale_btns[0.75].click()
+    assert abs(lo.custom_scale - 0.75) < 1e-6
+    assert comp.plan().scale == 100   # 整頁比例不受影響
+
+    # 3. 副螢幕「比對資料＋照片」整合獨立視窗：U≧3／U=2／過去維修與淨高清楚分區
+    win = DualScreenComparePhotosWindow()
+    win.set_bridge_summary('馬西橋', '斗六', {
+        'new3': '1G1 鋼筋外露', 'prior3': '',
+        'new2': '1S2-1 橋面板剝落', 'prior2': '護欄裂縫',
+        'height_prior': '2.80', 'height_now': '2.80',
+        'repairs': '111年伸縮縫填縫',
+    })
+    assert '1G1 鋼筋外露' in win.u3_box.toPlainText()
+    assert '1S2-1 橋面板剝落' in win.u2_box.toPlainText() and '護欄裂縫' in win.u2_box.toPlainText()
+    assert '2.80' in win.history_box.toPlainText() and '111年伸縮縫填縫' in win.history_box.toPlainText()
+    win.toggle_notes_btn.setChecked(False)
+    assert win.notes_pane.isHidden()
+    win.close()
+    win.deleteLater()
+    panel.deleteLater()
+
+
+def test_v320_four_track_ui_local_detail_filter_collapsible_and_flow_drag(tmp_path):
+    """v3.20：四軌工作區切換、分頁順序、板橋自動隱藏主梁局部斷面、基本識別收合展開修復與水流箭頭拖曳。"""
+    from bridgerepair.core.annotations import FLOW_L2R
+    from bridgerepair.core.section import compute_section_model
+    from bridgerepair.ui.section_diagram import TAB_ABUT, TAB_GIRDER_SIDE, TAB_LAYOUT
+
+    QApplication.instance() or QApplication([])
+
+    # 1. 分頁順序：主梁兩側視圖(4) → 局部斷面圖(5) → 出圖排版預覽(6，最後)
+    panel = OverviewPanel()
+    panel.resize(1360, 820)
+    sd = panel.section_diagram
+    assert TAB_GIRDER_SIDE == 4 and TAB_ABUT == 5 and TAB_LAYOUT == 6
+    assert sd.diagram_tabs.tabText(TAB_GIRDER_SIDE).endswith('主梁兩側視圖')
+    assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('局部斷面圖')
+    assert sd.diagram_tabs.tabText(TAB_LAYOUT).endswith('出圖排版預覽')
+
+    # 2. 實心板橋自動隱藏主梁／橫隔梁局部修補斷面選項
+    slab_sec = compute_section_model({
+        'spans': '1', 'length': '12', 'full_width': '8.2',
+        'girder_type': '實心板梁', 'girder_count': '0', 'girder_height': '0', 'deck': '0.3',
+    })
+    sd.set_model(slab_sec)
+    assert sd._local_detail_chks['detail_diaphragm'].isHidden()
+    assert sd._local_detail_chks['detail_girder_sides'].isHidden()
+    assert not sd._local_detail_chks['detail_slab_sides'].isHidden()
+
+    # 3. 四軌模式切換：'draw' 隱藏清單／工作表列／表單／標頭列，100% 給製圖區；'basic' 恢復三分切版
+    panel.set_workspace_mode('draw')
+    assert panel._sheet_row_wrap.isHidden() and panel._left_pane.isHidden()
+    assert panel.header_card.isHidden() and panel.scroll.isHidden()
+    assert not panel.section_diagram.isHidden()
+    panel.set_workspace_mode('basic')
+    assert not panel._sheet_row_wrap.isHidden() and not panel.header_card.isHidden() and not panel.scroll.isHidden()
+
+    # 4. _CollapsibleGroupBox 收合展開使用 _body 容器，不破壞子元件可見狀態
+    from PySide6.QtWidgets import QLabel
+    from bridgerepair.ui.overview_panel import _CollapsibleGroupBox
+    gb = _CollapsibleGroupBox('基本識別與定位', collapsed=True, summary='摘要')
+    lbl = QLabel('欄位A')
+    gb.body_layout().addWidget(lbl)
+    gb.apply_initial_collapse()
+    assert gb._body.isHidden() and not lbl.isHidden()   # 子元件本身未遭 setVisible(False) 污染
+    gb.set_collapsed(False)
+    assert not gb._body.isHidden()
+
+    # 5. 橋台立面與橋墩立面水流箭頭具備拖曳偏移狀態
+    sd.bridge_canvas.set_flow_direction(FLOW_L2R)
+    sd.pier_canvas.set_flow_direction(FLOW_L2R)
+    assert hasattr(sd.bridge_canvas, '_flow_rel') and hasattr(sd.pier_canvas, '_flow_rel')
+    panel.deleteLater()
+
+
 def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_path):
     """v2.21.002：放大以游標焦點為中心（不再跳回左上角）；橫斷面／側視有引線說明時預留右側文字欄。"""
     from PySide6.QtCore import QPointF
@@ -1815,11 +2110,13 @@ def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_pat
     panel.resize(1500, 950)
     panel.set_workbook(bridges, sheets, has_file=True)
     panel.show_bridge_detail(bridges[0], None)
+    panel.set_workspace_mode('draw')
     panel.show()
     sd = panel.section_diagram
 
     # 1. 放大：焦點下的世界座標不變（首次放大時捲軸範圍尚未更新也不可跳到左上角）
     sd.show_tab(0)
+    sd.show_abut_cb.setChecked(False)
     pump(30)
     za, c = sd.bridge_zoom, sd.bridge_canvas
     vp = za.viewport()
@@ -1910,6 +2207,7 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     panel.resize(1500, 950)
     panel.set_workbook(bridges, sheets, has_file=True)
     panel.show_bridge_detail(bridges[0], None)
+    panel.set_workspace_mode('draw')
     panel.show()
     sd = panel.section_diagram
     sd.show_tab(0)
@@ -2032,9 +2330,11 @@ def test_v223000_click_callout_text_opens_note_and_uhpc_st9b(tmp_path):
     panel.resize(1500, 950)
     panel.set_workbook(bridges, sheets, has_file=True)
     panel.show_bridge_detail(bridges[0], None)
+    panel.set_workspace_mode('draw')
     panel.show()
     sd = panel.section_diagram
     sd.show_tab(0)
+    sd.show_abut_cb.setChecked(False)
     sd.set_annotations([
         DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=2.0, y=0.0, width=1.5, height=0.5, target_no='No.2'),
     ])
@@ -2100,9 +2400,11 @@ def test_v223001_left_callout_dragged_right_flips_side_and_rail_connects(tmp_pat
     panel.resize(1500, 950)
     panel.set_workbook(bridges, sheets, has_file=True)
     panel.show_bridge_detail(bridges[0], None)
+    panel.set_workspace_mode('draw')
     panel.show()
     sd = panel.section_diagram
     sd.show_tab(0)
+    sd.show_abut_cb.setChecked(False)
     sd.set_annotations([DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=1.0, y=0.0, width=0.6,
                                          height=0.4, target_no='No.4', leader_side='left')])
     pump(30)
@@ -2288,16 +2590,336 @@ def test_v226_side_girder_code_span_labels_layout_list_and_compact_header(tmp_pa
     it2 = next(lw.item(i) for i in range(lw.count()) if lw.item(i).data(Qt.ItemDataRole.UserRole) == key)
     assert it2.checkState() != before
 
-    # 4. 收合基本資料：第 2 排隱藏、匯出 ZWCAD／更多移到第 1 排；展開後放回
+    # 4. 收合基本資料：第 2 排隱藏（v3.30 攤平更多選單並移除重複的匯出 ZWCAD／開啟資料夾按鈕）；展開後恢復
     panel.set_form_visible(False)
     pump(5)
     assert panel.actions_bar.isHidden()
-    assert panel._title_row.indexOf(panel.export_zwcad_btn) >= 0 and panel._title_row.indexOf(panel.more_btn) >= 0
-    assert panel.export_zwcad_btn.isVisible() and not panel.save_btn.isVisible()
+    assert panel.export_zwcad_btn.isHidden() and panel.more_btn.isHidden()
+    assert not panel.save_btn.isVisible()
     panel.set_form_visible(False)          # 重複呼叫不重複搬移
     panel.set_form_visible(True)
     pump(5)
     assert not panel.actions_bar.isHidden()
-    assert panel._actions_row.indexOf(panel.export_zwcad_btn) >= 0 and panel._title_row.indexOf(panel.export_zwcad_btn) < 0
-    assert panel.save_btn.isVisible()
+    assert panel.save_btn.isVisible() and panel.import_cad_btn.isVisible() and panel.revert_btn.isVisible()
     panel.deleteLater()
+
+
+def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path):
+    """v3.30：總表選單圖示對齊、基本資料獨立精簡預覽、移除儲存當前、全橋裁切局部斷面與護欄篩選、CAD通則不斷句。"""
+    import ezdxf
+    from bridgerepair.core.cad.primitives import _setup_doc, _wrap_cjk_text
+    from bridgerepair.core.cad.views import _draw_local_bent_detail, _railing_detail_metrics
+    from bridgerepair.core.section import (
+        RAILING_OPEN_2PIPE, RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, compute_section_model,
+    )
+    from bridgerepair.ui import icons
+    from bridgerepair.ui.basic_preview import BasicPreviewWidget
+
+    QApplication.instance() or QApplication([])
+    # 1. 總表選單圖示對齊（↻ 與 📌 均轉為 Lucide 線條圖示）
+    assert icons.split_emoji('↻ 重新載入總表')[0] == 'refresh-cw'
+    assert icons.split_emoji('📌 設定本橋維修資料夾…')[0] == 'map-pin'
+
+    # 2. 基本資料獨立精簡預覽（3 分頁：橫斷面／橋跨平面／橋台立面）與「看橋台圖」直達
+    panel = OverviewPanel()
+    assert isinstance(panel.basic_preview, BasicPreviewWidget)
+    assert panel.basic_preview.tabs.count() == 3
+    assert panel.form_toggle_btn.isHidden() and panel.folder_btn.isHidden() and panel.more_btn.isHidden()
+    panel.set_workspace_mode('basic')
+    assert panel._diagram_stack.currentWidget() is panel.basic_preview
+    panel._open_abut_diagram_tab()
+    assert panel.basic_preview.tabs.currentIndex() == BasicPreviewWidget.TAB_ABUT
+    panel.set_workspace_mode('draw')
+    assert panel._diagram_stack.currentWidget() is panel.section_diagram
+
+    # 3. 繪圖工作區：預設顯示橋台、隱藏「💾 儲存當前」
+    sd = panel.section_diagram
+    assert sd.show_abut_cb.isChecked()
+    assert sd._make_save_btn().isHidden()
+
+    # 4. 護欄局部斷面：僅「舊式穿透式護欄」隱藏；雙管(55cm)／三管(75cm)顯示並正確扣除底座高與底座寬
+    sec_3p = compute_section_model({
+        'spans': '1', 'length': '15', 'full_width': '9.0', 'width_min': '8.2',
+        'railing_type': RAILING_OPEN_3PIPE, 'railing': '1.25',
+        'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25',
+    })
+    m3 = _railing_detail_metrics(sec_3p)
+    assert m3['pipe_count'] == 3 and abs(m3['pipe_h'] - 0.75) < 1e-6
+    assert abs(m3['conc_h'] - 0.50) < 1e-6 and abs(m3['base_w'] - 0.40) < 1e-6
+    sd.set_model(sec_3p)
+    assert not sd._local_detail_chks['detail_nj_typeb'].isHidden()
+
+    sec_2p = compute_section_model({
+        'spans': '1', 'length': '15', 'full_width': '9.0', 'width_min': '8.2',
+        'railing_type': RAILING_OPEN_2PIPE, 'railing': '1.10',
+        'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25',
+    })
+    m2 = _railing_detail_metrics(sec_2p)
+    assert m2['pipe_count'] == 2 and abs(m2['pipe_h'] - 0.55) < 1e-6 and abs(m2['conc_h'] - 0.55) < 1e-6
+    sd.set_model(sec_2p)
+    assert not sd._local_detail_chks['detail_nj_typeb'].isHidden()
+
+    sec_old = compute_section_model({
+        'spans': '1', 'length': '15', 'full_width': '8.2', 'width_min': '7.6',
+        'railing_type': RAILING_OPEN_OLD, 'railing': '0.90',
+        'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25',
+    })
+    sd.set_model(sec_old)
+    assert sd._local_detail_chks['detail_nj_typeb'].isHidden()
+
+    # 5. CAD 局部斷面輸出紅色 HATCH 填充（color=1, ANSI31）
+    doc = ezdxf.new('R2010')
+    _setup_doc(doc)
+    msp = doc.modelspace()
+    _draw_local_bent_detail(msp, sec_3p, 'detail_nj_typeb', 0.0, 0.0, k=1.0, h_slab_cm=20, repair_pos='outer')
+    hatches = list(msp.query('HATCH'))
+    assert hatches and all(h.dxf.color == 1 for h in hatches)
+
+    # 6. CJK 斷行保護避頭點與英數單位不斷詞
+    wrapped = _wrap_cjk_text('修補高度平均30cm，依實作數量結算。', 0.4, 3.6)
+    for ln in wrapped.split('\n'):
+        assert not ln.startswith(('，', '。'))
+    assert '30cm' in wrapped
+    panel.deleteLater()
+
+
+def test_v340_h_beam_steel_box_concrete_box_diaphragm_edit_and_steel_wording():
+    """v3.40：1080P欄寬、單梁詳圖與橫隔梁斜板、數字清空重打、局部斷面真梁型、鋼結構除銹塗裝、H型鋼/鋼箱/混凝土箱。"""
+    import ezdxf
+    from PySide6.QtGui import QImage, QPainter
+    from bridgerepair.core.cad.primitives import _setup_doc
+    from bridgerepair.core.cad.views import _draw_local_bent_detail, _draw_one_girder_dxf
+    from bridgerepair.core.section import (
+        KIND_CONCRETE_BOX, KIND_PCI, KIND_STEEL_BOX, KIND_STEEL_I,
+        compute_section_model, match_h_beam_spec, match_steel_box_spec,
+    )
+    from bridgerepair.ui.diaphragm_editor import DiaphragmEditor
+
+    QApplication.instance() or QApplication([])
+    # 1. H 型鋼 CNS／錦德公稱對應與非公稱推估＋手動覆寫
+    sp500 = match_h_beam_spec(0.50)
+    assert sp500['nominal'] is True and sp500['H'] == 500 and sp500['B'] == 200 and sp500['t1'] == 10.0 and sp500['t2'] == 16.0
+    sp550 = match_h_beam_spec(0.55)
+    assert sp550['nominal'] is False and 10.0 <= sp550['t1'] <= 11.0 and 16.0 <= sp550['t2'] <= 17.0
+    sp_ov = match_h_beam_spec(0.55, manual_text='H=550 B=220 t1=12 t2=20')
+    assert sp_ov['B'] == 220 and sp_ov['t1'] == 12.0 and sp_ov['t2'] == 20.0
+
+    # 2. 鋼箱型梁壁厚 t 預設採同梁高 H 型鋼之 t2（H=800 → t2=26mm）
+    sb800 = match_steel_box_spec(0.80, 0.60)
+    assert sb800['H'] == 800 and sb800['B'] == 600 and sb800['t'] == 26.0
+
+    # 3. 鋼結構 H 型鋼／鋼箱型梁／混凝土箱型梁分類與繪圖
+    sec_h = compute_section_model({
+        'spans': '1', 'length': '15', 'full_width': '8.0', 'width_min': '7.4',
+        'girder_type': 'I型梁', 'girder_material': '鋼結構', 'girder_count': '4', 'girder_height': '0.50', 'deck': '0.20',
+    })
+    assert sec_h.kind == KIND_STEEL_I and sec_h.is_steel and abs(sec_h.girder_width - 0.20) < 1e-6
+
+    sec_sb = compute_section_model({
+        'spans': '1', 'length': '25', 'full_width': '9.0', 'width_min': '8.2',
+        'girder_type': '箱型梁', 'girder_material': '鋼結構', 'girder_count': '2', 'girder_height': '0.80', 'girder_width': '0.60', 'deck': '0.22',
+    })
+    assert sec_sb.kind == KIND_STEEL_BOX and sec_sb.is_steel and sec_sb.steel_spec['t'] == 26.0
+
+    sec_cb = compute_section_model({
+        'spans': '1', 'length': '35', 'full_width': '11.3', 'width_min': '10.2',
+        'girder_type': '箱型梁', 'girder_material': '預力混凝土', 'girder_height': '2.8', 'deck': '0.25',
+    })
+    assert sec_cb.kind == KIND_CONCRETE_BOX and not sec_cb.is_steel and sec_cb.box_spec is not None
+
+    # 4. 鋼結構局部斷面不含「修補」字樣，改用除銹塗裝；PCI 局部斷面依真實 PCI 輪廓繪製
+    panel = OverviewPanel()
+    assert panel.scroll.minimumWidth() >= 460
+    assert hasattr(panel.basic_preview, 'girder_detail') and hasattr(panel.basic_preview, 'show_diaph_cb')
+    sd = panel.section_diagram
+    sd.set_model(sec_h)
+    assert '除銹塗裝' in sd._local_detail_chks['detail_girder_sides'].text()
+    assert '修補' not in sd._local_detail_chks['detail_girder_sides'].text()
+
+    doc = ezdxf.new('R2010')
+    _setup_doc(doc)
+    msp = doc.modelspace()
+    _draw_local_bent_detail(msp, sec_h, 'detail_girder_sides', 0.0, 0.0, k=1.0)
+    mtexts = [e.text for e in msp.query('MTEXT')]
+    assert any('塗裝剝落' in t and '修補' not in t for t in mtexts)
+    _draw_one_girder_dxf(msp, sec_sb.kind, 10.0, 0.0, 0.6, 0.8, 0.0, None, steel_spec=sec_sb.steel_spec)
+    _draw_one_girder_dxf(msp, sec_cb.kind, 20.0, 0.0, 5.0, 2.8, 0.0, None, box_spec=sec_cb.box_spec)
+
+    # 5. 基本資料橫斷面顯示橫隔梁（含 T 梁斜板高）與單梁詳圖繪製不報錯
+    sec_t = compute_section_model({
+        'spans': '1', 'length': '15', 'full_width': '8.5', 'width_min': '7.7',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '3',
+        'girder_height': '1.0', 'girder_width': '0.4', 't_haunch_height': '0.15', 'deck': '0.22',
+    })
+    panel.basic_preview.set_model(sec_t)
+    panel.basic_preview.show_diaph_cb.setChecked(True)
+    assert panel.basic_preview.sec_canvas.diaphragms_shown()
+    for cv in (panel.basic_preview.sec_canvas, panel.basic_preview.girder_detail):
+        img = QImage(600, 320, QImage.Format.Format_ARGB32)
+        p = QPainter(img)
+        cv.render_to(p, img.rect())
+        p.end()
+
+    # 6. 橫隔梁高度輸入框可先清空再輸入 0.4，不會被強制跳回 0.6
+    de = DiaphragmEditor()
+    de.set_context_and_spec(sec_t, '')
+    de.height_edit.setText('')
+    assert de.height_edit.text() == ''
+    de.height_edit.setText('0.')
+    assert de.height_edit.text() == '0.'
+    de.height_edit.setText('0.4')
+    assert abs(de.current_spec()['height_m'] - 0.4) < 1e-6
+    panel.deleteLater()
+
+
+def test_v350_box_culvert_double_row_pier_and_persistence(tmp_path):
+    """v3.50：箱涵構造配對／四方體上下截角／端牆與中隔板、多柱式雙排柱、製圖區讀檔回填與舊標註保護。"""
+    from PySide6.QtGui import QImage, QPainter
+    from bridgefill.site import pages as bf_pages
+    from bridgerepair.core.annotations import VIEW_SECTION, DefectAnnotation
+    from bridgerepair.core.pier import PIER_MULTI_COL, compute_pier_model
+    from bridgerepair.core.section import KIND_BOX_CULVERT, compute_section_model
+    from bridgerepair.core.sheet_layout import SheetLayoutPlan
+    from bridgerepair.ui.pier_canvas import PierElevationCanvas
+    from bridgerepair.ui.pier_editor import PierEditor
+
+    QApplication.instance() or QApplication([])
+    # 1. autofill 箱涵網頁欄位與頂板／底板解析
+    assert '箱涵名稱' in bf_pages.box_labels('橋梁名稱')
+    assert bf_pages.unbox_label('箱涵總長圖') == '橋梁總長'
+    html_slab = '<table id="main"><tr><th>底板編號</th><th>底板厚度(公分)</th></tr><tr><td>B1</td><td>35</td></tr></table>'
+    assert bf_pages.parse_slabs(html_slab) == [('B1', 35)]
+
+    # 2. 箱涵模型與基本資料動態標籤（面板厚→頂板厚；多跨顯示中隔板厚、單跨隱藏中隔板厚）
+    culv2 = compute_section_model({
+        'spans': '2', 'length': '8.0', 'full_width': '9.5', 'width_min': '8.8',
+        'girder_type': '箱涵', 'deck': '0.35', 'bottom_slab': '0.40',
+        'headwall_thickness': '0.35', 'midwall_thickness': '0.30', 'height_now': '2.2',
+    })
+    assert culv2.kind == KIND_BOX_CULVERT and culv2.girder_count == 0 and culv2.culvert_spans == 2
+    assert abs(culv2.bottom_slab_thickness - 0.40) < 1e-6 and abs(culv2.headwall_thickness - 0.35) < 1e-6
+    assert abs(culv2.midwall_thickness - 0.30) < 1e-6 and abs(culv2.culvert_clear_h - 2.2) < 1e-6
+
+    panel = OverviewPanel()
+    panel.basic_preview.set_model(culv2)
+    for cv in (panel.basic_preview.sec_canvas, panel.basic_preview.girder_detail):
+        img = QImage(640, 360, QImage.Format.Format_ARGB32)
+        p = QPainter(img)
+        cv.render_to(p, img.rect())
+        p.end()
+
+    # 3. 多柱式橋墩雙排柱（col_rows=2, row_spacing_m）
+    sec_t = compute_section_model({
+        'spans': '2', 'length': '30', 'full_width': '10.0', 'width_min': '9.2',
+        'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '1.0', 'girder_width': '0.4', 'deck': '0.22',
+    })
+    pe = PierEditor()
+    pe.set_context_and_spec(sec_t, '', span_count=2)
+    pe.type_box.setCurrentText(PIER_MULTI_COL)
+    assert not pe.double_row_cb.isHidden()
+    pe.double_row_cb.setChecked(True)
+    pe.row_sp_edit.setText('2.4')
+    pe.row_sp_edit.editingFinished.emit()
+    pm = compute_pier_model(sec_t, pe.current_spec(), span_count=2)
+    assert pm.col_rows == 2 and abs(pm.row_spacing_m - 2.4) < 1e-6 and '雙排柱' in pm.note
+    pc = PierElevationCanvas()
+    pc.set_models(sec_t, pm)
+    img_p = QImage(640, 360, QImage.Format.Format_ARGB32)
+    qp = QPainter(img_p)
+    pc.render_to(qp, img_p.rect())
+    qp.end()
+
+    # 4. 舊橋未分組橫斷面標註不誤藏 ＋ 局部斷面讀檔完整回填 H／位置／截斷線
+    sd = panel.section_diagram
+    sd.set_annotations([DefectAnnotation(id='old1', view=VIEW_SECTION, x=1.0, y=0.0, width=0.5, height=0.3)])
+    sd.apply_diagram_state({})
+    assert not sd.show_abut_cb.isChecked()
+    sd.set_model(sec_t)
+    sd.set_sheet_layout_context(bridge_name='測試橋', full_width_m=10.0, span_length_m=15.0)
+    saved_plan = SheetLayoutPlan.from_dict(sd.sheet_layout().to_dict())
+    saved_plan.detail_h_girder_cm = 35
+    saved_plan.detail_h_slab_cm = 15
+    saved_plan.enabled_local_details = ['detail_girder_sides']
+    saved_plan.detail_break_cm = {'detail_girder_sides': 60}
+    saved_plan.detail_positions = {'detail_girder_sides': 'outer'}
+    sd.set_sheet_layout_context(bridge_name='測試橋', full_width_m=10.0, span_length_m=15.0, saved_plan=saved_plan)
+    assert sd.local_hg_spin.value() == 35 and sd.local_hs_spin.value() == 15
+    assert sd.local_break_spin.value() == 60 and sd.local_pos_box.currentData() == 'outer'
+
+    # 5. v3.50.001：修改梁寬與懸臂板寬時即時重算梁間板寬與梁間距（無需先清空）
+    lst = tmp_path / 'recalc.xlsx'
+    repair_list.create_workbook(lst, [('北港待維修橋梁總表', ['測試橋'])])
+    b0 = repair_list.read_list(lst)[0]
+    repair_list.save_manual_edits(lst, b0, {
+        'spans': '1', 'length': '15', 'full_width': '8.5', 'width_min': '7.7',
+        'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'girder_count': '3',
+        'girder_height': '1.0', 'girder_width': '0.5', 'cantilever_width': '1.0', 'deck': '0.25',
+    })
+    bs, shs = repair_list.read_workbook(lst)
+    panel.set_workbook(bs, shs, has_file=True)
+    panel.show_bridge_detail(bs[0], None)
+    # 初始：8.5 - 2*1.0 - 3*0.5 = 5.0 → inner=2.5, spacing=3.0
+    panel._by_key['cantilever_width'].setText('1.0')
+    assert panel._text_of_key('inner_slab_width') == '2.5' and panel._text_of_key('girder_spacing') == '3'
+    # 不清空直接修改梁寬 0.5 → 0.7：8.5 - 2*1.0 - 3*0.7 = 4.4 → inner=2.2, spacing=2.9
+    panel._by_key['girder_width'].setText('0.7')
+    assert panel._text_of_key('inner_slab_width') == '2.2' and panel._text_of_key('girder_spacing') == '2.9'
+    # 不清空直接修改懸臂板寬 1.0 → 1.2：8.5 - 2*1.2 - 3*0.7 = 4.0 → inner=2.0, spacing=2.7
+    panel._by_key['cantilever_width'].setText('1.2')
+    assert panel._text_of_key('inner_slab_width') == '2' and panel._text_of_key('girder_spacing') == '2.7'
+    panel.deleteLater()
+
+
+def test_v360_rearrange_photos_and_adjacent_photo_swap():
+    """v3.60：出圖排版「📐 重排照片」消除重疊不動非照片區塊 ＋ 照片上下左右相鄰互換。"""
+    from bridgerepair.core.sheet_layout import (
+        BLOCK_LOCATION, BLOCK_PHOTO, LayoutBlock, SheetLayoutPlan,
+        rearrange_page_photos, swap_adjacent_photo,
+    )
+    from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
+
+    QApplication.instance() or QApplication([])
+    plan = SheetLayoutPlan(scale=100)
+    loc = LayoutBlock(id='location', kind=BLOCK_LOCATION, label='位置圖', page=0, x=1.2, y=35.0, width=22.0, height=18.0)
+    # 故意讓 6 張照片重疊在同一個座標 (30, 40)
+    photos = [
+        LayoutBlock(id=f'photo_{i + 1}', kind=BLOCK_PHOTO, label=f'照片{i + 1}', page=0,
+                    x=30.0, y=40.0, width=10.0, height=8.0, photo_filename=f'p{i + 1}.jpg')
+        for i in range(6)
+    ]
+    plan.blocks = [loc] + photos
+
+    # 1. rearrange_page_photos：消除所有重疊、保留位置圖不動
+    assert rearrange_page_photos(plan, 0)
+    assert (loc.x, loc.y) == (1.2, 35.0)
+    coords = [(round(p.x, 2), round(p.y, 2)) for p in photos]
+    assert len(set(coords)) == 6  # 6 張照片皆有獨立不重疊格位
+
+    # 2. swap_adjacent_photo：右換、左換、下換、上換
+    p1_xy_0 = (photos[0].x, photos[0].y)
+    p2_xy_0 = (photos[1].x, photos[1].y)
+    swapped_r = swap_adjacent_photo(plan, 'photo_1', 'right')
+    assert swapped_r == 'photo_2'
+    assert (photos[0].x, photos[0].y) == p2_xy_0 and (photos[1].x, photos[1].y) == p1_xy_0
+    assert swap_adjacent_photo(plan, 'photo_1', 'left') == 'photo_2'
+    assert (photos[0].x, photos[0].y) == p1_xy_0
+    # 最左上方照片往左或往上無鄰居 → 回傳 None
+    assert swap_adjacent_photo(plan, 'photo_1', 'left') is None
+    assert swap_adjacent_photo(plan, 'photo_1', 'up') is None
+    # 往下與第二列相鄰照片互換
+    swapped_d = swap_adjacent_photo(plan, 'photo_1', 'down')
+    assert swapped_d is not None and swapped_d != 'photo_1'
+    assert swap_adjacent_photo(plan, 'photo_1', 'up') == swapped_d
+
+    # 3. SheetLayoutComposer UI：重排照片按鈕與選取照片時顯示四方向互換鈕
+    comp = SheetLayoutComposer()
+    comp.set_bridge_context(
+        bridge_name='測試橋', full_width_m=8.5, span_length_m=15.0,
+        photos=[{'file': f'p{i + 1}.jpg', 'caption': f'照片{i + 1}'} for i in range(6)],
+        saved_plan=plan,
+    )
+    assert hasattr(comp, 'rearrange_photos_btn') and set(comp._photo_swap_btns.keys()) == {'left', 'right', 'up', 'down'}
+    comp._on_canvas_block_selected('photo_1')
+    assert not comp.photo_swap_lbl.isHidden()
+    assert comp.swap_selected_photo('right') is True
+    comp.deleteLater()
