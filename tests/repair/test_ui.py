@@ -49,7 +49,7 @@ def test_gis_capture_centers_and_crops(tmp_path, profile):
     dest = tmp_path / 'loc' / '位置圖.png'
     url = (tmp_path / 'basic.html').as_uri().replace('basic.html', 'basic.html?{id}')
     dialog = GisCaptureDialog(profile, '31132', dest, width=200, height=150, zoom=16, offset=0, margin=(40, 30),
-                              settle_ms=100, timeout_ms=15000, urls=(url,))
+                              settle_ms=1500, timeout_ms=15000, urls=(url,))   # 與正式預設相同：太短時慢速主機會截到空白
     import bridgerepair.ui.gis_capture as module
     saved = dialog.capture(auto=True)
     assert saved == dest and dest.is_file()
