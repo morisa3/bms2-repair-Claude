@@ -388,7 +388,7 @@ class _SheetBuilder:
             span_length_m=span_len,
             span_count=span_count,
             girder_height_m=layout_girder_height(sec),
-            pier_height_m=float(pier.pier_height_m if pier is not None else 3.5),
+            pier_height_m=float(pier.pier_height_m + pier.lower_cap_height_m if pier is not None else 3.5),
             photos=photos,
             annotation_count=len(anns),
             scale=scale,

@@ -8,8 +8,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.pier import (
-    PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_TYPES, PIER_WALL,
-    default_inner_anti_fall_width, default_pier_spec, normalize_pier_type, resolve_pier_spec,
+    DOUBLE_ROW_TYPES, PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_TYPES, PIER_WALL,
+    default_lower_cap_short_m, default_inner_anti_fall_width, default_pier_spec, normalize_pier_type, resolve_pier_spec,
 )
 from ..core.section import SectionModel, fmt_num, to_float
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
@@ -92,6 +92,9 @@ class PierEditor(QWidget):
                                                  '頭尾橫隔梁位於此投影內，其一半計入跨長')
         self.cap_short_edit.setPlaceholderText('自動')
         self.cap_h_edit = self._num_edit('0.8', '帽梁中央高度（m）')
+        self.low_short_edit = self._num_edit('', '下帽梁短邊投影長（順橋向；留空＝自動，m）。長邊與上帽梁相同')
+        self.low_short_edit.setPlaceholderText('自動')
+        self.low_h_edit = self._num_edit('0.8', '下帽梁高度（m）')
         self.cap_end_h_edit = self._num_edit('0.55', '(單)柱式斜肩帽梁兩端高度（m）')
         self.pier_h_edit = self._num_edit('3.0', '墩高／梁下淨高（預設由本期梁下淨高帶入，m）')
         self.bearing_h_edit = self._num_edit('0.15', '主梁底支承墊高度（m）')
@@ -107,6 +110,8 @@ class PierEditor(QWidget):
             ('cap_width_m', '長邊投影(m)', self.cap_w_edit),
             ('cap_short_m', '短邊投影(m)', self.cap_short_edit),
             ('cap_height_m', '帽梁高(m)', self.cap_h_edit),
+            ('lower_cap_short_m', '下帽梁短邊(m)', self.low_short_edit),
+            ('lower_cap_height_m', '下帽梁高(m)', self.low_h_edit),
             ('cap_end_height_m', '帽梁端高(m)', self.cap_end_h_edit),
             ('pier_height_m', '墩高/淨高(m)', self.pier_h_edit),
             ('bearing_height_m', '支承墊高(m)', self.bearing_h_edit),
@@ -134,11 +139,15 @@ class PierEditor(QWidget):
         self.footing_cb = QCheckBox('底部基礎／承台')
         self.footing_cb.toggled.connect(self._on_any_changed)
         self.double_row_cb = QCheckBox('雙排柱（順橋向 2 排）')
-        self.double_row_cb.setToolTip('(多)柱式橋墩勾選後改為雙排柱配置，並可填寫雙排縱向中心距')
-        self.double_row_cb.toggled.connect(self._on_double_row_toggled)
+        self.double_row_cb.setToolTip('樁排架式／(多)柱式橋墩勾選後改為順橋向兩排，並可填寫雙排縱向中心距')
+        self.double_row_cb.toggled.connect(self._on_layout_option_toggled)
+        self.split_cb = QCheckBox('分上／下帽梁')
+        self.split_cb.setToolTip('上窄下寬的帽梁：上、下帽梁長邊相同，分別輸入短邊投影與高度；形狀見「橋墩側視圖」')
+        self.split_cb.toggled.connect(self._on_layout_option_toggled)
         self.tie_cb = QCheckBox('含橫繫梁（排架）')
         self.tie_cb.toggled.connect(self._on_any_changed)
         opt_row.addWidget(self.cap_cb)
+        opt_row.addWidget(self.split_cb)
         opt_row.addWidget(self.double_row_cb)
         opt_row.addWidget(self.footing_cb)
         opt_row.addWidget(self.tie_cb)
@@ -290,23 +299,41 @@ class PierEditor(QWidget):
     def _visible_keys_for_type(self, ptype: str) -> tuple[str, ...]:
         if ptype == PIER_SINGLE_COL:
             return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'cap_end_height_m', 'pier_height_m', 'col_width_m', 'bearing_height_m')
-        if ptype == PIER_MULTI_COL:
-            if hasattr(self, 'double_row_cb') and self.double_row_cb.isChecked():
-                return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'pier_height_m', 'col_count', 'col_width_m', 'col_spacing_m', 'row_spacing_m', 'bearing_height_m')
-            return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'pier_height_m', 'col_count', 'col_width_m', 'col_spacing_m', 'bearing_height_m')
-        if ptype == PIER_PILE_BENT:
-            return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'pier_height_m', 'col_count', 'col_width_m', 'col_spacing_m', 'bearing_height_m')
-        # PIER_WALL
-        return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'pier_height_m', 'col_width_m', 'bearing_height_m')
+        keys = ('cap_width_m', 'cap_short_m', 'cap_height_m')
+        if self.split_cb.isChecked():
+            keys += ('lower_cap_short_m', 'lower_cap_height_m')
+        if ptype in DOUBLE_ROW_TYPES:
+            keys += ('pier_height_m', 'col_count', 'col_width_m', 'col_spacing_m')
+            if self.double_row_cb.isChecked():
+                keys += ('row_spacing_m',)
+        else:       # PIER_WALL
+            keys += ('pier_height_m', 'col_width_m')
+        return keys + ('bearing_height_m',)
+
+    def _refresh_auto_hints(self):
+        """留空欄位的灰字：雙排縱距與下帽梁短邊的自動值（與 compute_pier_model 同一規則）。"""
+        col_w = to_float(self.col_w_edit.text()) or 1.0
+        auto_row = max(1.5, col_w * 2.0)
+        self.row_sp_edit.setPlaceholderText(f'自動 {fmt_num(auto_row, 2)}')
+        upper = to_float(self.cap_short_edit.text()) or 2 * (getattr(self, '_abut_seat_m', None) or 0.60)
+        low = default_lower_cap_short_m(upper, 2 if self.double_row_cb.isChecked() else 1,
+                                        to_float(self.row_sp_edit.text()) or auto_row, col_w)
+        self.low_short_edit.setPlaceholderText(f'自動 {fmt_num(low, 2)}')
 
     def _reflow_dim_grid(self, ptype: str):
         vis = self._visible_keys_for_type(ptype)
         # 依橋墩型式微調標籤文字讓工程語意更精準
+        split = 'lower_cap_height_m' in vis
+        for k, lbl, _ed in self._field_defs:
+            if k == 'cap_short_m':
+                lbl.setText('上帽梁短邊(m)' if split else '短邊投影(m)')
+            elif k == 'cap_height_m':
+                lbl.setText('上帽梁高(m)' if split else '帽梁高(m)')
         col_w_lbl = next(lbl for k, lbl, _ed in self._field_defs if k == 'col_width_m')
         col_cnt_lbl = next(lbl for k, lbl, _ed in self._field_defs if k == 'col_count')
         col_sp_lbl = next(lbl for k, lbl, _ed in self._field_defs if k == 'col_spacing_m')
         if ptype == PIER_PILE_BENT:
-            col_cnt_lbl.setText('排樁數量')
+            col_cnt_lbl.setText('每排樁數' if self.double_row_cb.isChecked() else '排樁數量')
             col_w_lbl.setText('樁徑/寬(m)')
             col_sp_lbl.setText('樁距(m)')
         elif ptype == PIER_WALL:
@@ -314,7 +341,7 @@ class PierEditor(QWidget):
         elif ptype == PIER_SINGLE_COL:
             col_w_lbl.setText('墩柱徑/寬(m)')
         else:
-            col_cnt_lbl.setText('墩柱數量')
+            col_cnt_lbl.setText('每排柱數' if self.double_row_cb.isChecked() else '墩柱數量')
             col_w_lbl.setText('柱徑/寬(m)')
             col_sp_lbl.setText('柱距(m)')
 
@@ -341,8 +368,11 @@ class PierEditor(QWidget):
         tidx = self.type_box.findText(ptype)
         if tidx >= 0:
             self.type_box.setCurrentIndex(tidx)
-        is_double = (ptype == PIER_MULTI_COL) and int(round(to_float(self._spec.get('col_rows')) or 1)) >= 2
-        self.double_row_cb.setVisible(ptype == PIER_MULTI_COL)
+        is_double = (ptype in DOUBLE_ROW_TYPES) and int(round(to_float(self._spec.get('col_rows')) or 1)) >= 2
+        self.double_row_cb.setVisible(ptype in DOUBLE_ROW_TYPES)
+        self.double_row_cb.setText(f'雙排{"樁" if ptype == PIER_PILE_BENT else "柱"}（順橋向 2 排）')
+        self.split_cb.setVisible(ptype != PIER_SINGLE_COL)
+        self.split_cb.setChecked(ptype != PIER_SINGLE_COL and bool(self._spec.get('cap_split', False)))
         self.double_row_cb.setChecked(is_double)
         self._reflow_dim_grid(ptype)
 
@@ -352,6 +382,9 @@ class PierEditor(QWidget):
         seat = getattr(self, '_abut_seat_m', None) or 0.60
         self.cap_short_edit.setPlaceholderText(f'自動 {fmt_num(2 * seat, 2)}')
         self.cap_h_edit.setText(fmt_num(self._spec.get('cap_height_m'), 2))
+        raw_ls = to_float(self._spec.get('lower_cap_short_m'))
+        self.low_short_edit.setText(fmt_num(raw_ls, 2) if (raw_ls and raw_ls > 0) else '')
+        self.low_h_edit.setText(fmt_num(to_float(self._spec.get('lower_cap_height_m')) or 0.80, 2))
         self.cap_end_h_edit.setText(fmt_num(self._spec.get('cap_end_height_m'), 2))
         self.pier_h_edit.setText(fmt_num(self._spec.get('pier_height_m'), 2))
         self.bearing_h_edit.setText(fmt_num(self._spec.get('bearing_height_m'), 2))
@@ -361,6 +394,7 @@ class PierEditor(QWidget):
         self.col_sp_edit.setText(fmt_num(sp_val, 2) if (sp_val and sp_val > 0) else '')
         rsp_val = to_float(self._spec.get('row_spacing_m'))
         self.row_sp_edit.setText(fmt_num(rsp_val, 2) if (rsp_val and rsp_val > 0) else '')
+        self._refresh_auto_hints()
 
         self.cap_cb.setVisible(ptype == PIER_WALL)
         self.cap_cb.setChecked(bool(self._spec.get('has_cap_beam', True)))
@@ -429,12 +463,15 @@ class PierEditor(QWidget):
             'cap_width_m': to_float(self.cap_w_edit.text()) or (self._sec.full_width or 8.5),
             'cap_short_m': fmt_num(to_float(self.cap_short_edit.text()), 3) if (to_float(self.cap_short_edit.text()) or 0) > 0 else '',
             'cap_height_m': to_float(self.cap_h_edit.text()) or 0.80,
+            'cap_split': ptype != PIER_SINGLE_COL and self.split_cb.isChecked(),
+            'lower_cap_short_m': fmt_num(to_float(self.low_short_edit.text()), 3) if (to_float(self.low_short_edit.text()) or 0) > 0 else '',
+            'lower_cap_height_m': to_float(self.low_h_edit.text()) or 0.80,
             'cap_end_height_m': to_float(self.cap_end_h_edit.text()) or 0.55,
             'has_cap_beam': bool(self.cap_cb.isChecked()) if ptype == PIER_WALL else True,
             'pier_height_m': to_float(self.pier_h_edit.text()) or 3.0,
             'bearing_height_m': to_float(self.bearing_h_edit.text()) if self.bearing_h_edit.text().strip() else 0.15,
             'col_count': max(1, int(round(to_float(self.col_count_edit.text()) or 1))),
-            'col_rows': 2 if (ptype == PIER_MULTI_COL and self.double_row_cb.isChecked()) else 1,
+            'col_rows': 2 if (ptype in DOUBLE_ROW_TYPES and self.double_row_cb.isChecked()) else 1,
             'row_spacing_m': to_float(self.row_sp_edit.text()) or 0.0,
             'col_width_m': to_float(self.col_w_edit.text()) or 1.0,
             'col_spacing_m': to_float(self.col_sp_edit.text()) or 0.0,
@@ -455,9 +492,10 @@ class PierEditor(QWidget):
             'break_v_on': bool(self.brk_v_cb.isChecked()),
             'break_v_m': fmt_num(to_float(self.brk_v_edit.text()), 3) if (to_float(self.brk_v_edit.text()) or 0) > 0 else '',
         }
+        self._refresh_auto_hints()
         self.spec_changed.emit(dict(self._spec))
 
-    def _on_double_row_toggled(self, _checked: bool = False):
+    def _on_layout_option_toggled(self, _checked: bool = False):
         if self._loading:
             return
         self._reflow_dim_grid(normalize_pier_type(self.type_box.currentText()))
@@ -478,7 +516,7 @@ class PierEditor(QWidget):
             'has_anti_fall', 'inner_af_enabled', 'inner_af_width_m', 'inner_af_height_m',
             'left_cant_af_enabled', 'left_cant_af_width_m', 'left_cant_af_height_m',
             'right_cant_af_enabled', 'right_cant_af_width_m', 'right_cant_af_height_m',
-            'bearing_height_m', 'cap_short_m', 'break_h_on', 'break_h_m', 'break_v_on', 'break_v_m',
+            'bearing_height_m', 'cap_short_m', 'cap_split', 'lower_cap_short_m', 'lower_cap_height_m', 'break_h_on', 'break_h_m', 'break_v_on', 'break_v_m',
         ):
             fresh[keep_k] = self._spec.get(keep_k, fresh[keep_k])
         self._spec = fresh

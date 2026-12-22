@@ -24,6 +24,8 @@ PIER_SINGLE_COL = '(單)柱式'
 PIER_MULTI_COL = '(多)柱式'
 PIER_WALL = '牆(壁)式'
 
+DOUBLE_ROW_TYPES: tuple[str, ...] = (PIER_PILE_BENT, PIER_MULTI_COL)     # 可設順橋向第二排
+
 PIER_TYPES: tuple[str, ...] = (
     PIER_PILE_BENT,
     PIER_SINGLE_COL,
@@ -119,13 +121,16 @@ class PierModel:
     cap_width_m: float = 8.5          # 帽梁長邊投影長（橫橋向，預設＝全寬）
     cap_short_m: float = 1.20         # 帽梁短邊投影長（順橋向，預設＝橋台 B2／B2+B3 × 2）
     cap_short_auto: bool = True
-    cap_height_m: float = 0.80
+    cap_height_m: float = 0.80        # 帽梁總高（分上／下帽梁時＝兩者合計）
     cap_end_height_m: float = 0.55
+    cap_split: bool = False           # 帽梁分上（窄）、下（寬）兩段：長邊相同，短邊投影不同
+    lower_cap_short_m: float = 0.0    # 下帽梁短邊投影長（cap_short_m 為上帽梁）
+    lower_cap_height_m: float = 0.0
     has_cap_beam: bool = True
     pier_height_m: float = 3.0
     bearing_height_m: float = 0.15
     col_count: int = 1
-    col_rows: int = 1                 # 多柱式排數：1＝單排柱、2＝雙排柱（順橋向雙排）
+    col_rows: int = 1                 # 多柱式／樁排架式排數：1＝單排、2＝雙排（順橋向）
     row_spacing_m: float = 0.0        # 雙排柱縱向中心距（順橋向，m）
     col_width_m: float = 1.20
     col_spacing_m: float = 0.0
@@ -152,6 +157,37 @@ class PierModel:
     warnings: list[str] = field(default_factory=list)
     note: str = ''
 
+    @property
+    def upper_cap_height_m(self) -> float:
+        return self.cap_height_m - (self.lower_cap_height_m if self.cap_split else 0.0)
+
+    @property
+    def max_cap_short_m(self) -> float:
+        return max(self.cap_short_m, self.lower_cap_short_m) if self.cap_split else self.cap_short_m
+
+    def side_caps(self, top_half: float | None = None) -> list[tuple[float, float]]:
+        """側視圖（順橋向）帽梁由上而下的 [(半寬, 高)]；未設帽梁回傳空清單。"""
+        if not self.has_cap_beam:
+            return []
+        out = [(top_half or self.cap_short_m / 2.0, self.upper_cap_height_m)]
+        if self.cap_split:
+            out.append((self.lower_cap_short_m / 2.0, self.lower_cap_height_m))
+        return out
+
+    @property
+    def side_shaft_is_real(self) -> bool:
+        """順橋向墩柱寬是否為實際輸入值（排樁與雙排柱用樁徑／柱徑；其餘順橋向尺寸未知，以帽梁寬 60% 示意）。"""
+        return self.pier_type == PIER_PILE_BENT or self.col_rows >= 2
+
+    def side_shafts(self, bottom_half: float | None = None) -> list[tuple[float, float]]:
+        """側視圖墩柱／排樁相對橋墩中心的 [(x0, x1)]。"""
+        if not self.side_shaft_is_real:
+            half = 0.6 * (bottom_half or (self.lower_cap_short_m if self.cap_split else self.cap_short_m) / 2.0)
+            return [(-half, half)]
+        half = self.col_width_m / 2.0
+        centers = (-self.row_spacing_m / 2.0, self.row_spacing_m / 2.0) if self.col_rows >= 2 else (0.0,)
+        return [(c - half, c + half) for c in centers]
+
     def to_cad_dict(self) -> dict:
         return {
             'pier_type': self.pier_type,
@@ -165,6 +201,10 @@ class PierModel:
                 'long_projection_m': round(self.cap_width_m, 3),
                 'short_projection_m': round(self.cap_short_m, 3),
                 'height_m': round(self.cap_height_m, 3),
+                'split': self.cap_split,
+                'upper_height_m': round(self.upper_cap_height_m, 3),
+                'lower_height_m': round(self.lower_cap_height_m, 3),
+                'lower_short_projection_m': round(self.lower_cap_short_m, 3),
                 'end_height_m': round(self.cap_end_height_m, 3),
                 'tapered': self.pier_type == PIER_SINGLE_COL and self.cap_end_height_m < self.cap_height_m - 1e-3,
             },
@@ -221,6 +261,13 @@ class PierModel:
         }
 
 
+def pier_side_half(pier: PierModel | None) -> float:
+    """側視圖橋墩最外緣半寬（下帽梁或雙排樁可能寬於上帽梁）。"""
+    if pier is None:
+        return 0.0
+    return max([h for h, _t in pier.side_caps()] + [x1 for _x0, x1 in pier.side_shafts()])
+
+
 def max_anti_fall_height(girder_h_m: float, bearing_h_m: float, diaphragm_h_m: float = 0.0) -> float:
     """防落＋端橫隔梁總高不超過梁高＋支承高：回傳防落可用高度上限（m，最小 0.10）。"""
     avail = float(girder_h_m or 0.0) + float(bearing_h_m or 0.0) - max(0.0, float(diaphragm_h_m or 0.0))
@@ -271,6 +318,14 @@ def default_inner_anti_fall_width(sec: SectionModel) -> float:
     return 0.0
 
 
+def default_lower_cap_short_m(upper_short_m: float, col_rows: int, row_spacing_m: float, col_width_m: float) -> float:
+    """下帽梁短邊投影預設：較上帽梁兩側各寬 0.3 m；雙排時至少包住兩排外緣再各加 0.15 m。"""
+    w = float(upper_short_m) + 0.60
+    if col_rows >= 2:
+        w = max(w, float(row_spacing_m) + float(col_width_m) + 0.30)
+    return round(w, 2)
+
+
 def default_pier_spec(
     sec: SectionModel,
     *,
@@ -313,7 +368,10 @@ def default_pier_spec(
         'pier_type': ptype,
         'cap_width_m': round(full_w, 2),
         'cap_short_m': '',        # 留空＝橋台 B2（或 B2+B3）× 2
-        'cap_height_m': cap_h,
+        'cap_height_m': cap_h,    # 分上／下帽梁時為上帽梁高
+        'cap_split': False,
+        'lower_cap_short_m': '',  # 留空＝依上帽梁與樁排寬自動
+        'lower_cap_height_m': 0.80,
         'cap_end_height_m': cap_end_h,
         'has_cap_beam': True,
         'pier_height_m': pier_h,
@@ -430,10 +488,16 @@ def compute_pier_model(
     else:  # PIER_MULTI_COL
         col_cnt = max(2, min(8, int(round(to_float(spec.get('col_count')) or 2))))
 
-    col_rows = 2 if (ptype == PIER_MULTI_COL and int(round(to_float(spec.get('col_rows')) or 1)) >= 2) else 1
+    col_rows = 2 if (ptype in DOUBLE_ROW_TYPES and int(round(to_float(spec.get('col_rows')) or 1)) >= 2) else 1
     raw_row_sp = to_float(spec.get('row_spacing_m')) or 0.0
     row_sp = round(raw_row_sp if raw_row_sp > 0 else (max(1.5, col_w * 2.0) if col_rows >= 2 else 0.0), 3)
     col_sp = max(0.0, to_float(spec.get('col_spacing_m')) or 0.0)
+    # 上（窄）／下（寬）帽梁：長邊相同；(單)柱式為斜肩帽梁，不適用
+    cap_split = has_cap and ptype != PIER_SINGLE_COL and bool(spec.get('cap_split', False))
+    low_h = max(0.25, to_float(spec.get('lower_cap_height_m')) or 0.80) if cap_split else 0.0
+    low_short = (to_float(spec.get('lower_cap_short_m')) or 0.0) if cap_split else 0.0
+    if cap_split and low_short <= 0:
+        low_short = default_lower_cap_short_m(cap_short, col_rows, row_sp, col_w)
     has_footing = bool(spec.get('has_footing', ptype != PIER_PILE_BENT))
     has_tie_beam = bool(spec.get('has_tie_beam', False)) if ptype == PIER_PILE_BENT else False
 
@@ -442,6 +506,13 @@ def compute_pier_model(
 
     # ── 計算各墩柱／排樁／墩牆 X 位置 ──
     eff_spacing, shafts, warnings = _pier_shafts(cap_cx, cap_w, cap_x_left, col_cnt, col_sp, col_w, pier_h)
+
+    if cap_split and low_short < cap_short - 1e-6:
+        warnings.append(f'下帽梁短邊投影 {fmt_num(low_short, 2)} m 小於上帽梁 {fmt_num(cap_short, 2)} m，請確認')
+    rows_w = row_sp + col_w
+    if has_cap and col_rows >= 2 and rows_w > (low_short if cap_split else cap_short) + 1e-6:
+        warnings.append(f'雙排外緣寬 {fmt_num(rows_w, 2)} m 超出{"下" if cap_split else ""}帽梁短邊投影 '
+                        f'{fmt_num(low_short if cap_split else cap_short, 2)} m，請確認短邊投影或雙排縱距')
 
     # ── 支承墊（對齊橫斷面每支主梁）──
     bearings, girders = _pier_bearings(bearing_h, sec)
@@ -472,7 +543,7 @@ def compute_pier_model(
     brk_h, brk_h_on, brk_v, brk_v_on = _pier_break_lines(full_w, pier_h, spec, warnings)
 
     span_tag = f'單跨橋（無中間橋墩，以下為下構／防落示意）' if pier_cnt == 0 else f'{sc} 跨橋（共 {pier_cnt} 座橋墩：P1～P{pier_cnt}）'
-    row_tag = f'｜雙排柱（2×{col_cnt} 支，縱距 {fmt_num(row_sp, 2)}m）' if (ptype == PIER_MULTI_COL and col_rows >= 2) else ''
+    row_tag = f'｜雙排{"樁" if ptype == PIER_PILE_BENT else "柱"}（2×{col_cnt} 支，縱距 {fmt_num(row_sp, 2)}m）' if col_rows >= 2 else ''
     af_tag = f'｜防落設施 {len(af_blocks)} 處' if has_af else '｜無防落設施'
     note = f'{ptype}{row_tag}｜{span_tag}{af_tag}'
 
@@ -485,8 +556,11 @@ def compute_pier_model(
         cap_width_m=cap_w,
         cap_short_m=cap_short,
         cap_short_auto=cap_short_auto,
-        cap_height_m=cap_h,
+        cap_height_m=round(cap_h + low_h, 3),
         cap_end_height_m=cap_end_h,
+        cap_split=cap_split,
+        lower_cap_short_m=round(low_short, 3),
+        lower_cap_height_m=low_h,
         has_cap_beam=has_cap,
         pier_height_m=pier_h,
         bearing_height_m=bearing_h,

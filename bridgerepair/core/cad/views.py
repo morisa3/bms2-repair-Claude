@@ -31,7 +31,7 @@ from ..abutment import (
     profile_x_extent,
 )
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, pier_side_half
 from ..section import (
     pci_outline_points,
     KIND_CONCRETE_BOX,
@@ -874,9 +874,15 @@ def _draw_pier_elevation(
             _hbreak(msp, ox + s.x_left, min(ox + s.x_right, xm) if xm is not None else ox + s.x_right,
                     y_foot_top, amp)
 
-    # 帽梁
+    # 帽梁（分上／下帽梁時長邊相同，中間加一道分界）
     if pier.has_cap_beam:
-        _rect_cut(msp, ox + pier.cap_x_left, y_cap_bot, pier.cap_width_m, cap_h, x_max=xm, layer='2')
+        cap_top = y_cap_top
+        for part, (_half, part_h) in zip(('上', '下'), pier.side_caps()):
+            _rect_cut(msp, ox + pier.cap_x_left, cap_top - part_h, pier.cap_width_m, part_h, x_max=xm, layer='2')
+            if pier.cap_split:
+                _draw_vdim(msp, ox + min(0.0, pier.cap_x_left) - 0.8 * k, cap_top - part_h, cap_top,
+                           f'{part}帽梁{int(round(part_h * 100))}', ext_x=ox + pier.cap_x_left, k=k, right=False)
+            cap_top -= part_h
 
     # 支承墊與防落設施
     for br in pier.bearings:
@@ -1024,7 +1030,7 @@ def side_support_geometry(plan: DeckPlanModel, abut: AbutmentModel | None, pier:
     below = bm if 0.0 < bm < full_below else full_below
     cap_l = float((plan.start_cap_m if left_is_start else plan.end_cap_m) or 0.0)
     cap_r = float((plan.end_cap_m if left_is_start else plan.start_cap_m) or 0.0)
-    ext_r = (cap_r or 0.6) if not r_abut else 0.0
+    ext_r = max(cap_r or 0.6, pier_side_half(pier)) if not r_abut else 0.0
     if r_abut and abut is not None:
         ext_r = max(0.0, max(x for x, _y in abut.profile()) - abut.seat_w)
     return {'off_l': gy0 if left_is_start else span_l - gy1, 'off_r': span_l - gy1 if left_is_start else gy0,
@@ -1071,24 +1077,32 @@ def _draw_side_abutment_dxf(msp, abut: AbutmentModel, end_x: float, y_gbot: floa
 
 
 def _draw_side_pier_dxf(msp, cx: float, y_gbot: float, y_cut: float, *, cap_half: float, bear_h: float, cap_h: float,
-                        ground_depth: float, at_left: bool, k: float, label: str) -> None:
+                        ground_depth: float, at_left: bool, k: float, label: str, pier: PierModel | None = None) -> None:
     """側視圖橋墩：帽梁（短邊投影，中心在跨長端點）＋墩柱＋支承墊，下部以水平折斷線截斷。"""
     y_cap_top = y_gbot - bear_h
     y_cap_bot = max(y_cut, y_cap_top - cap_h)
-    if y_cap_top - y_cap_bot > 1e-3:
-        _rect(msp, cx - cap_half, y_cap_bot, 2 * cap_half, y_cap_top - y_cap_bot, layer='2')
-    col_half = cap_half * 0.6
+    y_part = y_cap_top
+    for half, part_h in (pier.side_caps(cap_half) if pier is not None else []) or [(cap_half, cap_h)]:   # 上／下帽梁
+        y_lo = max(y_cut, y_part - part_h)
+        if y_part - y_lo > 1e-3:
+            _rect(msp, cx - half, y_lo, 2 * half, y_part - y_lo, layer='2')
+        y_part = y_lo
+    shafts = pier.side_shafts(None if pier.cap_split else cap_half) if pier is not None else [(-cap_half * 0.6, cap_half * 0.6)]
     y_col_bot = max(y_cut, y_gbot - ground_depth)
     if y_cap_bot - y_col_bot > 1e-3:
-        msp.add_line((cx - col_half, y_cap_bot), (cx - col_half, y_col_bot), dxfattribs={'layer': '2'})
-        msp.add_line((cx + col_half, y_cap_bot), (cx + col_half, y_col_bot), dxfattribs={'layer': '2'})
-        if y_cut > y_gbot - ground_depth + 1e-6:     # 地面以上截斷：墩柱底畫折斷線
-            _hbreak(msp, cx - col_half, cx + col_half, y_col_bot, 0.10 * k, layer='2')
+        for x0, x1 in shafts:                            # 雙排樁／柱畫兩支
+            msp.add_line((cx + x0, y_cap_bot), (cx + x0, y_col_bot), dxfattribs={'layer': '2'})
+            msp.add_line((cx + x1, y_cap_bot), (cx + x1, y_col_bot), dxfattribs={'layer': '2'})
+            if y_cut > y_gbot - ground_depth + 1e-6:     # 地面以上截斷：墩柱底畫折斷線
+                _hbreak(msp, cx + x0, cx + x1, y_col_bot, 0.10 * k, layer='2')
     if bear_h > 0:
         bw = max(0.15, min(cap_half * 0.6, 0.4))
         bx = cx + cap_half * 0.45 - bw / 2.0 if at_left else cx - cap_half * 0.45 - bw / 2.0
         _rect(msp, bx, y_cap_top, bw, bear_h, layer='4')
     ty = (y_cap_bot + y_col_bot) / 2.0 if y_cap_bot - y_col_bot > 0.5 else (y_cap_top + y_cap_bot) / 2.0
+    if len(shafts) == 2 and y_cap_top - y_cap_bot > 0.4:       # 雙排：名稱寫在帽梁（下帽梁）內，避免壓到樁柱線
+        y_low_top = y_cap_top - pier.upper_cap_height_m if pier.cap_split else y_cap_top
+        ty = (max(y_cap_bot, y_low_top) + y_cap_bot) / 2.0 if y_low_top > y_cap_bot + 0.3 else (y_cap_top + y_cap_bot) / 2.0
     _add_text(msp, label, cx, ty, 0.30 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
 
 
@@ -1154,9 +1168,9 @@ def _draw_side_elevation(
             cap_half = (geo['cap_l'] if at_left else geo['cap_r']) or 0.6
             _draw_side_pier_dxf(msp, cx, y_gbot, y_cut, cap_half=cap_half, bear_h=geo['bear_pier'],
                                 cap_h=geo['cap_h_pier'], ground_depth=geo['ground_depth'], at_left=at_left, k=k,
-                                label=str(lbl))
+                                label=str(lbl), pier=pier)
             if at_left:
-                ext_left = min(ext_left, cx - cap_half)
+                ext_left = min(ext_left, cx - max(cap_half, pier_side_half(pier)))
     if geo['ground_depth'] < below - 1e-6:   # 地面在折斷線以上才畫地面線
         y_gr = y_gbot - geo['ground_depth']
         msp.add_line((ext_left - 0.3, y_gr), (ox + span_l + geo['ext_r'] + 0.3, y_gr), dxfattribs={'layer': '4'})

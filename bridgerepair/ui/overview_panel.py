@@ -1515,7 +1515,7 @@ class OverviewPanel(QWidget):
             span_length_m=float(plan_m.span_length_m or 15.0),
             span_count=spans,
             girder_height_m=layout_girder_height(sec),
-            pier_height_m=float(pier_m.pier_height_m or 3.5),
+            pier_height_m=float(pier_m.pier_height_m or 3.5) + float(pier_m.lower_cap_height_m or 0.0),
             photos=photos,
             annotation_count=len(anns),
             callout_kinds=callout_block_kinds(anns),
@@ -2578,7 +2578,9 @@ class OverviewPanel(QWidget):
         self._set_text_of_key('pier_data', format_pier_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
         if self._diagram_visible:
-            self._show_diagram_tab(TAB_PIER)
+            bp = getattr(self, 'basic_preview', None)
+            if not (self._workspace_mode == 'basic' and bp is not None and bp.tabs.currentIndex() == bp.TAB_PIER_SIDE):
+                self._show_diagram_tab(TAB_PIER)       # 正在看橋墩側視圖時留在原分頁，直接看尺寸變化
         self._set_dirty(bool(self._collect_edits()))
 
     def _on_abut_spec_changed(self, spec: dict):

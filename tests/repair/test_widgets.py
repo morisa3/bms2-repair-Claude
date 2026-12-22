@@ -2623,7 +2623,7 @@ def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path
     # 2. 基本資料獨立精簡預覽（4 分頁：橫斷面／橋跨平面／橋台立面／橋墩立面）與「看橋台圖」直達
     panel = OverviewPanel()
     assert isinstance(panel.basic_preview, BasicPreviewWidget)
-    assert panel.basic_preview.tabs.count() == 4
+    assert panel.basic_preview.tabs.count() == 5
     assert panel.form_toggle_btn.isHidden() and panel.folder_btn.isHidden() and panel.more_btn.isHidden()
     panel.set_workspace_mode('basic')
     assert panel._diagram_stack.currentWidget() is panel.basic_preview
@@ -3198,3 +3198,66 @@ def test_v43002_basic_preview_pier_tab(tmp_path):
     panel._refresh_section_view()
     assert not bp.tabs.isTabVisible(bp.TAB_PIER) and bp.tabs.currentIndex() == bp.TAB_SECTION
     panel.deleteLater()
+
+
+def test_v440_pile_bent_double_row_and_split_cap(tmp_path):
+    """v4.40：樁排架式雙排樁、上／下帽梁（長邊同、短邊不同）、橋墩側視圖；舊資料不受影響。"""
+    import ezdxf
+    import pytest
+    from bridgerepair.core.cad.views import _draw_side_pier_dxf
+    from bridgerepair.core.pier import (
+        PIER_PILE_BENT, PIER_SINGLE_COL, compute_pier_model, format_pier_spec, pier_side_half,
+    )
+    from bridgerepair.core.section import compute_section_model
+    from bridgerepair.ui.pier_canvas import PierElevationCanvas
+    from bridgerepair.ui.pier_editor import PierEditor
+    from bridgerepair.ui.pier_side_canvas import PierSideCanvas
+
+    QApplication.instance() or QApplication([])
+    sec = compute_section_model({'spans': '3', 'length': '45', 'full_width': '9.7', 'girder_type': 'T型梁', 'girder_count': '5',
+                                 'girder_height': '1', 'girder_width': '0.42', 'deck': '0.25'})
+    # 舊資料（沒有新欄位）：單一帽梁、單排，數值不變
+    old = compute_pier_model(sec, {'pier_type': PIER_PILE_BENT, 'cap_height_m': 0.7, 'cap_short_m': 1.2}, span_count=3)
+    assert not old.cap_split and old.col_rows == 1 and old.cap_height_m == 0.7 and old.side_caps() == [(0.6, 0.7)]
+
+    pe = PierEditor()
+    pe.set_context_and_spec(sec, '', span_count=3)
+    pe.type_box.setCurrentText(PIER_PILE_BENT)
+    assert not pe.double_row_cb.isHidden() and '樁' in pe.double_row_cb.text() and not pe.split_cb.isHidden()
+    pe.double_row_cb.setChecked(True)
+    pe.split_cb.setChecked(True)
+    for ed, v in ((pe.cap_short_edit, '1.0'), (pe.cap_h_edit, '0.6'), (pe.low_short_edit, '2.4'), (pe.low_h_edit, '0.9'),
+                  (pe.row_sp_edit, '1.5')):
+        assert not ed.isHidden()
+        ed.setText(v)
+        ed.editingFinished.emit()
+    raw = format_pier_spec(pe.current_spec())
+    pm = compute_pier_model(sec, raw, span_count=3)
+    assert pm.col_rows == 2 and '雙排樁' in pm.note and not pm.warnings
+    assert pm.cap_height_m == 1.5 and pm.side_caps() == [(0.5, pytest.approx(0.6)), (1.2, 0.9)]
+    assert pm.cap_short_m == 1.0 and pier_side_half(pm) == 1.2          # 平面圖仍採上帽梁
+    assert [round(a, 3) for s in pm.side_shafts() for a in s] == [-1.05, -0.45, 0.45, 1.05]
+    # 重新載入後設定保留
+    pe2 = PierEditor()
+    pe2.set_context_and_spec(sec, raw, span_count=3)
+    assert pe2.double_row_cb.isChecked() and pe2.split_cb.isChecked() and pe2.low_short_edit.text() == '2.4'
+    # 雙排外緣超出帽梁要提示；下帽梁留空時自動包住兩排
+    assert any('超出下帽梁' in t for t in compute_pier_model(sec, {**pe.current_spec(), 'lower_cap_short_m': 1.8}, span_count=3).warnings)
+    assert compute_pier_model(sec, {**pe.current_spec(), 'lower_cap_short_m': ''}, span_count=3).lower_cap_short_m == 2.4
+    # 單柱式不適用
+    one = compute_pier_model(sec, {**pe.current_spec(), 'pier_type': PIER_SINGLE_COL}, span_count=3)
+    assert not one.cap_split and one.col_rows == 1
+
+    # 立面／側視畫布可繪；DXF 側視為上、下帽梁兩個矩形＋兩支樁四條線
+    for cv in (PierElevationCanvas(), PierSideCanvas()):
+        cv.set_models(sec, pm)
+        for w, h in ((1200, 800), (420, 340)):
+            cv.resize(w, h)
+            cv.grab()
+    msp = ezdxf.new().modelspace()
+    _draw_side_pier_dxf(msp, 0.0, 10.0, 0.0, cap_half=0.5, bear_h=0.15, cap_h=pm.cap_height_m, ground_depth=8.0, at_left=True,
+                        k=1.0, label='P1', pier=pm)
+    widths = sorted(round(max(v[0] for v in e.get_points()) - min(v[0] for v in e.get_points()), 3)
+                    for e in msp.query('LWPOLYLINE') if e.dxf.layer == '2')
+    assert widths == [1.0, 2.4]
+    assert sorted({round(e.dxf.start.x, 2) for e in msp.query('LINE')}) == [-1.05, -0.45, 0.45, 1.05]

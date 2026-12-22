@@ -145,7 +145,8 @@ class PierElevationCanvas(QWidget):
         p.setFont(QFont('Microsoft JhengHei', 9.0, QFont.Weight.Bold))
         p.setPen(_OUTLINE)
         af_title = '＋防落設施' if pm.has_anti_fall else ''
-        row_title = f'・雙排柱 2×{pm.col_count}支 (縱距{fmt_num(pm.row_spacing_m, 2)}m)' if (pm.pier_type == PIER_MULTI_COL and getattr(pm, 'col_rows', 1) >= 2) else ''
+        row_kind = '樁' if pm.pier_type == PIER_PILE_BENT else '柱'
+        row_title = f'・雙排{row_kind} 2×{pm.col_count}支 (縱距{fmt_num(pm.row_spacing_m, 2)}m)' if pm.col_rows >= 2 else ''
         p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'橋墩立面圖（{pm.pier_type}{row_title}{af_title}）')
         self._draw_legend(p, rect, pm.has_anti_fall)
         st.pm, st.sec = pm, sec
@@ -289,7 +290,7 @@ class PierElevationCanvas(QWidget):
                 p.drawRect(QRectF(px(br.center_x) - bw_px / 2.0, y_cap_top - bh_px, bw_px, bh_px))
 
         # 3. 墩身（先畫於帽梁與基礎之間；雙排柱先畫後排虛線偏移輪廓以清楚辨識）
-        is_dbl_row = (pm.pier_type == PIER_MULTI_COL and getattr(pm, 'col_rows', 1) >= 2)
+        is_dbl_row = pm.col_rows >= 2
         if is_dbl_row:
             for sh in pm.shafts:
                 sx0 = px(sh.x_left) + 5.0
@@ -349,6 +350,9 @@ class PierElevationCanvas(QWidget):
                 p.drawPolygon(poly)
             else:
                 p.drawRect(QRectF(cx0, y_cap_top, cx1 - cx0, y_cap_bot - y_cap_top))
+                if pm.cap_split:                     # 上／下帽梁長邊相同，立面以分界線區分
+                    y_mid = y_cap_top + pm.upper_cap_height_m * scale
+                    p.drawLine(QPointF(cx0, y_mid), QPointF(cx1, y_mid))
 
     def _pier_draw_footing_and_ground(self, p, rect, st):
         """5. 底部基礎／承台與地面線（水平截斷時改畫墩身折斷線）。"""
@@ -483,6 +487,10 @@ class PierElevationCanvas(QWidget):
                 _arrow_v(p, cap_r_px + 12.0, y_cap_top, y_cap_bot,
                          f'帽梁高 {fmt_num(pm.cap_height_m, 2)} m', _DIM, right=True, font_size=7.8,
                          ext_from=(px(pm.shafts[-1].x_right) + 2) if pm.shafts else cap_r_px + 2)
+            elif pm.cap_split:
+                y_mid = y_cap_top + pm.upper_cap_height_m * scale
+                for ya, yb, tag, h_m in ((y_cap_top, y_mid, '上帽梁', pm.upper_cap_height_m), (y_mid, y_cap_bot, '下帽梁', pm.lower_cap_height_m)):
+                    _arrow_v(p, left_dim_x, ya, yb, f'{tag} {fmt_num(h_m, 2)}m', _DIM, right=False, font_size=7.8, ext_from=cap_l_px - 2)
             else:
                 _arrow_v(p, left_dim_x, y_cap_top, y_cap_bot,
                          f'帽梁 {fmt_num(pm.cap_height_m, 2)}m', _DIM, right=False, font_size=7.8,
@@ -509,7 +517,7 @@ class PierElevationCanvas(QWidget):
                 s1 = pm.shafts[1]
                 sp_lbl = '樁距' if pm.pier_type == PIER_PILE_BENT else '柱距'
                 _arrow_h(p, px(s0.center_x), px(s1.center_x), dim_y_bot + 21.0,
-                         f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（共{pm.col_count}支）', _DIM, above=False, font_size=7.8,
+                         f'{sp_lbl} {fmt_num(pm.col_spacing_m, 2)}m（{"每排" if pm.col_rows >= 2 else "共"}{pm.col_count}支）', _DIM, above=False, font_size=7.8,
                          ext_from=y_ground)
 
     def _draw_legend(self, p: QPainter, rect: QRect, has_af: bool):

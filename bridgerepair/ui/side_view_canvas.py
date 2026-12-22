@@ -14,7 +14,7 @@ from ..core.annotations import (
 )
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
-    PierModel,
+    PierModel, pier_side_half,
 )
 from ..core.section import SectionModel, fmt_num, side_railing_lines
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
@@ -35,6 +35,18 @@ from .canvas_common import (
     _arrow_h,
     _arrow_v,
 )
+
+
+def _pier_side_rects(pier: PierModel | None, cx: float, cap_half: float, cap_h: float, y_cap_top: float, y_bot: float,
+                     sx: float, sy: float) -> tuple[list[QRectF], list[QRectF]]:
+    """側視圖橋墩的帽梁（上／下）與墩柱（單／雙排）矩形（px）。"""
+    caps, y = [], y_cap_top
+    for half, h in (pier.side_caps(cap_half) if pier is not None else []) or [(cap_half, cap_h)]:
+        caps.append(QRectF(cx - half * sx, y, 2 * half * sx, h * sy))
+        y += h * sy
+    offs = pier.side_shafts(None if pier.cap_split else cap_half) if pier is not None else [(-cap_half * 0.6, cap_half * 0.6)]
+    cols = [QRectF(cx + a * sx, y, (b - a) * sx, max(4.0, y_bot - y)) for a, b in offs]
+    return caps, cols
 
 
 class SideElevationCanvas(QWidget):
@@ -258,9 +270,9 @@ class SideElevationCanvas(QWidget):
             if r_abut:
                 ext_r = max(0.0, back_ext)
         if not l_abut:
-            ext_l = max(ext_l, cap_l + 0.2)
+            ext_l = max(ext_l, max(cap_l, pier_side_half(pier)) + 0.2)
         if not r_abut:
-            ext_r = max(ext_r, cap_r + 0.2)
+            ext_r = max(ext_r, max(cap_r, pier_side_half(pier)) + 0.2)
         total_h = below + g_h + deck_t + rail_h
 
         compact = rect.height() < 240
@@ -351,15 +363,18 @@ class SideElevationCanvas(QWidget):
                 y_cap_top = y_girder_bot + bear_pier * sy
                 y_cap_bot = y_cap_top + cap_h_pier * sy
                 cap_rect = QRectF(cx - cap_half * sx, y_cap_top, 2 * cap_half * sx, cap_h_pier * sy)
-                col_w = max(6.0, 2 * cap_half * sx * 0.6)
-                col_rect = QRectF(cx - col_w / 2.0, y_cap_bot, col_w, max(8.0, y_ground - y_cap_bot))
+                caps, cols = _pier_side_rects(st.pier, cx, cap_half, cap_h_pier, y_cap_top, y_ground, sx, sy)
+                col_rect = QRectF(cols[0].topLeft(), cols[-1].bottomRight())
                 if st.cut and y_cut < y_ground:
-                    breaks.append((col_rect.left(), col_rect.right()) if y_cut > y_cap_bot
-                                  else (cx - cap_half * sx, cx + cap_half * sx))
+                    if y_cut > y_cap_bot:
+                        breaks.extend((c.left(), c.right()) for c in cols)
+                    else:
+                        hit = next((c for c in caps if y_cut <= c.bottom()), caps[-1])
+                        breaks.append((hit.left(), hit.right()))
                 p.setBrush(_SUPPORT_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 1.3))
-                p.drawRect(col_rect)
-                p.drawRect(cap_rect)
+                for r_ in cols + caps:
+                    p.drawRect(r_)
                 if bear_pier > 0:
                     p.setBrush(_BEARING_FILL)
                     p.setPen(QPen(_OUTLINE, 0.8))
@@ -368,34 +383,37 @@ class SideElevationCanvas(QWidget):
                     p.drawRect(QRectF(bx, y_girder_bot, bwp, bear_pier * sy))
                 lab_r = col_rect if not st.cut else QRectF(col_rect.left(), y_cap_bot, col_rect.width(),
                                                            max(10.0, y_cut - y_cap_bot))
+                if len(cols) == 2 and not (st.cut and y_cut < caps[-1].bottom()):
+                    lab_r = caps[-1]                 # 雙排：名稱寫在帽梁內，避免壓到樁柱線
                 labels.append((lab_r if lab_r.height() >= 12 else cap_rect, str(lbl)))
             diaph_x.append((end_x, at_left))
         # 多跨全橋側視圖：於各跨交界繪製中間橋墩 P1..Pn-1
         if len(self._full_bridge_spans) >= 2:
             acc = 0.0
             pier_m = st.pier
-            cap_w_m = max(1.0, float(getattr(pier_m, 'cap_width_m', 0) or 1.4))
-            col_w_m = max(0.6, min(cap_w_m * 0.72, float(getattr(pier_m, 'column_width_m', 0) or 0.9)))
+            cap_w_m = float(pier_m.cap_short_m) if pier_m is not None else 1.2      # 側視圖看到的是短邊投影
             y_cap_top = y_girder_bot + bear_pier * sy
             y_cap_bot = y_cap_top + cap_h_pier * sy
             col_bot_y = y_cut if st.cut else y_ground
             for p_idx, sl_i in enumerate(self._full_bridge_spans[:-1], 1):
                 acc += sl_i
                 px_c = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
-                cap_r_p = QRectF(px_c - cap_w_m * sx / 2.0, y_cap_top, cap_w_m * sx, cap_h_pier * sy)
-                col_r_p = QRectF(px_c - col_w_m * sx / 2.0, y_cap_bot, col_w_m * sx, max(4.0, col_bot_y - y_cap_bot))
+                caps, cols = _pier_side_rects(pier_m, px_c, cap_w_m / 2.0, cap_h_pier, y_cap_top, col_bot_y, sx, sy)
+                cap_r_p, col_r_p = caps[0], QRectF(cols[0].topLeft(), cols[-1].bottomRight())
                 p.setBrush(_SUPPORT_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 1.1))
-                p.drawRect(cap_r_p)
+                for r_ in caps:
+                    p.drawRect(r_)
                 if col_bot_y > y_cap_bot + 1.0:
-                    p.drawRect(col_r_p)
+                    for r_ in cols:
+                        p.drawRect(r_)
                     if st.cut:
-                        breaks.append((col_r_p.left(), col_r_p.right()))
+                        breaks.extend((c.left(), c.right()) for c in cols)
                 p.setBrush(_BEARING_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 0.9))
                 bwp = max(3.0, min(cap_w_m * sx * 0.6, 0.4 * sx))
                 p.drawRect(QRectF(px_c - bwp / 2.0, y_girder_bot, bwp, bear_pier * sy))
-                labels.append((col_r_p if col_r_p.height() >= 14 else cap_r_p, f'P{p_idx}'))
+                labels.append((col_r_p if col_r_p.height() >= 14 and len(cols) == 1 else cap_r_p, f'P{p_idx}'))
         p.restore()
         for x1, x2 in breaks:
             p.save()
