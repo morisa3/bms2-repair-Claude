@@ -55,6 +55,7 @@ COLUMNS = {
     'landmark': ('參考地標', '所在地標'),
     'corrosion_steel': ('腐蝕等級(碳鋼)', '腐蝕等級-碳鋼', '碳鋼腐蝕等級'),
     'corrosion_zinc': ('腐蝕等級(鋅)', '腐蝕等級-鋅', '鋅腐蝕等級'),
+    'structure_type': ('結構型式', '結構形式', '橋梁結構型式'),
     'girder_type': ('主梁型式',),
     'girder_material': ('主梁材質', '主粱材質'),
     'girder_count': ('主梁數量',),
@@ -92,13 +93,13 @@ COLUMNS = {
 # 由程式寫入（系統資料）；girder_height 僅在實心板梁時帶入 0，其餘橋型留空不覆寫人工輸入
 WRITABLE = ('id', 'code', 'township', 'lat', 'lon', 'grade', 'route', 'spans', 'length', 'distribution',
             'width_min', 'width_max', 'full_width', 'crossover', 'landmark', 'corrosion_steel', 'corrosion_zinc',
-            'girder_type', 'girder_material', 'girder_count',
-            'railing', 'deck', 'girder_height', 'height_prior', 'height_now',
+            'structure_type', 'girder_type', 'girder_material', 'girder_count',
+            'railing', 'deck', 'bottom_slab', 'girder_height', 'height_prior', 'height_now',
             'prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired', 'latest_date', 'prior_date')
 SYSTEM = ('id', 'code', 'township', 'lat', 'lon', 'grade', 'route', 'spans', 'length', 'distribution',
           'width_min', 'width_max', 'full_width', 'crossover', 'landmark', 'corrosion_steel', 'corrosion_zinc',
-          'girder_type', 'girder_material', 'girder_count',
-          'railing', 'deck', 'girder_height')                  # 基本資料：核對，不覆寫
+          'structure_type', 'girder_type', 'girder_material', 'girder_count',
+          'railing', 'deck', 'bottom_slab', 'girder_height')                  # 基本資料：核對，不覆寫
 LOCKED = ('prior2', 'prior3', 'height_prior', 'repairs')         # 前期資料：人工修改後不覆寫
 HEIGHT_FIELDS = ('height_prior', 'height_now')
 HEIGHT_FORMAT = '0.00'
@@ -130,6 +131,7 @@ TEMPLATE_HEADERS: tuple[str, ...] = (
     '參考地標',
     '腐蝕等級(碳鋼)',
     '腐蝕等級(鋅)',
+    '結構型式',
     '主梁型式',
     '主梁材質',
     '主梁數量',
@@ -167,7 +169,7 @@ TEMPLATE_WIDTHS: dict[str, float] = {
     'spans': 7, 'length': 9, 'distribution': 16,
     'width_min': 10, 'width_max': 10, 'full_width': 9,
     'crossover': 14, 'landmark': 18, 'corrosion_steel': 15, 'corrosion_zinc': 13,
-    'girder_type': 14, 'girder_material': 14, 'girder_count': 11, 'section_group': 11,
+    'structure_type': 14, 'girder_type': 14, 'girder_material': 14, 'girder_count': 11, 'section_group': 11,
     'railing_type': 22, 'railing': 12, 'railing_spacing': 12, 'deck': 12, 'bottom_slab': 12,
     'headwall_thickness': 13, 'midwall_thickness': 14, 'girder_height': 12,
     'girder_width': 12, 'girder_spacing': 13, 'cantilever_width': 12, 'inner_slab_width': 14,

@@ -697,7 +697,7 @@ def parse_basic_data(source):
     fields = basic_page_fields(doc)
     if fields:
         values['site_fields'] = fields             # 基本資料頁全部欄位（標籤 → 顯示值），供 CAD 等外部腳本使用
-        values['cad'] = cad_summary(fields, values)
+        values['cad'] = cad_summary(with_bridge_labels(fields), values)
     return BasicData(values, spans, problems)
 
 
@@ -757,6 +757,16 @@ def basic_page_fields(doc):
     if scripted.get('structure[]') and not found.get('結構型式'):     # 結構型式在巢狀勾選表內，直接取網站選定值
         found['結構型式'] = '、'.join(dict.fromkeys(scripted['structure[]']))
     return found
+
+
+def with_bridge_labels(fields):
+    """箱涵的基本資料頁：箱涵名稱 → 也記成橋梁名稱（CAD、核對沿用同一組欄名）；已有的欄位不覆蓋。"""
+    out = dict(fields)
+    for label, value in fields.items():
+        out.setdefault(unbox_label(label), value)
+    if out.get('箱涵孔數'):
+        out.setdefault('總橋孔數', out['箱涵孔數'])
+    return out
 
 
 def cad_summary(fields, values=None):

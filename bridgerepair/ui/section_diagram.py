@@ -510,8 +510,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         """依橋梁型式與護欄型式增減局部斷面選項（實心板橋／箱涵隱藏主梁與橫隔梁；僅「舊式穿透式護欄」隱藏護欄斷面圖）。"""
         if not hasattr(self, '_local_detail_chks'):
             return
-        from ..core.section import KIND_SOLID_SLAB, RAILING_OPEN_OLD, normalize_railing_type
-        no_girder = (model.kind == KIND_SOLID_SLAB and not model.is_widened) or ('箱涵' in str(getattr(model, 'girder_type', '') or ''))
+        from ..core.section import RAILING_OPEN_OLD, normalize_railing_type
+        no_girder = model.is_slab_like
         no_railing = normalize_railing_type(getattr(model, 'railing_type', '')) == RAILING_OPEN_OLD
         changed = False
         is_steel = bool(getattr(model, 'is_steel', False))
@@ -1198,6 +1198,13 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                     f'主梁標註：{lbl_groups}'
                 )
             return
+        if m.is_culvert:
+            self._apply_status_style('ok')
+            self.status_lbl.setText(
+                f'✓ 箱涵構造（{m.culvert_spans} 孔）｜全寬 {fmt_num(m.full_width, 2) or "—"} m、頂板厚 {fmt_num(m.deck_thickness, 2) or "—"} m、'
+                f'底板厚 {fmt_num(m.bottom_slab_thickness, 2)} m、端牆厚 {fmt_num(m.headwall_thickness, 2)} m、淨高 {fmt_num(m.culvert_clear_h, 2)} m'
+            )
+            return
         if m.kind == KIND_SOLID_SLAB:
             self._apply_status_style('ok')
             self.status_lbl.setText(
@@ -1705,7 +1712,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if sec.is_widened and sec.segments:
             ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
             return float(max(ghs)) if ghs else 0.90
-        if sec.kind == KIND_SOLID_SLAB:
+        if sec.is_slab_like:
             return 0.0
         return float(sec.girder_height) if sec.girder_height > 0 else 0.90
 

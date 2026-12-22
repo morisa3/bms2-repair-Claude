@@ -2970,3 +2970,70 @@ def test_v390_dual_screen_shows_span_grouped_positions():
     assert '1.S1主梁混凝土剝落' in win.u3_box.toPlainText()
     win.close()
     win.deleteLater()
+
+
+def test_v410_culvert_detected_from_structure_type(tmp_path):
+    """v4.10：網站箱涵「主梁型式」空白、「結構型式＝矩形箱涵」；舊總表沒有新欄也要啟用箱涵欄位、斷面與 DXF。"""
+    import ezdxf
+    from bridgefill.site.scan import deck_thickness, is_read_only_ajax
+    from bridgerepair.core import repair_list, section, summary
+    from bridgerepair.core.cad.primitives import _setup_doc
+    from bridgerepair.core.cad.views import _draw_cross_section
+    from bridgerepair.core.workspace import BridgeData
+
+    QApplication.instance() or QApplication([])
+    # 舊建檔 JSON：cad 摘要缺編號／GPS（箱涵頁欄名不同），由 site_fields 補回
+    site = {'values': {'height_below': '2.75', 'site_fields': {
+        '箱涵名稱': '測試箱涵', '箱涵編號': '17-009BOX', '箱涵孔數': '1', '箱涵頭GPS緯度': '23.5', '結構型式': '矩形箱涵'},
+        'cad': {'結構型式': '矩形箱涵', '主梁型式': '', '橋梁編號': '', '總橋孔數': ''}}, 'structures': []}
+    lv = summary.list_values('1', site, None)
+    assert (lv['code'], lv['lat'], lv['spans'], lv['structure_type']) == ('17-009BOX', '23.5', '1', '矩形箱涵')
+    assert summary.superstructure_kind({'結構型式': '矩形箱涵'}) == '箱涵'
+    assert summary.superstructure_kind({'主梁型式': '箱型梁', '結構型式': '梁式橋'}) == '梁橋'
+
+    # 判斷：主梁型式有填時以主梁型式為準
+    assert section.classify_section_kind('', structure_type='矩形箱涵') == section.KIND_BOX_CULVERT
+    assert section.classify_section_kind('T型梁', structure_type='梁式橋、矩形箱涵') == section.KIND_T_GIRDER
+
+    # 表單：總表沒有結構型式／底板厚／端牆厚欄
+    vals = {'name': '測試箱涵', 'spans': '1', 'length': '11.7', 'full_width': '12.5', 'width_min': '11.6',
+            'girder_type': '', 'girder_count': '0', 'girder_height': '0', 'railing': '0.8', 'deck': '0.6'}
+    heads = [(i + 1, k, repair_list.COLUMNS[k][0]) for i, k in enumerate(vals)]
+    row = repair_list.BridgeRow('b', 's', 2, '1', '測試箱涵', '1', '', vals, True, heads,
+                                {i + 1: v for i, v in enumerate(vals.values())})
+    panel = OverviewPanel()
+    panel.show_bridge_detail(row, BridgeData(tmp_path, basic={'basic': site}))
+    m = panel._section_model
+    assert m.is_culvert and m.is_slab_like and m.culvert_clear_h == 2.75
+    assert panel._text_of_key('structure_type') == '矩形箱涵' and not panel._collect_edits()
+    shown = {k: lbl.text() for k, lbl, _e in panel._section_short_pairs if not lbl.isHidden()}
+    assert shown['deck'] == '頂板厚(m)' and {'bottom_slab', 'headwall_thickness'} <= set(shown)
+    assert not {'girder_count', 'girder_height', 'midwall_thickness'} & set(shown)
+    panel._by_key['bottom_slab'].setText('0.55')
+    assert panel._collect_edits() == {'bottom_slab': '0.55'} and panel._section_model.bottom_slab_thickness == 0.55
+
+    # cad.json 與 DXF
+    cad = summary.cad_data('1', site, None, excel_values=panel.current_form_values())
+    assert cad['superstructure'] == '箱涵' and cad['dimensions']['bottom_slab'] == '0.55'
+    assert cad['cad_geometry']['section_model']['culvert']['bottom_slab'] == 0.55
+    doc = ezdxf.new('R2010')
+    _setup_doc(doc)
+    three = section.compute_section_model({'structure_type': '矩形箱涵', 'spans': '3', 'distribution': '3@5',
+                                           'full_width': '10', 'deck': '0.4', 'height_now': '2.5'})
+    _draw_cross_section(doc.modelspace(), three, 0.0, 0.0, [], scale=100, k=1.0)
+    assert sum(len(e) == 8 for e in doc.modelspace().query('LWPOLYLINE')) == 3      # 三孔八角形內緣
+    panel.deleteLater()
+
+    # 網站：頂板／底板厚度讀取
+    assert is_read_only_ajax('basic/bottom_slab/list/span_id,5/extended_id,7/member_action,/')
+    assert not is_read_only_ajax('basic/bottom_slab/delete/span_id,5/')
+    link = "javascript:load('basic/{0}/list/span_id,5/extended_id,7/member_action,/')"
+    spans = ('<table><tr><th>橋孔編號</th><th>跨距(M)</th><th>細部內容</th></tr><tr><td>S001</td><td>11.7</td><td>'
+             f'<a href="{link.format("top_slab")}">頂板(1)</a><a href="{link.format("bottom_slab")}">底板(1)</a></td></tr></table>')
+    slab = '<table id="main"><tr><th>{0}編號</th><th>{0}厚度(公分)</th></tr><tr><td>1</td><td>{1}</td></tr></table>'
+
+    def call(_page, action, _ready):
+        return spans if '/span/list' in action else slab.format('頂板', 60) if 'top_slab' in action else slab.format('底板', 55)
+
+    got = deck_thickness('1', lambda _u: '<a href="/basic/member/list/extended_id,7/">x</a>', call)
+    assert (got['value'], got['bottom'], got['problems']) == ('0.60', '0.55', [])

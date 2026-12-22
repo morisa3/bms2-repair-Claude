@@ -28,7 +28,7 @@ from ..core.section import (
     ORIGIN_CUSTOM, ORIGIN_RIGHT, PCI_TYPES, RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED,
     RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE,
     RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel,
-    default_concrete_box_spec, fmt_num, match_h_beam_spec, match_steel_box_spec, nj_type_a_top_width,
+    culvert_cell_polygon, culvert_geometry, default_concrete_box_spec, fmt_num, match_h_beam_spec, match_steel_box_spec, nj_type_a_top_width,
 )
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .abutment_canvas import draw_abutment_in_section, section_abutment_extra_height
@@ -1021,16 +1021,9 @@ class _BridgeCrossSectionCanvas(QWidget):
 
     def _render_box_culvert(self, p: QPainter, rect, m: SectionModel):
         """繪製箱涵四方體構造：頂板＋底板＋兩側端牆(A1/A2)＋多跨中隔板(P1…)，內緣上下三角形截角。"""
-        n_cells = max(1, int(getattr(m, 'culvert_spans', 1) or 1))
-        top_t = max(0.20, float(m.deck_thickness or 0.35))
-        bot_t = max(0.20, float(getattr(m, 'bottom_slab_thickness', 0.0) or top_t))
-        hw_t = max(0.20, float(getattr(m, 'headwall_thickness', 0.0) or 0.35))
-        mw_t = max(0.20, float(getattr(m, 'midwall_thickness', 0.0) or 0.35))
-        clr_h = max(1.0, float(getattr(m, 'culvert_clear_h', 0.0) or 2.0))
-        tot_w = max(2.5, float(m.span_m or m.full_width or (3.2 * n_cells + 0.7)))
-        if n_cells >= 2 and m.span_m and m.span_m > 0:
-            tot_w = max(tot_w, m.span_m * n_cells)
-        tot_h = top_t + clr_h + bot_t
+        geo = culvert_geometry(m)
+        n_cells, tot_w, tot_h, cell_w = geo['cells'], geo['total_width'], geo['total_height'], geo['cell_width']
+        top_t, bot_t, hw_t, mw_t, clr_h = (geo[k] for k in ('top_slab', 'bottom_slab', 'headwall', 'midwall', 'clear_height'))
 
         pad_l, pad_r, pad_t, pad_b = 76.0, 90.0, 62.0, 56.0
         avail_w = max(80.0, rect.width() - pad_l - pad_r)
@@ -1048,11 +1041,6 @@ class _BridgeCrossSectionCanvas(QWidget):
         p.drawRect(QRectF(ox, oy, w_px, h_px))
 
         # 逐孔內室（含上下緣三角形截角）
-        wall_total = 2.0 * hw_t + max(0, n_cells - 1) * mw_t
-        cell_w = max(0.6, (tot_w - wall_total) / n_cells)
-        ch_top_w = min(cell_w * 0.22, 0.60)
-        ch_top_h = min(clr_h * 0.16, 0.25)
-        ch_bot = min(cell_w * 0.14, clr_h * 0.14, 0.20)
         y_it = oy + top_t * scale
         y_ib = oy + (top_t + clr_h) * scale
         p.setBrush(QBrush(_BG))
@@ -1060,17 +1048,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         for i in range(n_cells):
             x_l = ox + cursor_m * scale
             x_r = ox + (cursor_m + cell_w) * scale
-            ctw, cth, cb = ch_top_w * scale, ch_top_h * scale, ch_bot * scale
-            cell_poly = QPolygonF([
-                QPointF(x_l + ctw, y_it),
-                QPointF(x_r - ctw, y_it),
-                QPointF(x_r, y_it + cth),
-                QPointF(x_r, y_ib - cb),
-                QPointF(x_r - cb, y_ib),
-                QPointF(x_l + cb, y_ib),
-                QPointF(x_l, y_ib - cb),
-                QPointF(x_l, y_it + cth),
-            ])
+            cell_poly = QPolygonF([QPointF(ox + px * scale, oy + h_px - py * scale) for px, py in culvert_cell_polygon(geo, i)])
             p.drawPolygon(cell_poly)
             # 孔編號
             p.setPen(_MUTED)

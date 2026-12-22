@@ -19,7 +19,7 @@ import json
 from dataclasses import replace as dc_replace
 from dataclasses import dataclass, field
 
-from .section import KIND_SOLID_SLAB, SectionModel
+from .section import SectionModel
 
 ABUT_GRAVITY = '重力式'
 ABUT_STUB = '短塊式'
@@ -83,7 +83,7 @@ def _f(value, default: float) -> float:
 def default_abutment_spec(sec: SectionModel | None = None, *, site_abut_type: str = '',
                           clearance_m: float | None = None, has_anti_fall_hint: bool = False) -> dict:
     t = normalize_abutment_type(site_abut_type)
-    is_slab = sec is not None and sec.kind == KIND_SOLID_SLAB and not sec.is_widened
+    is_slab = sec is not None and sec.is_slab_like
     clr = clearance_m if (clearance_m and clearance_m > 0) else (1.0 if t == ABUT_STUB else 3.0)
     return {
         'abut_type': t,
@@ -291,7 +291,7 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
                                  has_anti_fall_hint=has_anti_fall_hint)
     t = spec['abut_type']
     sec = sec or SectionModel()
-    is_slab = sec.kind == KIND_SOLID_SLAB and not sec.is_widened
+    is_slab = sec.is_slab_like
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
     if is_slab:
         depth, deck_extra = deck_t, 0.0

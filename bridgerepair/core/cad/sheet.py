@@ -35,6 +35,7 @@ from ..diaphragm import DeckPlanModel, compute_deck_plan_model, end_cantilever_d
 from ..pier import PierModel, compute_pier_model, max_anti_fall_height, resolve_pier_spec, parse_clearance_m
 from ..section import (
     compute_section_model,
+    layout_girder_height,
 )
 from ..sheet_layout import (
     BASE_LOC_H_M,
@@ -386,7 +387,7 @@ class _SheetBuilder:
             full_width_m=full_w,
             span_length_m=span_len,
             span_count=span_count,
-            girder_height_m=float(sec.girder_height or 1.0),
+            girder_height_m=layout_girder_height(sec),
             pier_height_m=float(pier.pier_height_m if pier is not None else 3.5),
             photos=photos,
             annotation_count=len(anns),

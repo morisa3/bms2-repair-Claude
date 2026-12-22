@@ -18,12 +18,13 @@ from dataclasses import asdict, is_dataclass
 from decimal import Decimal, InvalidOperation
 
 from bridgefill.core.matching import KIND_REPAIRED, defects_from_scan, match_scans
-from bridgefill.site.pages import RepairRecord
+from bridgefill.site.pages import RepairRecord, cad_summary, with_bridge_labels
 
 from .diaphragm import compute_deck_plan_model
 from .abutment import compute_abutment_model, plan_support_kwargs
 from .pier import compute_pier_model, parse_clearance_m
-from .section import RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_solid_slab, railing_spec_dict
+from .section import (RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_box_culvert, is_solid_slab,
+                      railing_spec_dict)
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
                       heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
                       roc_year, uninspected_lines, with_uninspected)
@@ -79,8 +80,22 @@ def girder_counts(basic) -> str:
     return '、'.join(f'{code}:{n}' for code, n in counts)
 
 
+def site_cad(basic) -> dict:
+    """基本資料的 CAD 摘要；箱涵頁欄名不同（箱涵編號、箱涵頭GPS…），舊建檔資料缺的欄位由 site_fields 補回。"""
+    values = (basic or {}).get('values') or {}
+    cad = dict(values.get('cad') or {})
+    fields = values.get('site_fields') or {}
+    if any('箱涵' in str(k) for k in fields):
+        for key, value in cad_summary(with_bridge_labels(fields), values).items():
+            if not cad.get(key):
+                cad[key] = value
+    return cad
+
+
 def superstructure_kind(cad: dict) -> str:
-    """CAD 繪製用：板橋或梁橋（依主梁型式／結構型式判斷；判斷不出來回傳空白）。"""
+    """CAD 繪製用：箱涵、板橋或梁橋（依主梁型式／結構型式判斷；判斷不出來回傳空白）。"""
+    if is_box_culvert(cad.get('主梁型式') or cad.get('結構型式', '')):
+        return '箱涵'      # 「矩形箱涵」含「箱」字，須先於箱型梁判斷
     text = f"{cad.get('主梁型式', '')} {cad.get('結構型式', '')}"
     if re.search(r'版|板|slab', text, re.I):
         return '板橋'
@@ -124,7 +139,7 @@ def list_values(inventory_id, basic, latest, prior=None, repairs=None, triggers=
     triggers：{維修前檢測日期: 掃描 dict}（更早的維修，找原本的位置）。"""
     basic = basic or {}
     values = basic.get('values') or {}
-    cad = values.get('cad') or {}
+    cad = site_cad(basic)
     head = (latest or prior or {}).get('header') or {}
     prior_head = (prior or {}).get('header') or {}
     if not latest:
@@ -166,11 +181,13 @@ def list_values(inventory_id, basic, latest, prior=None, repairs=None, triggers=
             or (values.get('site_fields') or {}).get('腐蝕等級(鋅)')
             or (values.get('site_fields') or {}).get('腐蝕等級（鋅）', '')
         ),
+        'structure_type': cad.get('結構型式', ''),
         'girder_type': girder_type,
         'girder_material': cad.get('主梁材質') or (values.get('site_fields') or {}).get('主梁材質', ''),
         'girder_count': '0' if solid_slab else girder_counts(basic),
         'railing': railing_height(latest) or railing_height(prior),
         'deck': str(basic.get('deck') or ''),
+        'bottom_slab': str(basic.get('bottom_slab') or ''),
         'girder_height': '0' if solid_slab else '',
         'height_prior': prior_height or height_placeholder(spans),
         'height_now': heights_value(head.get('檢測員意見')),
@@ -236,7 +253,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     """
     basic = basic or {}
     values = basic.get('values') or {}
-    cad = dict(values.get('cad') or {})
+    cad = site_cad(basic)
     site_fields = dict(values.get('site_fields') or {})
     excel_vals = dict(excel_values or {})
     spans = _cad_spans(basic)
@@ -252,8 +269,10 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     cad_for_type = dict(cad)
     if dims.get('girder_type'):
         cad_for_type['主梁型式'] = dims['girder_type']
+    if dims.get('structure_type'):
+        cad_for_type['結構型式'] = dims['structure_type']
     bridge_type = superstructure_kind(cad_for_type)
-    sec_model = compute_section_model(dims)
+    sec_model = compute_section_model({**dims, 'code': _pick('code'), 'site_clear_height': values.get('height_below', '')})
 
     latest_defects, target_notes, targets = _cad_repair_targets(latest, photo_index)
 
@@ -326,7 +345,8 @@ def _cad_spans(basic):
 def _cad_dims(_pick, cad):
     """斷面／設計尺寸欄（總表優先，否則取掃描值），並補參考地標與腐蝕等級到橋梁資料。"""
     dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
-                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'girder_type', 'girder_material', 'girder_count',
+                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+                                  'structure_type', 'girder_type', 'girder_material', 'girder_count',
                                   'section_group', 'girder_height', 'girder_width', 'girder_spacing', 'cantilever_width',
                                   'inner_slab_width', 't_haunch_height', 'pci_dimensions', 'widened_section',
                                   'diaphragm_data', 'pier_data', 'abutment_data',
@@ -437,6 +457,7 @@ def _cad_lower_geometry(bridge_type, cad, dims, hidden_dims, sec_model, site_fie
         'section_kind': sec_model.kind,
         'is_widened': sec_model.is_widened,
         'girder_origin': sec_model.girder_origin,
+        'structure_type': dims['structure_type'],
         'girder_type': dims['girder_type'],
         'girder_material': dims['girder_material'],
     }

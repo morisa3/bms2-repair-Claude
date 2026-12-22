@@ -37,10 +37,10 @@ from ..core.section import (
     ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, RAILING_BLOCK_SPACED, RAILING_TYPES, SectionModel,
     auto_distribute_widths, build_default_widened_spec,
     build_pci_spec, classify_section_kind, compute_section_model, fmt_num, format_pci_dimensions,
-    format_widened_spec, hidden_section_fields, is_solid_slab, max_span_from_text,
+    format_widened_spec, hidden_section_fields, is_solid_slab, layout_girder_height, max_span_from_text,
     normalize_railing_type, parse_section_group, parse_widened_spec, spacing_from_cantilever, to_float,
 )
-from ..core.summary import detect_widened_hints
+from ..core.summary import detect_widened_hints, site_cad
 from .diaphragm_editor import DiaphragmEditor
 from .abutment_editor import AbutmentEditor
 from .page_stack import CurrentPageStack
@@ -99,7 +99,7 @@ SHORT_NUMERIC_KEYS = {
 MEDIUM_TEXT_KEYS = {
     'id', 'code', 'township', 'name', 'lon', 'lat', 'grade', 'route',
     'crossover', 'landmark', 'corrosion_steel', 'corrosion_zinc',
-    'distribution', 'girder_type', 'girder_material', 'railing_type', 'latest_date', 'prior_date',
+    'distribution', 'structure_type', 'girder_type', 'girder_material', 'railing_type', 'latest_date', 'prior_date',
 }
 
 # 分組順序定義
@@ -115,7 +115,7 @@ FIELD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         'girder_height',
         'girder_width', 'girder_spacing', 'cantilever_width',
         'inner_slab_width', 't_haunch_height',
-        'distribution', 'girder_type', 'girder_material', 'railing_type',
+        'distribution', 'structure_type', 'girder_type', 'girder_material', 'railing_type',
         'pci_dimensions', 'section',
     )),
     ('前後期劣化、梁下淨高與維修紀錄', (
@@ -146,6 +146,7 @@ SHORT_LABELS: dict[str, str] = {
     'landmark': '參考地標',
     'corrosion_steel': '腐蝕等級(碳鋼)',
     'corrosion_zinc': '腐蝕等級(鋅)',
+    'structure_type': '結構型式',
     'girder_type': '主梁型式',
     'girder_material': '主梁材質',
     'girder_count': '主梁數量',
@@ -360,8 +361,11 @@ class _CollapsibleGroupBox(QGroupBox):
 
 _CAD_FALLBACK_KEYS: tuple[str, ...] = (
     'section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data', 'railing_type',
-    'railing_spacing',
+    'railing_spacing', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
 )
+
+# 舊總表沒有這些欄時仍顯示（值取自建檔 JSON／cad.json）；使用者改過才於總表補欄
+_CULVERT_FIELDS: tuple[str, ...] = ('bottom_slab', 'headwall_thickness', 'midwall_thickness')
 
 
 class _DetachedDiagramWindow(QWidget):
@@ -1279,12 +1283,15 @@ class OverviewPanel(QWidget):
 
         cad_dims = ((data.cad if data else None) or {}).get('dimensions') or {}
         restored_from_cad: set[str] = set()
+        site_vals = self._site_form_values(data)
 
         def _val_of(col: int, key: str) -> str:
             if col > 0 and col in bridge.raw_values:
                 val = str(bridge.raw_values[col] or '')
             else:
                 val = str(bridge.values.get(key, '') or '')
+            if not val.strip() and site_vals.get(key):
+                return site_vals[key]              # 網站建檔資料已有：直接顯示，不算未儲存修改
             if not val.strip() and key in _CAD_FALLBACK_KEYS:
                 cad_v = str(cad_dims.get(key, '') or '').strip()
                 if cad_v:
@@ -1305,6 +1312,16 @@ class OverviewPanel(QWidget):
 
         # 結束載入（含規則 1：實心板梁若總表尚未填主梁數量／大梁高度，自動補 0）
         self._finalize_detail_form(data)
+
+    @staticmethod
+    def _site_form_values(data) -> dict[str, str]:
+        """建檔 JSON 已有、總表可能沒有欄位的值：結構型式、箱涵底板厚。"""
+        basic = (data.scan_basic if data else None) or {}
+        saved = (((data.cad if data else None) or {}).get('dimensions') or {}).get('structure_type')
+        return {
+            'structure_type': str(site_cad(basic).get('結構型式') or saved or '').strip(),
+            'bottom_slab': str(basic.get('bottom_slab') or '').strip(),
+        }
 
     def _update_detail_header(self, bridge, data):
         """標頭：橋名、工作表／列號／ID／建檔狀態摘要，以及各動作鈕可用狀態。"""
@@ -1385,6 +1402,10 @@ class OverviewPanel(QWidget):
                 elif k == 'girder_spacing' and ('girder_width' in by_key or 'inner_slab_width' in by_key):
                     # 若舊 Excel 尚未新增「梁與梁間距」欄，仍提供同步計算欄（寫入時自動換算回梁與梁間板寬）
                     items.append((0, 'girder_spacing', SHORT_LABELS['girder_spacing']))
+                elif k == 'structure_type' and ('girder_type' in by_key or 'full_width' in by_key):
+                    items.append((0, k, SHORT_LABELS[k]))
+                elif k in _CULVERT_FIELDS and ('deck' in by_key or 'full_width' in by_key):
+                    items.append((0, k, SHORT_LABELS[k]))      # 僅箱涵顯示（_apply_section_field_visibility）
                 elif k == 'railing_type' and ('railing' in by_key or 'full_width' in by_key):
                     # 若舊 Excel 尚未新增「欄杆型式」欄，仍提供下拉選擇供即時斷面製圖與 cad.json 使用
                     items.append((0, 'railing_type', SHORT_LABELS['railing_type']))
@@ -1470,7 +1491,7 @@ class OverviewPanel(QWidget):
             full_width_m=float(sec.full_width or 8.5),
             span_length_m=float(plan_m.span_length_m or 15.0),
             span_count=spans,
-            girder_height_m=float(sec.girder_height or 1.0),
+            girder_height_m=layout_girder_height(sec),
             pier_height_m=float(pier_m.pier_height_m or 3.5),
             photos=photos,
             annotation_count=len(anns),
@@ -1565,7 +1586,7 @@ class OverviewPanel(QWidget):
             return '　｜　'.join(p for p in parts if p)
         if '斷面尺寸' in title:
             parts = [
-                vals.get('girder_type', ''),
+                vals.get('girder_type', '') or vals.get('structure_type', ''),
                 f'{vals["spans"]} 跨' if vals.get('spans') else '',
                 f'全寬 {vals["full_width"]}m' if vals.get('full_width') else '',
                 f'{vals["girder_count"]} 支梁' if vals.get('girder_count') else '',
@@ -1795,12 +1816,15 @@ class OverviewPanel(QWidget):
             elif key == 'railing_spacing':
                 ed.setPlaceholderText('0.5')
                 ed.setToolTip('塊狀護欄(間隔式) 兩座護欄間之淨距（預設 0.5 m 一處）')
+            elif key in _CULVERT_FIELDS:
+                ed.setPlaceholderText('同頂板' if key == 'bottom_slab' else '0.35')
+                ed.setToolTip('箱涵專用；空白時以灰字預設值繪圖，請依竣工圖或現場量測填入')
             ed.textChanged.connect(lambda _t, k=key: self._on_field_changed(k))
             g3.addWidget(lbl, r, c * 2)
             g3.addWidget(ed, r, c * 2 + 1)
             if col > 0:
                 self._editors[col] = (key, ed)
-            elif key in ('girder_spacing', 'railing_spacing'):
+            elif key in ('girder_spacing', 'railing_spacing', *_CULVERT_FIELDS):
                 self._virtual_editors[key] = ed
                 self._virtual_originals[key] = value
             self._by_key[key] = ed
@@ -1845,6 +1869,9 @@ class OverviewPanel(QWidget):
                     comp = QCompleter(['預力混凝土', '鋼筋混凝土', '鋼結構'], ed)
                     comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
                     ed.setCompleter(comp)
+                elif key == 'structure_type':
+                    ed.setPlaceholderText('網站基本資料的結構型式')
+                    ed.setToolTip('取自網站基本資料；主梁型式空白時，填「箱涵」類即依箱涵製圖')
                 elif key == 'girder_type':
                     comp = QCompleter(['實心板梁', 'I型梁', 'T型梁', '箱型梁'], ed)
                     ed.setCompleter(comp)
@@ -1853,7 +1880,7 @@ class OverviewPanel(QWidget):
             g2.addWidget(ed, r, c * 2 + 1)
             if col > 0:
                 self._editors[col] = (key, ed)
-            elif key == 'railing_type':
+            elif key in ('railing_type', 'structure_type'):
                 self._virtual_editors[key] = ed
                 self._virtual_originals[key] = self._widget_text(ed)
             self._by_key[key] = ed
@@ -1956,6 +1983,9 @@ class OverviewPanel(QWidget):
         if self._current_bridge:
             for k, v in self._current_bridge.values.items():
                 vals.setdefault(k, v)
+        # 網站「最低橋／箱涵下淨高」：箱涵尚無本期淨高時的繪圖備援
+        site = ((self._current_data.scan_basic if self._current_data else None) or {}).get('values') or {}
+        vals['site_clear_height'] = str(site.get('height_below') or '')
         return vals
 
     def _populate_group_presets(self, menu: QMenu):
@@ -2118,7 +2148,7 @@ class OverviewPanel(QWidget):
         """規則 2：I 型梁＋預力混凝土，輸入大梁高度後依跨徑自動判讀表 4 尺寸並填入預力I梁尺寸資料與大梁寬度。"""
         gt = self._text_of_key('girder_type')
         gm = self._text_of_key('girder_material')
-        kind = classify_section_kind(gt, gm)
+        kind = classify_section_kind(gt, gm, structure_type=self._text_of_key('structure_type'))
         if kind != KIND_PCI and not force:
             return
         gh = to_float(self._text_of_key('girder_height'))
@@ -2251,6 +2281,8 @@ class OverviewPanel(QWidget):
                 self._rule_hint_lbl.setText(
                     f'📌 擴建分段模式（{model.section_group}，共 {len(model.segments)} 段）：各段可獨立選橋型、左右懸臂與主梁起始點{extra}'
                 )
+            elif model.is_culvert:
+                self._rule_hint_lbl.setText('📌 箱涵構造：請確認頂板厚、底板厚、端牆厚（多孔另填中隔板厚）；空白時底板同頂板、牆厚以 0.35 m 繪製')
             elif model.kind == KIND_SOLID_SLAB:
                 self._rule_hint_lbl.setText('📌 實心板梁：主梁數量與大梁高度自動設為 0，僅需確認橋面板厚')
             elif model.kind == KIND_PCI:

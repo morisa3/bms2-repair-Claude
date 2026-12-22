@@ -14,7 +14,7 @@ from ..core.pier import (
     max_anti_fall_height,
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
-from ..core.section import KIND_PCI, KIND_SOLID_SLAB, SectionModel, fmt_num, pci_outline_points
+from ..core.section import KIND_PCI, SectionModel, fmt_num, pci_outline_points
 from .abutment_canvas import draw_break_line, draw_vbreak_line
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
@@ -165,7 +165,7 @@ class PierElevationCanvas(QWidget):
         total_w_m = max(2.0, max_x - min_x)
 
         deck_h = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
-        girder_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (
+        girder_h = 0.0 if sec.is_slab_like else (
             sec.girder_height if sec.girder_height > 0 else 0.85
         )
         if sec.is_widened and sec.segments:

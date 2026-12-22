@@ -520,6 +520,7 @@ class SiteBuildMixin:
                 deck = deck_thickness(inventory, self.fetcher.get, self.fetcher.call)
                 basic['deck'] = deck.get('value', '')
                 basic['deck_spans'] = deck.get('spans', {})
+                basic['bottom_slab'] = deck.get('bottom', '')      # 箱涵底板厚
                 for problem in deck.get('problems') or []:
                     self.log(f'{bridge.label}：橋面板厚：{problem}')
                 if len(set(deck.get('spans', {}).values())) > 1:

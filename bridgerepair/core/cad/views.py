@@ -42,6 +42,8 @@ from ..section import (
     KIND_T_GIRDER,
     PCI_TYPES,
     SectionModel,
+    culvert_cell_polygon,
+    culvert_geometry,
     side_railing_lines,
 )
 from ..sheet_layout import (
@@ -60,7 +62,7 @@ def section_detail_cut_x(sec: SectionModel) -> tuple[float, float, float]:
     """修復示意圖的截斷位置：(第一根主梁中心, 主梁底寬, 截斷 x)；截在第一、二根主梁間板中央（最多梁外 1.0m）。"""
     full_w = max(2.0, float(sec.full_width or 8.5))
     girders = sorted(float(g.get('center_x_m', 0.0)) for g in sec.flat_girders_cad())
-    if not girders or (sec.kind == KIND_SOLID_SLAB and not sec.is_widened):
+    if not girders or sec.is_slab_like:
         return 0.0, 0.0, min(full_w, 1.8)
     gw = sec.girder_width if sec.girder_width > 0 else 0.35
     bw = gw
@@ -78,7 +80,7 @@ def detail_section_height(sec: SectionModel) -> float:
     """橫斷面主梁底到護欄頂的高度（m，未放大）。"""
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
     rail_h = sec.railing_height if sec.railing_height > 0 else 0.85
-    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (sec.girder_height if sec.girder_height > 0 else 0.90)
+    g_h = 0.0 if sec.is_slab_like else (sec.girder_height if sec.girder_height > 0 else 0.90)
     if sec.is_widened and sec.segments:
         ghs = [sg.girder_height for sg in sec.segments if sg.girder_height > 0]
         g_h = max(ghs) if ghs else 0.90
@@ -96,6 +98,8 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
     import ezdxf as _ez
     tmp = _ez.new('R2010', setup=True)
     tmp_msp = tmp.modelspace()
+    if sec.is_culvert:       # 局部示意圖只取頂板與護欄
+        sec = replace(sec, kind=KIND_SOLID_SLAB)
     _draw_cross_section(tmp_msp, sec, 0.0, 0.0, [], scale=100, k=1.0)
     cx0, bw, cut = section_detail_cut_x(sec)
 
@@ -123,7 +127,7 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
     full_w = max(2.0, float(sec.full_width or 8.5))
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
     rail_h = sec.railing_height if sec.railing_height > 0 else 0.85
-    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (sec.girder_height if sec.girder_height > 0 else 0.90)
+    g_h = 0.0 if sec.is_slab_like else (sec.girder_height if sec.girder_height > 0 else 0.90)
     if sec.is_widened and sec.segments:
         ghs = [sg.girder_height for sg in sec.segments if sg.girder_height > 0]
         g_h = max(ghs) if ghs else 0.90
@@ -241,6 +245,47 @@ def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: floa
         _rect(msp, cx - g_w / 2.0, deck_bot_y - g_h, g_w, g_h, layer=STRUCT_LAYER)
 
 
+def _draw_box_culvert_section(msp, sec: SectionModel, ox: float, oy: float, anns, *, scale: int, k: float,
+                              title: str = '', flow_direction: str = FLOW_NONE, ext_lines=None) -> tuple[float, float]:
+    """箱涵橫斷面（ox＝左緣、oy＝底板底）：頂板＋底板＋端牆 A1／A2＋中隔板，內緣上下截角；尺寸單位 cm。"""
+    geo = culvert_geometry(sec)
+    base_y = oy
+    oy += 0.60 * k           # 底部多一層分孔尺寸與 A1／A2 標籤：斷面上移，圖名仍與一般橫斷面同高
+    w, h, n = geo['total_width'], geo['total_height'], geo['cells']
+    _rect(msp, ox, oy, w, h, layer=STRUCT_LAYER)
+    y_b, y_t = oy + geo['bottom_slab'], oy + geo['bottom_slab'] + geo['clear_height']
+    dim_y = oy - 0.55 * k
+    x = ox + geo['headwall']
+    _draw_hdim(msp, ox, x, dim_y, _cm(geo['headwall']), ext_y=oy, k=k, above=False)
+    for i in range(n):
+        poly = [(ox + px, oy + py) for px, py in culvert_cell_polygon(geo, i)]
+        msp.add_lwpolyline(poly, close=True, dxfattribs={'layer': STRUCT_LAYER})
+        x_r = x + geo['cell_width']
+        _add_text(msp, f'S{i + 1}', (x + x_r) / 2.0, (y_b + y_t) / 2.0, 0.40 * k, layer='TEXT',
+                  align=TextEntityAlignment.MIDDLE_CENTER)
+        _draw_hdim(msp, x, x_r, dim_y, _cm(geo['cell_width']), ext_y=oy, k=k, above=False)
+        wall = geo['midwall'] if i < n - 1 else geo['headwall']
+        _draw_hdim(msp, x_r, x_r + wall, dim_y, _cm(wall), ext_y=oy, k=k, above=False)
+        if i < n - 1:
+            _add_text(msp, f'P{i + 1}', x_r + wall / 2.0, dim_y - 0.55 * k, 0.30 * k, layer='TEXT',
+                      align=TextEntityAlignment.TOP_CENTER)
+        x = x_r + wall
+    for lbl, cx in (('A1', ox + geo['headwall'] / 2.0), ('A2', ox + w - geo['headwall'] / 2.0)):
+        _add_text(msp, lbl, cx, dim_y - 0.55 * k, 0.30 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    top = oy + h
+    _draw_hdim(msp, ox, ox + w, top + 0.6 * k, _cm(w), ext_y=top, k=k)
+    dx = ox + w + 0.6 * k
+    for y1, y2 in ((y_t, top), (y_b, y_t), (oy, y_b)):
+        _draw_vdim(msp, dx, y1, y2, _cm(y2 - y1), ext_x=ox + w, k=k, right=True)
+    _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, w, h, k=k, mode='elevation')
+    _draw_annotations_in_view(
+        msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, w, k=k, ref_height_m=h,
+        ext_lines=[ln for ln in (ext_lines or []) if ln.view == VIEW_SECTION], text_x=ox + w + 2.2 * k,
+    )
+    _draw_drawing_title(msp, title or f'S1 橫斷面圖 ({sec.kind_label})', f'1:{scale}', ox + w / 2.0, base_y - 1.3 * k, k)
+    return w, top - base_y
+
+
 def _draw_cross_section(
     msp,
     sec: SectionModel,
@@ -268,12 +313,15 @@ def _draw_cross_section(
     abut 有值時畫成橋台端橫斷面（A1／A2）：主梁後方的橋台本體與背牆（背牆頂與橋面板頂齊平）、
     頭尾橫隔梁、支承、防落設施，橋台下方以水平截斷線收尾。
     """
+    if sec.is_culvert and abut is None:
+        return _draw_box_culvert_section(msp, sec, ox, oy, anns, scale=scale, k=k, title=title,
+                                         flow_direction=flow_direction, ext_lines=ext_lines)
     full_w = max(2.0, float(sec.full_width or 8.5))
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
     rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if show_railing else 0.0
     rail_w = sec.railing_width if sec.railing_width >= 0.12 else 0.35
 
-    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (sec.girder_height if sec.girder_height > 0 else 0.90)
+    g_h = 0.0 if sec.is_slab_like else (sec.girder_height if sec.girder_height > 0 else 0.90)
     if sec.is_widened and sec.segments:
         ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
         g_h = max(ghs) if ghs else 0.90
@@ -1073,7 +1121,7 @@ def _draw_side_elevation(
     span_l = max(3.0, float(plan.span_length_m or 15.0))
     rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if show_railing else 0.0
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
-    g_h = 0.0 if (sec.kind == KIND_SOLID_SLAB and not sec.is_widened) else (
+    g_h = 0.0 if sec.is_slab_like else (
         sec.girder_height if sec.girder_height > 0 else 0.90
     )
     if sec.is_widened and sec.segments:

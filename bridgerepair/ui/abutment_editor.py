@@ -10,7 +10,7 @@ from ..core.abutment import (
     ABUT_CANTILEVER, ABUT_STUB, ABUT_TYPES, LEDGE_H_CM, LEDGE_PROJ_CM, compute_abutment_model,
     default_abutment_spec, normalize_abutment_type, resolve_abutment_spec, seat_choices,
 )
-from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num
+from ..core.section import SectionModel, fmt_num
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 
@@ -176,7 +176,7 @@ class AbutmentEditor(QWidget):
 
     # ── 內部 ──
     def _is_slab(self) -> bool:
-        return self._sec.kind == KIND_SOLID_SLAB and not self._sec.is_widened
+        return self._sec.is_slab_like
 
     def _fill_seat_choices(self, t: str, value: int):
         self.seat_box.blockSignals(True)

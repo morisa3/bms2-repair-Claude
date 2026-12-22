@@ -361,7 +361,8 @@ def is_box_culvert(girder_type: str, bridge_code: str = '') -> bool:
     return bool(re.search(r'箱涵|涵洞|box\s*culvert', gt, re.I) or re.search(r'箱涵', bc))
 
 
-def classify_section_kind(girder_type: str, girder_material: str = '', bridge_code: str = '') -> str:
+def classify_section_kind(girder_type: str, girder_material: str = '', bridge_code: str = '',
+                          structure_type: str = '') -> str:
     """依主梁型式與主梁材質判斷橫斷面種類：
     - box_culvert：箱涵構造（四方體，頂板＋底板＋端牆A1/A2＋多跨中隔板P1，上下緣三角形截角）
     - solid_slab：實心板梁
@@ -375,7 +376,8 @@ def classify_section_kind(girder_type: str, girder_material: str = '', bridge_co
     gt = str(girder_type or '').strip()
     gm = str(girder_material or '').strip()
     is_steel_mat = bool(re.search(r'鋼|steel', gm, re.I) and not re.search(r'鋼筋|預力', gm, re.I))
-    if is_box_culvert(gt, bridge_code):
+    # 網站的箱涵沒有「主梁型式」欄（空白），「矩形箱涵」記在「結構型式」；已明確填寫主梁型式時以主梁型式為準
+    if is_box_culvert(gt or str(structure_type or ''), bridge_code):
         return KIND_BOX_CULVERT
     if is_solid_slab(gt):
         return KIND_SOLID_SLAB
@@ -1006,11 +1008,20 @@ class SectionModel:
         return len(self.segments) >= 2
 
     @property
+    def is_culvert(self) -> bool:
+        return self.kind == KIND_BOX_CULVERT and not self.is_widened
+
+    @property
+    def is_slab_like(self) -> bool:
+        """沒有主梁的單一斷面（實心板梁／箱涵）：主梁高一律為 0。"""
+        return self.kind in (KIND_SOLID_SLAB, KIND_BOX_CULVERT) and not self.is_widened
+
+    @property
     def max_girder_height(self) -> float:
         if self.is_widened:
             hs = [s.girder_height for s in self.segments if s.kind != KIND_SOLID_SLAB and s.girder_height > 0]
             return max(hs) if hs else 0.0
-        return self.girder_height if self.kind != KIND_SOLID_SLAB else 0.0
+        return 0.0 if self.is_slab_like else self.girder_height
 
     @property
     def is_steel(self) -> bool:
@@ -1132,6 +1143,9 @@ class SectionModel:
                 'exceeds_full_width': self.exceeds_full_width,
             })
             return out
+        if self.kind == KIND_BOX_CULVERT:
+            out['culvert'] = {k: round(v, 3) if isinstance(v, float) else v for k, v in culvert_geometry(self).items()}
+            return out
         if self.kind == KIND_SOLID_SLAB:
             return out
         out.update({
@@ -1152,6 +1166,45 @@ class SectionModel:
         if 'pci_dimensions' not in hidden:
             out['pci_spec_cm'] = dict(self.pci_spec) if self.pci_spec else None
         return out
+
+
+def culvert_geometry(m: SectionModel) -> dict:
+    """箱涵四方體尺寸（m）：畫面橫斷面與 DXF 共用。橫向為 A1→A2（跨距方向），原點為底板底左緣。"""
+    n = max(1, int(m.culvert_spans or 1))
+    top_t = max(0.20, float(m.deck_thickness or 0.35))
+    bot_t = max(0.20, float(m.bottom_slab_thickness or top_t))
+    hw_t = max(0.20, float(m.headwall_thickness or 0.35))
+    mw_t = max(0.20, float(m.midwall_thickness or 0.35))
+    clr_h = max(1.0, float(m.culvert_clear_h or 2.0))
+    tot_w = max(2.5, float(m.span_m or m.full_width or (3.2 * n + 0.7)))
+    if n >= 2 and m.span_m and m.span_m > 0:
+        tot_w = max(tot_w, m.span_m * n)
+    cell_w = max(0.6, (tot_w - 2.0 * hw_t - (n - 1) * mw_t) / n)
+    return {
+        'cells': n, 'total_width': tot_w, 'total_height': top_t + clr_h + bot_t, 'cell_width': cell_w,
+        'top_slab': top_t, 'bottom_slab': bot_t, 'headwall': hw_t, 'midwall': mw_t, 'clear_height': clr_h,
+        'haunch_top_w': min(cell_w * 0.22, 0.60), 'haunch_top_h': min(clr_h * 0.16, 0.25),
+        'haunch_bottom': min(cell_w * 0.14, clr_h * 0.14, 0.20),
+    }
+
+
+def layout_girder_height(m: SectionModel) -> float:
+    """出圖排版估算圖框用的「板下高度」：箱涵為淨高＋底板，其餘為主梁高（未填 1.0 m）。"""
+    if m.is_culvert:
+        geo = culvert_geometry(m)
+        return geo['total_height'] - geo['top_slab']
+    return float(m.girder_height or 1.0)
+
+
+def culvert_cell_polygon(geo: dict, index: int) -> list[tuple[float, float]]:
+    """第 index 孔（0 起算）內緣八角形（含上下截角），Y 向上、原點為底板底左緣。"""
+    x_l = geo['headwall'] + index * (geo['cell_width'] + geo['midwall'])
+    x_r = x_l + geo['cell_width']
+    y_b = geo['bottom_slab']
+    y_t = y_b + geo['clear_height']
+    ctw, cth, cb = geo['haunch_top_w'], geo['haunch_top_h'], geo['haunch_bottom']
+    return [(x_l + ctw, y_t), (x_r - ctw, y_t), (x_r, y_t - cth), (x_r, y_b + cb),
+            (x_r - cb, y_b), (x_l + cb, y_b), (x_l, y_b + cb), (x_l, y_t - cth)]
 
 
 def _compute_segment_model(
@@ -1283,7 +1336,7 @@ def compute_section_model(values: dict) -> SectionModel:
     gt = str(values.get('girder_type') or '').strip()
     gm = str(values.get('girder_material') or '').strip()
     code = str(values.get('code') or '').strip()
-    kind = classify_section_kind(gt, gm, code)
+    kind = classify_section_kind(gt, gm, code, str(values.get('structure_type') or ''))
     span_m = max_span_from_text(
         str(values.get('distribution') or ''),
         values.get('length'),
@@ -1420,6 +1473,7 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
 
     if kind in (KIND_SOLID_SLAB, KIND_BOX_CULVERT):
         g_cnt = 0
+        cant_w = inner_w = spacing = 0.0
         g_h = 0.0
         g_w = 0.0
 
@@ -1427,7 +1481,8 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
     bot_slab = to_float(values.get('bottom_slab')) or 0.0
     headwall_t = to_float(values.get('headwall_thickness')) or 0.0
     midwall_t = to_float(values.get('midwall_thickness')) or 0.0
-    culv_h = to_float(values.get('height_now')) or to_float(values.get('height_prior')) or 0.0
+    culv_h = (to_float(values.get('height_now')) or to_float(values.get('height_prior'))
+              or to_float(values.get('site_clear_height')) or 0.0)
     raw_sp = to_float(values.get('spans'))
     culv_spans = max(1, int(round(raw_sp))) if (raw_sp is not None and raw_sp >= 1) else 1
     if kind == KIND_BOX_CULVERT:

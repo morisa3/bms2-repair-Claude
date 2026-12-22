@@ -17,7 +17,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .section import KIND_PCI, KIND_SOLID_SLAB, SectionModel, fmt_num, to_float
+from .section import KIND_PCI, SectionModel, fmt_num, to_float
 
 PIER_PILE_BENT = '樁排架式'
 PIER_SINGLE_COL = '(單)柱式'
@@ -587,7 +587,7 @@ def _pier_anti_fall_blocks(sec, girders, warnings, *, has_af, inner_af_on, uses_
         # 3. 右懸臂端防落（緊貼最右主梁外側、坐落帽梁頂面）
         if rc_on:
             af_blocks.append(_right_cant_anti_fall_block(sec, girders, warnings, rc_w, rc_h, cap_x_left, cap_w))
-    elif has_af and sec.kind == KIND_SOLID_SLAB:
+    elif has_af and sec.is_slab_like:
         # 板橋無主梁：若使用者仍勾選左右懸臂端防落，擺於帽梁左右兩端
         if lc_on:
             xl = cap_x_left + 0.05

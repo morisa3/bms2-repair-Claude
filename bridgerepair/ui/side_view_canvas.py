@@ -16,7 +16,7 @@ from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
     PierModel,
 )
-from ..core.section import KIND_SOLID_SLAB, SectionModel, fmt_num, side_railing_lines
+from ..core.section import SectionModel, fmt_num, side_railing_lines
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
@@ -66,7 +66,7 @@ class SideElevationCanvas(QWidget):
         if sec.is_widened and sec.segments:
             ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
             return max(ghs) if ghs else 0.90
-        if sec.kind == KIND_SOLID_SLAB:
+        if sec.is_slab_like:
             return 0.0
         return sec.girder_height if sec.girder_height > 0 else 0.90
 
