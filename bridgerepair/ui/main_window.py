@@ -298,12 +298,14 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         account = QToolButton()
         account.setText('👤')
         account.setStyleSheet('QToolButton{padding: 2px 6px;}')
-        account.setToolTip('記住網站帳號密碼（Windows 認證管理員），登入頁自動填入')
+        account.setToolTip('記住網站帳號密碼（Windows 認證管理員），登入頁自動填入；登出 BMS2 網站')
         account.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         account_menu = QMenu(account)
         account_menu.addAction('記住帳號密碼…', self.login_dialog)
         self.account_menu = account_menu.addMenu('登入頁填入帳號')
         self.account_menu.aboutToShow.connect(self.fill_account_menu)
+        account_menu.addSeparator()
+        account_menu.addAction('登出 BMS2 網站…', self.logout_site)
         account.setMenu(account_menu)
 
         row1.addWidget(list_btn)
@@ -384,6 +386,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.browser_toggle_btn.setToolTip('隱藏或顯示左側 BMS2 網站畫面（隱藏時背景仍維持登入連線，可直接下載基本資料與照片）')
         self.browser_toggle_btn.clicked.connect(lambda checked: self.set_browser_visible(checked, toast=True))
 
+        self.buttons['logout'] = QPushButton('登出網站')
+        self.buttons['logout'].setToolTip('登出 BMS2 網站並回到登入頁，可換帳號登入（不刪除任何本機資料；作業進行中不會登出）')
+        self.buttons['logout'].clicked.connect(self.logout_site)
+
         self.buttons['stop'] = QPushButton('■ 停止')
         self.buttons['stop'].setEnabled(False)
         theme.danger(self.buttons['stop'])
@@ -401,7 +407,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         sep.setStyleSheet('color:#cbd5e1;')
         row2.addWidget(sep)
         row2.addWidget(self.browser_toggle_btn)
-        for key in ('search', 'stop'):
+        for key in ('search', 'logout', 'stop'):
             row2.addWidget(self.buttons[key])
 
     def _build_overview_tab(self):

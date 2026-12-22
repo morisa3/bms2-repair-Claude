@@ -392,3 +392,47 @@ def test_own_photos_multi_roots_period_and_sync(tmp_path):
     pump(300)
     assert ex._current_path == stay and ex.tree.topLevelItem(0).text(0).startswith('📌 本期：')
     ex.close()
+
+
+def test_v400_logout_site(tmp_path, profile, monkeypatch):
+    """登出網站：作業中與取消時不登出；確認後開登出頁，頁面不再是已登入畫面才回報已登出；逾時提醒。"""
+    from bridgerepair.ui import site_build_actions as actions
+    from bridgerepair.ui.main_window import RepairWindow
+    from bridgerepair.ui.settings import Settings
+    login = tmp_path / 'login.html'
+    login.write_text('<html><body><form action="/login/"><input type="password"></form></body></html>', encoding='utf-8')
+    inside = tmp_path / 'inside.html'
+    inside.write_text('<html><body><div id="menu"><ul><li><a>檢測</a></li></ul></div></body></html>', encoding='utf-8')
+    settings = Settings(work_root=str(tmp_path / 'work'), site_visible=False, browser_visible=False)
+    settings.save = lambda *a, **k: None
+    window = RepairWindow(settings, profile=profile, start_url=None)
+    box = actions.QMessageBox
+    logs, answer = [], [box.StandardButton.No]
+    monkeypatch.setattr(box, 'question', staticmethod(lambda *a, **k: answer[0]))
+    monkeypatch.setattr(box, 'information', staticmethod(lambda *a, **k: None))
+    window.log = logs.append
+    opened, leave = [], window.site.leave_to
+    target = [login]
+    window.site.leave_to = lambda url: (opened.append(url), leave(target[0].as_uri()))
+    try:
+        assert window.logout_site() is False and not opened
+        answer[0] = box.StandardButton.Yes
+        window.set_busy(True)
+        assert not window.buttons['logout'].isEnabled() and window.logout_site() is False and not opened
+        window.set_busy(False)
+        assert window.logout_site() is True
+        assert opened == ['https://bms2.iot.gov.tw/bms3/public/public/logout/']
+        assert settings.site_visible and settings.browser_visible        # 切回連網並顯示登入頁
+        for _ in range(60):
+            pump(50)
+            if not window._logout_pending:
+                break
+        assert any(t.startswith('已登出') for t in logs)
+        logs.clear()
+        target[0] = inside                                               # 仍是已登入畫面：不可回報已登出
+        monkeypatch.setattr(actions, 'LOGOUT_WAIT_MS', 1500)
+        window.logout_site()
+        pump(2000)
+        assert not any(t.startswith('已登出') for t in logs) and any('無法確認' in t for t in logs)
+    finally:
+        window.close()

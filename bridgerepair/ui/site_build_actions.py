@@ -9,7 +9,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
@@ -20,7 +20,7 @@ from bridgefill.site.pages import (
     comment_list_url, group_bridges, parse_comment_list, parse_history, parse_repairs, previous_inspection,
 )
 from bridgefill.site.scan import Stopped, deck_thickness, history_url, repair_url, scan_basic, scan_record, validate_prior_scan
-from bridgefill.site.session import LOGIN_URL
+from bridgefill.site.session import LOGGED_IN, LOGIN_URL, LOGOUT_URL, PROBE_JS, UNKNOWN, classify, parse_probe
 from bridgefill.ui import credentials, theme
 from bridgefill.ui.fetcher import FetchError, SessionExpiredError
 
@@ -41,6 +41,9 @@ def name_variants(name: str) -> list[str]:
     out.append(no_paren)
     out.append(re.sub(r'\s*-[^-]*$', '', no_paren).strip())
     return [n for n in dict.fromkeys(out) if n]
+
+
+LOGOUT_WAIT_MS = 20000        # 登出頁載入逾時（未確認登出時提醒使用者）
 
 
 class SiteBuildMixin:
@@ -172,6 +175,48 @@ class SiteBuildMixin:
             self.site.page().runJavaScript(
                 credentials.LOGIN_FILL_JS % (json.dumps(saved[0]), json.dumps(saved[1]), 'true' if force else 'false')
             )
+
+    # ------------------------------------------------------------ 登出
+    def logout_site(self):
+        """登出 BMS2 網站（同填報助手）：開啟網站的登出頁，左側網站回到登入頁；不刪除本機資料與記住的帳號。
+        建檔、下載等作業進行中不登出。"""
+        if self.busy:
+            QMessageBox.information(self, '登出 BMS2 網站', '目前有作業進行中（建檔或下載），請等完成或按停止後再登出。')
+            return False
+        text = ('確定登出 BMS2 網站？\n\n登出後左側網站回到登入頁，建檔、下載照片與截取位置圖前需重新登入；'
+                '本機資料與記住的帳號不受影響，離線設計可照常使用。')
+        if QMessageBox.question(self, '登出 BMS2 網站', text) != QMessageBox.StandardButton.Yes:
+            return False
+        if not self.settings.site_visible:
+            self.set_work_mode(True)
+        self.set_browser_visible(True)
+        if not getattr(self, '_logout_pending', False):
+            self._logout_pending = True
+            self.site.loadFinished.connect(self._check_logout)
+            QTimer.singleShot(LOGOUT_WAIT_MS, self, self._logout_timeout)
+        self.log('登出 BMS2 網站…')
+        self.site.leave_to(LOGOUT_URL)
+        return True
+
+    def _check_logout(self, ok):
+        """登出頁載入後讀取頁面狀態，確定不是已登入畫面才回報已登出。"""
+        if not ok:
+            return
+
+        def report(raw):
+            if self._logout_pending and classify(parse_probe(raw)) not in (LOGGED_IN, UNKNOWN):
+                self._end_logout()
+                self.log('已登出 BMS2 網站（左側網站回到登入頁）')
+        self.site.probe(PROBE_JS, report)
+
+    def _logout_timeout(self):
+        if self._logout_pending:
+            self._end_logout()
+            self.log('⚠ 無法確認是否已登出 BMS2 網站，請看左側網站畫面；仍為登入狀態時請再按一次「登出網站」')
+
+    def _end_logout(self):
+        self._logout_pending = False
+        self.site.loadFinished.disconnect(self._check_logout)
 
     def search_bridges(self, word):
         found = []
