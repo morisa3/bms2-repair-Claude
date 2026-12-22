@@ -1,7 +1,6 @@
-name: 清理測試紀錄（只保留 3 天）
+name: 清理執行紀錄（只保留 3 天）
 
-# 每天刪除超過 3 天的「完整測試」執行紀錄（含 log），以及本清理工作自己的舊紀錄。
-# Windows 建置的紀錄與執行檔不在此範圍（執行檔保留天數見 build-windows.yml 的 retention-days）。
+# 每天刪除超過 3 天的執行紀錄（含 log 與附件）：完整測試、Windows 建置（含打包好的執行檔）、本清理工作自己。
 on:
   schedule:
     - cron: '23 18 * * *'   # UTC 18:23＝台灣時間 02:23
@@ -24,7 +23,7 @@ jobs:
           set -euo pipefail
           cutoff=$(date -u -d "$KEEP_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
           echo "刪除 $cutoff 以前的紀錄"
-          for wf in tests.yml cleanup-test-runs.yml; do
+          for wf in tests.yml build-windows.yml cleanup-runs.yml; do
             ids=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/$wf/runs" \
               -f status=completed -f "created=<$cutoff" -f per_page=100 --jq '.workflow_runs[].id')
             n=0
