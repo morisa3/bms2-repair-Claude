@@ -2641,3 +2641,48 @@ def test_v225002_custom_titles_for_sections_detail_and_abutments(tmp_path):
         assert f'%%U{title}' in texts, (kind, title)
     assert '%%U主梁、橋面板修復示意圖(橫斷面)' not in texts
     assert not any(t.startswith('%%US1 橫斷面圖') for t in texts)
+
+
+def test_v227_repair_root_auto_matches_bridge_folder(tmp_path):
+    """v2.27.000：設定維修資料夾根目錄後，未個別設定的橋梁自動使用根目錄內同名資料夾（兩層內）；
+    找不到時匯出到 {根目錄}\\{橋名}\\cad_export；個別設定優先。"""
+    from bridgerepair.core import folders, workspace
+
+    root = tmp_path / '維修成果'
+    (root / '斗六' / '三和橋' / '05.otherPic').mkdir(parents=True)
+    (root / '斗六' / '三和橋' / '04.location').mkdir(parents=True)
+    (root / '19-053 四湖N40').mkdir(parents=True)
+
+    def bridge(name, **meta):
+        f = folders.ensure(tmp_path / 'work' / name)
+        workspace.save_meta(f, name=name, **meta)
+        return f
+
+    f1 = bridge('三和橋')
+    f2 = bridge('四湖N40', code='19-053')
+    f3 = bridge('新橋')
+    f4 = bridge('三和橋-631')
+    try:
+        workspace.set_repair_root('')
+        assert workspace.load(f1).repair_folder is None
+        workspace.set_repair_root(str(root))
+        d1 = workspace.load(f1)
+        assert d1.repair_folder == root / '斗六' / '三和橋' and d1.repair_folder_source == 'auto'
+        assert d1.other_photos == root / '斗六' / '三和橋' / '05.otherPic'
+        assert d1.cad_export_dir() == root / '斗六' / '三和橋' / 'cad_export'
+        assert workspace.load(f2).repair_folder == root / '19-053 四湖N40'
+        d3 = workspace.load(f3)
+        assert d3.repair_folder is None
+        assert d3.cad_export_dir() == root / '新橋' / 'cad_export'          # 找不到：依橋名建立
+        assert workspace.load(f4).repair_folder == root / '斗六' / '三和橋'   # 去掉 -631 尾碼後唯一符合
+        manual = tmp_path / '個別'
+        manual.mkdir()
+        workspace.set_repair_folder(f1, str(manual))
+        d1m = workspace.load(f1)
+        assert d1m.repair_folder == manual and d1m.repair_folder_source == 'manual'
+        import shutil
+        shutil.rmtree(manual)                                                # 個別資料夾不見了 → 改用自動對應
+        assert workspace.load(f1).repair_folder == root / '斗六' / '三和橋'
+    finally:
+        workspace.set_repair_root('')
+    assert workspace.load(f3).cad_export_dir() == f3 / folders.BASIC / 'cad_export'

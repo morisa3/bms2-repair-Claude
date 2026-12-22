@@ -5,7 +5,9 @@
 02.brigdedata\\最新期_{日期}.json、前一期_{日期}.json、維修紀錄.json、維修前\\{日期}.json（更早維修前那次檢測）
 bridge.json（橋梁資料夾根目錄）  系統ID、縣市、總表／工作表／項次、建檔時間、維修資料夾（repair_folder）
 
-維修資料夾（選用，每座橋各自設定）：例 D:\\…\\橋梁資料\\{橋名}\\。設定後
+維修資料夾（選用）：例 D:\\…\\橋梁資料\\{橋名}\\。可每座橋各自設定，或設定「維修資料夾根目錄」後
+  未個別設定的橋梁自動使用根目錄內名稱符合本橋（二代系統ID／橋梁編號／橋名）的子資料夾（兩層內），
+  找不到時 ZWCAD 匯出放到 {根目錄}\\{橋名}\\cad_export（匯出時建立）。設定後
   - 位置圖與入圖照片優先讀取維修資料夾的 04.location／05.otherPic（找不到才用工作資料夾），
     兩邊都有位置圖時取較新的一份；新增的入圖照片放進目前使用的 05.otherPic；
   - ZWCAD／AutoCAD 匯出（.dxf、.scr、images）改放到 {維修資料夾}\\cad_export，與成果一起保存。
@@ -13,6 +15,7 @@ bridge.json（橋梁資料夾根目錄）  系統ID、縣市、總表／工作�
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +40,39 @@ REPAIR_EXPORT_SUBDIR = 'cad_export'
 _IMG_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff')
 
 
+# 維修資料夾根目錄（設定檔 repair_root；由主視窗啟動／變更時設定，load() 自動對應本橋子資料夾）
+_REPAIR_ROOT = ''
+
+
+def set_repair_root(root) -> None:
+    global _REPAIR_ROOT
+    _REPAIR_ROOT = str(root or '').strip().strip('"')
+
+
+def repair_root() -> str:
+    return _REPAIR_ROOT
+
+
+def find_repair_folder(root, *, name='', code='', inventory='', sheet='') -> Path | None:
+    """在維修資料夾根目錄（兩層內）找名稱符合本橋的資料夾：二代系統ID、橋梁編號或完整橋名；
+    橋名帶「-編號」尾碼（例 三和橋-631）而找不到時，改以去掉尾碼的橋名比對，且只在唯一符合時採用。"""
+    from .photo_roots import find_bridge_folders
+
+    root = str(root or '').strip()
+    if not root or not Path(root).is_dir():
+        return None
+    hits = [m for m in find_bridge_folders([root], name=name, code=code, inventory=inventory, sheet=sheet)
+            if m.path.is_dir()]
+    if hits:
+        return hits[0].path
+    base = re.sub(r'[-－_ ]\s*\d+$', '', str(name or '').strip())
+    if base and base != str(name or '').strip():
+        hits = [m for m in find_bridge_folders([root], name=base, sheet=sheet) if m.path.is_dir()]
+        if len(hits) == 1:
+            return hits[0].path
+    return None
+
+
 @dataclass
 class BridgeData:
     folder: Path
@@ -55,6 +91,8 @@ class BridgeData:
     diagram_state: dict = field(default_factory=dict)  # 各橋獨立製圖區按鈕狀態（橫向90°、圖層、跨號等）
     extension_lines: list[ExtensionLine] = field(default_factory=list)  # 手動延伸線段
     sheet_layout: SheetLayoutPlan | None = None        # 01.brigdeFEdata\\sheet_layout.json
+    auto_repair_folder: Path | None = None              # 依維修資料夾根目錄自動對應的本橋資料夾
+    repair_root: str = ''                               # 載入時的維修資料夾根目錄
 
     @property
     def inventory_id(self) -> str:
@@ -68,10 +106,22 @@ class BridgeData:
     def repair_folder(self) -> Path | None:
         """本橋維修資料夾（bridge.json 的 repair_folder；未設定或不存在時為 None）。"""
         raw = str(self.meta.get(REPAIR_FOLDER_KEY) or '').strip()
-        if not raw:
-            return None
-        p = Path(raw)
-        return p if p.is_dir() else None
+        if raw and Path(raw).is_dir():
+            return Path(raw)
+        af = self.auto_repair_folder
+        return af if (af is not None and af.is_dir()) else None
+
+    @property
+    def repair_folder_source(self) -> str:
+        """維修資料夾來源：'manual'（本橋個別設定）／'auto'（根目錄自動對應）／''（未使用）。"""
+        raw = str(self.meta.get(REPAIR_FOLDER_KEY) or '').strip()
+        if raw and Path(raw).is_dir():
+            return 'manual'
+        return 'auto' if self.repair_folder is not None else ''
+
+    @property
+    def bridge_name(self) -> str:
+        return str(self.meta.get('name') or self.folder.name.split('.', 1)[-1] or '').strip()
 
     @property
     def repair_folder_setting(self) -> str:
@@ -118,6 +168,10 @@ class BridgeData:
         rf = self.repair_folder
         if rf is not None:
             return rf / REPAIR_EXPORT_SUBDIR
+        root = self.repair_root
+        if root and Path(root).is_dir() and self.bridge_name:
+            # 有根目錄但沒有對應資料夾：依橋名建立 {根目錄}\{橋名}\cad_export（匯出時才建立）
+            return Path(root) / folders.safe(self.bridge_name) / REPAIR_EXPORT_SUBDIR
         return self.work_cad_export_dir()
 
     def resolved_cad_export_dir(self) -> Path:
@@ -206,6 +260,14 @@ def load(folder) -> BridgeData:
     data.diagram_state = dict(extras.get('diagram_state') or {})
     data.extension_lines = extras['extension_lines']
     data.sheet_layout = load_sheet_layout(folder)
+    root = _REPAIR_ROOT
+    if root:
+        data.repair_root = root
+        manual = str(data.meta.get(REPAIR_FOLDER_KEY) or '').strip()
+        if not (manual and Path(manual).is_dir()):          # 未個別設定（或該資料夾已不存在）才自動對應
+            m = data.meta
+            data.auto_repair_folder = find_repair_folder(
+                root, name=m.get('name', ''), code=m.get('code', ''), inventory=data.inventory_id, sheet=m.get('sheet', ''))
     latest, prior = _latest(folder / DEFECTS, '最新期'), _latest(folder / DEFECTS, '前一期')
     data.latest = _read(latest) if latest else None
     data.prior = _read(prior) if prior else None
