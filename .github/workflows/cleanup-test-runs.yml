@@ -1,0 +1,36 @@
+name: 清理測試紀錄（只保留 3 天）
+
+# 每天刪除超過 3 天的「完整測試」執行紀錄（含 log），以及本清理工作自己的舊紀錄。
+# Windows 建置的紀錄與執行檔不在此範圍（執行檔保留天數見 build-windows.yml 的 retention-days）。
+on:
+  schedule:
+    - cron: '23 18 * * *'   # UTC 18:23＝台灣時間 02:23
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      KEEP_DAYS: '3'
+    steps:
+      - name: 刪除超過保留天數的紀錄
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d "$KEEP_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+          echo "刪除 $cutoff 以前的紀錄"
+          for wf in tests.yml cleanup-test-runs.yml; do
+            ids=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/$wf/runs" \
+              -f status=completed -f "created=<$cutoff" -f per_page=100 --jq '.workflow_runs[].id')
+            n=0
+            for id in $ids; do
+              gh api -X DELETE "repos/$REPO/actions/runs/$id" --silent
+              n=$((n + 1))
+            done
+            echo "$wf：刪除 $n 筆"
+          done
