@@ -1185,7 +1185,6 @@ def _draw_side_elevation(
     ext_lines: list[ExtensionLine] | None = None,
     show_railing: bool = True,
     girder_code: str = '',
-    a1_on_right: bool = False,
     abut: AbutmentModel | None = None,
     pier: PierModel | None = None,
     break_m: float = 1.2,
@@ -1203,7 +1202,7 @@ def _draw_side_elevation(
     if sec.is_widened and sec.segments:
         ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
         g_h = max(ghs) if ghs else 0.90
-    left_is_start = (side == 'left') ^ bool(a1_on_right)
+    left_is_start = side == 'right'        # 從左側看橋：A2 在左、A1 在右；從右側看相反
     l_lbl = plan.start_support if left_is_start else plan.end_support
     r_lbl = plan.end_support if left_is_start else plan.start_support
     geo = side_support_geometry(plan, abut, pier, span_l=span_l, left_is_start=left_is_start, break_m=break_m)
@@ -1262,15 +1261,13 @@ def _draw_side_elevation(
     if g_h > 0.02:
         _draw_vdim(msp, dim_x, y_gbot, y_dbot, f'{int(round(g_h * 100))}', ext_x=gx0, k=k, right=False)
 
-    # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)；a1_on_right=True 時水平鏡像 X）
+    # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)；標註 x 的起點在圖面右端，水平鏡像）
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
     side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
     tags = [(a.x, a.y, a.width, a.height, side_ann_tag(a, span_l)) for a in side_anns if side_note_on_plan(a)]
-    if a1_on_right:
-        side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3))) for a in side_anns]
+    side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3))) for a in side_anns]
     side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index]
-    if a1_on_right:
-        side_exts = [replace(ln, x1=round(span_l - ln.x1, 3), x2=round(span_l - ln.x2, 3)) for ln in side_exts]
+    side_exts = [replace(ln, x1=round(span_l - ln.x1, 3), x2=round(span_l - ln.x2, 3)) for ln in side_exts]
     _draw_annotations_in_view(
         msp, side_anns, ox, y_gbot, span_l, k=k, ref_height_m=g_h + deck_t + rail_h,
         ext_lines=side_exts, text_x=ox + span_l + 1.8 * k,
@@ -1279,7 +1276,7 @@ def _draw_side_elevation(
     for ann_w, sx, sz, sw, sh in side_wrap_strips(anns if wrap_anns is None else wrap_anns, side, plan.span_index, full_width_m=sec.full_width,
                                                   girder_height_m=g_h, cantilever_m=sec.cantilever_width,
                                                   span_length_m=span_l, girder_code=girder_code, plan_model=plan):
-        rx = ox + ((span_l - sx - sw) if a1_on_right else sx)
+        rx = ox + span_l - sx - sw
         ry = y_gbot + sz
         _rect(msp, rx, ry, sw, sh, layer='2')
         hatch = msp.add_hatch(dxfattribs={'layer': '2'})
@@ -1293,7 +1290,7 @@ def _draw_side_elevation(
     # 側面缺失旁的編號與位置（No.2 3G1-4L~6L）；左右相鄰會重疊時往上錯開一行
     th_t, placed = 0.40 * k, []
     for tx, tz, tw, t_h, txt in sorted(tags):
-        cx = ox + ((span_l - tx - tw) if a1_on_right else tx) + tw / 2.0
+        cx = ox + span_l - tx - tw + tw / 2.0
         half = 0.5 * th_t * sum(1.0 if ord(ch) > 255 else 0.75 for ch in txt)
         base = y_gbot + tz + t_h + 0.1 * k
         while any(cx - half < x1 and cx + half > x0 and abs(base - y) < 1.2 * th_t for x0, x1, y in placed):

@@ -123,7 +123,7 @@ class WorldTransform:
     max_x_m: float         # 世界 X 上限 (m，通常為全寬 full_width_m)
     max_y_m: float         # 世界 Y/Z 上限 (m，平面為跨長、立面為總高)
     rotation_deg: int = 0  # 0、90 (A1在右) 或 270 (A1在左)
-    flip_x: bool = False   # 側視圖 A1 在右側時水平鏡像 X 軸
+    flip_x: bool = False   # 側視圖：x 起點在圖面右端，水平鏡像 X 軸
 
     def to_px(self, xm: float, ym: float) -> QPointF:
         if self.rotation_deg == 90:

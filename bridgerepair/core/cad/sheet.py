@@ -1139,7 +1139,6 @@ class _SheetBuilder:
                             wrap_anns=anns, flow_direction=flow_dir, ext_lines=ext_lines,
                             show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                             girder_code=blk_sd.group,
-                            a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
                             abut=self.abut, pier=self.pier,
                             break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                         )
@@ -1156,7 +1155,6 @@ class _SheetBuilder:
                                 wrap_anns=anns, flow_direction=flow_dir, ext_lines=ext_lines,
                                 show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                                 girder_code=_b.group,
-                                a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
                                 abut=self.abut, pier=self.pier,
                                 break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                             ),

@@ -250,7 +250,6 @@ class SheetLayoutPlan:
     detail_rail_segments: list[str] = field(default_factory=list)    # 護欄斷面點選畫剖面線的線段 id
     detail_merge_railing: bool = False                   # 橋面板懸臂端與護欄斷面合併為一張
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
-    side_a1_right: bool = False                          # 側視圖是否將 A1 置於右側（水平鏡像）
     section_show_railing: bool = True                    # 橫斷面圖（含 A1／A2 橋台）是否繪製橋護欄
     side_break_m: float = DEFAULT_SIDE_BREAK_M           # 側視圖水平折斷線：主梁底以下顯示深度（m；0＝不截斷，畫至地面）
 
@@ -387,7 +386,6 @@ class SheetLayoutPlan:
             'detail_merge_railing': bool(self.detail_merge_railing),
             'detail_positions': {str(k): str(v) for k, v in (self.detail_positions or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
             'side_show_railing': bool(self.side_show_railing),
-            'side_a1_right': bool(self.side_a1_right),
             'side_break_m': round(float(self.side_break_m), 3),
             'section_show_railing': bool(self.section_show_railing),
         }
@@ -418,7 +416,6 @@ class SheetLayoutPlan:
                    detail_positions={str(k): _OLD_POSITIONS.get(str(v), str(v)) for k, v in (raw.get('detail_positions') or {}).items()
                                      if str(k) in LOCAL_DETAIL_BY_KEY},
                    side_show_railing=bool(raw.get('side_show_railing', True)),
-                   side_a1_right=bool(raw.get('side_a1_right', False)),
                    side_break_m=normalize_side_break_m(raw.get('side_break_m', DEFAULT_SIDE_BREAK_M)),
                    section_show_railing=bool(raw.get('section_show_railing', True)))
 

@@ -324,10 +324,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_railing_chk.setChecked(True)
         self.side_railing_chk.setToolTip('取消勾選可於側視圖與 CAD 匯出中隱藏橋護欄（僅繪製橋面板側面＋主梁＋支承）')
         self.side_railing_chk.toggled.connect(self._on_side_railing_toggled)
-        self.side_a1_right_chk = QCheckBox('A1在右側')
-        self.side_a1_right_chk.setChecked(False)
-        self.side_a1_right_chk.setToolTip('勾選可將側視圖水平鏡像使橋台 A1 位於右側（與橫向 90° 平面圖方向一致），CAD 匯出同步')
-        self.side_a1_right_chk.toggled.connect(self._on_side_a1_right_toggled)
         self.side_break_spin = QDoubleSpinBox()
         self.side_break_spin.setRange(0.0, 20.0)
         self.side_break_spin.setSingleStep(0.1)
@@ -340,7 +336,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_break_spin.valueChanged.connect(self._on_side_break_changed)
         sb_lay.addWidget(self.side_status_lbl, 1)
         sb_lay.addWidget(self.side_railing_chk)
-        sb_lay.addWidget(self.side_a1_right_chk)
         sb_lay.addWidget(QLabel('折斷:'))
         sb_lay.addWidget(self.side_break_spin)
         sb_lay.addWidget(QLabel('對象:'))
@@ -606,7 +601,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._refresh_local_details()
 
     def _build_girder_side_tab(self):
-        """Tab 4：主梁兩側視圖（與橋跨側視圖完整一致，唯不顯示橋護欄；支援選跨、A1在右側、折斷線、左/右/並覽與橋台橋墩）。"""
+        """Tab 4：主梁兩側視圖（與橋跨側視圖完整一致，唯不顯示橋護欄；支援選跨、折斷線、左/右/並覽與橋台橋墩）。"""
         from PySide6.QtWidgets import QDoubleSpinBox
         gs_page = QWidget()
         gs_lay = QVBoxLayout(gs_page)
@@ -618,8 +613,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         gb_lay.setContentsMargins(8, 4, 8, 4)
         self.girder_side_lbl = QLabel('主梁兩側視圖（無護欄：橋面板＋虛線橫隔梁＋主梁＋橋台／橋墩）')
         self.girder_side_lbl.setStyleSheet('color:#0f2c4c; border:none;')
-        self.girder_a1_right_chk = QCheckBox('A1在右側')
-        self.girder_a1_right_chk.toggled.connect(self._on_girder_side_opts_changed)
         self.girder_break_spin = QDoubleSpinBox()
         self.girder_break_spin.setRange(0.0, 10.0)
         self.girder_break_spin.setSingleStep(0.2)
@@ -638,7 +631,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.girder_view_box.addItem('右側視圖 (R)', 'right')
         self.girder_view_box.currentIndexChanged.connect(self._on_girder_side_opts_changed)
         gb_lay.addWidget(self.girder_side_lbl, 1)
-        gb_lay.addWidget(self.girder_a1_right_chk)
         gb_lay.addWidget(QLabel('折斷:'))
         gb_lay.addWidget(self.girder_break_spin)
         gb_lay.addWidget(QLabel('主梁:'))
@@ -663,11 +655,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.diagram_tabs.addTab(gs_page, '🔩 主梁兩側視圖')
 
     def _on_girder_side_opts_changed(self, *_):
-        a1_r = bool(self.girder_a1_right_chk.isChecked())
         brk = float(self.girder_break_spin.value())
         mode = str(self.girder_view_box.currentData() or 'both')
         for c in (self.girder_left_canvas, self.girder_right_canvas):
-            c.set_a1_on_right(a1_r)
             c.set_break_m(brk)
             c.set_show_railing(False)
         self.girder_left_zoom.setVisible(mode in ('both', 'left'))
@@ -894,16 +884,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_side_canvas.set_show_railing(on)
         if hasattr(self, 'layout_composer') and self.layout_composer.plan() is not None:
             self.layout_composer.plan().side_show_railing = on
-            self.layout_composer._schedule_cad_preview()
-            self.layout_composer.layout_changed.emit(self.layout_composer.plan())
-
-    def _on_side_a1_right_toggled(self, checked: bool):
-        on = bool(checked)
-        self.side_canvas.set_a1_on_right(on)
-        self.side_canvas_right.set_a1_on_right(on)
-        self.plan_side_canvas.set_a1_on_right(on)
-        if hasattr(self, 'layout_composer') and self.layout_composer.plan() is not None:
-            self.layout_composer.plan().side_a1_right = on
             self.layout_composer._schedule_cad_preview()
             self.layout_composer.layout_changed.emit(self.layout_composer.plan())
 
@@ -1638,7 +1618,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'span_selection': int(sp_data) if sp_data is not None else 1,
             'show_abutment': bool(self.show_abut_cb.isChecked()),
             'side_show_railing': bool(self.side_railing_chk.isChecked()),
-            'side_a1_right': bool(self.side_a1_right_chk.isChecked()),
             'side_view_mode': str(self.side_view_box.currentData() or 'left'),
             'abut_end': str(self.abut_end_box.currentData() or 'A1'),
             'section_abut_end': str(self.sec_abut_end_box.currentData() or 'A1'),
@@ -1743,13 +1722,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_canvas_right.set_show_railing(show_rl)
         self.plan_side_canvas.set_show_railing(show_rl)
 
-        a1_r = bool(st.get('side_a1_right', False))
-        self.side_a1_right_chk.blockSignals(True)
-        self.side_a1_right_chk.setChecked(a1_r)
-        self.side_a1_right_chk.blockSignals(False)
-        self.side_canvas.set_a1_on_right(a1_r)
-        self.side_canvas_right.set_a1_on_right(a1_r)
-        self.plan_side_canvas.set_a1_on_right(a1_r)
 
         sv_mode = str(st.get('side_view_mode') or 'left')
         sv_idx = self.side_view_box.findData(sv_mode)

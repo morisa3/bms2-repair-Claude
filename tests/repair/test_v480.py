@@ -208,3 +208,26 @@ def test_sync_does_not_overwrite_side_positions(sd, monkeypatch):
     monkeypatch.setattr(aa.AnnotationNoteDialog, 'exec', fake_exec)
     sd.open_note_dialog('S1')
     assert [a.location_text for a in sd._annotations] == ['3L', '']
+
+
+def test_side_views_face_the_bridge(sd):
+    """左側視圖 A2 在左、A1 在右；右側視圖相反（畫布與 DXF）。"""
+    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE
+    anns = _bottoms(sd._plan_model)
+    for a in anns:
+        a.wrap_right_m = 0.18
+    sd.set_annotations(anns)
+    sd.show_tab(TAB_GIRDER_SIDE)
+    sd.girder_only_box.setCurrentIndex(sd.girder_only_box.findData('3G1'))
+    QApplication.processEvents()
+    layout = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    for b in layout.blocks:
+        b.visible = False
+    layout.blocks += [sl.LayoutBlock(id=k, kind=k, label=k, x=20, y=y, ref=3, group='3G1')
+                      for k, y in ((sl.BLOCK_SIDE_LEFT, 30), (sl.BLOCK_SIDE_RIGHT, 12))]
+    doc, _ = cad_export.build_preview_dxf_doc(None, '測試橋', BRIDGE, scale=100, annotations=anns, layout_plan=layout)
+    dxf_x = {e.dxf.text: e.dxf.align_point.x for e in doc.modelspace().query('TEXT') if e.dxf.text.startswith('No.2')}
+    for c, suf, near_a1_is_right in ((sd.girder_left_canvas, 'L', True), (sd.girder_right_canvas, 'R', False)):
+        px = {s[6]: c.overlay.transform().rect_to_px(*s[1:5]).center().x() for s in c._wrap_strips}
+        for pos in (px, dxf_x):
+            assert (pos[f'No.2 3G1-4{suf}~6{suf}'] > pos[f'No.2 3G1-9{suf}~11{suf}']) is near_a1_is_right

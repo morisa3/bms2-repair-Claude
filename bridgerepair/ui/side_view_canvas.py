@@ -59,7 +59,6 @@ class SideElevationCanvas(QWidget):
         self._side = 'left'  # 'left' (左側視圖) | 'right' (右側視圖)
         self._girder_code = ''  # '' (全橋外側) | '1G1' / '1G2' ... (指定主梁側視圖)
         self._show_railing = True
-        self._a1_on_right = False
         self._break_m = 1.2      # 水平折斷線：主梁底以下顯示深度（m；0＝不截斷）
         self._flow_dir = FLOW_NONE
         self._full_bridge_spans: list[float] = []
@@ -151,18 +150,11 @@ class SideElevationCanvas(QWidget):
     def show_railing(self) -> bool:
         return self._show_railing
 
-    def set_a1_on_right(self, flag: bool):
-        self._a1_on_right = bool(flag)
-        self.update()
-
     def set_full_bridge_spans(self, span_lengths: list[float] | None):
         """多跨全橋側視圖模式（傳入各跨跨長清單；空清單回復單跨模式）。"""
         self._full_bridge_spans = [float(x) for x in (span_lengths or []) if float(x) > 0]
         self.overlay.set_full_bridge_spans(self._full_bridge_spans)
         self.update()
-
-    def a1_on_right(self) -> bool:
-        return self._a1_on_right
 
     def set_break_m(self, value: float):
         try:
@@ -245,8 +237,8 @@ class SideElevationCanvas(QWidget):
         deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
         g_h = self._girder_h()
 
-        flip_a1 = bool(getattr(self, '_a1_on_right', False))
-        left_is_start = (self._side == 'left') ^ flip_a1
+        # 從左側看橋：A2 在左、A1 在右；從右側看：A1 在左、A2 在右
+        left_is_start = self._side == 'right'
         start_lbl = '橋台 A1' if is_full else plan.start_support
         end_lbl = '橋台 A2' if is_full else plan.end_support
         left_sup_lbl = start_lbl if left_is_start else end_lbl
@@ -307,14 +299,13 @@ class SideElevationCanvas(QWidget):
         gx0 = ox + off_l * sx                 # 主梁左端
         gx1 = ox + draw_w - off_r * sx        # 主梁右端
 
-        # 座標原點為左下角跨長起點之主梁底 (0, 0)；勾選「A1在右側」時水平鏡像 X 軸
+        # 世界座標 x：左側視圖自 A1 端、右側視圖自 A2 端量起，起點都在圖面右端，因此水平鏡像
         self.overlay.set_transform(
-            WorldTransform(ox + draw_w if flip_a1 else ox, y_girder_bot, sx, sy, span_l,
-                           max(1.0, g_h + deck_t + rail_h), flip_x=flip_a1)
+            WorldTransform(ox + draw_w, y_girder_bot, sx, sy, span_l,
+                           max(1.0, g_h + deck_t + rail_h), flip_x=True)
         )
         st.bear_pier, st.cap_h_pier, st.cap_l, st.cap_r, st.clear = bear_pier, cap_h_pier, cap_l, cap_r, clear
-        st.flip_a1 = flip_a1
-        st.start_right = not left_is_start      # A1 在圖面右端（右側視圖，或左側視圖勾選 A1 在右側）
+        st.start_right = not left_is_start      # A1 在圖面右端（左側視圖）
         st.compact, st.deck_t, st.draw_w, st.ext_l, st.ext_r, st.g_h = compact, deck_t, draw_w, ext_l, ext_r, g_h
         st.gx0, st.gx1, st.l_abut, st.left_sup_lbl, st.ox, st.r_abut = gx0, gx1, l_abut, left_sup_lbl, ox, r_abut
         st.rail_h, st.right_sup_lbl, st.span_l, st.sx, st.sy, st.y_bot = rail_h, right_sup_lbl, span_l, sx, sy, y_bot
