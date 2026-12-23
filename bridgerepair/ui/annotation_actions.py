@@ -16,6 +16,7 @@ from ..core.annotations import (
     PART_BOTTOM_SLAB, detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, side_note_on_plan, summary_text, unit_of, unmerge_annotations_leader,
 )
+from ..core.leader_layout import is_horizontal
 from .annotation_note_dialog import AnnotationNoteDialog
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .wheel_guard import WheelSafeCombo
@@ -795,6 +796,7 @@ class AnnotationActionsMixin:
             photos=self._layout_photos(),
             targets=extract_rebar_targets(self._latest_scan, min_u=2 if self._u_filter else 0),
             groups=list(dict.fromkeys(groups)), plan_model=self._plan_model, parent=self,
+            horiz=ann.view in PLAN_VIEWS and is_horizontal(self.plan_rot_box.currentData()),
         )
         if not dlg.exec():
             return
@@ -829,6 +831,8 @@ class AnnotationActionsMixin:
                     leader_side=new.leader_side,
                     leader_dx=new.leader_dx,
                     leader_dy=new.leader_dy,
+                    leader_h=dict(new.leader_h),
+                    leader_ok=new.leader_ok,
                     # 照片關聯只同步給同編號者（新增者加入、清除者移除）；引線群組內編號不同的缺失各自保留照片
                     photo_refs=([r for r in dict.fromkeys(list(a.photo_refs or ()) + list(new.photo_refs or ()))
                                  if r not in removed_refs]
@@ -1092,6 +1096,7 @@ class AnnotationActionsMixin:
             leader_side=src.leader_side,
             leader_dx=src.leader_dx,
             leader_dy=src.leader_dy,
+            leader_h=dict(src.leader_h),
             photo_refs=list(src.photo_refs or ()),
             depth_m=src.depth_m,
         )
@@ -1208,6 +1213,7 @@ class AnnotationActionsMixin:
 
     def _on_overlay_annotation_changed(self, ann_id: str):
         self._selected_ann_id = ann_id or self._selected_ann_id
+        self._refresh_plan_dir_btn()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
         self.annotations_changed.emit(list(self._annotations))

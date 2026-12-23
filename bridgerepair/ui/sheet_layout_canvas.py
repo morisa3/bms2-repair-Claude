@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.sheet_layout import (
     BLOCK_LOCATION,
     BLOCK_NOTES,
@@ -1204,13 +1205,22 @@ class SheetLayoutComposer(QWidget):
             return
         if it.checkState() == Qt.CheckState.Checked:
             prev = item_placement(self._plan, item)
-            blk = place_drawing(self._plan, item, self._page, context=self._context)
+            blk = place_drawing(self._plan, item, self._page, context=self._context, rotation=self._drawn_rotation(item))
             if prev is not None and prev != self._page:
                 unconfirm_page(self._plan, prev)
             self._selected_id = blk.id
         else:
             remove_drawing(self._plan, item)
         self._after_page_content_changed()
+
+    def _drawn_rotation(self, item: DrawingItem) -> int | None:
+        """這張平面圖在製圖區目前的方向；非平面圖或沒有製圖區資料＝None。"""
+        of = getattr(self, 'plan_rotation_of', None)
+        if of is None or item.kind not in ROTATABLE_KINDS:
+            return None
+        full = item.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
+        part = item.out_group if item.out_group in PLAN_PARTS else ''
+        return of(plan_flow_key(item.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL), part, 0 if full else max(1, item.ref)))
 
     def _after_page_content_changed(self):
         self._syncing = True

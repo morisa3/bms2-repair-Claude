@@ -19,6 +19,7 @@ from ..core.annotations import (
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
+from ..core.leader_layout import is_group_done, is_horizontal, mark_leader_done, migrate_leader_orientation
 from ..core.pier import PierModel, max_anti_fall_height, pier_face_info
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
@@ -75,6 +76,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._flow_direction_lower: str = FLOW_NONE
         self._flow_offset: tuple[float, float] = (0.0, 0.0)
         self._plan_rotation = 0                     # 未個別設定轉向的平面圖沿用（舊檔全部共用一個）
+        self._plan_last_h: dict[str, int] = {}      # 切回橫式時用上次的 90°／270°
         self._plan_rots: dict[str, int] = {}        # 各平面圖獨立的轉向（plan_flow_key）
         self._plan_flows: dict[str, dict] = {}      # 各平面圖獨立的水流設定（plan_flow_key）
         self._rebar_targets: list[dict] = []
@@ -258,6 +260,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_rot_box.setToolTip('切換目前這張平面圖的方向（每張圖各自獨立）：直向 0°、橫向 90°（A1在右）、橫向 270°（A1在左），皆可於旋轉後直接標註')
         self.plan_rot_box.currentIndexChanged.connect(self._on_plan_rot_changed)
         pl_lay.addWidget(self.plan_status_lbl, 1)
+        self.plan_dir_btn = QPushButton('⇄ 直式')
+        self.plan_dir_btn.clicked.connect(self.toggle_plan_direction)
+        self.plan_dir_done_chk = QCheckBox('本方向已排好')
+        self.plan_dir_done_chk.setToolTip('引線說明在目前方向的位置已確認（自動排開的結果可直接用時，勾選即可）；\n'
+                                          '拖曳過說明文字會自動算排好，之後新增的標註會再變回未排')
+        self.plan_dir_done_chk.clicked.connect(self._on_plan_dir_done)
+        pl_lay.addWidget(self.plan_dir_btn)
+        pl_lay.addWidget(self.plan_dir_done_chk)
         pl_lay.addWidget(self.plan_rot_box)
         pl_lay.addWidget(self.plan_layer_box)
         pl_lay.addWidget(self._make_save_btn())
@@ -698,6 +708,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _build_layout_tab(self):
         """Tab 5：出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）。"""
         self.layout_composer = SheetLayoutComposer()
+        self.layout_composer.plan_rotation_of = self._plan_rotation_of
         self.layout_composer.layout_changed.connect(self._on_sheet_layout_changed_internal)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
@@ -868,8 +879,64 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.plan_pci_flange_changed.emit(self.plan_pci_flange())
 
     def _on_plan_rot_changed(self, _idx: int):
-        self._plan_rots[self._plan_flow_key()] = int(self.plan_rot_box.currentData() or 0)
+        deg = int(self.plan_rot_box.currentData() or 0)
+        self._plan_rots[self._plan_flow_key()] = deg
+        if deg:
+            self._plan_last_h[self._plan_flow_key()] = deg
         self._sync_plan_rotation()
+
+    def toggle_plan_direction(self):
+        """直式／橫式切換：引線說明各有一組位置（橫式記得上次用 90° 或 270°）。"""
+        cur = int(self.plan_rot_box.currentData() or 0)
+        want = 0 if cur else self._plan_last_h.get(self._plan_flow_key(), 90)
+        self.plan_rot_box.setCurrentIndex(self.plan_rot_box.findData(want))
+
+    def plan_direction_state(self) -> tuple[bool, bool] | None:
+        """目前平面圖 (直式排好, 橫式排好)；沒有引線說明＝None。"""
+        groups = self.plan_canvas.overlay.callout_groups()
+        return tuple(all(is_group_done(g, h) for g in groups) for h in (False, True)) if groups else None
+
+    def _on_plan_dir_done(self, on: bool):
+        self._push_undo()
+        horiz = is_horizontal(self.plan_rot_box.currentData())
+        for g in self.plan_canvas.overlay.callout_groups():
+            for a in g:
+                mark_leader_done(a, horiz, bool(on))
+        self._refresh_plan_dir_btn()
+        self.annotations_changed.emit(list(self._annotations))
+
+    def _refresh_plan_dir_btn(self):
+        """切換鈕顏色：淺紅＝兩個方向都沒排、淡黃＝排好一個、綠＝都排好；沒有引線說明＝灰。"""
+        horiz = is_horizontal(self.plan_rot_box.currentData())
+        st = self.plan_direction_state()
+        n = -1 if st is None else sum(st)
+        bg, edge = {-1: ('#eef1f5', '#c3ccd8'), 0: ('#fde0e0', '#e39a9a'), 1: ('#fff3c4', '#dcbc55'), 2: ('#cfeed8', '#6fb98a')}[n]
+        mark = '' if st is None else f'　直{"✓" if st[0] else "✗"} 橫{"✓" if st[1] else "✗"}'
+        self.plan_dir_btn.setText(f'⇄ {"橫式" if horiz else "直式"}{mark}')
+        self.plan_dir_btn.setStyleSheet(f'QPushButton{{background:{bg}; border:1px solid {edge}; color:#1f2937; '
+                                        'border-radius:4px; padding:3px 9px; min-width:0px; font-weight:bold;}')
+        tip = {-1: '本圖沒有引線說明', 0: '直式、橫式都還沒排好', 1: f'{"橫式" if st and st[0] else "直式"}還沒排好', 2: '直式、橫式都排好了'}[n]
+        self.plan_dir_btn.setToolTip(f'按一下切換直式／橫式；引線說明在兩個方向各存一組位置，出圖排版會自動套用。\n目前：{tip}')
+        self.plan_dir_done_chk.blockSignals(True)
+        self.plan_dir_done_chk.setEnabled(st is not None)
+        self.plan_dir_done_chk.setChecked(bool(st and st[int(horiz)]))
+        self.plan_dir_done_chk.blockSignals(False)
+
+    def _plan_rotation_of(self, key: str) -> int:
+        return self._plan_rots.get(key, self._plan_rotation)
+
+    def _migrate_leader_orientation(self):
+        """v5.70 以前引線說明只有一組位置：依該圖目前的方向歸到直式或橫式。"""
+        def horizontal(a) -> bool:
+            if a.view not in PLAN_VIEWS:
+                return False
+            upper = a.view == VIEW_PLAN_UPPER
+            part = '' if upper else plan_part_of(a, self._plan_parts)
+            keys = [plan_flow_key(upper, p, a.span_index) for p in dict.fromkeys((part, ''))]
+            return is_horizontal(next((self._plan_rots[k] for k in keys if k in self._plan_rots), self._plan_rotation))
+        if migrate_leader_orientation(self._annotations, horizontal):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, lambda: self.annotations_changed.emit(list(self._annotations)))
 
     def _sync_plan_rotation(self):
         """轉向選單與畫布改為目前這張平面圖（圖層×跨別）自己的轉向。"""
@@ -880,6 +947,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         deg = int(self.plan_rot_box.currentData() or 0)
         if self.plan_canvas.rotation() != deg:
             self.plan_canvas.set_rotation(deg)
+        self._refresh_plan_dir_btn()
 
     def _on_side_view_changed(self, _idx: int):
         mode = str(self.side_view_box.currentData() or 'left')
@@ -1599,6 +1667,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._flow_offset = tuple(flow_offset_rel)
         if diagram_state is not None:
             self.apply_diagram_state(diagram_state)
+        self._migrate_leader_orientation()
         self._migrate_section_abut_groups(diagram_state)
         self._migrate_a1_view_direction(diagram_state)
         self._latest_scan = latest_scan
@@ -1971,6 +2040,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._annotations, span_index=si, selected_id='', selected_ids=[],
             extension_lines=exts,
         )
+        self._refresh_plan_dir_btn()
 
     def _selected_annotation(self) -> DefectAnnotation | None:
         if not self._selected_ann_id:

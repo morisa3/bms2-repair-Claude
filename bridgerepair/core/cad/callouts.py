@@ -32,6 +32,7 @@ from ..annotations import (
     squash,
 )
 from ..diaphragm import DeckPlanModel
+from ..leader_layout import AUTO_SIDE, LIMIT_H, LIMIT_V, local_dims_pos, stack_callouts
 from ..sheet_layout import (
     CALLOUT_TEXT_H,
     _char_w,
@@ -415,8 +416,7 @@ def _annotation_needs_dims(ann, plan_model, ref_width_m) -> bool:
 def _draw_annotation_dims(msp, ann, rx, ry, rw, rh, k, text_rot):
     """範圍寬／高尺寸（cm），依標註設定放上／下方與左／右側。"""
     off = 0.45 * k
-    h_above = ann.dim_h_pos == 'above'
-    v_right = ann.dim_v_pos == 'right'
+    h_above, v_right = local_dims_pos(ann, -float(text_rot or 0.0))
     _draw_hdim(msp, rx, rx + rw, (ry + rh + off) if h_above else (ry - off), _cm(ann.width),
                ext_y=(ry + rh) if h_above else ry, k=k, layer='DIM', above=h_above, text_rot=text_rot)
     _draw_vdim(msp, (rx + rw + off) if v_right else (rx - off), ry, ry + rh, _cm(ann.height),
@@ -497,6 +497,59 @@ def _draw_annotations_in_view(
     )
 
 
+def _leader_offset(lead, k: float, limit=LIMIT_V) -> tuple[float, float]:
+    lx, ly = limit[0] * k, limit[1] * k
+    return (max(-lx, min(lx, float(getattr(lead, 'leader_dx', 0.0) or 0.0))),
+            max(-ly, min(ly, float(getattr(lead, 'leader_dy', 0.0) or 0.0))))
+
+
+def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds) -> set[str]:
+    """橫式平面圖：說明疊在圖的上方（未設定者自動沿跨長排開，已設定者依設定位置），放不下的排到圖名下方。回傳已畫的組別。"""
+    base, low, lo, hi = stack
+    if bounds is not None:
+        lo, hi = max(lo, bounds[0] + 0.35 * k), min(hi, bounds[2] - 0.35 * k)
+    room = (bounds[3] - 0.35 * k - base) if bounds is not None else 1e9
+    gap, pad = 0.45 * k, 0.3 * k
+    info, auto, fixed = {}, [], []
+    for key, g in groups.items():
+        side = g[0].leader_side
+        if side not in (AUTO_SIDE, 'top'):
+            continue
+        txt = format_group_callout(g, ref_width_m)
+        body = wrap_callout_for_cad(txt, th, tw)
+        w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
+        h = mtext_height(txt, th, tw) + pad
+        xs = [c[0] for c in centers[key]]
+        info[key] = (body, h)
+        if side == AUTO_SIDE:
+            auto.append((key, xs, w, h))
+        else:
+            ldx, ldy = _leader_offset(g[0], k, LIMIT_H)
+            fixed.append((key, xs, w, h, min(xs) + ldx, min(tops[key] + 0.7 * k + ldy - base, room - h)))
+    pos = stack_callouts(auto, lo, hi, gap, fixed, push=True)
+    spill = [i for i in auto if pos[i[0]][1] + i[3] > room]
+    if spill:       # 上方放不下：這幾則改排在圖名下方，其餘重排
+        names = {i[0] for i in spill}
+        pos = stack_callouts([i for i in auto if i[0] not in names], lo, hi, gap, fixed, push=True)
+        down = stack_callouts(spill, lo, hi, gap)
+        for key, (x, y) in down.items():
+            rail = low - y
+            _add_mtext(msp, info[key][0], x, rail - pad, th, layer='2', width=tw)
+            _draw_stack_rail(msp, centers[key], x, rail, k)
+    for key, (x, y) in pos.items():
+        rail = base + y
+        _add_mtext(msp, info[key][0], x, rail + info[key][1], th, layer='2', width=tw)
+        _draw_stack_rail(msp, centers[key], x, rail, k)
+    return set(info)
+
+
+def _draw_stack_rail(msp, pts, x: float, rail: float, k: float):
+    xs = [p[0] for p in pts]
+    a, b = min([x, *xs]), max([x + 1.0 * k, *xs])
+    msp.add_line((a, rail), (b, rail), dxfattribs={'layer': '1'})
+    _draw_callout_leaders(msp, pts, rail, 'top', k)
+
+
 def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th, base_tw, bounds, seal) -> float:
     """預先計算右側組別堆疊高度：若底部會切入黃框底線或右下技師圖記區，回傳整體安全上移量（防切斷）。"""
     right_shift_y = 0.0
@@ -508,8 +561,7 @@ def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th
             lead = filtered[key][0]
             if (lead.leader_side or 'right') != 'right':
                 continue
-            ldx = max(-15.0 * k, min(15.0 * k, float(getattr(lead, 'leader_dx', 0.0) or 0.0)))
-            ldy = max(-12.0 * k, min(12.0 * k, float(getattr(lead, 'leader_dy', 0.0) or 0.0)))
+            ldx, ldy = _leader_offset(lead, k)
             ltx_s = tx + ldx
             tw_s = base_tw
             if ltx_s + tw_s > bx1 - 0.35 * k:
@@ -661,6 +713,7 @@ def _draw_callout_groups(
     k: float,
     text_x: float,
     top_y: float,
+    stack: tuple[float, float, float, float] | None = None,
 ):
     """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。"""
     if not groups:
@@ -681,6 +734,13 @@ def _draw_callout_groups(
     bounds = _state.ACTIVE_PAGE_BOUNDS
     seal = _state.ACTIVE_SEAL_BOX
 
+    if stack:
+        done = _draw_stacked_callouts(msp, filtered, centers, tops, ref_width_m, k=k, th=th, tw=base_tw, stack=stack, bounds=bounds)
+        filtered = {gk: g for gk, g in filtered.items() if gk not in done}
+        order = [gk for gk in order if gk in filtered]
+        if not filtered:
+            return
+
     right_shift_y = _callout_right_shift(filtered, order, tops, ref_width_m, k=k, tx=tx, top_y=top_y, th=th,
                                          base_tw=base_tw, bounds=bounds, seal=seal)
 
@@ -692,8 +752,7 @@ def _draw_callout_groups(
         lead = group[0]
         txt = format_group_callout(group, ref_width_m)
         lside = lead.leader_side or 'right'
-        ldx = max(-15.0 * k, min(15.0 * k, float(getattr(lead, 'leader_dx', 0.0) or 0.0)))
-        ldy = max(-12.0 * k, min(12.0 * k, float(getattr(lead, 'leader_dy', 0.0) or 0.0)))
+        ldx, ldy = _leader_offset(lead, k, LIMIT_H if stack else LIMIT_V)
         tw = base_tw
         want_rail = tops[key] + 0.6 * k + ldy + (right_shift_y if lside == 'right' else 0.0)
         if lside == 'right':

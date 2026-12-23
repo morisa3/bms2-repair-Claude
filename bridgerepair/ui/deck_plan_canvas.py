@@ -12,6 +12,7 @@ from ..core.annotations import (
     FLOW_B2T, FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
     VIEW_PLAN, VIEW_PLAN_UPPER, normalize_flow_direction,
 )
+from ..core.leader_layout import leader_pos
 from ..core.diaphragm import DeckPlanModel, support_end_label
 from ..core.annotations import PART_BOTTOM_SLAB, PART_DIAPHRAGM, PART_GIRDER, PART_SLAB, PART_TOP_SLAB
 from ..core.section import KIND_BOX_CULVERT, fmt_num
@@ -659,8 +660,10 @@ class DeckPlanCanvas(QWidget):
         vis_anns = self.overlay.visible_items()
         has_callouts = self.overlay.show_callouts and bool(vis_anns)
         pad_l = 142.0
-        pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if has_callouts else 92.0
-        pad_t = 76.0
+        # 橫式說明排在圖的上方：上方多留空間；有說明設在右側時才留右欄
+        sides = {leader_pos(a, True)[0] for a in vis_anns} if has_callouts else set()
+        pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if 'right' in sides else (150.0 if has_callouts else 92.0)
+        pad_t = max(76.0, rect.height() * 0.40) if sides & {'auto', 'top'} else 76.0
         pad_b = 88.0
         avail_w = max(160.0, rect.width() - pad_l - pad_r)
         avail_h = max(120.0, rect.height() - pad_t - pad_b)

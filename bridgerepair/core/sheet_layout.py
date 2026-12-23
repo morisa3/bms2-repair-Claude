@@ -1165,8 +1165,12 @@ def _free_spot(plan: SheetLayoutPlan, page: int, w: float, h: float, ignore_id: 
     return round(x0 + gap, 2), round(max(y0, y1 - gap - h), 2)
 
 
-def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, context: dict | None = None) -> LayoutBlock:
-    """② 將圖面插入指定圖頁：已存在則移到該頁並顯示，否則依預設尺寸建立並找空位擺放。"""
+def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, context: dict | None = None,
+                  rotation: int | None = None) -> LayoutBlock:
+    """② 將圖面插入指定圖頁：已存在則移到該頁並顯示，否則依預設尺寸建立並找空位擺放。
+
+    rotation：由清單新插入時的方向（製圖區目前的直式／橫式）；已在圖頁上者維持使用者旋轉過的方向。
+    """
     ctx = dict(context or {})
     page = max(0, int(page))
     plan.page_count = max(plan.page_count, page + 1)
@@ -1176,6 +1180,8 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
         blk = find_block(plan, item.kind, item.ref, item.out_group)
     if blk is not None:
         moved = blk.page != page or not blk.visible
+        if rotation is not None and not blk.visible and blk.kind in ROTATABLE_KINDS:
+            blk.rotation = rotation
         blk.page = page
         blk.visible = True
         if moved:
@@ -1191,11 +1197,13 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
     init_sy = 1.0
     if item.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL) and h > 45.0 * plan.k:
         init_sy = round(max(0.05, min(1.0, (42.0 * plan.k) / max(1.0, h))), 2)
-    x, y = _free_spot(plan, page, round(w, 2), round(h * init_sy, 2))
+    rot = int(rotation or 0) if item.kind in ROTATABLE_KINDS else 0
+    size = (round(w, 2), round(h * init_sy, 2))
+    x, y = _free_spot(plan, page, *(size[::-1] if rot % 180 == 90 else size))
     blk = LayoutBlock(id=item.key, kind=item.kind, label=_block_label(item, w, h), page=page, x=x, y=y,
                       width=w, height=h, visible=True, photo_filename=item.photo_filename,
                       ref=item.ref if item.kind in REF_KINDS else 0, group=item.out_group,
-                      scale_y=init_sy)
+                      scale_y=init_sy, rotation=rot)
     plan.blocks.append(blk)
     unconfirm_page(plan, page)
     return blk

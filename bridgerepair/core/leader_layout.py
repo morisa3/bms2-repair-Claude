@@ -1,0 +1,160 @@
+"""引線說明在直式／橫式平面圖的文字位置（各存一組），以及橫式未設定時沿跨長自動排開（製圖區與 DXF 共用，零 Qt 依賴）。
+
+- 直式（0°／180°）：DefectAnnotation.leader_side／leader_dx／leader_dy、dim_h_pos／dim_v_pos。
+- 橫式（90°／270°）：DefectAnnotation.leader_h（side／dx／dy／dim_h／dim_v，皆以轉正後看到的上下左右為準）；沒有 side＝自動排開。
+- leader_ok：已排好的方向（'v'、'h'），供製圖區按鈕顏色判斷；None＝v5.70 以前的舊標註，尚未歸類方向。
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+AUTO_SIDE = 'auto'
+LIMIT_V = (15.0, 12.0)      # 直式偏移上限（m）
+LIMIT_H = (60.0, 40.0)      # 橫式：文字由各缺失自己的位置起算，需能移到圖的上方或另一端
+
+
+def is_horizontal(rotation) -> bool:
+    return int(rotation or 0) % 180 == 90
+
+
+def leader_pos(ann, horiz: bool) -> tuple[str, float, float]:
+    """該方向的 (文字位置, X 偏移, Y 偏移)；橫式未設定時位置為 'auto'。"""
+    if not horiz:
+        side, dx, dy, (lx, ly) = ann.leader_side or 'right', ann.leader_dx, ann.leader_dy, LIMIT_V
+    else:
+        side = ann.leader_h.get('side') or ('center' if ann.leader_side == 'center' else AUTO_SIDE)
+        dx, dy, (lx, ly) = ann.leader_h.get('dx', 0.0), ann.leader_h.get('dy', 0.0), LIMIT_H
+    return side, max(-lx, min(lx, float(dx or 0.0))), max(-ly, min(ly, float(dy or 0.0)))
+
+
+def set_leader_pos(ann, horiz: bool, side: str, dx: float, dy: float, *, done: bool = True):
+    dx, dy = round(float(dx), 2), round(float(dy), 2)
+    if horiz:
+        ann.leader_h = {**ann.leader_h, 'side': '' if side == AUTO_SIDE else side, 'dx': dx, 'dy': dy}
+    else:
+        ann.leader_side, ann.leader_dx, ann.leader_dy = side, dx, dy
+    if done:
+        mark_leader_done(ann, horiz, True)
+
+
+def mark_leader_done(ann, horiz: bool, done: bool):
+    flag, cur = 'h' if horiz else 'v', list(ann.leader_ok or ())
+    ann.leader_ok = [f for f in cur if f != flag] + ([flag] if done else [])
+
+
+def is_group_done(group, horiz: bool) -> bool:
+    return any(('h' if horiz else 'v') in (a.leader_ok or ()) for a in group)
+
+
+def dims_pos(ann, horiz: bool) -> tuple[str, str]:
+    """該方向的尺寸線位置 (水平尺寸 'below'|'above', 垂直尺寸 'left'|'right')，以看到的方向為準。"""
+    if not horiz:
+        return ann.dim_h_pos, ann.dim_v_pos
+    return ann.leader_h.get('dim_h') or 'below', ann.leader_h.get('dim_v') or 'left'
+
+
+def local_dims_pos(ann, rotation) -> tuple[bool, bool]:
+    """圖塊內（旋轉前）尺寸線位置 (寬度尺寸在上, 長度尺寸在右)。"""
+    rot = int(round(float(rotation or 0))) % 360
+    h, v = dims_pos(ann, is_horizontal(rot))
+    if rot == 90:           # 圖塊 +x 轉到上方、+y 轉到左方
+        return v == 'left', h == 'above'
+    if rot == 270:          # 圖塊 +x 轉到下方、+y 轉到右方
+        return v == 'right', h == 'below'
+    return h == 'above', v == 'right'
+
+
+def oriented(ann, rotation):
+    """供繪製引線用的副本：leader_* 換成該方向的位置（橫式未設定＝'auto'）。"""
+    if not is_horizontal(rotation):
+        return ann
+    side, dx, dy = leader_pos(ann, True)
+    return replace(ann, leader_side=side, leader_dx=dx, leader_dy=dy)
+
+
+def lead_of(group, horiz: bool):
+    """決定整組說明位置的標註：橫式取第一筆有設定位置者（群組後來加入的標註不會讓整組跳回自動）。"""
+    return next((a for a in group if a.leader_h.get('side')), group[0]) if horiz else group[0]
+
+
+def migrate_leader_orientation(annotations, horizontal_of) -> int:
+    """舊標註只有一組位置：依該圖在製圖區的方向歸到直式或橫式，另一個方向留給自動排列。回傳歸類的筆數。"""
+    n = 0
+    for a in annotations:
+        if a.leader_ok is not None:
+            continue
+        n += 1
+        moved = bool(a.leader_side or a.leader_dx or a.leader_dy)
+        horiz = bool(horizontal_of(a))
+        a.leader_ok = []
+        if horiz:
+            h = {'dim_h': a.dim_h_pos, 'dim_v': a.dim_v_pos}
+            if moved and a.leader_side != 'center':
+                h.update(side=a.leader_side or 'right', dx=a.leader_dx, dy=a.leader_dy)
+                a.leader_side, a.leader_dx, a.leader_dy = '', 0.0, 0.0
+            a.leader_h = h
+            a.dim_h_pos, a.dim_v_pos = 'below', 'left'
+        if moved:
+            mark_leader_done(a, horiz, True)
+    return n
+
+
+def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: bool = False) -> dict:
+    """把說明文字疊在圖的上方，回傳 {key: (左緣 x, 離基準線高度 y)}；y 為文字下方底托線的高度。
+
+    items：自動排列 [(key, 各缺失中心 x 清單, 文字寬, 文字高)]；fixed：已設定位置 [(key, xs, w, h, x, y)]。
+    文字框互不重疊，並盡量不擋到其他缺失往上的引線；[lo, hi] 為可用的左右範圍。
+    push：已設定位置者彼此重疊時往上推開（DXF 字寬與畫面略有不同時的保護）。
+    """
+    placed: list[tuple] = []        # (key, xs, x, y, w, h)
+
+    def rest_y(x, w, h, xs, boxes, y0=0.0):
+        """文字框與底托線範圍 [a, b] 內，不壓到既有文字的最低高度。"""
+        a, b = min([x, *xs]), max([x + w, *xs])
+        y = y0
+        for _ in range(len(boxes) + 1):
+            hit = [p for p in boxes if a < max([p[2] + p[4], *p[1]]) + gap and b > min([p[2], *p[1]]) - gap
+                   and y < p[3] + p[5] + gap and y + h > p[3] - gap]
+            if not hit:
+                break
+            y = max(p[3] + p[5] for p in hit) + gap
+        return y
+
+    for key, xs, w, h, x, y in sorted(fixed, key=lambda f: f[5]):
+        x = max(lo, min(x, hi - w))
+        placed.append((key, xs, x, rest_y(x, w, h, xs, placed, y) if push else y, w, h))
+
+    def covers(x, w, xs):
+        return sum(1 for v in xs if x - gap / 2.0 < v < x + w + gap / 2.0)
+
+    def run(order):
+        boxes, rest = list(placed), list(order)
+        crossings = shift = 0.0
+        while rest:
+            key, xs, w, h = rest.pop(0)
+            others = [v for it in rest for v in it[1]]
+            cands = [min(xs), max(xs) - w, min(xs) - w / 2.0]
+            cands += [c for v in others for c in (v + gap, v - gap - w) if min(xs) - 1.5 * w < c < max(xs) + 0.5 * w]
+            best = None
+            for c in cands:
+                x = max(lo, min(c, max(lo, hi - w)))
+                y = rest_y(x, w, h, xs, boxes)
+                cross = sum(covers(b[2], b[4], xs) for b in boxes if b[3] < y)
+                score = (covers(x, w, others) + cross, round(y, 3), abs(x - min(xs)))
+                if best is None or score < best[0]:
+                    best = (score, x, y, cross)
+            _s, x, y, cross = best
+            crossings += cross
+            shift += abs(x - min(xs))
+            boxes.append((key, xs, x, y, w, h))
+        return (crossings, max((b[3] + b[5] for b in boxes), default=0.0), shift), boxes
+
+    items = list(items)
+    if items:
+        mid = sum(min(i[1]) for i in items) / len(items)
+        orders = [sorted(items, key=lambda i: -min(i[1])), sorted(items, key=lambda i: max(i[1])),
+                  sorted(items, key=lambda i: abs(min(i[1]) - mid)), sorted(items, key=lambda i: -abs(min(i[1]) - mid))]
+        # 多處缺失共用一則者引線分散，放最上層或最下層較不會被其他文字擋到
+        orders += [sorted(o, key=lambda i: s * (max(i[1]) - min(i[1]) > gap)) for o in orders for s in (1, -1)]
+        placed = min((run(o) for o in orders), key=lambda r: r[0])[1]
+    return {p[0]: (p[2], p[3]) for p in placed}

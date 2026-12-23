@@ -16,6 +16,9 @@ import math
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 
+from ..core.leader_layout import (
+    AUTO_SIDE, LIMIT_H, LIMIT_V, dims_pos, lead_of, leader_pos, set_leader_pos, stack_callouts,
+)
 from ..core.annotations import (
     REPAIR_TYPE_CLEAN,
     REPAIR_TYPE_CRACK,
@@ -891,6 +894,24 @@ class InteractiveAnnotationOverlay(QObject):
             out = [a for a in out if plan_part_of(a, self._plan_parts) == self._plan_part]
         return out
 
+    @property
+    def _horiz(self) -> bool:
+        """目前是橫式平面圖（引線文字用橫式那一組位置）。"""
+        return self._transform is not None and self._transform.rotation_deg in (90, 270)
+
+    def callout_groups(self) -> list[list[DefectAnnotation]]:
+        """本圖每一則引線說明對應的標註（側視圖投影者換回原標註）。"""
+        groups: dict[str, list[DefectAnnotation]] = {}
+        for a in [*(v for v in self.visible_items() if not side_note_on_plan(v)), *self._side_notes()]:
+            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or (a.leader_side == 'center' and not a.from_side):
+                continue
+            groups.setdefault(callout_group_key(a), []).append(a)
+        return [self._callout_sources(g) for g in groups.values()]
+
+    def _set_group_leader(self, group: list[DefectAnnotation], side: str, dx: float, dy: float, *, done: bool = True):
+        for a in group + [s for s in self._callout_sources(group) if s not in group]:
+            set_leader_pos(a, self._horiz, side, dx, dy, done=done)
+
     def _callout_sources(self, group: list[DefectAnnotation]) -> list[DefectAnnotation]:
         """引線群組對應的實際標註（側視圖投影的副本換回原標註），拖曳引線時寫回。"""
         by_id = {a.id: a for a in self._items}
@@ -933,12 +954,13 @@ class InteractiveAnnotationOverlay(QObject):
             w_cm = f'{int(round(a.width * 100))}'
             h_cm = f'{int(round(a.height * 100))}'
             top_lbl, side_lbl = (h_cm, w_cm) if rot90 else (w_cm, h_cm)
-            yl = r.top() - 8.0 if a.dim_h_pos == 'above' else r.bottom() + 10.0
+            dim_h, dim_v = dims_pos(a, rot90)
+            yl = r.top() - 8.0 if dim_h == 'above' else r.bottom() + 10.0
             p.drawLine(QPointF(r.left(), yl), QPointF(r.right(), yl))
             p.drawText(QPointF(r.center().x() - fm.horizontalAdvance(top_lbl) / 2.0, yl - 2.0), top_lbl)
-            xl = r.right() + 8.0 if a.dim_v_pos == 'right' else r.left() - 8.0
+            xl = r.right() + 8.0 if dim_v == 'right' else r.left() - 8.0
             p.drawLine(QPointF(xl, r.top()), QPointF(xl, r.bottom()))
-            tx_v = xl + 3.0 if a.dim_v_pos == 'right' else xl - fm.horizontalAdvance(side_lbl) - 3.0
+            tx_v = xl + 3.0 if dim_v == 'right' else xl - fm.horizontalAdvance(side_lbl) - 3.0
             p.drawText(QPointF(tx_v, r.center().y() + fm.ascent() / 2.0), side_lbl)
 
         # 引線說明（依目前出圖比例尺 1:50/1:100/1:200 與 WorldTransform 換算真實 CAD 字高與 MTEXT 欄寬）
@@ -964,21 +986,25 @@ class InteractiveAnnotationOverlay(QObject):
 
         # 右側說明欄總高超過畫布高度時逐步縮小字高（不低於 7px），避免多組說明互相重疊
         max_bottom = float(self._canvas.height() - 6)
+        deck_top_px = min(tf.to_px(0, 0).y(), tf.to_px(tf.max_x_m, tf.max_y_m).y())
         for _shrink in range(10):
             blocks: list[dict] = []
+            stacked: list[dict] = []           # 橫式：疊在圖上方的說明（自動排開或已設定為上方）
             cur_top = 8.0
             for b_idx, key in enumerate(order):
                 g = groups[key]
-                lead = g[0]
-                lside = lead.leader_side or 'right'
+                lside, ldx, ldy = leader_pos(lead_of(g, rot90), rot90)
+                stack_it = rot90 and lside in (AUTO_SIDE, 'top')
                 px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
                 px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
-                dx_px = float(lead.leader_dx or 0.0) * px_per_x
-                dy_px = -float(lead.leader_dy or 0.0) * px_per_y
+                dx_px = ldx * px_per_x
+                dy_px = -ldy * px_per_y
                 canvas_w = float(self._canvas.width())
                 if lside == 'left':
                     btx = None
                     ww = min(wrap_w_px, left_edge_px - 42.0 + dx_px)
+                elif stack_it:
+                    btx, ww = 0.0, wrap_w_px
                 elif lside in ('top', 'bottom'):
                     btx = min(tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).center().x() for a in g) + dx_px
                     ww = min(wrap_w_px, canvas_w - btx - 8.0)
@@ -993,6 +1019,13 @@ class InteractiveAnnotationOverlay(QObject):
                 full_txt = '\n'.join(lines_c)
                 block_w = max(60.0, min(ww, max((fm_c.horizontalAdvance(ln) for ln in lines_c), default=0.0) + 4.0))
                 block_h = max(float(lh), fm_c.lineSpacing() * len(lines_c) + 2.0)
+                if stack_it:
+                    xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
+                    stacked.append({
+                        'key': key, 'group': g, 'text': full_txt, 'w': block_w, 'h': block_h, 'side': 'top', 'ww': ww, 'xs': xs,
+                        'want': None if lside == AUTO_SIDE else (min(xs) + dx_px, deck_top_px - 14.0 - (tops_px[key] - 14.0 + dy_px)),
+                    })
+                    continue
                 if lside == 'left':
                     btx = max(6.0, left_edge_px - 36.0 - block_w + dx_px)
                     want_rail = tops_px[key] - 14.0 + dy_px
@@ -1011,8 +1044,19 @@ class InteractiveAnnotationOverlay(QObject):
                 if lside == 'right':
                     cur_top = top + block_h + 6.0
 
+            stack_top = 1e9
+            if stacked:
+                base = deck_top_px - 14.0
+                pos = stack_callouts([(b['key'], b['xs'], b['w'], b['h'] + 3.0) for b in stacked if b['want'] is None],
+                                     8.0, float(self._canvas.width()) - 10.0, 7.0,
+                                     [(b['key'], b['xs'], b['w'], b['h'] + 3.0, *b['want']) for b in stacked if b['want'] is not None])
+                for b in stacked:
+                    b['tx'], lift = pos[b['key']]
+                    b['rail'] = base - lift
+                    b['top'] = b['rail'] - 3.0 - b['h']
+                stack_top = min((b['top'] for b in stacked if b['want'] is None), default=1e9)
             right_h = sum(b['h'] + 6.0 for b in blocks if b['side'] == 'right')
-            if right_h + 8.0 <= max_bottom or callout_font.pixelSize() <= 7:
+            if (right_h + 8.0 <= max_bottom and stack_top >= 24.0) or callout_font.pixelSize() <= 7:
                 break
             callout_font = QFont(callout_font)
             callout_font.setPixelSize(max(7, int(callout_font.pixelSize() * 0.86)))
@@ -1029,8 +1073,9 @@ class InteractiveAnnotationOverlay(QObject):
                     blocks[i]['top'] = max(24.0, limit)
 
         self._callout_rects = []
+        self._stacked_px = {id(b['group'][0]): (b['tx'], b['rail'], min(b['xs']), tops_px[b['key']]) for b in stacked}
         leader = QPen(QColor('#1d4ed8'), 1.0)
-        for blk in blocks:
+        for blk in [*blocks, *stacked]:
             g = blk['group']
             top = blk['top']
             btx = blk['tx']
@@ -1039,12 +1084,14 @@ class InteractiveAnnotationOverlay(QObject):
             bh = blk['h']
             crect = QRectF(btx - 4.0, top - 2.0, bw + 8.0, bh + 4.0)
             self._callout_rects.append((crect, g))
-            rail_y = top + lh / 2.0
+            rail_y = blk.get('rail', top + lh / 2.0)
             p.setPen(leader)
             xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
             # 底托線依說明框與缺失的實際左右關係連接（左側說明被拖到缺失右方、或右側說明被拖到左方時，
             # 不再穿過整段文字或接不到缺失）
-            if bside == 'left' and btx - 3 <= max(xs):
+            if 'rail' in blk:
+                p.drawLine(QPointF(min([btx, *xs]), rail_y), QPointF(max([btx + bw, *xs]), rail_y))
+            elif bside == 'left' and btx - 3 <= max(xs):
                 p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + bw + 4, rail_y))
             elif bside == 'right' and btx + bw + 4 < min(xs):
                 p.drawLine(QPointF(btx + bw + 4, rail_y), QPointF(max(xs), rail_y))
@@ -1366,13 +1413,14 @@ class InteractiveAnnotationOverlay(QObject):
             if crect.contains(pos):
                 self._drag_callout = cgroup
                 self._drag_callout_start_px = pos
-                orig_dx = max(-15.0, min(15.0, float(cgroup[0].leader_dx or 0.0)))
-                orig_dy = max(-12.0, min(12.0, float(cgroup[0].leader_dy or 0.0)))
-                if abs(float(cgroup[0].leader_dy or 0.0)) > 12.0 and self._transform is not None:
+                self._drag_side, orig_dx, orig_dy = leader_pos(lead_of(cgroup, self._horiz), self._horiz)
+                if not self._horiz and abs(float(cgroup[0].leader_dy or 0.0)) > 12.0 and self._transform is not None:
                     tf_c = self._transform
                     px_y = tf_c.sx if tf_c.rotation_deg in (90, 270) else tf_c.sy
                     top_ref = min(tf_c.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height).top() for a in cgroup)
                     orig_dy = snap_val((top_ref - crect.top()) / max(px_y, 1e-6), 0.1)
+                if self._horiz and self._drag_side in (AUTO_SIDE, 'top'):
+                    self._drag_side, orig_dx, orig_dy = self._stacked_offset(cgroup)
                 self._drag_callout_orig_dxy = (orig_dx, orig_dy)
                 self._drag_moved = False
                 self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -1397,16 +1445,16 @@ class InteractiveAnnotationOverlay(QObject):
                     return True
                 self._drag_moved = True
                 self.drag_started.emit()
+                self._freeze_auto_callouts()
             step = 0.01 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.1
             dpx = pos.x() - self._drag_callout_start_px.x()
             dpy = pos.y() - self._drag_callout_start_px.y()
             px_per_x = self._transform.sy if self._transform.rotation_deg in (90, 270) else self._transform.sx
             px_per_y = self._transform.sx if self._transform.rotation_deg in (90, 270) else self._transform.sy
-            ndx = max(-15.0, min(15.0, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
-            ndy = max(-12.0, min(12.0, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
-            for a in self._drag_callout + [s for s in self._callout_sources(self._drag_callout) if s not in self._drag_callout]:
-                a.leader_dx = ndx
-                a.leader_dy = ndy
+            lx, ly = LIMIT_H if self._horiz else LIMIT_V
+            ndx = max(-lx, min(lx, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
+            ndy = max(-ly, min(ly, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
+            self._set_group_leader(self._drag_callout, self._drag_side, ndx, ndy)
             self._canvas.update()
             return True
         if self._drag_ann is not None and self._drag_mode:
@@ -1457,6 +1505,33 @@ class InteractiveAnnotationOverlay(QObject):
             return True
         return False
 
+    def _stacked_offset(self, group: list[DefectAnnotation]) -> tuple[str, float, float]:
+        """橫式：把目前畫在圖上方的位置（含自動排開者）換算成「上方＋偏移」。"""
+        tx, rail, x_min, top = self._stacked_px[id(group[0])]
+        tf = self._transform
+        return 'top', (tx - x_min) / max(tf.sy, 1e-6), (top - 14.0 - rail) / max(tf.sx, 1e-6)
+
+    def _freeze_auto_callouts(self):
+        """橫式開始拖曳時，其他自動排開的說明先固定在目前位置，避免拖一則其他跟著跳動。"""
+        if not self._horiz:
+            return
+        for _r, g in self._callout_rects:
+            if id(g[0]) in self._stacked_px and leader_pos(lead_of(g, True), True)[0] == AUTO_SIDE:
+                self._set_group_leader(g, *self._stacked_offset(g), done=False)
+
+    def _flip_top_bottom(self, group: list[DefectAnnotation]):
+        """橫式：上方的說明拖到缺失下方（或反向）時改接另一側引線，文字留在放開的位置。"""
+        tf, crect = self._transform, next((r for r, g in self._callout_rects if g[0].id == group[0].id), None)
+        side, dx, _dy = leader_pos(lead_of(group, True), True)
+        if crect is None or side not in ('top', 'bottom'):
+            return
+        rects = [tf.rect_to_px(a.x, self._ann_display_y(a), a.width, a.height) for a in group]
+        top, bot = min(r.top() for r in rects), max(r.bottom() for r in rects)
+        if side == 'top' and crect.top() > bot:
+            self._set_group_leader(group, 'bottom', dx, (bot + 22.0 - crect.top() - 2.0) / max(tf.sx, 1e-6))
+        elif side == 'bottom' and crect.bottom() < top:
+            self._set_group_leader(group, 'top', dx, (top - 14.0 - crect.bottom() - 1.0) / max(tf.sx, 1e-6))
+
     def _flip_callout_side_if_crossed(self, group: list[DefectAnnotation]):
         """左側引線說明被拖過缺失到右方（或右側拖到左方）時改為另一側引線，並換算 leader_dx 讓文字留在放開的位置。"""
         tf = self._transform
@@ -1464,7 +1539,10 @@ class InteractiveAnnotationOverlay(QObject):
         if tf is None or geom is None or not group:
             return
         lead = group[0]
-        side = lead.leader_side or 'right'
+        side, _dx, ldy = leader_pos(lead_of(group, self._horiz), self._horiz)
+        if self._horiz and side in ('top', 'bottom'):
+            self._flip_top_bottom(group)
+            return
         if side not in ('left', 'right'):
             return
         crect = next((r for r, g in self._callout_rects if g and g[0].id == lead.id), None)
@@ -1486,9 +1564,7 @@ class InteractiveAnnotationOverlay(QObject):
         else:
             return
         new_dx = max(-15.0, min(15.0, snap_val(new_dx, 0.1)))
-        for a in group + [s for s in self._callout_sources(group) if s not in group]:
-            a.leader_side = new_side
-            a.leader_dx = new_dx
+        self._set_group_leader(group, new_side, new_dx, ldy)
 
     def _handle_key(self, event) -> bool:
         """鍵盤快捷鍵：方向鍵微調（支援多選與跨出邊界）、Ctrl+方向鍵調寬高、Del 刪除框或延伸線、Ctrl+D 複製、Ctrl+Z/Y 復原、Esc 取消。"""

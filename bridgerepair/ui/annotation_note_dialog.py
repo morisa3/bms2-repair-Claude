@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core.leader_layout import AUTO_SIDE, dims_pos, leader_pos, set_leader_pos
 from ..core.annotations import (
     DEFAULT_LOCATIONS,
     DEFAULT_TEXTS,
@@ -80,8 +81,9 @@ class AnnotationNoteDialog(QDialog):
 
     def __init__(self, ann: DefectAnnotation, *, siblings: list[DefectAnnotation] | None = None,
                  ref_width_m: float = 8.5, photos: list[dict] | None = None, targets: list[dict] | None = None,
-                 groups: list[str] | None = None, plan_model=None, parent=None):
+                 groups: list[str] | None = None, plan_model=None, parent=None, horiz: bool = False):
         super().__init__(parent)
+        self._horiz = bool(horiz)            # 引線位置與尺寸線編輯目前方向那一組
         self.setWindowTitle(f'缺失備註 — {ann.target_no or ann.id}')
         self.resize(560, 520)
         self._orig = ann
@@ -301,28 +303,33 @@ class AnnotationNoteDialog(QDialog):
             ('center', '雙引線置中'),
         ):
             self.leader_side_box.addItem(lbl, val)
-        lidx = self.leader_side_box.findData(ann.leader_side)
+        side0, dx0, dy0 = leader_pos(ann, True) if self._horiz else (ann.leader_side, ann.leader_dx, ann.leader_dy)
+        if self._horiz:
+            self.leader_side_box.setItemText(0, '自動排開（圖的上方）')
+            side0 = '' if side0 == AUTO_SIDE else side0
+        self._leader0 = (side0, round(float(dx0 or 0.0), 2), round(float(dy0 or 0.0), 2))
+        lidx = self.leader_side_box.findData(side0)
         self.leader_side_box.setCurrentIndex(lidx if lidx >= 0 else 0)
         self.leader_dx_spin = QDoubleSpinBox()
-        self.leader_dx_spin.setRange(-30.0, 30.0)
+        self.leader_dx_spin.setRange(-60.0, 60.0)
         self.leader_dx_spin.setDecimals(2)
         self.leader_dx_spin.setSingleStep(0.5)
         self.leader_dx_spin.setSuffix('m')
-        self.leader_dx_spin.setValue(float(ann.leader_dx or 0.0))
+        self.leader_dx_spin.setValue(self._leader0[1])
         self.leader_dx_spin.setFixedWidth(74)
         self.leader_dy_spin = QDoubleSpinBox()
-        self.leader_dy_spin.setRange(-30.0, 30.0)
+        self.leader_dy_spin.setRange(-60.0, 60.0)
         self.leader_dy_spin.setDecimals(2)
         self.leader_dy_spin.setSingleStep(0.5)
         self.leader_dy_spin.setSuffix('m')
-        self.leader_dy_spin.setValue(float(ann.leader_dy or 0.0))
+        self.leader_dy_spin.setValue(self._leader0[2])
         self.leader_dy_spin.setFixedWidth(74)
         lr.addWidget(self.leader_side_box, 1)
         lr.addWidget(QLabel('X偏:'))
         lr.addWidget(self.leader_dx_spin)
         lr.addWidget(QLabel('Y偏:'))
         lr.addWidget(self.leader_dy_spin)
-        form.addRow('引線位置', ldr_row)
+        form.addRow('引線位置（橫式）' if self._horiz else '引線位置', ldr_row)
 
     def _build_dim_row(self, ann, form):
         """水平／垂直尺寸線位置。"""
@@ -332,15 +339,15 @@ class AnnotationNoteDialog(QDialog):
         self.dim_h_box = QComboBox()
         self.dim_h_box.addItem('水平尺寸在下方', 'below')
         self.dim_h_box.addItem('水平尺寸在上方', 'above')
-        self.dim_h_box.setCurrentIndex(1 if ann.dim_h_pos == 'above' else 0)
+        self.dim_h_box.setCurrentIndex(1 if dims_pos(ann, self._horiz)[0] == 'above' else 0)
         self.dim_v_box = QComboBox()
         self.dim_v_box.addItem('垂直尺寸在左側', 'left')
         self.dim_v_box.addItem('垂直尺寸在右側', 'right')
-        self.dim_v_box.setCurrentIndex(1 if ann.dim_v_pos == 'right' else 0)
+        self.dim_v_box.setCurrentIndex(1 if dims_pos(ann, self._horiz)[1] == 'right' else 0)
         dr.addWidget(self.dim_h_box)
         dr.addWidget(self.dim_v_box)
         dr.addStretch(1)
-        form.addRow('尺寸線位置', dim_row)
+        form.addRow('尺寸線位置（橫式）' if self._horiz else '尺寸線位置', dim_row)
 
     def _build_preview_and_buttons(self, lay):
         """同引線群組同步選項、引線說明預覽與確定／取消鈕。"""
@@ -543,7 +550,7 @@ class AnnotationNoteDialog(QDialog):
         rtype = normalize_repair_type(self.kind_box.currentData())
         is_plan = self._orig.view == VIEW_PLAN
         loc_text, loc_auto = self._location_fields()
-        return replace(
+        out = replace(
             self._orig,
             target_no=self.no_edit.text().strip(),
             repair_type=rtype,
@@ -555,15 +562,19 @@ class AnnotationNoteDialog(QDialog):
             method=self._own_text(self.meth_edit),
             wrap_left_m=round(self.wrap_l.value() / 100.0, 2) if (is_plan and self.wrap_l.isEnabled()) else 0.0,
             wrap_right_m=round(self.wrap_r.value() / 100.0, 2) if (is_plan and self.wrap_r.isEnabled()) else 0.0,
-            dim_h_pos=str(self.dim_h_box.currentData() or 'below'),
-            dim_v_pos=str(self.dim_v_box.currentData() or 'left'),
-            leader_side=str(self.leader_side_box.currentData() or ''),
-            leader_dx=round(float(self.leader_dx_spin.value() or 0.0), 2),
-            leader_dy=round(float(self.leader_dy_spin.value() or 0.0), 2),
             note=self.note_edit.toPlainText().strip(),
             photo_refs=list(self._photo_refs),
             depth_m=round(self.depth_spin.value() / 100.0, 3),
         )
+        pos = (str(self.leader_side_box.currentData() or ''), round(self.leader_dx_spin.value(), 2), round(self.leader_dy_spin.value(), 2))
+        if pos != self._leader0:
+            set_leader_pos(out, self._horiz, *pos)
+        dim_h, dim_v = str(self.dim_h_box.currentData() or 'below'), str(self.dim_v_box.currentData() or 'left')
+        if not self._horiz:
+            out.dim_h_pos, out.dim_v_pos = dim_h, dim_v
+        elif (dim_h, dim_v) != dims_pos(out, True):
+            out.leader_h = {**out.leader_h, 'dim_h': dim_h, 'dim_v': dim_v}
+        return out
 
     def _refresh_preview(self, *_):
         from ..core.cad_export import format_group_callout
