@@ -1481,7 +1481,7 @@ def test_v28_out_of_bounds_extension_lines_and_flow_ui(tmp_path):
     assert idx_l2r > 0
     sd.flow_dir_box.setCurrentIndex(idx_l2r)
     assert sd.plan_canvas._flow_dir == FLOW_L2R
-    assert sd.flow_direction_lower() == FLOW_L2R
+    assert sd.plan_flows() == {'lower@1': {'dir': FLOW_L2R, 'offset': [0.0, 0.0]}}
     assert sd.bridge_canvas._flow_dir == ''
     sd.set_flow_direction(FLOW_L2R, emit=False, scope='all')
     assert sd.flow_direction() == FLOW_L2R

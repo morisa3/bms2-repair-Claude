@@ -246,6 +246,7 @@ def export_zwcad_package(
     flow_direction_upper: str | None = None,
     flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] | None = None,
+    flow_plans: dict | None = None,
     extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
     include_photos: bool = True,
@@ -275,7 +276,7 @@ def export_zwcad_package(
         data, bridge_name, excel_values,
         scale=scale, annotations=annotations, flow_direction=flow_direction,
         flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-        flow_offset_rel=flow_offset_rel, extension_lines=extension_lines,
+        flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
         include_location=include_location, include_photos=include_photos,
         layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,
     )

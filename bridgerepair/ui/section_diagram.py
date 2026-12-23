@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import (
     FLOW_CHOICES, FLOW_NONE,
     PIER_VIEWS, PLAN_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
-    DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction,
+    DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction, normalize_plan_flows, plan_flow_key, plan_flow_of,
     SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_wrap_strips, wrap_side_labels, wrap_strip_tag,
 )
 from ..core.abutment import AbutmentModel
@@ -73,6 +73,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._flow_direction: str = FLOW_NONE
         self._flow_direction_upper: str = FLOW_NONE
         self._flow_direction_lower: str = FLOW_NONE
+        self._flow_offset: tuple[float, float] = (0.0, 0.0)
+        self._plan_flows: dict[str, dict] = {}      # 各平面圖獨立的水流設定（plan_flow_key）
         self._rebar_targets: list[dict] = []
         self._latest_scan: dict | None = None
         self._u_filter = True          # 從劣化帶入：只列 U≥2（剔除 U=1）
@@ -147,7 +149,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.flow_dir_box = WheelSafeCombo()
         for fval, flbl in FLOW_CHOICES:
             self.flow_dir_box.addItem(flbl, fval)
-        self.flow_dir_box.setToolTip('標註水流方向：自動於平面圖、橫斷面、橋墩立面與側視圖顯示「上游側／下游側」並同步匯出 DXF')
+        self.flow_dir_box.setToolTip('標註水流方向：平面圖每張圖（圖層×跨別）各自獨立，只改目前顯示的這張；橫斷面、橋墩立面與側視圖共用一個設定。同步匯出 DXF')
         self.flow_dir_box.currentIndexChanged.connect(self._on_flow_dir_changed)
         self.annotate_btn = QPushButton('✏️ 缺失標註')
         self.annotate_btn.setCheckable(True)
@@ -773,7 +775,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             sc.overlay.pressed.connect(lambda _c=sc: self._on_side_pane_pressed(_c))
             sc.overlay.pick_mode_cancelled.connect(self._cancel_side_pick)
         self.annotations_changed.connect(self._on_annotations_changed_internal)
-        self.plan_canvas.flow_offset_changed.connect(lambda _dx, _dy: self.annotations_changed.emit(list(self._annotations)))
+        self.plan_canvas.flow_offset_changed.connect(self._on_plan_flow_dragged)
         # Ctrl+滾輪縮放時即時同步上方倍率顯示（雙側視圖並覽同步縮放）
         for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right,
                     self.girder_left_zoom, self.girder_right_zoom):
@@ -990,6 +992,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if data == 0:
             spans = getattr(self, '_span_lengths_cache', [])
             self._set_full_bridge_spans(spans)
+            self._sync_flow_widgets()
             u_idx = self.plan_layer_box.findData('upper')
             if self._plan_layer() != 'upper':
                 self.plan_layer_box.setCurrentIndex(u_idx)
@@ -1001,6 +1004,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._set_full_bridge_spans([])
         if data:
             self.span_index_changed.emit(int(data))
+            self._sync_flow_widgets()
             self._sync_overlays()
             self._refresh_wrap_strips()
 
@@ -1073,6 +1077,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         full_spans = self._span_lengths_cache if self.span_box.currentData() == 0 else []
         self._set_full_bridge_spans(full_spans)
         self._update_span_box_visible()
+        self._sync_flow_widgets()
         self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
         self._refresh_abut_canvas()
         self._refresh_wrap_strips()
@@ -1502,6 +1507,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 flow_direction_upper=flow_direction_upper if flow_direction_upper is not None else self.flow_direction_upper(),
                 flow_direction_lower=flow_direction_lower if flow_direction_lower is not None else self.flow_direction_lower(),
                 flow_offset_rel=flow_offset_rel if flow_offset_rel is not None else self.flow_offset_rel(),
+                flow_plans=self.plan_flows(),
                 extension_lines=extension_lines if extension_lines is not None else self.extension_lines(),
                 callout_kinds=callout_kinds,
             )
@@ -1576,7 +1582,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             )
             self._sync_flow_widgets()
         if flow_offset_rel is not None:
-            self.plan_canvas.set_flow_offset_rel(flow_offset_rel)
+            self._flow_offset = tuple(flow_offset_rel)
         if diagram_state is not None:
             self.apply_diagram_state(diagram_state)
         self._migrate_section_abut_groups(diagram_state)
@@ -1590,6 +1596,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             flow_direction_upper=self.flow_direction_upper(),
             flow_direction_lower=self.flow_direction_lower(),
             flow_offset_rel=self.flow_offset_rel(),
+            flow_plans=self.plan_flows(),
             extension_lines=self._extension_lines,
         )
         self._selected_ann_id = ''
@@ -1622,7 +1629,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         return self._flow_direction_lower
 
     def flow_offset_rel(self) -> tuple[float, float]:
-        return self.plan_canvas.flow_offset_rel()
+        return self._flow_offset
 
     def diagram_state(self) -> dict:
         """擷取目前本橋製圖區所有檢視／切換按鈕狀態（供各橋獨立保存，切換橋梁互不干擾）。"""
@@ -1630,6 +1637,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         rot_deg = int(self.plan_rot_box.currentData() or 0)
         return {
             'plan_rotation': rot_deg,
+            'flow_plans': self.plan_flows(),
             'plan_rotated_90': rot_deg == 90,
             'plan_layer': str(self.plan_layer_box.currentData() or 'lower'),
             'span_selection': int(sp_data) if sp_data is not None else 1,
@@ -1684,6 +1692,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def apply_diagram_state(self, state: dict | None):
         """套用本橋已儲存的製圖區按鈕狀態（無紀錄時一律恢復乾淨預設值，避免上一座橋的橫向90°等狀態殘留）。"""
         st = dict(state or {})
+        self._plan_flows = normalize_plan_flows(st.get('flow_plans'))
         if 'plan_rotation' in st:
             rot_deg = int(st.get('plan_rotation') or 0)
         else:
@@ -1772,12 +1781,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._sync_overlays()
 
     def _sync_flow_widgets(self):
-        """依目前分頁與上/下構圖層同步水流下拉選單與各畫布的水流顯示。"""
+        """依目前分頁與平面圖（圖層×跨別）同步水流下拉選單與各畫布的水流顯示。"""
         if not all(hasattr(self, k) for k in ('plan_layer_box', 'plan_canvas', 'bridge_canvas', 'pier_canvas', 'side_canvas')):
             return
         in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
-        layer = self._plan_layer()
-        plan_fd = self._flow_direction_upper if layer == 'upper' else self._flow_direction_lower
+        plan_fd, plan_off = self._current_plan_flow()
         elev_fd = self._flow_direction
         box_fd = plan_fd if in_plan else elev_fd
         if hasattr(self, 'flow_dir_box'):
@@ -1787,29 +1795,46 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 self.flow_dir_box.setCurrentIndex(idx)
                 self.flow_dir_box.blockSignals(False)
         self.plan_canvas.set_flow_direction(plan_fd)
+        self.plan_canvas.set_flow_offset_rel(plan_off)
         for c in (self.bridge_canvas, self.pier_canvas, self.side_canvas, self.side_canvas_right, self.plan_side_canvas):
             c.set_flow_direction(elev_fd)
 
+    def plan_flows(self) -> dict[str, dict]:
+        return normalize_plan_flows(self._plan_flows)
+
+    def _plan_flow_key(self) -> str:
+        """目前平面圖的水流設定鍵：上構／下構／構件圖面 × 跨別（全橋＝0）。"""
+        span = 0 if self.span_box.currentData() == 0 else self.current_span_index()
+        return plan_flow_key(self._plan_layer() == 'upper', self._plan_part(), span)
+
+    def _current_plan_flow(self) -> tuple[str, tuple[float, float]]:
+        upper = self._plan_layer() == 'upper'
+        return plan_flow_of(self._plan_flows, self._plan_flow_key(),
+                            self._flow_direction_upper if upper else self._flow_direction_lower, self._flow_offset)
+
+    def _on_plan_flow_dragged(self, dx: float, dy: float):
+        """拖曳水流圖示：位置只記在目前這張平面圖。"""
+        self._plan_flows[self._plan_flow_key()] = {'dir': self._current_plan_flow()[0], 'offset': [dx, dy]}
+        self.annotations_changed.emit(list(self._annotations))
+
     def set_flow_direction(self, flow_dir: str, *, emit: bool = True, scope: str = 'auto'):
-        """設定水流方向：平面圖分頁時依目前圖層獨立寫入上構或下構；其他分頁更新共用立面水流。"""
+        """設定水流方向：平面圖分頁只改目前這張圖（圖層×跨別）；其他分頁更新立面共用水流。
+
+        scope＝upper／lower／all 為整層設定，並清除該層各圖的個別設定。
+        """
         fd = normalize_flow_direction(flow_dir)
-        in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
-        layer = self._plan_layer()
-        if scope == 'upper' or (scope == 'auto' and in_plan and layer == 'upper'):
-            prev_fd = self._flow_direction_upper
-            self._flow_direction_upper = fd
-        elif scope == 'lower' or (scope == 'auto' and in_plan and layer == 'lower'):
-            prev_fd = self._flow_direction_lower
-            self._flow_direction_lower = fd
+        if scope == 'auto' and self.diagram_tabs.currentIndex() == TAB_PLAN:
+            prev_fd, off = self._current_plan_flow()
+            # 選擇「未標示」或從「未標示」重新選擇方向時，水流圖示回到正中間
+            self._plan_flows[self._plan_flow_key()] = {
+                'dir': fd, 'offset': [0.0, 0.0] if FLOW_NONE in (fd, prev_fd) else list(off)}
         else:
-            prev_fd = self._flow_direction
-            self._flow_direction = fd
-            if scope == 'all':
-                self._flow_direction_upper = fd
-                self._flow_direction_lower = fd
-        # 規則：選擇「未標示」或從「未標示」重新選擇水流方向時，自動重置水流圖示回到正中間
-        if emit and (fd == FLOW_NONE or prev_fd == FLOW_NONE):
-            self.plan_canvas.set_flow_offset_rel((0.0, 0.0))
+            layers = {'upper': ('upper',), 'lower': ('lower',), 'all': ('upper', 'lower')}.get(scope, ())
+            if scope not in ('upper', 'lower'):
+                self._flow_direction = fd
+            for name in layers:
+                setattr(self, f'_flow_direction_{name}', fd)
+                self._plan_flows = {k: v for k, v in self._plan_flows.items() if not k.startswith(name)}
         self._sync_flow_widgets()
         if emit:
             self.annotations_changed.emit(list(self._annotations))
@@ -2036,6 +2061,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             flow_direction_upper=self.flow_direction_upper(),
             flow_direction_lower=self.flow_direction_lower(),
             flow_offset_rel=self.flow_offset_rel(),
+            flow_plans=self.plan_flows(),
             extension_lines=self.extension_lines(),
         )
         self._refresh_wrap_strips()

@@ -140,6 +140,7 @@ class CadExportActionsMixin:
                 flow_direction_upper=flow_dir_up,
                 flow_direction_lower=flow_dir_lo,
                 flow_offset_rel=flow_off,
+                flow_plans=self.overview_panel.section_diagram.plan_flows(),
                 extension_lines=ext_lines,
                 include_location=include_location,
                 include_photos=include_photos,

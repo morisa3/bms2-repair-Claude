@@ -30,6 +30,9 @@ from ..annotations import (
     DefectAnnotation,
     ExtensionLine,
     normalize_flow_direction,
+    normalize_plan_flows,
+    plan_flow_key,
+    plan_flow_of,
     normalize_repair_type,
     sync_detail_wrap_heights_cm,
 )
@@ -332,6 +335,7 @@ class _SheetBuilder:
         flow_direction_upper: str | None = None,
         flow_direction_lower: str | None = None,
         flow_offset_rel: tuple[float, float] | None = None,
+        flow_plans: dict | None = None,
         extension_lines: list[ExtensionLine] | None = None,
         include_location: bool = True,
         include_photos: bool = True,
@@ -387,6 +391,9 @@ class _SheetBuilder:
         flow_off = tuple(flow_offset_rel) if flow_offset_rel is not None else (
             tuple(getattr(data, 'flow_offset_rel', (0.0, 0.0))) if data else (0.0, 0.0)
         )
+        if flow_plans is None:
+            flow_plans = (getattr(data, 'diagram_state', None) or {}).get('flow_plans') if data else None
+        self.flow_plans = normalize_plan_flows(flow_plans)
         ext_lines = list(extension_lines if extension_lines is not None else (data.extension_lines if data else []))
         photos = collect_other_photos(data) if (include_photos and data is not None) else []
         loc_img = data.location_image if (include_location and data is not None and data.location_image.is_file()) else None
@@ -567,12 +574,20 @@ class _SheetBuilder:
                                 cross_skip_plan.setdefault((pb.page, pb.ref_no, pv_kind), set()).update(shared)
                                 cross_skip_side.setdefault((sb.page, sb.ref_no, sv_kind), set()).update(shared)
 
+    def _flow_for(self, blk, upper: bool) -> tuple[str, tuple[float, float]]:
+        """平面圖區塊的 (水流方向, 圖示偏移)：每張圖各自獨立；blk＝None 為未排版的第 1 跨下構。"""
+        full = blk is not None and blk.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
+        part = blk.group if (blk is not None and not upper and blk.group in PLAN_PARTS) else ''
+        span = 0 if full else max(1, min(self.span_count, int((blk.ref_no if blk is not None else 1) or 1)))
+        return plan_flow_of(self.flow_plans, plan_flow_key(upper, part, span),
+                            self.flow_dir_up if upper else self.flow_dir_lo, self.flow_off)
+
     def _place_rotatable_plan(self, blk_name: str, blk, draw_fn, *, view_anns: list[DefectAnnotation],
                               title_text: str, pm: DeckPlanModel, view_kind: str = ''):
         """平面圖區塊：0° 直接畫；90°/180°/270° 畫成圖塊後旋轉插入，並於旋轉後位置補畫引線說明、水流方向與圖名。"""
         active_plan, cross_centers, cross_primary_anns, cross_right_x = self.active_plan, self.cross_centers, self.cross_primary_anns, self.cross_right_x
         cross_skip_plan, doc, drawn_horiz_plans, excel_values = self.cross_skip_plan, self.doc, self.drawn_horiz_plans, self.excel_values
-        flow_dir_lo, flow_dir_up, flow_off, full_w = self.flow_dir_lo, self.flow_dir_up, self.flow_off, self.full_w
+        full_w = self.full_w
         k, msp, scale, span_len = self.k, self.msp, self.scale, self.span_len
         bx, by = active_plan.block_model_origin(blk)
         rot = int(blk.rotation or 0) % 360
@@ -637,7 +652,7 @@ class _SheetBuilder:
                     text_x=cx + body_w / 2.0 + 2.4 * k,
                     top_y=cy + body_h / 2.0 + 1.8 * k,
                 )
-            cur_fd = flow_dir_up if view_kind == VIEW_PLAN_UPPER else flow_dir_lo
+            cur_fd, flow_off = self._flow_for(blk, blk.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL))
             if rot == 90:
                 rot_fd = {FLOW_L2R: FLOW_B2T, FLOW_R2L: FLOW_T2B, FLOW_T2B: FLOW_L2R, FLOW_B2T: FLOW_R2L}.get(cur_fd, cur_fd)
             elif rot == 270:
@@ -784,19 +799,20 @@ class _SheetBuilder:
     def draw_span_plans(self):
         """Zone 3a／3b：各跨上構（路面＋護欄）與下構（主梁＋橫隔梁）平面圖，支援 0°/90°/180°/270° 旋轉與非等比縮放。"""
         active_plan, anns, block_name, bridge_name = self.active_plan, self.anns, self.block_name, self.bridge_name
-        crossover_txt, ext_lines, flow_dir_lo, flow_dir_up = self.crossover_txt, self.ext_lines, self.flow_dir_lo, self.flow_dir_up
-        flow_off, k, msp, plan = self.flow_off, self.k, self.msp, self.plan
+        crossover_txt, ext_lines = self.crossover_txt, self.ext_lines
+        k, msp = self.k, self.msp
         scale = self.scale
         for blk_up in self._visible_blocks(BLOCK_PLAN_UPPER):
             pm_up = self._plan_of(blk_up.ref_no)
+            fd_up, off_up = self._flow_for(blk_up, True)
             up_anns_b = [a for a in self._anns_for(blk_up) if a.view == VIEW_PLAN_UPPER and a.span_index == pm_up.span_index]
             t_up = self._title_for(blk_up) or f'{bridge_name or f"第{pm_up.span_index}跨"}橋面平面圖(上構：路面＋護欄)'
             self._place_rotatable_plan(
                 f'{block_name}-PLAN_UPPER_S{blk_up.ref_no}{self._gid(blk_up)}',
                 blk_up,
-                lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_up, _b=blk_up: _draw_deck_plan_upper(
+                lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_up, _b=blk_up, _fd=fd_up, _off=off_up: _draw_deck_plan_upper(
                     target, _pm, ox, oy, self._anns_for(_b), scale=scale, k=k, bridge_name=bridge_name, title=self._title_for(_b),
-                    flow_direction=flow_dir_up, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
+                    flow_direction=_fd, flow_offset_rel=_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
                     scale_x=sxb, scale_y=syb, text_rot=trot,
                 ),
                 view_anns=up_anns_b, title_text=t_up, pm=pm_up, view_kind=VIEW_PLAN_UPPER,
@@ -805,9 +821,11 @@ class _SheetBuilder:
         # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉與非等比縮放；預力 I 梁依構件分組切換 GBF／GTF）──
         if not active_plan.blocks_of(BLOCK_PLAN_LOWER):
             fb_flange = infer_pci_flange_mode('', [a for a in anns if a.view == VIEW_PLAN and a.span_index == 1])
+            fd_lo, off_lo = self._flow_for(None, False)
             _draw_deck_plan(msp, self._plan_of(1, pci_flange=fb_flange), 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k,
-                            flow_direction=flow_dir_lo, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines)
+                            flow_direction=fd_lo, flow_offset_rel=off_lo, crossover=crossover_txt, ext_lines=ext_lines)
         for blk_lo in self._visible_blocks(BLOCK_PLAN_LOWER):
+            fd_lo, off_lo = self._flow_for(blk_lo, False)
             lo_anns_b = [a for a in self._anns_for(blk_lo) if a.view == VIEW_PLAN and a.span_index == max(1, min(self.span_count, int(blk_lo.ref_no or 1)))]
             flange_lo = infer_pci_flange_mode(blk_lo.group, lo_anns_b)
             pm_lo = self._plan_of(blk_lo.ref_no, pci_flange=flange_lo)
@@ -815,9 +833,9 @@ class _SheetBuilder:
             self._place_rotatable_plan(
                 f'{block_name}-PLAN_LOWER_S{blk_lo.ref_no}{self._gid(blk_lo)}',
                 blk_lo,
-                lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_lo, _b=blk_lo: _draw_deck_plan(
+                lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_lo, _b=blk_lo, _fd=fd_lo, _off=off_lo: _draw_deck_plan(
                     target, _pm, ox, oy, self._anns_for(_b), scale=scale, k=k, title=self._title_for(_b),
-                    flow_direction=flow_dir_lo, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
+                    flow_direction=_fd, flow_offset_rel=_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
                     scale_x=sxb, scale_y=syb, text_rot=trot, part=_b.group if _b.group in PLAN_PARTS else '',
                 ),
                 view_anns=lo_anns_b, title_text=t_lo, pm=pm_lo, view_kind=VIEW_PLAN,
@@ -826,8 +844,8 @@ class _SheetBuilder:
     def _draw_full_plan(self, target, ox: float, oy: float, *, upper: bool, dc: bool, dt: bool,
                         sxb: float, syb: float, trot: float, all_anns: list[DefectAnnotation], blk_ref=None):
         """Zone 3c 繪製本體：多跨全橋平面圖（上構採簡單版：橋墩中心虛線＋左側標籤；下構逐跨拼接）。"""
-        bridge_name, crossover_txt, ext_lines, flow_dir_lo = self.bridge_name, self.crossover_txt, self.ext_lines, self.flow_dir_lo
-        flow_dir_up, full_w, k, plan = self.flow_dir_up, self.full_w, self.k, self.plan
+        bridge_name, crossover_txt, ext_lines = self.bridge_name, self.crossover_txt, self.ext_lines
+        full_w, k, plan = self.full_w, self.k, self.plan
         scale, span_count, span_len = self.scale, self.span_count, self.span_len
         sxb = max(0.05, float(sxb or 1.0))
         syb = max(0.05, float(syb or 1.0))
@@ -923,8 +941,9 @@ class _SheetBuilder:
                 cur_y += sl_i * syb
                 tot_sl += sl_i
         if dt:
-            _draw_flow_arrow_dxf(target, flow_dir_up if upper else flow_dir_lo, ox, oy, fw_d, tot_sl * syb, k=k, mode='plan',
-                                 y_override=oy - 1.95 * k, crossover=crossover_txt)
+            fd_all, off_all = self._flow_for(blk_ref, upper)
+            _draw_flow_arrow_dxf(target, fd_all, ox, oy, fw_d, tot_sl * syb, k=k, mode='plan',
+                                 y_override=oy - 1.95 * k, crossover=crossover_txt, flow_offset_rel=off_all)
             sc_tag = 'N.T.S.' if abs(sxb - syb) > 0.01 else f'1:{int(round(scale / sxb))}'
             lbl = self._title_for(blk_ref) if blk_ref is not None and self._title_for(blk_ref) else (
                 f'{bridge_name}全橋{"平面示意圖" if upper else self._lower_plan_title()}'
@@ -1241,6 +1260,7 @@ def _build_dxf_document(
     flow_direction_upper: str | None = None,
     flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] | None = None,
+    flow_plans: dict | None = None,
     extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
     include_photos: bool = True,
@@ -1254,7 +1274,7 @@ def _build_dxf_document(
         data, bridge_name, excel_values,
         scale=scale, annotations=annotations, flow_direction=flow_direction,
         flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-        flow_offset_rel=flow_offset_rel, extension_lines=extension_lines,
+        flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
         include_location=include_location, include_photos=include_photos,
         layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,
     ).build()
@@ -1271,6 +1291,7 @@ def build_preview_dxf_doc(
     flow_direction_upper: str | None = None,
     flow_direction_lower: str | None = None,
     flow_offset_rel: tuple[float, float] | None = None,
+    flow_plans: dict | None = None,
     extension_lines: list[ExtensionLine] | None = None,
     include_location: bool = True,
     include_photos: bool = True,
@@ -1282,7 +1303,7 @@ def build_preview_dxf_doc(
         data, bridge_name, excel_values,
         scale=scale, annotations=annotations, flow_direction=flow_direction,
         flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-        flow_offset_rel=flow_offset_rel, extension_lines=extension_lines,
+        flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
         include_location=include_location, include_photos=include_photos,
         layout_plan=layout_plan, sheet_no=sheet_no, img_dir=None, stamp='preview',
     )

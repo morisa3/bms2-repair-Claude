@@ -1392,6 +1392,34 @@ def normalize_flow_direction(raw) -> str:
     return s if s in _VALID_FLOWS else FLOW_NONE
 
 
+def plan_flow_key(upper: bool, part: str = '', span: int = 0) -> str:
+    """平面圖水流設定的圖面鍵：上構／下構／下構構件 × 跨別（0＝全橋），每張圖各自獨立。"""
+    return f'{"upper" if upper else ("lower:" + part if part else "lower")}@{int(span or 0)}'
+
+
+def normalize_plan_flows(raw) -> dict[str, dict]:
+    """各平面圖水流設定 {圖面鍵: {'dir': 方向, 'offset': [dx, dy]}}；空白方向＝該圖不標示。"""
+    out = {}
+    for key, v in (raw.items() if isinstance(raw, dict) else ()):
+        if not isinstance(v, dict) or '@' not in str(key):
+            continue
+        try:
+            dx, dy = (float(x) for x in (v.get('offset') or (0.0, 0.0)))
+        except (TypeError, ValueError):
+            dx = dy = 0.0
+        out[str(key)] = {'dir': normalize_flow_direction(v.get('dir')), 'offset': [round(dx, 4), round(dy, 4)]}
+    return out
+
+
+def plan_flow_of(flows, key: str, default_dir: str = FLOW_NONE,
+                 default_offset=(0.0, 0.0)) -> tuple[str, tuple[float, float]]:
+    """這張平面圖的 (水流方向, 圖示偏移)；沒有個別設定時沿用舊檔上構／下構共用的設定。"""
+    v = (flows or {}).get(key)
+    if v is None:
+        return normalize_flow_direction(default_dir), tuple(default_offset or (0.0, 0.0))
+    return v['dir'], tuple(v['offset'])
+
+
 def side_flow_tag(flow_direction: str, side: str) -> str:
     """依水流方向回傳左／右側視圖對應的「上游側」或「下游側」（無或縱向水流回傳空字串）。"""
     fd = normalize_flow_direction(flow_direction)
@@ -1684,7 +1712,7 @@ def save_annotations(
     payload = {
         'schema': 'bridgerepair.annotations/1',
         'summary': summarize_annotations(items),
-        'flow_direction': fd or fd_up or fd_lo,
+        'flow_direction': fd,
         'flow_direction_upper': fd_up,
         'flow_direction_lower': fd_lo,
         'flow_offset_rel': [dx_r, dy_r],

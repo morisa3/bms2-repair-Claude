@@ -914,6 +914,7 @@ class SheetLayoutComposer(QWidget):
         flow_direction_upper: str | None = None,
         flow_direction_lower: str | None = None,
         flow_offset_rel: tuple[float, float] | None = None,
+        flow_plans: dict | None = None,
         extension_lines: list | None = None,
         callout_kinds=None,
         immediate: bool = False,
@@ -928,6 +929,7 @@ class SheetLayoutComposer(QWidget):
                 'flow_direction_upper': flow_direction_upper,
                 'flow_direction_lower': flow_direction_lower,
                 'flow_offset_rel': flow_offset_rel,
+                'flow_plans': flow_plans,
                 'extension_lines': list(extension_lines) if extension_lines is not None else [],
             }
         elif self._cad_source is not None:
@@ -941,6 +943,8 @@ class SheetLayoutComposer(QWidget):
                 self._cad_source['flow_direction_lower'] = flow_direction_lower
             if flow_offset_rel is not None:
                 self._cad_source['flow_offset_rel'] = flow_offset_rel
+            if flow_plans is not None:
+                self._cad_source['flow_plans'] = flow_plans
             if extension_lines is not None:
                 self._cad_source['extension_lines'] = list(extension_lines)
         if callout_kinds is not None:
@@ -993,6 +997,7 @@ class SheetLayoutComposer(QWidget):
                 flow_direction_upper=src.get('flow_direction_upper'),
                 flow_direction_lower=src.get('flow_direction_lower'),
                 flow_offset_rel=src.get('flow_offset_rel'),
+                flow_plans=src.get('flow_plans'),
                 extension_lines=src.get('extension_lines'),
                 include_location=True,
                 include_photos=True,
