@@ -132,6 +132,18 @@ class SideElevationCanvas(QWidget):
     def girder_code(self) -> str:
         return self._girder_code
 
+    def visible_girder_label(self) -> str:
+        """目前看得到的主梁與側別，例 1G1-L；全橋模式不含跨號（G1-L）。未指定主梁時為該側最外側主梁。"""
+        code = self._girder_code
+        if not code:
+            girders = sorted(getattr(self._plan, 'girders', None) or [], key=lambda g: g.center_x)
+            if not girders:
+                return ''
+            code = (girders[0] if self._side == 'left' else girders[-1]).code
+        if len(self._full_bridge_spans) >= 2:
+            code = code.lstrip('0123456789')
+        return f'{code}-{"L" if self._side == "left" else "R"}'
+
     def set_show_railing(self, show: bool):
         self._show_railing = bool(show)
         self.update()
@@ -302,6 +314,7 @@ class SideElevationCanvas(QWidget):
         )
         st.bear_pier, st.cap_h_pier, st.cap_l, st.cap_r, st.clear = bear_pier, cap_h_pier, cap_l, cap_r, clear
         st.flip_a1 = flip_a1
+        st.start_right = not left_is_start      # A1 在圖面右端（右側視圖，或左側視圖勾選 A1 在右側）
         st.compact, st.deck_t, st.draw_w, st.ext_l, st.ext_r, st.g_h = compact, deck_t, draw_w, ext_l, ext_r, g_h
         st.gx0, st.gx1, st.l_abut, st.left_sup_lbl, st.ox, st.r_abut = gx0, gx1, l_abut, left_sup_lbl, ox, r_abut
         st.rail_h, st.right_sup_lbl, st.span_l, st.sx, st.sy, st.y_bot = rail_h, right_sup_lbl, span_l, sx, sy, y_bot
@@ -397,7 +410,7 @@ class SideElevationCanvas(QWidget):
             col_bot_y = y_cut if st.cut else y_ground
             for p_idx, sl_i in enumerate(self._full_bridge_spans[:-1], 1):
                 acc += sl_i
-                px_c = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
+                px_c = (ox + draw_w - acc * sx) if st.start_right else (ox + acc * sx)
                 caps, cols = _pier_side_rects(pier_m, px_c, cap_w_m / 2.0, cap_h_pier, y_cap_top, col_bot_y, sx, sy)
                 cap_r_p, col_r_p = caps[0], QRectF(cols[0].topLeft(), cols[-1].bottomRight())
                 p.setBrush(_SUPPORT_FILL)
@@ -436,7 +449,8 @@ class SideElevationCanvas(QWidget):
             p.setPen(QColor('#14532d'))
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
             if g_h * sy >= 13.0:
-                p.drawText(QRectF(gx0, y_deck_bot, gx1 - gx0, g_h * sy), Qt.AlignmentFlag.AlignCenter, '下構：外緣主梁側面')
+                p.drawText(QRectF(gx0, y_deck_bot, gx1 - gx0, g_h * sy), Qt.AlignmentFlag.AlignCenter,
+                           f'下構：{self.visible_girder_label()} 主梁側面' if self.visible_girder_label() else '下構：外緣主梁側面')
             # 頭尾橫隔梁（外緣主梁後方，虛線）：切齊主梁端，位於橋座／帽梁投影內
             if plan.enabled:
                 thk = max(4.0, max(0.15, float(plan.end_width_m or 0.25)) * sx)
@@ -498,9 +512,9 @@ class SideElevationCanvas(QWidget):
             acc = 0.0
             y_sp = y_bot + (10 if compact else 14)
             for sl_i in self._full_bridge_spans:
-                x_a = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
+                x_a = (ox + draw_w - acc * sx) if st.start_right else (ox + acc * sx)
                 acc += sl_i
-                x_b = (ox + draw_w - acc * sx) if st.flip_a1 else (ox + acc * sx)
+                x_b = (ox + draw_w - acc * sx) if st.start_right else (ox + acc * sx)
                 _arrow_h(p, min(x_a, x_b), max(x_a, x_b), y_sp, f'{fmt_num(sl_i, 1)}m', _DIM, above=False,
                          font_size=7.4 if compact else 7.8)
             _arrow_h(p, ox, ox + draw_w, y_sp + (14 if compact else 18), f'全橋長 {fmt_num(span_l, 2)} m', _DIM,

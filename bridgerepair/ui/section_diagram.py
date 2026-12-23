@@ -635,8 +635,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.girder_right_canvas.set_girder_code(gcode)
         self.girder_left_canvas.set_show_railing(False)
         self.girder_right_canvas.set_show_railing(False)
-        self.girder_left_canvas.set_wrap_strips(self._wrap_strips_for('left', gcode))
-        self.girder_right_canvas.set_wrap_strips(self._wrap_strips_for('right', gcode))
+        self._refresh_wrap_strips()
         self._sync_overlays()
 
     def _build_layout_tab(self):
@@ -735,14 +734,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if mode == 'both':
             self.side_canvas.set_side('left')
             self.side_canvas_right.set_side('right')
-            self.side_canvas.set_wrap_strips(self._wrap_strips_for('left'))
-            self.side_canvas_right.set_wrap_strips(self._wrap_strips_for('right'))
             self.side_zoom_right.show()
         else:
             self.side_zoom_right.hide()
             self.side_canvas.set_side(mode)
-            self.side_canvas.set_wrap_strips(self._wrap_strips_for(mode))
             self._active_side_pane = mode
+        self._refresh_wrap_strips()
         self._sync_overlays()
         self._refresh_ann_inspector()
 
@@ -820,11 +817,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.sec_abut_end_box.setVisible(is_sec and self.show_abut_cb.isChecked())
         self.sec_railing_chk.setVisible(is_sec)
         self.detail_seg_box.setVisible(is_sec and self._model.is_widened)
-        self.span_box.setVisible((is_plan or is_side or idx == TAB_GIRDER_SIDE) and self.span_box.count() > 1)
+        self._update_span_box_visible()
         if self.span_box.count() > 0 and self.span_box.itemData(0) == 0:
             sc = max(2, len(getattr(self, '_span_lengths_cache', [])))
             tot_m = fmt_num(sum(getattr(self, '_span_lengths_cache', [])), 1)
-            full_lbl = '全橋側視圖' if is_side else '全橋平面圖'
+            full_lbl = '全橋側視圖' if idx in (TAB_SIDE, TAB_GIRDER_SIDE) else '全橋平面圖'
             self.span_box.setItemText(0, f'{full_lbl} (S1～S{sc}, {tot_m}m)')
         self.flow_dir_box.setVisible(not is_layout)
         self._sync_flow_widgets()
@@ -835,8 +832,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 b_.setVisible(za is not None)
             if za is not None:
                 self.zoom_lbl.setText(f'{int(round(za.zoom() * 100))}%')
-        if hasattr(self, 'plan_side_canvas'):
-            self._sync_plan_side_preview()
+        if hasattr(self, 'girder_right_canvas'):
+            self._refresh_wrap_strips()
         if hasattr(self, 'ann_panel'):
             self.ann_panel.setVisible(
                 (not is_layout) and (self._annotate_mode or bool(self._annotations) or bool(self._extension_lines))
@@ -844,21 +841,38 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._sync_overlays()
             self._refresh_ann_inspector()
 
+    def _set_full_bridge_spans(self, spans):
+        """全橋／單跨模式同步給平面圖、橋跨側視圖與主梁兩側視圖。"""
+        for c in (self.plan_canvas, self.side_canvas, self.side_canvas_right, self.girder_left_canvas, self.girder_right_canvas):
+            c.set_full_bridge_spans(spans)
+
+    def _update_span_box_visible(self):
+        self.span_box.setVisible(self.diagram_tabs.currentIndex() in (TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE)
+                                 and self.span_box.count() > 1)
+
+    @staticmethod
+    def _find_same_girder(box, prev: str) -> int:
+        """換跨後找同一支主梁（1G2 → 2G2）；找不到回傳第一項。"""
+        idx = box.findData(prev)
+        if idx < 0 and prev:
+            num = prev.lstrip('0123456789')
+            idx = next((k for k in range(box.count()) if str(box.itemData(k) or '').lstrip('0123456789') == num), -1)
+        return max(0, idx)
+
     def _on_span_box_changed(self, _idx: int):
         data = self.span_box.currentData()
         if data == 0:
             spans = getattr(self, '_span_lengths_cache', [])
-            self.plan_canvas.set_full_bridge_spans(spans)
-            self.side_canvas.set_full_bridge_spans(spans)
-            self.side_canvas_right.set_full_bridge_spans(spans)
+            self._set_full_bridge_spans(spans)
             u_idx = self.plan_layer_box.findData('upper')
             if u_idx >= 0 and self.plan_layer_box.currentIndex() != u_idx:
                 self.plan_layer_box.setCurrentIndex(u_idx)
+            if self._plan_model.span_index != 1:
+                self.span_index_changed.emit(1)
             self._sync_overlays()
+            self._refresh_wrap_strips()
             return
-        self.plan_canvas.set_full_bridge_spans([])
-        self.side_canvas.set_full_bridge_spans([])
-        self.side_canvas_right.set_full_bridge_spans([])
+        self._set_full_bridge_spans([])
         if data:
             self.span_index_changed.emit(int(data))
             self._sync_overlays()
@@ -884,8 +898,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 self.girder_only_box.clear()
                 for lbl, val in g_only:
                     self.girder_only_box.addItem(lbl, val)
-                gi_o = self.girder_only_box.findData(prev_go)
-                self.girder_only_box.setCurrentIndex(gi_o if gi_o >= 0 else 0)
+                self.girder_only_box.setCurrentIndex(self._find_same_girder(self.girder_only_box, prev_go))
                 self.girder_only_box.blockSignals(False)
             self._on_girder_only_changed()
         g_items = [('全橋外側', '')] + [(f'主梁 {g.code}', g.code) for g in (plan.girders or [])]
@@ -896,8 +909,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.side_girder_box.clear()
             for lbl, val in g_items:
                 self.side_girder_box.addItem(lbl, val)
-            gi = self.side_girder_box.findData(prev_g)
-            self.side_girder_box.setCurrentIndex(gi if gi >= 0 else 0)
+            self.side_girder_box.setCurrentIndex(self._find_same_girder(self.side_girder_box, prev_g))
             self.side_girder_box.blockSignals(False)
             cur_code = str(self.side_girder_box.currentData() or '')
             self.side_canvas.set_girder_code(cur_code)
@@ -910,7 +922,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         ]
         new_items = []
         if sc >= 2:
-            full_lbl = '全橋側視圖' if self.diagram_tabs.currentIndex() == TAB_SIDE else '全橋平面圖'
+            full_lbl = '全橋側視圖' if self.diagram_tabs.currentIndex() in (TAB_SIDE, TAB_GIRDER_SIDE) else '全橋平面圖'
             new_items.append((f'{full_lbl} (S1～S{sc}, {fmt_num(sum(self._span_lengths_cache), 1)}m)', 0))
         for i in range(1, sc + 1):
             sl = self._span_lengths_cache[i - 1]
@@ -919,18 +931,17 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             new_items.append((f'第 {i} 跨 {a_lbl}→{b_lbl} (S{i}, {fmt_num(sl, 1)}m)', i))
         cur_items = [(self.span_box.itemText(k), self.span_box.itemData(k)) for k in range(self.span_box.count())]
         if new_items != cur_items:
+            was_full = self.span_box.currentData() == 0
             self.span_box.blockSignals(True)
             self.span_box.clear()
             for lbl, val in new_items:
                 self.span_box.addItem(lbl, val)
-            idx = self.span_box.findData(plan.span_index)
+            idx = self.span_box.findData(0 if was_full and sc >= 2 else plan.span_index)
             self.span_box.setCurrentIndex(idx if idx >= 0 else 0)
             self.span_box.blockSignals(False)
         full_spans = self._span_lengths_cache if self.span_box.currentData() == 0 else []
-        self.plan_canvas.set_full_bridge_spans(full_spans)
-        self.side_canvas.set_full_bridge_spans(full_spans)
-        self.side_canvas_right.set_full_bridge_spans(full_spans)
-        self.span_box.setVisible(self.diagram_tabs.currentIndex() in (TAB_PLAN, TAB_SIDE) and self.span_box.count() > 1)
+        self._set_full_bridge_spans(full_spans)
+        self._update_span_box_visible()
         self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
         self._refresh_abut_canvas()
         self._refresh_wrap_strips()
@@ -1568,9 +1579,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.span_box.blockSignals(False)
             cur_sp = self.span_box.currentData()
             full_sp = getattr(self, '_span_lengths_cache', []) if cur_sp == 0 else []
-            self.plan_canvas.set_full_bridge_spans(full_sp)
-            self.side_canvas.set_full_bridge_spans(full_sp)
-            self.side_canvas_right.set_full_bridge_spans(full_sp)
+            self._set_full_bridge_spans(full_sp)
+            if self._plan_model.span_index != self.current_span_index():
+                self.span_index_changed.emit(self.current_span_index())     # 圖面模型同步到還原的跨別
 
         if 'show_abutment' in st:
             show_ab = bool(st.get('show_abutment', True))
@@ -1831,24 +1842,45 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _layout_photos(self) -> list[dict]:
         return list(self.layout_composer._context.get('photos') or [])
 
-    def _wrap_strips_for(self, side: str, girder_code: str = '') -> list[tuple[str, float, float, float, float, str]]:
+    def _wrap_strips_for(self, side: str, girder_code: str = '', *, single: bool = False) -> list[tuple]:
+        """側視圖彎折範圍；選全橋時合併各跨並換算為全橋里程（single＝只取目前單跨，供平面圖下方預覽）。"""
+        spans = self._span_lengths_cache if (self.span_box.currentData() == 0 and not single) else []
+        if len(spans) < 2:
+            return self._span_wrap_strips(side, girder_code, self.current_span_index(), float(self._plan_model.span_length_m or 15.0))
+        out = []
+        for i, sl in enumerate(spans, 1):
+            off = sum(spans[:i - 1]) if side == 'left' else sum(spans[i:])      # 右側視圖自 A2 端起算
+            gc = f'{i}{girder_code.lstrip("0123456789")}' if girder_code else ''
+            out += [(t, round(x + off, 3), *rest) for t, x, *rest in self._span_wrap_strips(side, gc, i, sl)]
+        return out
+
+    def _span_wrap_strips(self, side: str, girder_code: str, span_index: int, span_length_m: float) -> list[tuple]:
         sec = self._model
         g_h = self._effective_girder_height()
-        span_l = max(3.0, float(self._plan_model.span_length_m or 15.0))
+        span_l = max(3.0, span_length_m)
         strips = side_wrap_strips(
-            self._annotations, side, self.current_span_index(),
+            self._annotations, side, span_index,
             full_width_m=float(self._plan_model.full_width_m or sec.full_width or 8.5),
             girder_height_m=g_h,
             cantilever_m=float(sec.cantilever_width or 0.0),
             span_length_m=span_l,
             girder_code=girder_code,
         )
-        return [(a.target_no or a.id, x, z, w, h, a.id) for a, x, z, w, h in strips]
+        nums = [g.code.lstrip('0123456789') for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)]
+        outer = f'{span_index}{nums[0 if side == "left" else -1]}' if nums else ''
+
+        def tag(a):      # 全橋外側時，非最外側主梁的彎折註明所屬主梁
+            code, no = a.component_code.strip(), a.target_no or a.id
+            return f'{no}（{code}）' if not girder_code and code != outer and code.lstrip('0123456789') in nums else no
+        return [(tag(a), x, z, w, h, a.id) for a, x, z, w, h in strips]
 
     def _refresh_wrap_strips(self):
         gc = str(self.side_girder_box.currentData() or '') if hasattr(self, 'side_girder_box') else ''
         self.side_canvas.set_wrap_strips(self._wrap_strips_for(self.side_canvas.side(), gc))
         self.side_canvas_right.set_wrap_strips(self._wrap_strips_for('right', gc))
+        g_only = str(self.girder_only_box.currentData() or '')
+        self.girder_left_canvas.set_wrap_strips(self._wrap_strips_for('left', g_only))
+        self.girder_right_canvas.set_wrap_strips(self._wrap_strips_for('right', g_only))
         self._sync_plan_side_preview()
 
     def _on_plan_side_toggled(self, checked: bool):
@@ -1892,7 +1924,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                     side = 'left'
             self.plan_side_canvas.set_side(side)
             self.plan_side_canvas.set_wrap_strips(
-                self._wrap_strips_for(side),
+                self._wrap_strips_for(side, single=True),
                 highlight=(ann.id if ann is not None else ''),
             )
             self.plan_side_l_btn.setChecked(side == 'left')

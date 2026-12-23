@@ -3261,3 +3261,73 @@ def test_v440_pile_bent_double_row_and_split_cap(tmp_path):
                     for e in msp.query('LWPOLYLINE') if e.dxf.layer == '2')
     assert widths == [1.0, 2.4]
     assert sorted({round(e.dxf.start.x, 2) for e in msp.query('LINE')}) == [-1.05, -0.45, 0.45, 1.05]
+
+
+def test_v440001_side_views_sync_and_span_box(tmp_path):
+    """v4.40.001：開啟即還原跨別並同步彎折；主梁兩側視圖即時同步、跨別選單不消失；側視圖標示可視主梁編號。"""
+    from bridgerepair.core import repair_list
+    from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation
+    from bridgerepair.core.workspace import BridgeData
+    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE, TAB_PLAN, TAB_SIDE
+
+    QApplication.instance() or QApplication([])
+    vals = {'name': '測試橋', 'spans': '3', 'length': '48', 'distribution': '2@15M+1@18M', 'full_width': '9.7', 'girder_type': 'T型梁',
+            'girder_count': '4', 'girder_height': '1', 'girder_width': '0.42', 'girder_spacing': '2.4', 'deck': '0.25', 'height_now': '4'}
+    heads = [(i + 1, k, repair_list.COLUMNS[k][0]) for i, k in enumerate(vals)]
+    row = repair_list.BridgeRow('b', 's', 2, '1', '測試橋', '1', '', vals, True, heads,
+                                {i + 1: v for i, v in enumerate(vals.values())})
+
+    def ann(i, span, girder, y=2.0):
+        return DefectAnnotation(id=i, target_no=i, view=VIEW_PLAN, span_index=span, component_code=f'{span}{girder}', x=1.0, y=y, width=0.42,
+                                height=3.0, wrap_left_m=0.3, wrap_right_m=0.2)
+
+    def ids(canvas):
+        return [s[5] for s in canvas._wrap_strips]
+
+    def opened(span):
+        data = BridgeData(tmp_path)
+        data.annotations = [ann('a1', 1, 'G1'), ann('b1', 2, 'G1'), ann('b2', 2, 'G2'), ann('c1', 3, 'G1')]
+        data.diagram_state = {'span_selection': span}
+        panel = OverviewPanel()
+        panel.show_bridge_detail(row, data)
+        return panel, panel.section_diagram
+
+    # 1. 開啟時還原第 2 跨：不必重選跨別，圖面模型、主梁編號與彎折都是第 2 跨
+    panel, sd = opened(2)
+    sd.show_tab(TAB_PLAN)
+    sd.show_tab(TAB_SIDE)
+    assert sd.current_span_index() == 2 and sd.side_canvas._plan.span_index == 2
+    assert ids(sd.side_canvas) == ['b1', 'b2']
+    assert sd.side_canvas.visible_girder_label() == '2G1-L' and sd.side_canvas_right.visible_girder_label() == '2G4-R'
+    # 2. 主梁兩側視圖：同步跨別、標註變更即時更新、換跨保留同一支主梁且選單不消失
+    sd.show_tab(TAB_GIRDER_SIDE)
+    assert ids(sd.girder_left_canvas) == ['b1'] and not sd.span_box.isHidden()
+    sd._annotations.append(ann('b3', 2, 'G2', y=8.0))
+    sd.annotations_changed.emit(list(sd._annotations))
+    sd.girder_only_box.setCurrentIndex(sd.girder_only_box.findData('2G2'))
+    assert ids(sd.girder_left_canvas) == ids(sd.girder_right_canvas) == ['b2', 'b3']
+    sd._annotations[-1].wrap_right_m = 0.0
+    sd.annotations_changed.emit(list(sd._annotations))
+    assert ids(sd.girder_right_canvas) == ['b2']
+    for span in (3, 1, 2):
+        sd.span_box.setCurrentIndex(sd.span_box.findData(span))
+        assert not sd.span_box.isHidden() and sd.girder_only_box.currentData() == f'{span}G2'
+        assert sd.girder_left_canvas.visible_girder_label() == f'{span}G2-L'
+    assert ids(sd.girder_left_canvas) == ['b2', 'b3']
+    # 3. 橋跨側視圖指定主梁（自動左右並覽）只顯示該主梁彎折
+    sd.show_tab(TAB_SIDE)
+    sd.side_girder_box.setCurrentIndex(sd.side_girder_box.findData('2G1'))
+    assert ids(sd.side_canvas) == ids(sd.side_canvas_right) == ['b1']
+    sd.grab()
+    panel.deleteLater()
+
+    # 4. 還原全橋：各跨彎折依累計里程顯示（左側自 A1、右側自 A2 起算）
+    panel, sd = opened(0)
+    sd.show_tab(TAB_SIDE)
+    assert sd.span_box.currentData() == 0 and ids(sd.side_canvas) == ['a1', 'b1', 'b2', 'c1']
+    assert [s[1] for s in sd.side_canvas._wrap_strips] == [2.0, 17.0, 17.0, 32.0]
+    assert [s[1] for s in sd.side_canvas_right._wrap_strips] == [43.0, 28.0, 28.0, 13.0]
+    sd.show_tab(TAB_GIRDER_SIDE)
+    assert ids(sd.girder_left_canvas) == ['a1', 'b1', 'c1'] and sd.girder_left_canvas.visible_girder_label() == 'G1-L'
+    sd.grab()
+    panel.deleteLater()
