@@ -32,6 +32,7 @@ from ..core.annotations import (
     on_pier,
     DefectAnnotation,
     detect_plan_component,
+    plan_part_of,
     snap_val,
 )
 
@@ -191,6 +192,7 @@ class InteractiveAnnotationOverlay(QObject):
         self._selected_line_id: str = ''
         self._transform: WorldTransform | None = None
         self._plan_model = None
+        self._plan_part, self._plan_parts = '', ()
         self._group_filter: str | None = None   # None=全部, ''=未分組, '1G2'=僅顯示該主梁/分組
         self._group_exclude: frozenset[str] = frozenset()   # 不顯示的分組（例 橫斷面未顯示橋台時排除 A1／A2）
         self.component_detector = None          # 非平面圖的構件自動判讀 callable(x, y, w, h) -> code
@@ -293,8 +295,11 @@ class InteractiveAnnotationOverlay(QObject):
         plan_model=None,
         group_filter: str | None = None,
         exclude_groups=None,
+        plan_part: str = '',
+        plan_parts=(),
     ):
         self._items = items
+        self._plan_part, self._plan_parts = plan_part, tuple(plan_parts or ())   # 下構平面圖目前的構件圖面
         if extension_lines is not None:
             self._ext_lines = list(extension_lines)
         self._span_index = max(1, int(span_index))
@@ -446,7 +451,7 @@ class InteractiveAnnotationOverlay(QObject):
     def _auto_component(self, ann: DefectAnnotation, tf: WorldTransform):
         """移動／縮放後依位置自動判讀構件編號（平面圖：橫隔梁／主梁／橋面板；橫斷面顯示橋台：頭尾隔梁／主梁）。"""
         if ann.view == VIEW_PLAN:
-            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height, self._plan_part)
             if code:
                 ann.component_code = code
             return
@@ -521,6 +526,8 @@ class InteractiveAnnotationOverlay(QObject):
             out = [a for a in out if (a.output_group or '') == gf]
         if self._group_exclude:
             out = [a for a in out if (a.output_group or '') not in self._group_exclude]
+        if self._plan_part and self._view_kind == VIEW_PLAN:
+            out = [a for a in out if plan_part_of(a, self._plan_parts) == self._plan_part]
         return out
 
     def visible_extension_lines(self) -> list[ExtensionLine]:

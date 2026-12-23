@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import (
     PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
-    detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
+    PART_BOTTOM_SLAB, detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, summary_text, unit_of, unmerge_annotations_leader,
 )
 from .annotation_note_dialog import AnnotationNoteDialog
@@ -707,7 +707,7 @@ class AnnotationActionsMixin:
                 y=ny,
             )
             if dup.view == VIEW_PLAN:
-                code = detect_plan_component(self._plan_model, dup.x, dup.y, dup.width, dup.height)
+                code = detect_plan_component(self._plan_model, dup.x, dup.y, dup.width, dup.height, self._plan_part())
                 if code:
                     dup.component_code = code
             else:
@@ -852,7 +852,7 @@ class AnnotationActionsMixin:
             span_l = max(3.0, float(self._plan_model.span_length_m or 15.0))
             x = round(max(0.0, (ref_w - w) / 2.0), 2)
             y = round(max(0.0, (span_l - h) / 2.0), 2)
-            comp = detect_plan_component(self._plan_model, x, y, w, h) if v == VIEW_PLAN else '橋面／護欄(上構)'
+            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else '橋面／護欄(上構)'
             side = ''
         else:
             x = round(max(0.0, min(ref_w - w, 0.8)), 2)
@@ -876,8 +876,9 @@ class AnnotationActionsMixin:
         out_grp = side_gcode
         if not out_grp and v == VIEW_SECTION and hasattr(self, '_section_group'):
             out_grp = self._section_group() or ''        # 橫斷面 A1／A2 獨立圖面
-        if not out_grp and v in PLAN_VIEWS and hasattr(self, '_plan_page_group'):
-            out_grp = self._plan_page_group()            # 平面圖分頁（圖面2…）
+        if not out_grp and v == VIEW_PLAN and self._plan_part() == PART_BOTTOM_SLAB:
+            out_grp = PART_BOTTOM_SLAB                   # 箱涵底板：與頂板同編碼，以分組區分
+            loc_default = loc_default or PART_BOTTOM_SLAB
         self._push_undo()
         ann = DefectAnnotation(
             id=next_annotation_id(self._annotations),
@@ -927,7 +928,7 @@ class AnnotationActionsMixin:
             if abs(x - src.x) < 0.05 and abs(y - src.y) < 0.05:
                 x = round(max(0.0, (ref_w - w) / 2.0), 2)
                 y = round(max(0.0, (span_l - h) / 2.0), 2)
-            comp = detect_plan_component(self._plan_model, x, y, w, h) if v == VIEW_PLAN else '橋面／護欄(上構)'
+            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else '橋面／護欄(上構)'
             side = ''
         else:
             x = round(min(max(0.0, src.x + 0.6), max(0.0, ref_w - w)), 2)
@@ -1198,7 +1199,7 @@ class AnnotationActionsMixin:
         if ann.view in PLAN_VIEWS:
             ann.x = round(self.ann_x_spin.value(), 2)
             if ann.view == VIEW_PLAN:
-                code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height)
+                code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height, self._plan_part())
                 if code:
                     ann.component_code = code
         else:

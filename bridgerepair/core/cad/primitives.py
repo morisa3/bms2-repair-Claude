@@ -293,7 +293,8 @@ def _draw_hdim(msp, x1: float, x2: float, y: float, label: str, *, ext_y: float 
 
 def _draw_vdim(msp, x: float, y1: float, y2: float, label: str, *, ext_x: float | None = None,
                k: float = 1.0, layer: str = 'DIM', right: bool = True, text_rot: float = 0.0,
-               text_k: float | None = None):
+               text_k: float | None = None, along: bool = False):
+    """垂直尺寸；along＝文字沿尺寸線直寫、置中於尺寸線左側（多層尺寸並列時不互壓）。"""
     if abs(y2 - y1) < 0.01:
         return
     lo, hi = (y1, y2) if y1 < y2 else (y2, y1)
@@ -312,6 +313,9 @@ def _draw_vdim(msp, x: float, y1: float, y2: float, label: str, *, ext_x: float 
     msp.add_line((x - tick * 0.5, lo - tick * 0.5), (x + tick * 0.5, lo + tick * 0.5), dxfattribs={'layer': layer})
     msp.add_line((x - tick * 0.5, hi - tick * 0.5), (x + tick * 0.5, hi + tick * 0.5), dxfattribs={'layer': layer})
     th = 0.30 * (text_k if text_k is not None else k)
+    if along:
+        _add_text(msp, label, x - 0.12 * k, (lo + hi) / 2.0, th, layer=layer, align=TextEntityAlignment.BOTTOM_CENTER, rotation=90.0)
+        return
     tx = x + 0.18 * k if right else x - 0.18 * k
     align = TextEntityAlignment.MIDDLE_LEFT if right else TextEntityAlignment.MIDDLE_RIGHT
     _add_text(msp, label, tx, (lo + hi) / 2.0, th, layer=layer, align=align, rotation=text_rot)

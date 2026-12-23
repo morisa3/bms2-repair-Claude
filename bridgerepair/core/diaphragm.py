@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 
 from .section import (
-    KIND_PCI, KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, to_float,
+    KIND_PCI, KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, pci_face_width_m, to_float,
 )
 
 MIN_DIAPHRAGM_ROWS = 1
@@ -278,6 +278,7 @@ def default_row_count_for_span(span_length_m: float | None) -> int:
 
 PCI_FLANGE_GBF = 'gbf'   # 預力 I 梁仰視：下翼緣寬 GBF（看主梁底／預設仰視）
 PCI_FLANGE_GTF = 'gtf'   # 預力 I 梁仰視：上翼緣寬 GTF（看橋面板底／橋面板分組）
+PCI_FLANGE_FACE = 'face'  # 橫隔梁兩端切齊的梁側面：min(GTF, GBF)
 
 
 def _section_has_pci(sec: SectionModel) -> bool:
@@ -300,6 +301,8 @@ def _pci_girder_width_m(sec: SectionModel, g: dict, pci_flange: str = PCI_FLANGE
             spec = seg.pci_spec
     else:
         spec = sec.pci_spec
+    if spec and pci_flange == PCI_FLANGE_FACE:
+        return pci_face_width_m(spec) or base_w
     if spec:
         key = 'GTF' if str(pci_flange or '').lower() == PCI_FLANGE_GTF else 'GBF'
         val_cm = float(spec.get(key) or 0.0)
@@ -758,7 +761,9 @@ def compute_deck_plan_model(
 
     girders = _extract_plan_girders(sec, si, pci_flange=flange_mode or PCI_FLANGE_GBF)
     bays = bay_descriptors_from_section(sec, si, pci_flange=flange_mode or PCI_FLANGE_GBF)
-    bay_map = {b.bay_id: b for b in bays}
+    # 橫隔梁兩端切齊梁側面（Type I＝GTF、Type II～VII＝GBF），不隨平面圖顯示的翼板寬改變
+    d_bays = bay_descriptors_from_section(sec, si, pci_flange=PCI_FLANGE_FACE) if has_pci else bays
+    bay_map = {b.bay_id: b for b in d_bays}
     spec = resolve_diaphragm_spec(sec, raw_spec, span_len)
 
     end_w = max(0.10, float(spec.get('end_width_m') or 0.25))
@@ -783,7 +788,7 @@ def compute_deck_plan_model(
     enabled = bool(spec.get('enabled')) and bool(girders) and row_count > 0
 
     active_rows, diaphragms, row_y_list = _plan_diaphragm_rows(
-        spec, bays, bay_map, girders, enabled=enabled, row_count=row_count, si=si, span_len=span_len,
+        spec, d_bays, bay_map, girders, enabled=enabled, row_count=row_count, si=si, span_len=span_len,
         gy0=gy0, gy1=gy1, glen=glen, end_w=end_w, mid_w=mid_w, dh=dh, cant_tip=cant_tip)
 
     # ── 橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...）──
@@ -795,7 +800,7 @@ def compute_deck_plan_model(
             joints_x.append((float(jp['x_start_m']), float(jp['width_m'])))
 
     note = _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab_panels, span_len,
-                           start_sup)
+                           start_sup, sec.is_culvert)
     if flange_mode == PCI_FLANGE_GTF:
         note = f'{note} ｜ 預力I梁仰視：板底寬 GTF（橋面板）'
     elif flange_mode == PCI_FLANGE_GBF:
@@ -931,10 +936,11 @@ def _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si):
                 ))
     return slab_panels
 
-def _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab_panels, span_len, start_sup):
+def _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab_panels, span_len, start_sup,
+                    culvert=False):
     """平面圖說明文字（板橋／停用／各排數量與間距、橋面板區數）。"""
     if not girders:
-        note = '實心板梁（板橋）無橫隔梁，僅繪製橋面板平面配置'
+        note = '箱涵：頂板與底板平面配置' if culvert else '實心板梁（板橋）無橫隔梁，僅繪製橋面板平面配置'
     elif not enabled:
         note = '目前已停用橫隔梁（可勾選上方「設有橫隔梁」或選擇排數啟用）'
     else:

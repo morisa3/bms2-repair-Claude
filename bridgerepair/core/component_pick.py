@@ -113,11 +113,13 @@ def section_component_shapes(
     tags: list[tuple[float, float, str]] | None = None,
     cants: list[tuple[float, float, bool, float]] | None = None,
     span_no: int = 1,
+    faces: list[tuple[float, float]] | None = None,
 ) -> list[ComponentShape]:
     """橫斷面構件外形。
 
     girders：[(x_left, x_right, 'G1')]；diaphragm_h < 0 表示無頭尾橫隔梁（未顯示橋台）；
-    tags：該端頭尾橫隔梁編號 [(x0, x1, code)]；cants：懸臂隔梁 [(x0, x1, tip_at_left, tip_m)]（梯形）。
+    tags：該端頭尾橫隔梁編號 [(x0, x1, code)]；cants：懸臂隔梁 [(x0, x1, tip_at_left, tip_m)]（梯形）；
+    faces：各主梁與橫隔梁相接的側面 [(x_left, x_right)]（預力 I 梁端塊；省略＝主梁外緣）。
     """
     out: list[ComponentShape] = []
     g_h = max(0.0, float(girder_h))
@@ -147,7 +149,8 @@ def section_component_shapes(
         return best
 
     # 梁間頭尾橫隔梁：主梁淨間距 × 隔梁高
-    for (_l0, r0, _a), (l1, _r1, _b) in zip(gs, gs[1:]):
+    fs = sorted(faces) if faces and len(faces) == len(gs) else [(xl, xr) for xl, xr, _lbl in gs]
+    for (_l0, r0), (l1, _r1) in zip(fs, fs[1:]):
         if l1 - r0 <= 0.02:
             continue
         code = _tag_for(r0, l1)

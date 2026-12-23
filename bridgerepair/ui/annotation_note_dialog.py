@@ -37,6 +37,8 @@ from ..core.annotations import (
     VIEW_PLAN,
     DefectAnnotation,
     allowed_wrap_sides,
+    plan_diaphragm_of,
+    wrap_side_labels,
     callout_group_key,
     default_method,
     method_options,
@@ -240,20 +242,24 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('維修工法', self._with_break_btn(self.meth_edit, meth_extra))
 
     def _build_wrap_row(self, ann, form, plan_model):
-        """90° 轉折（平面圖：主梁側面 H、懸臂端面 h），依標註位置決定可否啟用。"""
-        # 90° 轉折（平面圖：主梁側面 H、懸臂端面 h）
+        """90° 轉折（主梁側面 H、懸臂端面 h、橫隔梁正／背面），依標註位置決定可否啟用。"""
+        is_dia = ann.is_diaphragm or plan_diaphragm_of(ann, plan_model) is not None
+        lbl_l, lbl_r = wrap_side_labels(is_dia)
         self.wrap_row = QWidget()
         wr = QHBoxLayout(self.wrap_row)
         wr.setContentsMargins(0, 0, 0, 0)
         self.wrap_l = self._cm_spin(ann.wrap_left_m)
         self.wrap_r = self._cm_spin(ann.wrap_right_m)
-        wr.addWidget(QLabel('左側面'))
+        wr.addWidget(QLabel(lbl_l))
         wr.addWidget(self.wrap_l)
-        wr.addWidget(QLabel('右側面'))
+        wr.addWidget(QLabel(lbl_r))
         wr.addWidget(self.wrap_r)
         wr.addStretch(1)
         self.wrap_row.setToolTip('修補範圍轉折到側面（例 主梁底＋兩側 H、懸臂板底＋端面 h）；面積＝(寬＋左＋右)×長，'
                                  '左／右側視圖同步畫出側面範圍')
+        if is_dia:
+            self.wrap_row.setToolTip('橫隔梁：正面＝面向 A1 的一面，背面＝面向 A2 的一面；面積＝寬×(底寬＋正面＋背面)，'
+                                     '端隔梁的正／背面同步畫在橋台立面圖')
         form.addRow('90° 轉折', self.wrap_row)
         if ann.view == VIEW_PLAN:
             if plan_model is not None:
@@ -262,7 +268,7 @@ class AnnotationNoteDialog(QDialog):
                 self.wrap_r.setEnabled(allow_r or ann.wrap_right_m > 0)
                 self.wrap_row.setEnabled(self.wrap_l.isEnabled() or self.wrap_r.isEnabled())
                 if not (allow_l or allow_r):
-                    self.wrap_row.setToolTip('主梁標註寬度＝梁寬時啟動雙側彎折；懸臂端緊貼橋緣時啟動該側彎折')
+                    self.wrap_row.setToolTip('主梁標註寬度＝梁寬時啟動雙側彎折；懸臂端緊貼橋緣時啟動該側彎折；橫隔梁標註貼齊隔梁邊時啟動正面／背面')
             else:
                 self.wrap_row.setEnabled(True)
         else:

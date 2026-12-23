@@ -13,6 +13,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .annotations import PLAN_PARTS, is_plan_page_group
 from .folders import BASIC, atomic_write_json
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -71,17 +72,19 @@ BLOCK_NOTES = 'notes'
 BLOCK_SECTION_ABUT = 'section_abut'   # 橋台端橫斷面（含橋台；ref 1＝A1、2＝A2）
 BLOCK_ABUT_ELEV = 'abut_elev'       # 橋台立面圖（縱向剖面；ref 1＝A1、2＝A2）
 BLOCK_SECTION_DETAIL = 'section_detail'   # 主梁、橋面板修復示意圖（橫斷面局部：護欄＋懸臂＋第一根主梁，右側截斷）
-BLOCK_LOCAL_DETAIL = 'local_detail'       # 局部彎折斷面圖（ref 1~4：中間隔梁／紐澤西TYPE-B／橋面板兩側／主梁兩側）
+BLOCK_LOCAL_DETAIL = 'local_detail'       # 局部彎折斷面圖（ref 1~5：中隔梁／護欄／橋面板懸臂端／主梁／端隔梁）
 BLOCK_QTY_TABLE = 'qty_table'             # 維修數量統計表圖
 LOCAL_DETAIL_SPECS: tuple[tuple[int, str, str], ...] = (
-    (1, 'detail_diaphragm', '橫隔梁縱斷面修補示意圖'),
-    (2, 'detail_nj_typeb', '護欄橫斷面修補示意圖'),
-    (3, 'detail_slab_sides', '橋面板橫斷面修補示意圖'),
+    # ref 沿用舊檔區塊 id（1＝原「橫隔梁」→中隔梁），順序＝畫面與清單排列
     (4, 'detail_girder_sides', '主梁橫斷面修補示意圖'),
+    (5, 'detail_diaphragm_end', '端隔梁縱斷面修補示意圖'),
+    (1, 'detail_diaphragm', '中隔梁縱斷面修補示意圖'),
+    (3, 'detail_slab_sides', '橋面板懸臂端橫斷面修補示意圖'),
+    (2, 'detail_nj_typeb', '護欄橫斷面修補示意圖'),
 )
 LOCAL_DETAIL_BY_REF = {r: (k, lbl) for r, k, lbl in LOCAL_DETAIL_SPECS}
 LOCAL_DETAIL_BY_KEY = {k: (r, lbl) for r, k, lbl in LOCAL_DETAIL_SPECS}
-DEFAULT_LOCAL_BREAK_CM = 40
+_OLD_POSITIONS = {'outer': 'front', 'l_outer': 'front', 'inner': 'back'}   # v4.50 以前的修補位置代碼
 DETAIL_MAG = 2.0                 # 修復示意圖放大倍率（1:100 圖面上以 1:50 繪製）
 DEFAULT_DETAIL_H_CM = 25         # 主梁側面修補高度 H（平均）
 DEFAULT_DETAIL_SLAB_H_CM = 15    # 橋面板側面修補高度 h（平均）
@@ -242,12 +245,29 @@ class SheetLayoutPlan:
     detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
     enabled_local_details: list[str] = field(default_factory=list)   # 勾選顯示於排版清單的局部彎折斷面鍵
-    detail_break_cm: dict[str, int] = field(default_factory=dict)    # 各局部彎折斷面截斷線位置 (cm)
-    detail_positions: dict[str, str] = field(default_factory=dict)   # 各局部斷面修補位置 ('default'|'u_bottom'|'l_outer'|'outer'|'inner'|'top_outer')
+    detail_bend_cm: dict[str, int] = field(default_factory=dict)     # 端／中隔梁彎折長度 (cm)；主梁、橋面板用上面的 H、h
+    detail_positions: dict[str, str] = field(default_factory=dict)   # 各局部斷面修補位置（local_detail.POSITIONS；未列＝自動）
+    detail_rail_segments: list[str] = field(default_factory=list)    # 護欄斷面點選畫剖面線的線段 id
+    detail_merge_railing: bool = False                   # 橋面板懸臂端與護欄斷面合併為一張
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
     side_a1_right: bool = False                          # 側視圖是否將 A1 置於右側（水平鏡像）
     section_show_railing: bool = True                    # 橫斷面圖（含 A1／A2 橋台）是否繪製橋護欄
     side_break_m: float = DEFAULT_SIDE_BREAK_M           # 側視圖水平折斷線：主梁底以下顯示深度（m；0＝不截斷，畫至地面）
+
+    def detail_bend(self, key: str) -> int:
+        """局部斷面圖的自訂彎折長度（cm）。"""
+        if key == 'detail_girder_sides':
+            return int(self.detail_h_girder_cm)
+        if key == 'detail_slab_sides':
+            return int(self.detail_h_slab_cm)
+        return int(self.detail_bend_cm.get(key) or DEFAULT_DETAIL_H_CM)
+
+    def copy_detail_settings(self, other: 'SheetLayoutPlan') -> None:
+        """沿用另一份排版的局部斷面設定（重新排版時不遺失）。"""
+        self.detail_h_girder_cm, self.detail_h_slab_cm = other.detail_h_girder_cm, other.detail_h_slab_cm
+        self.enabled_local_details = list(other.enabled_local_details)
+        self.detail_bend_cm, self.detail_positions = dict(other.detail_bend_cm), dict(other.detail_positions)
+        self.detail_rail_segments, self.detail_merge_railing = list(other.detail_rail_segments), other.detail_merge_railing
 
     @property
     def general_note(self) -> str:
@@ -362,7 +382,9 @@ class SheetLayoutPlan:
             'detail_h_girder_cm': int(self.detail_h_girder_cm),
             'detail_h_slab_cm': int(self.detail_h_slab_cm),
             'enabled_local_details': list(self.enabled_local_details or []),
-            'detail_break_cm': {str(k): int(v) for k, v in (self.detail_break_cm or {}).items()},
+            'detail_bend_cm': {str(k): int(v) for k, v in (self.detail_bend_cm or {}).items()},
+            'detail_rail_segments': [str(x) for x in self.detail_rail_segments or []],
+            'detail_merge_railing': bool(self.detail_merge_railing),
             'detail_positions': {str(k): str(v) for k, v in (self.detail_positions or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
             'side_show_railing': bool(self.side_show_railing),
             'side_a1_right': bool(self.side_a1_right),
@@ -375,7 +397,7 @@ class SheetLayoutPlan:
         sc = int(raw.get('scale') or 100)
         if sc not in VALID_SCALES:
             sc = 100
-        blocks = [LayoutBlock.from_dict(x) for x in (raw.get('blocks') or []) if isinstance(x, dict)]
+        blocks = _upgrade_blocks([LayoutBlock.from_dict(x) for x in (raw.get('blocks') or []) if isinstance(x, dict)])
         max_p = max((b.page for b in blocks), default=0)
         pc = max(1, int(raw.get('page_count') or 1), max_p + 1)
         conf = []
@@ -390,12 +412,34 @@ class SheetLayoutPlan:
                    detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
                    detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM),
                    enabled_local_details=[str(x) for x in (raw.get('enabled_local_details') or []) if str(x) in LOCAL_DETAIL_BY_KEY],
-                   detail_break_cm={str(k): _int_cm(v, DEFAULT_LOCAL_BREAK_CM) for k, v in (raw.get('detail_break_cm') or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
-                   detail_positions={str(k): str(v) for k, v in (raw.get('detail_positions') or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
+                   detail_bend_cm={str(k): _int_cm(v, DEFAULT_DETAIL_H_CM) for k, v in (raw.get('detail_bend_cm') or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
+                   detail_rail_segments=[str(x) for x in raw.get('detail_rail_segments') or []],
+                   detail_merge_railing=bool(raw.get('detail_merge_railing', False)),
+                   detail_positions={str(k): _OLD_POSITIONS.get(str(v), str(v)) for k, v in (raw.get('detail_positions') or {}).items()
+                                     if str(k) in LOCAL_DETAIL_BY_KEY},
                    side_show_railing=bool(raw.get('side_show_railing', True)),
                    side_a1_right=bool(raw.get('side_a1_right', False)),
                    side_break_m=normalize_side_break_m(raw.get('side_break_m', DEFAULT_SIDE_BREAK_M)),
                    section_show_railing=bool(raw.get('section_show_railing', True)))
+
+
+def _upgrade_blocks(blocks: list[LayoutBlock]) -> list[LayoutBlock]:
+    """舊排版檔：「圖面N」平面圖併回同跨的平面圖（該跨尚未出圖時沿用其位置），並更新改名的圖面標籤。"""
+    out = [b for b in blocks if not (b.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER) and is_plan_page_group(b.group))]
+    for b in blocks:
+        if b in out or not b.visible:
+            continue
+        base = next((x for x in out if x.kind == b.kind and x.ref_no == b.ref_no and not x.group), None)
+        if base is not None and base.visible:
+            continue
+        if base is not None:
+            out.remove(base)
+        b.id, b.group = block_id_for(b.kind, b.ref_no), ''
+        out.append(b)
+    for b in out:
+        if b.kind in (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV, BLOCK_LOCAL_DETAIL):
+            b.label = _block_label(DrawingItem(b.id, b.kind, b.ref_no, '', drawing_title(b.kind, b.ref_no)), b.width, b.height)
+    return out
 
 
 def _int_cm(v, default: int) -> int:
@@ -831,15 +875,15 @@ _KIND_TITLES = {
     BLOCK_PLAN_UPPER_ALL: '全橋上構平面',
     BLOCK_PLAN_LOWER_ALL: '全橋下構平面',
     BLOCK_SECTION: '橫斷面',
-    BLOCK_SECTION_ABUT: '橫斷面（含橋台）',
-    BLOCK_ABUT_ELEV: '橋台立面',
+    BLOCK_SECTION_ABUT: '橋台立面圖',
+    BLOCK_ABUT_ELEV: '橋台側視圖',
     BLOCK_SECTION_DETAIL: '主梁、橋面板修復示意圖（橫斷面局部）',
     BLOCK_LOCAL_DETAIL: '局部斷面圖',
     BLOCK_QTY_TABLE: '維修數量統計表',
     BLOCK_PIER: '橋墩立面（正面）',
     BLOCK_PIER_BACK: '橋墩立面（背面）',
-    BLOCK_SIDE_LEFT: '左側視',
-    BLOCK_SIDE_RIGHT: '右側視',
+    BLOCK_SIDE_LEFT: '左側視圖',
+    BLOCK_SIDE_RIGHT: '右側視圖',
     BLOCK_NOTES: '說明',
 }
 
@@ -883,11 +927,11 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
     base = _KIND_TITLES.get(kind, kind)
     r = max(1, int(ref or 1))
     if kind in SPAN_KINDS:
-        return f'S{r} {base}' if span_count >= 2 else base
+        return f'S{r}{base}' if span_count >= 2 else base
     if kind in PIER_KINDS:
-        return f'P{r} {base}'
+        return f'P{r}{base}'
     if kind in (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV):
-        return f'A{r} {base}'
+        return f'A{r}{base}'
     if kind == BLOCK_LOCAL_DETAIL:
         return LOCAL_DETAIL_BY_REF.get(r, ('', base))[1]
     if kind == BLOCK_SECTION:
@@ -919,10 +963,6 @@ def output_groups_of(annotations) -> list[tuple[str, int, str]]:
 def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) -> str:
     """輸出分組圖面的圖名（依個人出圖習慣，例「橋面板修復平面示意圖」「P1橋墩修復立面示意圖」）。"""
     s = f'S{max(1, ref)}' if span_count >= 2 else ''
-    if kind in (BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER) and str(group).startswith('圖面'):
-        # 平面圖「新增圖面」分頁（避免單一圖面資訊太多）：例 S1橋面板修復平面示意圖(圖面2)
-        up = '(上構)' if kind == BLOCK_PLAN_UPPER else ''
-        return f'{s}橋面板修復平面示意圖{up}({group})'
     if kind == BLOCK_PLAN_LOWER:
         return f'{s}{group}修復平面示意圖'
     if kind == BLOCK_PLAN_UPPER:
@@ -937,11 +977,21 @@ def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) ->
     return group
 
 
+def span_group_label(span_no: int, span_count: int) -> str:
+    """圖面清單的橋跨分組：S1（A1、S1、P1）、S2（S2、P2）…末跨（Sn、A2）；單跨為 S1（A1、S1、A2）。"""
+    parts = (['A1'] if span_no == 1 else []) + [f'S{span_no}', 'A2' if span_no >= span_count else f'P{span_no}']
+    return f'S{span_no}（{"、".join(parts)}）'
+
+
 def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
                     groups: list[tuple[str, int, str]] | None = None,
-                    enabled_local_details: list[str] | None = None) -> list[DrawingItem]:
-    """依跨數與照片列出可插入的圖面：位置圖、照片、各跨上／下構平面、橫斷面、各墩立面、各跨側視圖、說明；
-    groups（output_groups_of）另列出依輸出分組重複出圖的圖面。"""
+                    enabled_local_details: list[str] | None = None,
+                    plan_parts=PLAN_PARTS[:3]) -> list[DrawingItem]:
+    """可插入的圖面，依序：位置圖與照片 → 全橋平面 → 各跨 → 局部斷面 → 說明與統計。
+
+    各跨依「橋台立面、上／下構平面、橋墩立面、橋台側視、側視圖」排列；依輸出分組（output_groups_of）重複出圖者
+    接在同一種圖面下方。plan_parts＝下構平面可單獨出圖的構件（annotations.plan_parts_for）。
+    """
     sc = max(1, int(span_count or 1))
     items: list[DrawingItem] = [DrawingItem(BLOCK_LOCATION, BLOCK_LOCATION, 0, '位置圖與照片', '位置圖')]
     for i, ph in enumerate(photos or []):
@@ -952,33 +1002,40 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
     if sc >= 2:
         items.append(DrawingItem(BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_UPPER_ALL, 0, '全橋平面', f'全橋平面圖（S1～S{sc}）'))
         items.append(DrawingItem(BLOCK_PLAN_LOWER_ALL, BLOCK_PLAN_LOWER_ALL, 0, '全橋平面', f'全橋下構平面（S1～S{sc}）'))
+
+    def add(grp: str, ref: int, *kinds: str):
+        """同一組圖面（例左、右側視圖）連同其輸出分組重複圖面。"""
+        for kind in kinds:
+            items.append(DrawingItem(block_id_for(kind, ref), kind, ref, grp, drawing_title(kind, ref, sc)))
+            if kind == BLOCK_PLAN_LOWER:
+                for p in plan_parts:
+                    items.append(DrawingItem(block_id_for(kind, ref, p), kind, ref, grp,
+                                             f'{drawing_title(kind, ref, sc)}（{p}）', out_group=p))
+        for kind, g_ref, g in groups or []:
+            if kind in kinds and g_ref == ref and not (kind == BLOCK_PLAN_LOWER and g in plan_parts):
+                items.append(DrawingItem(block_id_for(kind, ref, g), kind, ref, grp,
+                                         f'🔁 {group_drawing_title(kind, ref, g, sc)}', out_group=g))
+
     for s_no in range(1, sc + 1):
-        grp = f'第 {s_no} 跨（S{s_no}）' if sc >= 2 else '上構／下構'
-        for kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
-            items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, grp, drawing_title(kind, s_no, sc)))
-    items.append(DrawingItem(BLOCK_SECTION, BLOCK_SECTION, 0, '斷面與立面', drawing_title(BLOCK_SECTION)))
-    items.append(DrawingItem(BLOCK_SECTION_DETAIL, BLOCK_SECTION_DETAIL, 0, '斷面與立面',
-                             drawing_title(BLOCK_SECTION_DETAIL)))
-    for a_no in (1, 2):
-        items.append(DrawingItem(block_id_for(BLOCK_SECTION_ABUT, a_no), BLOCK_SECTION_ABUT, a_no, '斷面與立面',
-                                 drawing_title(BLOCK_SECTION_ABUT, a_no, sc)))
-    for a_no in (1, 2):
-        items.append(DrawingItem(block_id_for(BLOCK_ABUT_ELEV, a_no), BLOCK_ABUT_ELEV, a_no, '斷面與立面',
-                                 drawing_title(BLOCK_ABUT_ELEV, a_no, sc)))
-    for p_no in range(1, sc):
-        for kind in PIER_KINDS:
-            items.append(DrawingItem(block_id_for(kind, p_no), kind, p_no, '斷面與立面', drawing_title(kind, p_no, sc)))
-    for s_no in range(1, sc + 1):
-        for kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
-            items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, '側視圖', drawing_title(kind, s_no, sc)))
-    for kind, ref, g in groups or []:
-        if kind not in GROUP_KINDS or (kind in SPAN_KINDS and ref > sc) or (kind in PIER_KINDS and ref >= sc):
-            continue
-        items.append(DrawingItem(block_id_for(kind, ref, g), kind, ref, '依輸出分組重複出圖',
-                                 f'🔁 {group_drawing_title(kind, ref, g, sc)}', out_group=g))
+        grp = span_group_label(s_no, sc)
+        ends = [n for n, at in ((1, 1), (2, sc)) if at == s_no]       # 本跨的橋台：首跨 A1、末跨 A2
+        if 1 in ends:
+            add(grp, 1, BLOCK_SECTION_ABUT)
+        add(grp, s_no, BLOCK_PLAN_UPPER)
+        add(grp, s_no, BLOCK_PLAN_LOWER)
+        if s_no < sc:
+            for face in PIER_KINDS:
+                add(grp, s_no, face)
+        if 2 in ends:
+            add(grp, 2, BLOCK_SECTION_ABUT)
+        for a_no in ends:
+            add(grp, a_no, BLOCK_ABUT_ELEV)
+        add(grp, s_no, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
+    add('局部斷面', 0, BLOCK_SECTION)
+    add('局部斷面', 0, BLOCK_SECTION_DETAIL)
     for r_no, d_key, d_lbl in LOCAL_DETAIL_SPECS:
         if d_key in (enabled_local_details or ()):
-            items.append(DrawingItem(block_id_for(BLOCK_LOCAL_DETAIL, r_no), BLOCK_LOCAL_DETAIL, r_no, '局部斷面圖', d_lbl))
+            items.append(DrawingItem(block_id_for(BLOCK_LOCAL_DETAIL, r_no), BLOCK_LOCAL_DETAIL, r_no, '局部斷面', d_lbl))
     items.append(DrawingItem(BLOCK_NOTES, BLOCK_NOTES, 0, '說明與統計', '維修說明與通則'))
     items.append(DrawingItem(BLOCK_QTY_TABLE, BLOCK_QTY_TABLE, 0, '說明與統計', '維修數量統計表'))
     return items
@@ -1029,8 +1086,8 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
     if kind == BLOCK_SECTION_DETAIL:   # 局部斷面（放大 DETAIL_MAG 倍）＋尺寸＋註解
         return (round(min(fw, 2.6) * DETAIL_MAG + 4.0 * k, 2),
                 round((max(0.5, gh) + 1.3) * DETAIL_MAG + 6.0 * k, 2))
-    if kind == BLOCK_LOCAL_DETAIL:     # 可勾選局部彎折斷面圖（放大 2 倍＋截斷線＋尺寸）
-        return round(7.2 * k, 2), round(7.0 * k, 2)
+    if kind == BLOCK_LOCAL_DETAIL:     # 局部斷面圖（N.T.S.，依框自動取倍率）
+        return round(11.0 * k, 2), round(9.6 * k, 2)
     if kind == BLOCK_QTY_TABLE:        # 維修數量統計表圖
         return round(28.0 * k, 2), round(9.5 * k, 2)
     return round(10.0 * k, 2), round(8.0 * k, 2)

@@ -11,6 +11,7 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
 from ..annotations import (
+    PLAN_PARTS, plan_lower_text, plan_part_of, plan_parts_for,
     FLOW_B2T,
     FLOW_L2R,
     FLOW_NONE,
@@ -31,6 +32,7 @@ from ..annotations import (
 )
 from .. import cad_photos
 from ..abutment import abutment_anti_fall_blocks, compute_abutment_model, plan_support_kwargs
+from ..local_detail import annotation_bends, drawing_from_layout
 from ..diaphragm import (
     PCI_FLANGE_GBF,
     DeckPlanModel,
@@ -46,6 +48,7 @@ from ..section import (
     parse_span_distribution,
 )
 from ..sheet_layout import (
+    REF_KINDS,
     BASE_LOC_H_M,
     BASE_LOC_W_M,
     BASE_PHOTO_H_M,
@@ -65,7 +68,6 @@ from ..sheet_layout import (
     BLOCK_QTY_TABLE,
     BLOCK_SECTION_ABUT,
     BLOCK_SECTION_DETAIL,
-    DEFAULT_LOCAL_BREAK_CM,
     DEFAULT_SIDE_BREAK_M,
     DETAIL_MAG,
     LOCAL_DETAIL_BY_REF,
@@ -86,7 +88,7 @@ from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_a
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
     _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper,
-    _draw_local_bent_detail, _draw_pier_elevation, _draw_qty_table, _draw_section_detail, _draw_side_elevation,
+    _draw_local_detail, _draw_pier_elevation, _draw_qty_table, _draw_section_detail, _draw_side_elevation,
     detail_section_height,
 )
 from . import _state
@@ -670,17 +672,29 @@ class _SheetBuilder:
         active_plan, anns = self.active_plan, self.anns
         if blk is None:
             return [a for a in anns if not a.output_group]
+        parts = plan_parts_for(self.sec, self._plan_of(blk.ref_no)) if blk.kind == BLOCK_PLAN_LOWER else []
+        placed = {b.group for b in active_plan.blocks_of(blk.kind)
+                  if b.visible and b.group and (blk.kind not in REF_KINDS or b.ref_no == blk.ref_no)}
+
+        def part_of(a) -> str:
+            # 已指定其他分組且該分組圖面有插入者，仍畫在該分組圖面
+            own = a.output_group and a.output_group not in parts and a.output_group in placed
+            return '' if own or a.view != VIEW_PLAN else plan_part_of(a, parts)
+
         if blk.group:
-            return [a for a in anns if a.output_group == blk.group]
-        placed = {b.group for b in active_plan.blocks_of(blk.kind) if b.visible and b.group}
+            return [a for a in anns if a.output_group == blk.group or part_of(a) == blk.group]
         # 橫斷面 A1／A2（顯示橋台）分組只畫在 A1／A2 橋台端橫斷面，不混入一般橫斷面
-        return [a for a in anns if (not a.output_group or a.output_group not in placed) and not is_section_abut_group(a)]
+        return [a for a in anns if (not a.output_group or a.output_group not in placed)
+                and part_of(a) not in placed and not is_section_abut_group(a)]
 
     def _title_for(self, blk) -> str:
         span_count = self.span_count
         if blk is not None and str(getattr(blk, 'custom_title', '') or '').strip():
             return str(blk.custom_title).strip()
         return group_drawing_title(blk.kind, blk.ref_no, blk.group, span_count) if (blk is not None and blk.group) else ''
+
+    def _lower_plan_title(self) -> str:
+        return f'橋面板平面圖(下構：{plan_lower_text(plan_parts_for(self.sec, self._plan_of(1)))})'
 
     def _gid(self, blk) -> str:
         return f'_G{abs(hash(blk.group)) % 100000}' if blk.group else ''
@@ -797,7 +811,7 @@ class _SheetBuilder:
                 lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_lo, _b=blk_lo: _draw_deck_plan(
                     target, _pm, ox, oy, self._anns_for(_b), scale=scale, k=k, title=self._title_for(_b),
                     flow_direction=flow_dir_lo, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
-                    scale_x=sxb, scale_y=syb, text_rot=trot,
+                    scale_x=sxb, scale_y=syb, text_rot=trot, part=_b.group if _b.group in PLAN_PARTS else '',
                 ),
                 view_anns=lo_anns_b, title_text=t_lo, pm=pm_lo, view_kind=VIEW_PLAN,
             )
@@ -906,7 +920,7 @@ class _SheetBuilder:
                                  y_override=oy - 1.95 * k, crossover=crossover_txt)
             sc_tag = 'N.T.S.' if abs(sxb - syb) > 0.01 else f'1:{int(round(scale / sxb))}'
             lbl = self._title_for(blk_ref) if blk_ref is not None and self._title_for(blk_ref) else (
-                f'{bridge_name}全橋{"平面示意圖" if upper else "橋面板平面圖(下構：主梁＋橫隔梁)"}'
+                f'{bridge_name}全橋{"平面示意圖" if upper else self._lower_plan_title()}'
             )
             _draw_drawing_title(target, lbl, sc_tag, ox + fw_d / 2.0, oy - 3.0 * k, k)
 
@@ -920,7 +934,7 @@ class _SheetBuilder:
                 span_lens_all = [max(3.0, float(self._plan_of(i).span_length_m or span_len)) for i in range(1, span_count + 1)]
                 tot_sl = sum(span_lens_all)
                 pm_all = DeckPlanModel(full_width_m=full_w, span_length_m=tot_sl, span_index=1, span_count=span_count)
-                t_all = self._title_for(blk_all) or f'{bridge_name}全橋{"平面示意圖" if is_up else "橋面板平面圖(下構：主梁＋橫隔梁)"}'
+                t_all = self._title_for(blk_all) or f'{bridge_name}全橋{"平面示意圖" if is_up else self._lower_plan_title()}'
                 target_view = VIEW_PLAN_UPPER if is_up else VIEW_PLAN
                 full_view_anns: list[DefectAnnotation] = []
                 acc_y_m = 0.0
@@ -978,24 +992,24 @@ class _SheetBuilder:
                                  note_w=max(4.0 * k, blk_det.width - 2.0 * k), title=self._title_for(blk_det))
 
     def draw_local_details(self):
-        """Zone 4c-2：使用者勾選之局部彎折斷面圖（中間隔梁／紐澤西 TYPE-B／橋面板兩側／主梁兩側）。"""
-        active_plan, anns, k, msp, sec = self.active_plan, self.anns, self.k, self.msp, self.sec
-        h_g_cm, h_s_cm = sync_detail_wrap_heights_cm(anns, active_plan.detail_h_girder_cm, active_plan.detail_h_slab_cm)
-        breaks = getattr(active_plan, 'detail_break_cm', None) or {}
-        positions = getattr(active_plan, 'detail_positions', None) or {}
-        for blk in active_plan.blocks_of(BLOCK_LOCAL_DETAIL):
-            if not blk.visible:
-                continue
+        """Zone 4c-2：使用者勾選之局部斷面圖（主梁／端、中隔梁／橋面板懸臂端／護欄）。"""
+        active_plan, anns, sec = self.active_plan, self.anns, self.sec
+        blocks = [b for b in active_plan.blocks_of(BLOCK_LOCAL_DETAIL) if b.visible]
+        if not blocks:
+            return
+        pm = self._plan_of(1)
+        bends = annotation_bends(anns, pm)
+        for blk in blocks:
             d_key, _lbl = LOCAL_DETAIL_BY_REF.get(blk.ref_no, ('detail_girder_sides', ''))
+            drawing = drawing_from_layout(d_key, sec, pm, active_plan, bends)
+            if drawing is None:
+                continue
             bx, by = active_plan.block_model_origin(blk)
+            cs = max(0.2, min(5.0, float(blk.custom_scale or 1.0)))
             self._place_scaled(
-                f'{self.block_base}_LOCAL_{blk.ref_no}', blk, bx + 1.2 * k, by + 1.8 * k,
-                lambda t, ox, oy, kt, _k=d_key, _b=blk: _draw_local_bent_detail(
-                    t, sec, _k, ox, oy, k=kt, h_girder_cm=h_g_cm, h_slab_cm=h_s_cm,
-                    break_cm=int(breaks.get(_k, DEFAULT_LOCAL_BREAK_CM)),
-                    repair_pos=str(positions.get(_k, 'default') or 'default'),
-                    title=self._title_for(_b),
-                ),
+                f'{self.block_base}_LOCAL_{blk.ref_no}', blk, bx, by,
+                lambda t, ox, oy, kt, _d=drawing, _b=blk, _c=cs: _draw_local_detail(
+                    t, _d, ox, oy, k=kt, box_w=_b.width / _c, box_h=_b.height / _c, title=self._title_for(_b)),
             )
 
     def draw_qty_table(self):
@@ -1041,7 +1055,8 @@ class _SheetBuilder:
                                     diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
                                     af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
                                     if af_src is not None else None,
-                                    flow_direction=flow_dir, span_no=1 if a_no == 1 else span_count)
+                                    flow_direction=flow_dir, span_no=1 if a_no == 1 else span_count,
+                                    wrap_anns=anns, wrap_plan=pm_a)
 
     def draw_abutment_elevations(self):
         """Zone 4b-2：A1／A2 橋台立面圖（縱向剖面；上方橋座＋背牆合併為單一尺寸，側面尺寸在構件外側）。"""

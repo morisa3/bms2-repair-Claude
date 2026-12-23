@@ -8,6 +8,7 @@ from dataclasses import replace
 from ezdxf.enums import TextEntityAlignment
 
 from ..annotations import (
+    PART_DIAPHRAGM, PART_GIRDER,
     FLOW_L2R,
     FLOW_NONE,
     FLOW_R2L,
@@ -24,6 +25,7 @@ from ..annotations import (
     normalize_flow_direction,
     on_pier,
     side_flow_tag,
+    end_diaphragm_wrap_shapes,
     side_wrap_strips,
 )
 from ..abutment import (
@@ -33,9 +35,13 @@ from ..abutment import (
     clip_polygon_y_min,
     profile_x_extent,
 )
+from ..local_detail import DetailDrawing, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
 from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_side_half
 from ..section import (
+    girder_pci_spec,
+    pci_end_edge,
+    pci_end_outline_points,
     pci_outline_points,
     KIND_CONCRETE_BOX,
     KIND_PCI,
@@ -56,7 +62,7 @@ from ..sheet_layout import (
 )
 
 from .constants import STRUCT_LAYER
-from .primitives import _add_mtext, _add_text, _clip_seg_x, _cm, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_vdim, _hbreak, _rect, _rect_cut, _vbreak
+from .primitives import _add_mtext, _add_text, _clip_seg_x, _cm, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_vdim, _hbreak, _rect, _rect_cut, _vbreak, _wrap_cjk_text
 from .callouts import _draw_annotations_in_view
 from . import _state
 
@@ -188,14 +194,16 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
 
 
 _pci_points_m = pci_outline_points
+_railing_detail_metrics = railing_detail_metrics
 
 
 def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: float, g_h: float,
                          t_haunch: float, pci_spec: dict | None,
-                         steel_spec: dict | None = None, box_spec: dict | None = None):
+                         steel_spec: dict | None = None, box_spec: dict | None = None, at_end: bool = False):
+    """at_end：梁端斷面（橋台處；預力 I 梁為端塊，腹板加厚）。"""
     if kind == KIND_PCI:
         spec = dict(pci_spec or PCI_TYPES['Type II'])
-        pts = _pci_points_m(cx, deck_bot_y, spec, g_h)
+        pts = (pci_end_outline_points if at_end else _pci_points_m)(cx, deck_bot_y, spec, g_h)
         msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '2'})
     elif kind == KIND_T_GIRDER and t_haunch > 0.02:
         hw = g_w / 2.0
@@ -309,10 +317,13 @@ def _draw_cross_section(
     show_railing: bool = True,
     diaphragm_tags=None,
     span_no: int = 0,
+    wrap_anns: list[DefectAnnotation] | None = None,
+    wrap_plan: DeckPlanModel | None = None,
 ) -> tuple[float, float]:
     """繪製橫斷面圖（ox＝左緣、oy＝主梁底；回傳佔用寬高）。
 
-    show_railing=False 時不畫橋護欄（及護欄高、淨寬尺寸）；diaphragm_tags＝該端頭尾橫隔梁編號 [(x0, x1, code)]。
+    show_railing=False 時不畫橋護欄（及護欄高、淨寬尺寸）；diaphragm_tags＝該端頭尾橫隔梁編號 [(x0, x1, code)]；
+    wrap_anns／wrap_plan＝平面圖標註與該端橋跨平面，用來畫端隔梁的 90° 轉折。
 
     abut 有值時畫成橋台端橫斷面（A1／A2）：主梁後方的橋台本體與背牆（背牆頂與橋面板頂齊平）、
     頭尾橫隔梁、支承、防落設施，橋台下方以水平截斷線收尾。
@@ -360,7 +371,8 @@ def _draw_cross_section(
                 sgw = seg.girder_width if seg.girder_width > 0 else 0.35
                 for gi in range(seg.girder_count):
                     cx = sx + seg.left_cantilever + sgw / 2.0 + gi * (sgw + seg.inner_slab_width)
-                    _draw_one_girder_dxf(msp, seg.kind, cx, deck_top_y - st, sgw, sgh, seg.t_haunch_height, seg.pci_spec)
+                    _draw_one_girder_dxf(msp, seg.kind, cx, deck_top_y - st, sgw, sgh, seg.t_haunch_height, seg.pci_spec,
+                                         at_end=abut is not None)
         for j in sec.joint_positions_cad():
             jx = ox + float(j['x_start_m']) + float(j['width_m']) / 2.0
             msp.add_line((jx, oy - 0.3), (jx, top_y + 0.3), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
@@ -372,7 +384,7 @@ def _draw_cross_section(
                 cx = ox + float(g.get('center_x_m', 0.0))
                 _draw_one_girder_dxf(
                     msp, sec.kind, cx, deck_bot_y, gw, g_h, sec.t_haunch_height, sec.pci_spec,
-                    steel_spec=sec.steel_spec, box_spec=sec.box_spec,
+                    steel_spec=sec.steel_spec, box_spec=sec.box_spec, at_end=abut is not None,
                 )
 
     below = 0.0
@@ -394,6 +406,18 @@ def _draw_cross_section(
                         hi = gl
                 _add_text(msp, str(code), ox + (lo + hi) / 2.0, deck_bot_y - d_c / 2.0, 0.22 * k, layer='TEXT',
                           align=TextEntityAlignment.MIDDLE_CENTER)
+
+        # 平面圖端隔梁缺失的 90° 轉折（A1 看到背面、A2 看到正面）
+        for ann_w, face, wrap_h, poly in end_diaphragm_wrap_shapes(
+                wrap_anns, wrap_plan, at_start=(abut_label == 'A1'), girder_h_m=g_h, diaphragm_h_m=max(0.0, diaphragm_h)):
+            pts = [(ox + x, oy + z) for x, z in poly]
+            msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '2'})
+            hatch = msp.add_hatch(dxfattribs={'layer': '2'})
+            hatch.set_pattern_fill('ANSI31', scale=max(0.02, 0.05 * k))
+            hatch.paths.add_polyline_path(pts, is_closed=True)
+            xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+            _add_text(msp, f'{ann_w.target_no or ann_w.id} {face}{_cm(wrap_h)}', (min(xs) + max(xs)) / 2.0, max(zs) + 0.05 * k,
+                      0.22 * k, layer='TEXT', align=TextEntityAlignment.BOTTOM_CENTER)
 
     # 主梁編號
     lbl_y = (oy - abut.bearing_h - 0.10 * k) if abut is not None else oy - 0.45 * k
@@ -426,10 +450,19 @@ def _draw_cross_section(
 
     # 圖名
     title_txt = (title if title
-                 else f'{abut_label} 橫斷面圖（含橋台・{abut.abut_type}）' if abut is not None
+                 else f'{abut_label}橋台立面圖（{abut.abut_type}）' if abut is not None
                  else f'S1 橫斷面圖 ({sec.kind_label})')
     _draw_drawing_title(msp, title_txt, f'1:{scale}', ox + full_w / 2.0, oy - below - 1.3 * k, k)
     return full_w, (top_y - oy + below)
+
+
+def _diaphragm_edge(sec: SectionModel, g: dict, g_h: float, d_h: float) -> list[tuple[float, float]]:
+    """端橫隔梁沿主梁側面的邊線 [(距梁中心, 自梁頂往下)]：預力 I 梁沿端塊輪廓，其他梁型為垂直線。"""
+    spec = girder_pci_spec(sec, g)
+    if spec:
+        return pci_end_edge(spec, g_h, d_h)
+    half = float(g.get('width_m') or 0.35) / 2.0
+    return [(half, 0.0), (half, d_h)]
 
 
 def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: float, girder_bot_y: float,
@@ -464,10 +497,12 @@ def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: 
         for gl, gr in zip(girders[:-1], girders[1:]):
             if gl.get('segment') != gr.get('segment'):
                 continue
-            xl = ox + float(gl['center_x_m']) + float(gl.get('width_m') or 0.35) / 2.0
-            xr = ox + float(gr['center_x_m']) - float(gr.get('width_m') or 0.35) / 2.0
-            if xr - xl > 0.05:
-                _rect(msp, xl, deck_bot_y - d_h, xr - xl, d_h, layer='3')
+            left, right = _diaphragm_edge(sec, gl, g_h, d_h), _diaphragm_edge(sec, gr, g_h, d_h)
+            xl, xr = ox + float(gl['center_x_m']), ox + float(gr['center_x_m'])
+            if (xr - right[-1][0]) - (xl + left[-1][0]) > 0.05:
+                msp.add_lwpolyline([(xl + x, deck_bot_y - y) for x, y in left]
+                                   + [(xr - x, deck_bot_y - y) for x, y in reversed(right)],
+                                   close=True, dxfattribs={'layer': '3'})
     else:
         d_h = 0.0
     if diaphragm_h >= 0 and g_h > 0 and cant_diaphs:
@@ -615,7 +650,7 @@ def _draw_abutment_elevation(msp, abut: AbutmentModel, ox: float, oy: float, *, 
     _draw_vdim(msp, tot_x, Y(gb), Y(0.0), f'梁下淨高{_cm(a.clearance)}', ext_x=ch_ext, k=k, right=ch_right)
 
     sc_txt = f'1:{int(round(scale / M))}' if M > 0 else f'1:{scale}'
-    _draw_drawing_title(msp, title or f'{label}橋台立面圖', sc_txt, X((min_x + max_x) / 2.0),
+    _draw_drawing_title(msp, title or f'{label}橋台側視圖', sc_txt, X((min_x + max_x) / 2.0),
                         Y(min(a.break_y, 0.0)) - 0.9 * k, k)
 
 
@@ -638,12 +673,13 @@ def _draw_deck_plan(
     scale_x: float = 1.0,
     scale_y: float = 1.0,
     text_rot: float = 0.0,
+    part: str = '',
 ) -> tuple[float, float]:
-    """繪製橋面板平面圖（左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
+    """繪製橋面板平面圖（part＝構件圖面，只寫該構件編碼；左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
     st = SimpleNamespace(
         msp=msp, plan=plan, ox=ox, oy=oy, anns=anns, scale=scale, k=k, title=title, flow_direction=flow_direction,
         flow_offset_rel=flow_offset_rel, crossover=crossover, ext_lines=ext_lines, draw_callouts=draw_callouts,
-        draw_title=draw_title, scale_x=scale_x, scale_y=scale_y, text_rot=text_rot,
+        draw_title=draw_title, scale_x=scale_x, scale_y=scale_y, text_rot=text_rot, part=part,
     )
     _deck_plan_supports(st)
     _deck_plan_members(st)
@@ -716,6 +752,8 @@ def _deck_plan_members(st):
     # 主梁
     for g in plan.girders:
         _rect(msp, ox + g.x_left * sx, oy + gy0 * sy, max(0.10, g.width * sx), (gy1 - gy0) * sy, layer='3')
+        if st.part not in ('', PART_GIRDER):
+            continue
         _add_text(msp, g.code, ox + g.center_x * sx, oy + sl_d * 0.52, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
@@ -725,11 +763,13 @@ def _deck_plan_members(st):
         y0 = max(oy + gy0 * sy, oy + d.y_center_m * sy - t / 2.0)
         y1 = min(oy + gy1 * sy, oy + d.y_center_m * sy + t / 2.0)
         _rect(msp, ox + d.x0 * sx, y0, max(0.05, (d.x1 - d.x0) * sx), max(0.10, y1 - y0), layer=STRUCT_LAYER)
+        if st.part not in ('', PART_DIAPHRAGM):
+            continue
         _add_text(msp, d.code, ox + (d.x0 + d.x1) * sx / 2.0, (y0 + y1) / 2.0, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
     # 橋面板格位編碼
-    for sp in plan.slab_panels:
+    for sp in (() if st.part in (PART_GIRDER, PART_DIAPHRAGM) else plan.slab_panels):
         _add_text(msp, sp.code, ox + (sp.x0 + sp.x1) * sx / 2.0, oy + (sp.y0_m + sp.y1_m) * sy / 2.0, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
@@ -930,7 +970,7 @@ def _draw_pier_elevation(
         k=k, ref_height_m=y_cap_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
     )
 
-    _draw_drawing_title(msp, title or f'P{pier_no} 橋墩立面圖({"背面" if back else "正面"}) ({pier.pier_type})', f'1:{scale}',
+    _draw_drawing_title(msp, title or f'P{pier_no}橋墩立面圖({"背面" if back else "正面"}) ({pier.pier_type})', f'1:{scale}',
                         ox + full_w / 2.0, oy - 1.2 * k, k)
     return full_w, (y_cap_top - oy)
 
@@ -1319,303 +1359,58 @@ def _draw_qty_table(
     return tw, tot_h
 
 
-def _railing_detail_metrics(sec: SectionModel) -> dict:
-    """依全橋橫斷面參數與護欄型式計算局部斷面護欄混凝土本體與鋼管高度（公尺）。
+def _draw_local_detail(msp, d: DetailDrawing, ox: float, oy: float, *, k: float, box_w: float, box_h: float,
+                       title: str = '') -> tuple[float, float]:
+    """將局部斷面圖（core.local_detail 的圖元）畫進 (ox, oy) 起、box_w×box_h 的區塊：由下而上為圖名、說明、圖形與尺寸。
 
-    單管 35cm、雙管 55cm、三管 75cm；底座高度 = 總護欄高 - 鋼管高；底座寬 = (全寬 - 淨寬) / 2。
+    圖面為 N.T.S.，依區塊大小自動取倍率；修補範圍為紅色 ANSI31 剖面線。
     """
-    from ..section import (
-        RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED,
-        RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE,
-        RAILING_OPEN_2PIPE, RAILING_OPEN_3PIPE, RAILING_OPEN_OLD,
-        normalize_railing_type,
-    )
-    rt = normalize_railing_type(getattr(sec, 'railing_type', ''))
-    total_h = max(0.50, float(getattr(sec, 'railing_height', 0.85) or 0.85))
-    fw = float(getattr(sec, 'full_width', 0.0) or 0.0)
-    cw = float(getattr(sec, 'net_width', 0.0) or getattr(sec, 'clear_width', 0.0) or 0.0)
-    base_w = max(0.20, min(0.80, (fw - cw) / 2.0)) if (fw > cw + 0.05) else 0.40
-    if rt == RAILING_OPEN_OLD:
-        return {'kind': 'open_old', 'label': rt, 'pipe_count': 0, 'pipe_h': 0.0, 'conc_h': total_h, 'base_w': base_w}
-    if rt == RAILING_OPEN_3PIPE:
-        return {'kind': 'open_pipe', 'label': rt, 'pipe_count': 3, 'pipe_h': 0.75, 'conc_h': max(0.15, total_h - 0.75), 'base_w': base_w}
-    if rt == RAILING_OPEN_2PIPE:
-        return {'kind': 'open_pipe', 'label': rt, 'pipe_count': 2, 'pipe_h': 0.55, 'conc_h': max(0.15, total_h - 0.55), 'base_w': base_w}
-    if rt == RAILING_NJ_B_PIPE:
-        return {'kind': 'nj_b', 'label': rt, 'pipe_count': 1, 'pipe_h': 0.35, 'conc_h': max(0.45, total_h - 0.35), 'base_w': max(0.30, base_w)}
-    if rt == RAILING_NJ_A_PIPE:
-        return {'kind': 'nj_a', 'label': rt, 'pipe_count': 1, 'pipe_h': 0.35, 'conc_h': max(0.45, total_h - 0.35), 'base_w': max(0.35, base_w)}
-    if rt == RAILING_NJ_B:
-        return {'kind': 'nj_b', 'label': rt, 'pipe_count': 0, 'pipe_h': 0.0, 'conc_h': total_h, 'base_w': max(0.30, base_w)}
-    if rt in (RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED):
-        return {'kind': 'block', 'label': rt, 'pipe_count': 0, 'pipe_h': 0.0, 'conc_h': total_h, 'base_w': max(0.30, base_w)}
-    return {'kind': 'nj_a', 'label': rt or RAILING_NJ_A, 'pipe_count': 0, 'pipe_h': 0.0, 'conc_h': total_h, 'base_w': max(0.35, base_w)}
+    tl, tb, tt = d.tiers()
+    step, gap = 0.75 * k, 0.45 * k
+    x0, y0, x1, y1 = d.bbox()
+    pad_l = tl * step + (gap if tl else 0.2 * k)
+    pad_b = tb * step + (gap if tb else 0.2 * k)
+    pad_t = tt * step + (gap if tt else 0.2 * k)
+    note_w = max(3.0 * k, box_w - 1.6 * k)
+    note = _wrap_cjk_text(d.note, 0.32 * k, note_w)      # 先斷好行，行高才能準確預留
+    note_h = (note.count('\n') + 1) * 0.32 * 1.67 * k if d.note else 0.0
+    base = oy + 1.9 * k + note_h + pad_b
+    avail_w = max(1.5 * k, box_w - pad_l - 0.5 * k)
+    avail_h = max(1.8 * k, oy + box_h - pad_t - base)
+    mag = min(3.0 * k, avail_w / max(0.05, x1 - x0), avail_h / max(0.05, y1 - y0))
+    w, h = (x1 - x0) * mag, (y1 - y0) * mag
+    gx = ox + pad_l + max(0.0, (avail_w - w) / 2.0) - x0 * mag
+    gy = base - y0 * mag
 
+    def P(x: float, y: float) -> tuple[float, float]:
+        return gx + x * mag, gy + y * mag
 
-def _draw_local_bent_detail(
-    msp,
-    sec: SectionModel,
-    detail_key: str,
-    ox: float,
-    oy: float,
-    *,
-    k: float = 1.0,
-    h_girder_cm: int = 25,
-    h_slab_cm: int = 20,
-    break_cm: int = 40,
-    repair_pos: str = 'default',
-    title: str = '',
-) -> tuple[float, float]:
-    """繪製依全橋橫斷面實際尺寸裁切之局部修補斷面示意圖（含紅色斜線 HATCH 填充修補帶、可調 H／位置、護欄型式詳圖與說明文字）。"""
-    mag = 2.0
-    bw_m = max(0.20, min(1.50, float(break_cm or 40) / 100.0))
-    deck_t = max(0.15, float(getattr(sec, 'deck_thickness', 0.25) or 0.25))
-    g_w = max(0.25, float(getattr(sec, 'girder_width', 0.40) or 0.40))
-    g_h = max(0.40, float(getattr(sec, 'girder_height', 0.90) or 0.90))
-    cant_w = max(0.45, float(getattr(sec, 'cantilever_width', 0.70) or 0.70))
-    h_g_i = max(5, int(h_girder_cm or 25))
-    h_s_i = max(5, int(h_slab_cm or 20))
-    h_g = max(0.08, min(g_h, h_g_i / 100.0))
-    h_s = max(0.08, min(max(deck_t, cant_w), h_s_i / 100.0))
-    strip = max(0.05 * k, 0.04 * mag)
-    pos = str(repair_pos or 'default').strip().lower()
-
-    def _add_hatch_poly(pts: list[tuple[float, float]]):
-        # 紅色斜線填充（ANSI31, color=1），對應使用者截圖之修補區剖面填充
-        msp.add_lwpolyline(pts + [pts[0]], dxfattribs={'layer': '2', 'color': 1})
+    for o in d.outlines:
+        msp.add_lwpolyline([P(*q) for q in o], close=True, dxfattribs={'layer': STRUCT_LAYER})
+    for cx, cy, r in d.circles:
+        msp.add_circle(P(cx, cy), r * mag, dxfattribs={'layer': STRUCT_LAYER})
+    for poly in d.hatches:
+        pts = [P(*q) for q in poly]
+        msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '2', 'color': 1})
         ht = msp.add_hatch(color=1, dxfattribs={'layer': '2'})
         ht.set_pattern_fill('ANSI31', color=1, scale=max(0.02, 0.04 * k))
         ht.paths.add_polyline_path(pts, is_closed=True)
-
-    w_draw = 5.0 * k
-    h_draw = 4.0 * k
-    note_txt = ''
-    if detail_key == 'detail_diaphragm':
-        # 橫隔梁縱斷面修補示意圖：依全橋版厚與梁高裁切
-        dw = max(0.20, min(0.55, g_w * 0.85)) * mag
-        dh = min(g_h, max(0.45, g_h * 0.75)) * mag
-        slab_w = dw + 2.0 * bw_m * mag
-        slab_h = deck_t * mag
-        y_bot = oy + 1.8 * k
-        y_dbot = y_bot + dh
-        y_dtop = y_dbot + slab_h
-        x_mid = ox + slab_w / 2.0
-        _rect(msp, ox, y_dbot, slab_w, slab_h, layer=STRUCT_LAYER)
-        _vbreak(msp, ox, y_dbot - 0.1 * k, y_dtop + 0.1 * k, 0.08 * k, layer=STRUCT_LAYER)
-        _vbreak(msp, ox + slab_w, y_dbot - 0.1 * k, y_dtop + 0.1 * k, 0.08 * k, layer=STRUCT_LAYER)
-        _rect(msp, x_mid - dw / 2.0, y_bot, dw, dh, layer=STRUCT_LAYER)
-        patch_h = min(dh * 0.85, h_g * mag)
-        xl, xr = x_mid - dw / 2.0, x_mid + dw / 2.0
-        if pos == 'outer':
-            _add_hatch_poly([(xl, y_bot + patch_h), (xl, y_bot), (xl + strip, y_bot), (xl + strip, y_bot + patch_h)])
-        elif pos == 'inner':
-            _add_hatch_poly([(xr - strip, y_bot + patch_h), (xr - strip, y_bot), (xr, y_bot), (xr, y_bot + patch_h)])
-        elif pos == 'l_outer':
-            _add_hatch_poly([(xl, y_bot + patch_h), (xl, y_bot), (xr, y_bot), (xr, y_bot + strip), (xl + strip, y_bot + strip), (xl + strip, y_bot + patch_h)])
-        else:
-            _add_hatch_poly([
-                (xl, y_bot + patch_h), (xl, y_bot), (xr, y_bot), (xr, y_bot + patch_h),
-                (xr - strip, y_bot + patch_h), (xr - strip, y_bot + strip),
-                (xl + strip, y_bot + strip), (xl + strip, y_bot + patch_h),
-            ])
-        _add_text(msp, '橋面板', x_mid, y_dbot + slab_h / 2.0, 0.34 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
-        _add_text(msp, '橫隔梁', x_mid, y_bot + dh * 0.62, 0.34 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
-        _draw_hdim(msp, xl, xr, y_bot - 0.45 * k, _cm(dw / mag), ext_y=y_bot, k=k, above=False)
-        _draw_vdim(msp, xr + 0.45 * k, y_bot, y_bot + patch_h, f'H({h_g_i})', ext_x=xr, k=k, right=True)
-        w_draw, h_draw = slab_w, (y_dtop - oy)
-        if getattr(sec, 'is_steel', False):
-            def_title = '橫隔梁縱斷面除銹塗裝示意圖'
-            note_txt = f'註:鋼構橫隔梁塗裝剝落及銹蝕處，除銹清潔後重新塗裝(高度H平均{h_g_i}cm)，依實作面積結算。'
-        else:
-            def_title = '橫隔梁縱斷面修補示意圖'
-            note_txt = f'註:橫隔梁側面修補高度H應視現況調整，以修補表面混凝土破裂處為原則(平均{h_g_i}cm)，依實作數量結算。'
-    elif detail_key == 'detail_nj_typeb':
-        # 護欄橫斷面修補示意圖：依本橋護欄型式繪製混凝土本體（及加高鋼管），修補區標於混凝土部分
-        rm = _railing_detail_metrics(sec)
-        kind = rm['kind']
-        conc_h = rm['conc_h'] * mag
-        pipe_h = rm['pipe_h'] * mag
-        pipe_cnt = int(rm['pipe_count'])
-        bw = rm['base_w'] * mag
-        y_base = oy + 1.8 * k
-        y_ctop = y_base + conc_h
-        y_top = y_ctop + pipe_h
-        if kind == 'nj_b':
-            top_w = max(0.28 * mag, bw * 0.78)
-            bump = 0.10 * mag
-            y_bend = max(y_base + 0.20 * mag, y_ctop - 0.30 * mag)
-            pts = [
-                (ox + bump, y_base), (ox + top_w + 0.22 * mag, y_base),
-                (ox + top_w + 0.05 * mag, y_bend - 0.10 * mag), (ox + top_w, y_ctop),
-                (ox, y_ctop), (ox, y_bend), (ox + bump, y_bend), (ox + bump, y_base),
-            ]
-            msp.add_lwpolyline(pts, dxfattribs={'layer': STRUCT_LAYER})
-            _hbreak(msp, ox - 0.10 * k, ox + top_w + 0.32 * mag, y_base, 0.08 * k, layer=STRUCT_LAYER)
-            if pos == 'inner':
-                _add_hatch_poly([(ox + top_w - strip, y_ctop), (ox + top_w, y_ctop), (ox + top_w + 0.05 * mag, y_bend), (ox + top_w + 0.05 * mag - strip, y_bend)])
-            else:
-                _add_hatch_poly([
-                    (ox, y_ctop), (ox, y_bend), (ox + bump, y_bend),
-                    (ox + bump, y_bend + strip), (ox + strip, y_bend + strip), (ox + strip, y_ctop),
-                ])
-            _draw_vdim(msp, ox - 0.45 * k, y_bend, y_ctop, _cm((y_ctop - y_bend) / mag), ext_x=ox, k=k, right=False)
-            _draw_hdim(msp, ox, ox + bump, y_bend - 0.38 * k, '10', ext_y=y_bend, k=k, above=False)
-            w_draw = top_w + 0.38 * mag
-            note_txt = '註:護欄混凝土外凸處修補範圍(30cm+10cm)應視現況調整，以修補表面混凝土破裂處為原則，依實作數量結算。'
-        elif kind == 'nj_a':
-            top_w = max(0.175 * mag, bw * 0.44)
-            y_mid = y_base + conc_h * 0.40
-            pts = [
-                (ox, y_base), (ox + bw, y_base), (ox + bw, y_base + conc_h * 0.18),
-                (ox + top_w + 0.05 * mag, y_mid), (ox + top_w, y_ctop), (ox, y_ctop), (ox, y_base),
-            ]
-            msp.add_lwpolyline(pts, dxfattribs={'layer': STRUCT_LAYER})
-            _hbreak(msp, ox - 0.10 * k, ox + bw + 0.18 * mag, y_base, 0.08 * k, layer=STRUCT_LAYER)
-            ph = min(conc_h * 0.85, max(0.20 * mag, h_s * mag))
-            if pos == 'inner':
-                _add_hatch_poly([(ox + top_w - strip, y_ctop), (ox + top_w, y_ctop), (ox + top_w + 0.05 * mag, y_mid), (ox + top_w + 0.05 * mag - strip, y_mid)])
-            elif pos == 'top_outer':
-                _add_hatch_poly([(ox, y_ctop), (ox + top_w, y_ctop), (ox + top_w, y_ctop - strip), (ox + strip, y_ctop - strip), (ox + strip, y_ctop - ph), (ox, y_ctop - ph)])
-            else:
-                _add_hatch_poly([(ox, y_ctop), (ox, y_ctop - ph), (ox + strip, y_ctop - ph), (ox + strip, y_ctop)])
-            _draw_vdim(msp, ox - 0.45 * k, y_ctop - ph, y_ctop, f'H({h_s_i})', ext_x=ox, k=k, right=False)
-            _draw_hdim(msp, ox, ox + bw, y_base - 0.42 * k, _cm(rm['base_w']), ext_y=y_base, k=k, above=False)
-            w_draw = bw + 0.25 * mag
-            note_txt = f'註:紐澤西護欄混凝土修補高度H應視現況調整，以修補表面混凝土破裂處為原則(平均{h_s_i}cm)，依實作數量結算。'
-        elif kind == 'block':
-            cham = min(0.03 * mag, bw * 0.12)
-            pts = [
-                (ox, y_base), (ox + bw, y_base), (ox + bw - cham, y_ctop), (ox + cham, y_ctop), (ox, y_base),
-            ]
-            msp.add_lwpolyline(pts, dxfattribs={'layer': STRUCT_LAYER})
-            _hbreak(msp, ox - 0.10 * k, ox + bw + 0.15 * mag, y_base, 0.08 * k, layer=STRUCT_LAYER)
-            ph = min(conc_h * 0.85, max(0.15 * mag, h_s * mag))
-            if pos == 'top_outer':
-                _add_hatch_poly([(ox + cham, y_ctop), (ox + bw - cham, y_ctop), (ox + bw - cham, y_ctop - strip), (ox + cham + strip, y_ctop - strip), (ox + strip, y_ctop - ph), (ox, y_ctop - ph)])
-            else:
-                _add_hatch_poly([(ox, y_ctop - ph), (ox + cham, y_ctop), (ox + cham + strip, y_ctop), (ox + strip, y_ctop - ph)])
-            _draw_vdim(msp, ox - 0.45 * k, y_ctop - ph, y_ctop, f'H({h_s_i})', ext_x=ox, k=k, right=False)
-            _draw_hdim(msp, ox, ox + bw, y_base - 0.42 * k, _cm(rm['base_w']), ext_y=y_base, k=k, above=False)
-            w_draw = bw + 0.25 * mag
-            note_txt = f'註:塊狀護欄混凝土修補高度H應視現況調整，以修補表面混凝土破裂處為原則(平均{h_s_i}cm)，依實作數量結算。'
-        else:  # open_pipe (穿透式雙管 / 三管：混凝土底座 + 上方鋼管支柱)
-            cham = 0.02 * mag
-            pts = [
-                (ox, y_base), (ox + bw, y_base), (ox + bw, y_ctop - cham),
-                (ox + bw - cham, y_ctop), (ox + cham, y_ctop), (ox, y_ctop - cham), (ox, y_base),
-            ]
-            msp.add_lwpolyline(pts, dxfattribs={'layer': STRUCT_LAYER})
-            _hbreak(msp, ox - 0.10 * k, ox + bw + 0.18 * mag, y_base, 0.08 * k, layer=STRUCT_LAYER)
-            ph = min(conc_h * 0.90, max(0.12 * mag, h_s * mag))
-            if pos == 'inner':
-                _add_hatch_poly([(ox + bw - strip, y_ctop), (ox + bw, y_ctop), (ox + bw, y_ctop - ph), (ox + bw - strip, y_ctop - ph)])
-            elif pos == 'top_outer':
-                _add_hatch_poly([(ox, y_ctop), (ox + bw, y_ctop), (ox + bw, y_ctop - strip), (ox + strip, y_ctop - strip), (ox + strip, y_ctop - ph), (ox, y_ctop - ph)])
-            else:
-                _add_hatch_poly([(ox, y_ctop), (ox, y_ctop - ph), (ox + strip, y_ctop - ph), (ox + strip, y_ctop)])
-            _draw_vdim(msp, ox - 0.45 * k, y_base, y_ctop, _cm(rm['conc_h']), ext_x=ox, k=k, right=False)
-            _draw_hdim(msp, ox, ox + bw, y_base - 0.42 * k, _cm(rm['base_w']), ext_y=y_base, k=k, above=False)
-            w_draw = bw + 0.30 * mag
-            note_txt = f'註:護欄混凝土底座修補高度H應視現況調整，以修補表面混凝土破裂處為原則(平均{h_s_i}cm)，依實作數量結算。'
-
-        # 加高鋼管示意（單管 35cm / 雙管 55cm / 三管 75cm）
-        if pipe_cnt > 0 and pipe_h > 0.05:
-            px_c = ox + bw * 0.45
-            post_w = 0.06 * mag
-            _rect(msp, px_c - post_w / 2.0, y_ctop, post_w, pipe_h, layer=STRUCT_LAYER)
-            r_pipe = 0.055 * mag
-            for idx_p in range(pipe_cnt):
-                py_c = y_ctop + pipe_h * ((idx_p + 1) / (pipe_cnt + 0.35))
-                msp.add_circle((px_c, py_c), r_pipe, dxfattribs={'layer': STRUCT_LAYER})
-            _draw_vdim(msp, ox + w_draw + 0.30 * k, y_ctop, y_top, _cm(rm['pipe_h']), ext_x=px_c + r_pipe, k=k, right=True)
-        _add_text(msp, rm['label'], ox + w_draw * 0.5, y_base + conc_h * 0.45, 0.30 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
-        h_draw = (y_top - oy)
-        def_title = '護欄橫斷面修補示意圖'
-    elif detail_key == 'detail_slab_sides':
-        # 橋面板橫斷面修補示意圖：依全橋版厚與懸臂寬裁切＋右側折斷線
-        sw = max(0.80, min(cant_w + bw_m, 1.80)) * mag
-        sh = deck_t * mag
-        y_bot = oy + 1.8 * k
-        y_top = y_bot + sh
-        _rect(msp, ox, y_bot, sw, sh, layer=STRUCT_LAYER)
-        _vbreak(msp, ox + sw, y_bot - 0.15 * k, y_top + 0.15 * k, 0.10 * k, layer=STRUCT_LAYER)
-        bot_l = min(sw * 0.65, max(0.15 * mag, h_s * mag))
-        if pos == 'outer':
-            _add_hatch_poly([(ox, y_top), (ox, y_bot), (ox + strip, y_bot), (ox + strip, y_top)])
-        elif pos == 'top_outer':
-            _add_hatch_poly([(ox, y_top), (ox + bot_l, y_top), (ox + bot_l, y_top - strip), (ox + strip, y_top - strip), (ox + strip, y_bot), (ox, y_bot)])
-        else:
-            _add_hatch_poly([
-                (ox, y_top - 0.03 * k), (ox, y_bot), (ox + bot_l, y_bot),
-                (ox + bot_l, y_bot + strip), (ox + strip, y_bot + strip), (ox + strip, y_top - 0.03 * k),
-            ])
-        _add_text(msp, '橋面板', ox + sw * 0.55, y_bot + sh / 2.0, 0.36 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
-        _draw_vdim(msp, ox - 0.45 * k, y_bot, y_top, _cm(deck_t), ext_x=ox, k=k, right=False)
-        _draw_hdim(msp, ox, ox + bot_l, y_bot - 0.45 * k, f'H({h_s_i})', ext_y=y_bot, k=k, above=False)
-        w_draw, h_draw = sw, (y_top - oy)
-        def_title = '橋面板橫斷面修補示意圖'
-        note_txt = f'註:版梁底面修補高度H應視現況調整，以修補表面混凝土破裂處為原則(平均{h_s_i}cm)，依實作數量結算。'
-    else:
-        # 主梁橫斷面修補／除銹塗裝示意圖：依全橋實際主梁型式（PCI／T梁／H型鋼／鋼箱／混凝土箱）裁切繪製
-        gw = g_w * mag
-        gh = g_h * mag
-        cw_draw = cant_w * mag
-        slab_w = cw_draw + gw + bw_m * mag
-        slab_h = deck_t * mag
-        y_bot = oy + 1.8 * k
-        y_dbot = y_bot + gh
-        y_dtop = y_dbot + slab_h
-        xl = ox + cw_draw
-        xr = xl + gw
-        cx_g = (xl + xr) / 2.0
-        _rect(msp, ox, y_dbot, slab_w, slab_h, layer=STRUCT_LAYER)
-        _vbreak(msp, ox + slab_w, y_dbot - 0.2 * k, y_dtop + 0.2 * k, 0.10 * k, layer=STRUCT_LAYER)
-        pci_scaled = None
-        if sec.kind == KIND_PCI:
-            pci_scaled = {kk: (float(vv) * mag if isinstance(vv, (int, float)) else vv)
-                          for kk, vv in dict(sec.pci_spec or PCI_TYPES['Type II']).items()}
-        steel_scaled = None
-        if sec.steel_spec:
-            steel_scaled = {kk: (float(vv) * mag if kk in ('t', 't1', 't2') else vv)
-                            for kk, vv in sec.steel_spec.items()}
-        box_scaled = None
-        if sec.box_spec:
-            box_scaled = {kk: (float(vv) * mag if kk in ('bot_w', 'web_t', 'bot_t') else vv)
-                          for kk, vv in sec.box_spec.items()}
-        _draw_one_girder_dxf(
-            msp, sec.kind, cx_g, y_dbot, gw, gh,
-            float(getattr(sec, 't_haunch_height', 0.0) or 0.0) * mag,
-            pci_scaled, steel_spec=steel_scaled, box_spec=box_scaled,
-        )
-        # 底緣寬（PCI 取下翼板寬 GBF；其餘取梁寬）
-        bot_gw = (float(pci_scaled.get('GBF', g_w * 100.0)) / 100.0) if (sec.kind == KIND_PCI and pci_scaled) else gw
-        bxl, bxr = cx_g - bot_gw / 2.0, cx_g + bot_gw / 2.0
-        patch_h = min(gh * 0.85, h_g * mag)
-        if pos == 'outer':
-            _add_hatch_poly([(bxl, y_bot + patch_h), (bxl, y_bot), (bxl + strip, y_bot), (bxl + strip, y_bot + patch_h)])
-        elif pos == 'inner':
-            _add_hatch_poly([(bxr - strip, y_bot + patch_h), (bxr - strip, y_bot), (bxr, y_bot), (bxr, y_bot + patch_h)])
-        elif pos == 'l_outer':
-            _add_hatch_poly([(bxl, y_bot + patch_h), (bxl, y_bot), (bxr, y_bot), (bxr, y_bot + strip), (bxl + strip, y_bot + strip), (bxl + strip, y_bot + patch_h)])
-        else:
-            _add_hatch_poly([
-                (bxl, y_bot + patch_h), (bxl, y_bot), (bxr, y_bot), (bxr, y_bot + patch_h),
-                (bxr - strip, y_bot + patch_h), (bxr - strip, y_bot + strip),
-                (bxl + strip, y_bot + strip), (bxl + strip, y_bot + patch_h),
-            ])
-        _add_text(msp, '橋面板', ox + slab_w * 0.55, y_dbot + slab_h / 2.0, 0.34 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
-        _add_text(msp, '鋼主梁' if getattr(sec, 'is_steel', False) else '主梁', cx_g, y_bot + gh * 0.62, 0.34 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
-        _draw_hdim(msp, bxl, bxr, y_bot - 0.45 * k, _cm(bot_gw / mag), ext_y=y_bot, k=k, above=False)
-        _draw_vdim(msp, bxr + 0.45 * k, y_bot, y_bot + patch_h, f'H({h_g_i})', ext_x=bxr, k=k, right=True)
-        w_draw, h_draw = slab_w, (y_dtop - oy)
-        if getattr(sec, 'is_steel', False):
-            def_title = '主梁橫斷面除銹塗裝示意圖'
-            note_txt = f'註:鋼構主梁塗裝剝落及銹蝕處，除銹清潔後重新塗裝(高度H平均{h_g_i}cm)，依實作面積結算。'
-        else:
-            def_title = '主梁橫斷面修補示意圖'
-            note_txt = f'註:主梁、橋面板側面修補高度H應視現況調整，以修補表面混凝土破裂處為原則(平均{h_g_i}cm)，依實作數量結算。'
-
-    if note_txt:
-        _add_mtext(msp, note_txt, ox, oy + 0.95 * k, 0.36 * k, layer='TEXT', width=max(5.5 * k, w_draw + 1.2 * k), wrap_cjk=False)
-    _draw_drawing_title(msp, title or def_title, 'N.T.S.', ox + w_draw / 2.0, oy - 1.15 * k, k)
-    return w_draw, h_draw
+    for bx, by0, by1 in d.vbreaks:
+        _vbreak(msp, gx + bx * mag, gy + by0 * mag, gy + by1 * mag, 0.08 * k, layer=STRUCT_LAYER)
+    for bx0, bx1, by in d.hbreaks:
+        _hbreak(msp, gx + bx0 * mag, gx + bx1 * mag, gy + by * mag, 0.08 * k, layer=STRUCT_LAYER)
+    for a, b, edge, tier, up, txt in d.hdims:
+        line = (gy + y1 * mag + gap + tier * step) if up else (gy + y0 * mag - gap - tier * step)
+        _draw_hdim(msp, gx + a * mag, gx + b * mag, line, txt, ext_y=gy + edge * mag, k=k * 0.8, above=up)
+    for a, b, edge, tier, txt in d.vdims:
+        _draw_vdim(msp, gx + x0 * mag - gap - tier * step, gy + a * mag, gy + b * mag, txt, ext_x=gx + edge * mag,
+                   k=k * 0.8, right=False, along=True)
+    for lx, ly, txt in d.labels:
+        lines = txt.split('\n')
+        for i, ln in enumerate(lines):
+            _add_text(msp, ln, gx + lx * mag, gy + ly * mag + ((len(lines) - 1) / 2.0 - i) * 0.38 * k, 0.26 * k,
+                      layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
+    if d.note:
+        _add_mtext(msp, note, ox + 0.3 * k, oy + 1.9 * k + note_h, 0.32 * k, layer='TEXT', width=note_w * 1.1)
+    _draw_drawing_title(msp, title or d.title, 'N.T.S.', ox + box_w / 2.0, oy + 1.6 * k, k)
+    return w, h

@@ -12,7 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QSizePolicy, QWidget,
 )
@@ -30,6 +30,7 @@ from ..core.section import (
     RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE,
     RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel, SegmentModel,
     culvert_cell_polygon, culvert_geometry, default_concrete_box_spec, fmt_num, match_h_beam_spec, match_steel_box_spec, nj_type_a_top_width,
+    pci_end_outline_points, pci_face_width_m,
 )
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .abutment_canvas import draw_abutment_in_section, section_abutment_extra_height
@@ -169,6 +170,11 @@ def _pci_polygon_points(cx: float, top_y: float, spec: dict, scale: float) -> li
         (-top_hw, tft),
     ]
     return [(cx + x * scale, top_y + y * scale) for x, y in pts_cm]
+
+
+def _pci_face_half_m(spec: dict | None, g_w: float) -> float:
+    """預力 I 梁與橫隔梁相接處半寬（m）；無規格時用梁寬。"""
+    return (pci_face_width_m(spec) or g_w) / 2.0
 
 
 def _t_girder_polygon_points(
@@ -603,6 +609,35 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._cant_diaphs = list(cant_diaphs or [])
         self.update()
 
+    def set_wrap_shapes(self, shapes):
+        """端隔梁 90° 轉折（平面圖缺失的正／背面）：[(編號, 正面|背面, 高 m, 多邊形)]，座標同標註。"""
+        self._wrap_shapes = list(shapes or [])
+        self.update()
+
+    def _draw_wrap_shapes(self, p):
+        tf = self.overlay.transform()
+        shapes = getattr(self, '_wrap_shapes', None) or []
+        if tf is None or not shapes or not self.abutment_shown() or self._model.is_culvert:
+            return
+        p.save()
+        p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
+        fm = QFontMetrics(p.font())
+        for tag, face, h_m, poly in shapes:
+            pts = [tf.to_px(x, z) for x, z in poly]
+            p.setBrush(QBrush(QColor(220, 38, 38, 90), Qt.BrushStyle.BDiagPattern))
+            p.setPen(QPen(QColor('#dc2626'), 1.4))
+            p.drawPolygon(QPolygonF(pts))
+            txt = f'{tag} {face} {fmt_num(h_m * 100, 0)}cm'
+            box = QPolygonF(pts).boundingRect()
+            w_t, h_t = fm.horizontalAdvance(txt) + 6, fm.height() + 2
+            pill = QRectF(box.center().x() - w_t / 2.0, box.top() - h_t - 2, w_t, h_t)
+            p.setBrush(QColor(255, 255, 255, 225))
+            p.setPen(QPen(QColor('#fca5a5'), 0.8))
+            p.drawRoundedRect(pill, 2.5, 2.5)
+            p.setPen(QColor('#991b1b'))
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, txt)
+        p.restore()
+
     def set_component_span(self, span_no: int):
         """主梁編號前綴跨號（A1＝1、A2＝末跨；未顯示橋台＝目前跨）。"""
         self._comp_span = max(1, int(span_no or 1))
@@ -647,6 +682,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             tags=self._view_tags() if shown else [],
             cants=self._view_cants() if shown else [],
             span_no=int(getattr(self, '_comp_span', 1) or 1),
+            faces=list(getattr(self, '_faces_world', []) or []),
         )
 
     def detect_component(self, x: float, y: float, w: float, h: float) -> str:
@@ -701,6 +737,7 @@ class _BridgeCrossSectionCanvas(QWidget):
     def render_to(self, p: QPainter, rect):
         m = self.view_model()
         self._girders_world = []
+        self._faces_world = []
         p.fillRect(rect, _BG)
         p.setPen(QPen(_BORDER, 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -726,6 +763,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             self._render_box_culvert(p, rect, m)
             f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
             self._flow_rect = draw_flow_direction(p, self._view_flow(), rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+            self._draw_wrap_shapes(p)
             self.overlay.paint(p)
             return
 
@@ -733,6 +771,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             self._render_widened(p, rect, m)
             f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
             self._flow_rect = draw_flow_direction(p, self._view_flow(), rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+            self._draw_wrap_shapes(p)
             self.overlay.paint(p)
             return
         st = SimpleNamespace(m=m)
@@ -744,6 +783,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._xs_draw_bottom_dims(p, rect, st)
         f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
         self._flow_rect = draw_flow_direction(p, self._view_flow(), rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+        self._draw_wrap_shapes(p)
         self.overlay.paint(p)
 
     def _xs_layout(self, p, rect, st):
@@ -836,6 +876,8 @@ class _BridgeCrossSectionCanvas(QWidget):
                  m.girder_labels[i] if i < len(m.girder_labels) else f'G{i + 1}')
                 for i in range(g_cnt)
             ]
+            f_half_m = _pci_face_half_m(m.pci_spec, g_w) if m.kind == KIND_PCI else g_w / 2.0
+            self._faces_world = [((a + b) / 2.0 - f_half_m, (a + b) / 2.0 + f_half_m) for a, b, _lbl in self._girders_world]
             self._girder_h_world = g_h
             if abut is not None:
                 # 端橫隔梁先畫（主梁中心到中心），主梁輪廓蓋上後即佔滿梁間
@@ -858,8 +900,9 @@ class _BridgeCrossSectionCanvas(QWidget):
                 p.setPen(QPen(QColor('#92400e'), 1.1, Qt.PenStyle.DashLine))
                 p.setBrush(QBrush(QColor(253, 230, 138, 120)))
                 for idx_d in range(g_cnt - 1):
-                    x_l = girder_centers_x[idx_d] + (g_w * scale) / 2.0
-                    x_r = girder_centers_x[idx_d + 1] - (g_w * scale) / 2.0
+                    f_half = (_pci_face_half_m(m.pci_spec, g_w) if m.kind == KIND_PCI else g_w / 2.0) * scale
+                    x_l = girder_centers_x[idx_d] + f_half
+                    x_r = girder_centers_x[idx_d + 1] - f_half
                     if x_r <= x_l + 2:
                         continue
                     if ht_px > 1.0:
@@ -878,7 +921,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                 self._draw_one_girder(
                     p, m.kind, cx_px, deck_bot_y, g_w, g_h, m.t_haunch_height, m.pci_spec, scale,
                     left_haunch=(i > 0), right_haunch=(i < g_cnt - 1),
-                    steel_spec=m.steel_spec, box_spec=m.box_spec,
+                    steel_spec=m.steel_spec, box_spec=m.box_spec, at_end=abut is not None,
                 )
                 # 主梁編號標註（G1, G2...）
                 if i < len(m.girder_labels) and abut is None:
@@ -990,12 +1033,16 @@ class _BridgeCrossSectionCanvas(QWidget):
         self, p: QPainter, kind: str, cx_px: float, deck_bot_y: float,
         g_w: float, g_h: float, t_haunch: float, pci_spec: dict | None, scale: float,
         *, left_haunch: bool = True, right_haunch: bool = True,
-        steel_spec: dict | None = None, box_spec: dict | None = None,
+        steel_spec: dict | None = None, box_spec: dict | None = None, at_end: bool = False,
     ):
+        """at_end：梁端斷面（橋台處；預力 I 梁為端塊，腹板加厚）。"""
         if kind == KIND_PCI:
             spec = dict(pci_spec or PCI_TYPES['Type II'])
             spec['GHT'] = g_h * 100.0
-            pts = _pci_polygon_points(cx_px, deck_bot_y, spec, scale / 100.0)
+            if at_end:
+                pts = [(cx_px + x * scale, deck_bot_y - y * scale) for x, y in pci_end_outline_points(0.0, 0.0, spec, g_h)]
+            else:
+                pts = _pci_polygon_points(cx_px, deck_bot_y, spec, scale / 100.0)
             p.setPen(QPen(_OUTLINE, 1.2))
             p.setBrush(QBrush(_GIRDER_FILL))
             p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
@@ -1237,7 +1284,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                     cx_px = origin_x + cx_m * scale
                     self._draw_one_girder(
                         p, seg.kind, cx_px, deck_bot_y, gw, gh, seg.t_haunch_height, seg.pci_spec, scale,
-                        left_haunch=(gi > 0), right_haunch=(gi < n_sg - 1),
+                        left_haunch=(gi > 0), right_haunch=(gi < n_sg - 1), at_end=abut is not None,
                     )
                     if gi < len(seg.girder_labels) and abut is None:
                         self._draw_girder_tag(p, cx_px, deck_bot_y + gh * scale, seg.girder_labels[gi])

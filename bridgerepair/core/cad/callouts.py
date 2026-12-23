@@ -177,14 +177,15 @@ def _size_term(a: DefectAnnotation, fm, *, alone: bool = False) -> str:
         needs = _has_top_level_plus(a.area_formula) and not alone
         return f'({a.area_formula})' if needs else a.area_formula
     wl, wr = (a.wrap_left_m, a.wrap_right_m) if a.view in PLAN_VIEWS else (0.0, 0.0)
+    base = a.height if a.is_diaphragm else a.width        # 橫隔梁：底寬＋正面＋背面（沿橋長方向）
     if wl > 0 or wr > 0:
         if abs(wl - wr) < 1e-6:
-            w = f'({fm(a.width)}+{fm(wl)}*2)'
+            w = f'({fm(base)}+{fm(wl)}*2)'
         else:
-            w = '(' + '+'.join([fm(a.width)] + [fm(v) for v in (wl, wr) if v > 0]) + ')'
+            w = '(' + '+'.join([fm(base)] + [fm(v) for v in (wl, wr) if v > 0]) + ')'
     else:
-        w = fm(a.width)
-    return f'{w}*{fm(a.height)}'
+        w = fm(base)
+    return f'{fm(a.width)}*{w}' if a.is_diaphragm else f'{w}*{fm(a.height)}'
 
 
 def _counted_terms(keys: list[str]) -> str:

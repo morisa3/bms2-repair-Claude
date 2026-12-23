@@ -82,7 +82,7 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
             }
         b = buckets[key]
         if u_raw == UNIT_M3:
-            b['qty_sum'] += float(a.unfolded_width) * max(0.0, float(a.height)) * max(0.0, float(a.depth_m))
+            b['qty_sum'] += float(a.volume_raw)
         else:
             b['qty_sum'] += float(a.quantity)
         b['count'] += 1

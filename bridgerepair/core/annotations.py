@@ -301,8 +301,8 @@ class DefectAnnotation:
     deterioration: str = ''
     method: str = ''
     output_group: str = ''                # 輸出圖面分組（同一張圖可依分組重複出圖；空白＝預設圖面）
-    wrap_left_m: float = 0.0              # 平面圖 90° 轉折：左側面高度（m，例 主梁側面 H、懸臂端面 h）
-    wrap_right_m: float = 0.0             # 平面圖 90° 轉折：右側面高度（m）
+    wrap_left_m: float = 0.0              # 平面圖 90° 轉折：左側面高度（m，例 主梁側面 H、懸臂端面 h）；橫隔梁＝正面（面向 A1）
+    wrap_right_m: float = 0.0             # 平面圖 90° 轉折：右側面高度（m）；橫隔梁＝背面（面向 A2）
     dim_h_pos: str = 'below'              # 水平位置尺寸線：'below' | 'above'
     dim_v_pos: str = 'left'               # 垂直位置尺寸線：'left' | 'right'
     leader_group: str = ''                # 引線合併群組 ID（相同 ID 共用一條引線；空白時依 target_no 合併）
@@ -323,10 +323,21 @@ class DefectAnnotation:
 
     @property
     def unfolded_width(self) -> float:
-        """展開寬度：平面圖寬度＋左右 90° 轉折側面高（例 主梁底寬＋兩側 H）。"""
-        if self.view not in PLAN_VIEWS:
+        """展開寬度：平面圖寬度＋左右 90° 轉折側面高（例 主梁底寬＋兩側 H）；橫隔梁轉折沿橋長方向，不計入寬。"""
+        if self.view not in PLAN_VIEWS or self.is_diaphragm:
             return max(0.0, self.width)
         return max(0.0, self.width) + max(0.0, self.wrap_left_m) + max(0.0, self.wrap_right_m)
+
+    @property
+    def is_diaphragm(self) -> bool:
+        """平面圖橫隔梁標註：90° 轉折為正面／背面（沿橋長方向），不是左／右側面。"""
+        return self.view == VIEW_PLAN and bool(_DIAPHRAGM_CODE_RE.match(str(self.component_code or '').strip()))
+
+    @property
+    def unfolded_height(self) -> float:
+        """展開長度：橫隔梁＝底寬＋正面＋背面；其他構件＝標註長。"""
+        h = max(0.0, self.height)
+        return h + max(0.0, self.wrap_left_m) + max(0.0, self.wrap_right_m) if self.is_diaphragm else h
 
     def current_shape_signature(self) -> list[float]:
         return [_round2(v) for v in (self.x, self.y, self.width, self.height, self.wrap_left_m, self.wrap_right_m)]
@@ -342,7 +353,7 @@ class DefectAnnotation:
     def raw_area(self) -> float:
         if self.shape_valid:
             return float(self.area_override_m2)
-        return self.unfolded_width * max(0.0, self.height)
+        return self.unfolded_width * self.unfolded_height
 
     @property
     def area_m2(self) -> float:
@@ -525,7 +536,7 @@ class DefectAnnotation:
             location_text=str(raw.get('location_text') or ''),
             deterioration=str(raw.get('deterioration') or ''),
             method=str(raw.get('method') or ''),
-            output_group=str(raw.get('output_group') or '').strip(),
+            output_group=_load_output_group(view, raw.get('output_group')),
             wrap_left_m=max(0.0, _round2(_float(raw.get('wrap_left_m')))),
             wrap_right_m=max(0.0, _round2(_float(raw.get('wrap_right_m')))),
             dim_h_pos='above' if raw.get('dim_h_pos') == 'above' else 'below',
@@ -545,6 +556,7 @@ class DefectAnnotation:
 
 
 _GIRDER_CODE_RE = re.compile(r'^\d+G\d+$')
+_DIAPHRAGM_CODE_RE = re.compile(r'^\d+D\d+')
 SECTION_ABUT_GROUPS = ('A1', 'A2')     # 橫斷面（顯示橋台）A1／A2 各自獨立圖面的輸出分組
 
 
@@ -557,8 +569,48 @@ _PLAN_PAGE_RE = re.compile(r'^圖面\d+$')
 
 
 def is_plan_page_group(group: str) -> bool:
-    """平面圖「新增圖面」分頁的分組名稱（圖面2、圖面3…）；其他自訂輸出分組仍顯示在圖面1。"""
+    """舊版平面圖「新增圖面」的分組名稱（圖面2、圖面3…）；v4.60 起改為固定的構件圖面，載入時併回。"""
     return bool(_PLAN_PAGE_RE.match(str(group or '').strip()))
+
+
+def _load_output_group(view: str, raw) -> str:
+    g = str(raw or '').strip()
+    return '' if view in PLAN_VIEWS and is_plan_page_group(g) else g
+
+
+PART_GIRDER, PART_DIAPHRAGM, PART_SLAB = '主梁', '橫隔梁', '橋面板'
+PART_TOP_SLAB, PART_BOTTOM_SLAB = '頂板', '底板'
+PLAN_PARTS = (PART_GIRDER, PART_DIAPHRAGM, PART_SLAB, PART_TOP_SLAB, PART_BOTTOM_SLAB)
+
+
+def plan_parts_for(sec, plan_model=None) -> list[str]:
+    """下構平面圖可單獨出圖的構件（依基本資料）：箱涵＝頂板、底板；實心板梁＝沒有（只有橋面板一張）。"""
+    if sec.is_culvert:
+        return [PART_TOP_SLAB, PART_BOTTOM_SLAB]
+    if sec.is_slab_like:
+        return []
+    has_dia = plan_model is None or bool(plan_model.diaphragms)
+    return [PART_GIRDER] + ([PART_DIAPHRAGM] if has_dia else []) + [PART_SLAB]
+
+
+def plan_lower_text(parts) -> str:
+    """下構平面圖內容文字：主梁＋隔梁＋橋面板／橋面板／頂板＋底板。"""
+    return '＋'.join('隔梁' if p == PART_DIAPHRAGM else p for p in parts) or PART_SLAB
+
+
+def plan_part_of(ann, parts) -> str:
+    """下構平面圖標註屬於哪一張構件圖面：輸出分組已指定構件者優先，其次依構件編碼。"""
+    if not parts:
+        return ''
+    g = str(ann.output_group or '').strip()
+    if g in parts:
+        return g
+    code = str(ann.component_code or '').strip()
+    if PART_TOP_SLAB in parts:
+        return PART_BOTTOM_SLAB if PART_BOTTOM_SLAB in f'{code}{ann.location_text or ""}' else PART_TOP_SLAB
+    if _DIAPHRAGM_CODE_RE.match(code) and PART_DIAPHRAGM in parts:
+        return PART_DIAPHRAGM
+    return PART_GIRDER if re.match(r'^\d+G\d+', code) else PART_SLAB
 
 
 def is_section_abut_group(ann) -> bool:
@@ -682,7 +734,7 @@ def sync_detail_wrap_heights_cm(
     s_vals: list[int] = []
     for a in anns or []:
         wm = max(float(getattr(a, 'wrap_left_m', 0.0) or 0.0), float(getattr(a, 'wrap_right_m', 0.0) or 0.0))
-        if wm <= 0.005:
+        if wm <= 0.005 or a.is_diaphragm:       # 橫隔梁另有端／中隔梁斷面圖
             continue
         cm = max(1, int(round(wm * 100)))
         tag = f'{getattr(a, "component_code", "")} {getattr(a, "location_text", "")}'
@@ -697,17 +749,28 @@ def sync_detail_wrap_heights_cm(
     return h_girder, h_slab
 
 
-def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, w: float, h: float) -> str:
-    """依修補框中心點自動判讀所屬平面構件編碼（橫隔梁 → 主梁 → 橋面板）。"""
+def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, w: float, h: float, part: str = '') -> str:
+    """依修補框中心點自動判讀所屬平面構件編碼（橫隔梁 → 主梁 → 橋面板）。
+
+    part＝目前的構件圖面：只在該構件中找，框在構件外時取最近的一個。
+    """
     if plan_model is None:
         return ''
     cx = x + w / 2.0
     cy = y + h / 2.0
-    for d in plan_model.diaphragms:
+
+    def gap(v: float, lo: float, hi: float) -> float:
+        return max(lo - v, v - hi, 0.0)
+
+    if part == PART_GIRDER and plan_model.girders:
+        return min(plan_model.girders, key=lambda g: abs(g.center_x - cx)).code
+    if part == PART_DIAPHRAGM and plan_model.diaphragms:
+        return min(plan_model.diaphragms, key=lambda d: (gap(cx, d.x0, d.x1) + abs(cy - d.y_center_m))).code
+    for d in (() if part == PART_SLAB else plan_model.diaphragms):
         half_t = max(0.25, d.thickness_m / 2.0 + 0.15)
         if d.x0 <= cx <= d.x1 and abs(cy - d.y_center_m) <= half_t:
             return d.code
-    for g in plan_model.girders:
+    for g in (() if part == PART_SLAB else plan_model.girders):
         if g.x_left - 0.10 <= cx <= g.x_right + 0.10:
             return g.code
     # 橋面板懸臂端（最外側主梁之外）：預設 S{跨}-L／S{跨}-R
@@ -722,6 +785,8 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
     for sp in plan_model.slab_panels:
         if sp.x0 <= cx <= sp.x1 and sp.y0_m <= cy <= sp.y1_m:
             return sp.code
+    if part == PART_SLAB and plan_model.slab_panels:
+        return min(plan_model.slab_panels, key=lambda s: gap(cx, s.x0, s.x1) + gap(cy, s.y0_m, s.y1_m)).code
     return ''
 
 
@@ -836,17 +901,74 @@ def boundary_extension_lines(
     return segs
 
 
+def plan_diaphragm_of(ann: 'DefectAnnotation', plan_model: DeckPlanModel | None):
+    """平面圖標註所屬的橫隔梁（依標註中心位置判讀）；不在橫隔梁上回傳 None。"""
+    if ann.view != VIEW_PLAN or plan_model is None:
+        return None
+    code = detect_plan_component(plan_model, ann.x, ann.y, ann.width, ann.height)
+    return next((d for d in plan_model.diaphragms if d.code == code), None)
+
+
+def wrap_side_labels(is_diaphragm: bool) -> tuple[str, str]:
+    """90° 轉折兩側的名稱：主梁、橋面板＝左側面／右側面；橫隔梁＝正面（面向 A1）／背面（面向 A2）。"""
+    return ('正面', '背面') if is_diaphragm else ('左側面', '右側面')
+
+
+def end_diaphragm_wrap_shapes(anns: list['DefectAnnotation'] | None, plan_model: DeckPlanModel | None, *,
+                              at_start: bool, girder_h_m: float, diaphragm_h_m: float = 0.0,
+                              ) -> list[tuple['DefectAnnotation', str, float, list[tuple[float, float]]]]:
+    """平面圖端隔梁缺失的 90° 轉折，在橋台立面圖上的範圍 [(標註, 正面|背面, 高, 多邊形)]。
+
+    A1 由 A2 往 A1 看，看到端隔梁背面，且左右對調；A2 由 A1 往 A2 看，看到正面。
+    多邊形座標與橋台立面圖標註相同（x 自圖面左緣、z 自主梁底起算）；懸臂隔梁沿斜底往上量。
+    """
+    if plan_model is None:
+        return []
+    ends = [d for d in plan_model.diaphragms if d.is_end and (d.y_ratio <= 0.5) == at_start]
+    by_code = {d.code: d for d in ends}
+    fw, g_h = float(plan_model.full_width_m), float(girder_h_m)
+    out = []
+    for a in anns or []:
+        d = by_code.get(a.component_code.strip()) if a.is_diaphragm and a.span_index == plan_model.span_index else None
+        wrap = (a.wrap_right_m if at_start else a.wrap_left_m) if d is not None else 0.0
+        if wrap <= 0:
+            continue
+        x0, x1 = max(a.x, d.x0), min(a.x + a.width, d.x1)
+        if x1 - x0 < 0.02:
+            continue
+        d_h = min(g_h, float(diaphragm_h_m or d.height_m or g_h))
+
+        def depth(x: float) -> float:                 # 隔梁底距橋面板底
+            if not d.is_cantilever or d.x1 - d.x0 < 1e-6:
+                return d_h
+            t = (x - d.x0) / (d.x1 - d.x0)
+            tip = min(d_h, float(d.tip_m))
+            return tip + (d_h - tip) * t if d.tip_at_left else d_h + (tip - d_h) * t
+
+        low = [(x0, g_h - depth(x0)), (x1, g_h - depth(x1))]
+        poly = low + [(x, min(g_h, z + wrap)) for x, z in reversed(low)]
+        if at_start:
+            poly = [(fw - x, z) for x, z in poly]
+        out.append((a, '背面' if at_start else '正面', float(wrap), [(round(x, 4), round(z, 4)) for x, z in poly]))
+    return out
+
+
 def allowed_wrap_sides(ann: 'DefectAnnotation', plan_model: DeckPlanModel | None,
                        full_width_m: float = 0.0) -> tuple[bool, bool]:
     """判斷平面圖標註是否允許啟動左右 90° 彎折：(allow_left, allow_right)。
 
     1. 主梁：標註落在主梁上且寬度 ≈ 梁寬（容差 0.06m）→ 左右兩側彎折皆啟動。
-    2. 橋面板懸臂端：左緣緊貼橋梁左邊界（x <= 0.06）→ 僅左側啟動；右緣緊貼右邊界（x+w >= 全寬-0.06）→ 僅右側啟動。
+    2. 橫隔梁：(正面, 背面)；標註貼齊隔梁面向 A1 的邊→正面可啟動，貼齊面向 A2 的邊→背面可啟動。
+    3. 橋面板懸臂端：左緣緊貼橋梁左邊界（x <= 0.06）→ 僅左側啟動；右緣緊貼右邊界（x+w >= 全寬-0.06）→ 僅右側啟動。
     """
     if ann.view != VIEW_PLAN:
         return False, False
     fw = float((plan_model.full_width_m if plan_model is not None else 0.0) or full_width_m or 0.0)
     cx = ann.x + ann.width / 2.0
+    dia = plan_diaphragm_of(ann, plan_model)
+    if dia is not None:
+        y0, y1 = dia.y_center_m - dia.thickness_m / 2.0, dia.y_center_m + dia.thickness_m / 2.0
+        return ann.y <= y0 + 0.06, ann.y + ann.height >= y1 - 0.06
     if plan_model is not None and plan_model.girders:
         for g in plan_model.girders:
             if g.x_left - 0.08 <= cx <= g.x_right + 0.08:
@@ -887,7 +1009,7 @@ def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int,
         if gc and a.component_code.strip() != gc and a.output_group.strip() != gc:
             continue
         wrap = a.wrap_left_m if side == 'left' else a.wrap_right_m
-        if wrap <= 0:
+        if wrap <= 0 or a.is_diaphragm:         # 橫隔梁正／背面在梁間，側視圖看不到
             continue
         cx = a.x + a.width / 2.0
         on_cant = cantilever_m > 0 and (cx < cantilever_m or cx > fw - cantilever_m)
@@ -1085,7 +1207,8 @@ def mirror_annotation(
     if axis == 'vertical':
         raw_x = 2.0 * float(axis_pos) - (ann.x + ann.width)
         nx = _round2(max(-margin_x, min(float(ref_width_m) + margin_x - ann.width, raw_x)))
-        wl, wr = wr, wl
+        if not ann.is_diaphragm:                # 橫隔梁正／背面沿橋長方向，左右鏡像不對調
+            wl, wr = wr, wl
         dv = 'right' if dv == 'left' else 'left'
         if ann.view in ELEVATION_VIEWS:
             side = 'R' if ann.resolved_side(ref_width_m) == 'L' else 'L'
@@ -1093,6 +1216,8 @@ def mirror_annotation(
         raw_y = 2.0 * float(axis_pos) - (ann.y + ann.height)
         ny = _round2(max(-margin_y, min(float(ref_height_m) + margin_y - ann.height, raw_y)))
         dh = 'above' if dh == 'below' else 'below'
+        if ann.is_diaphragm:
+            wl, wr = wr, wl
 
     comp = ann.component_code
     if ann.view == VIEW_PLAN and plan_model is not None:

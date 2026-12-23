@@ -1,0 +1,169 @@
+"""v4.60：局部斷面圖重做、平面圖依構件分張、出圖清單依橋跨、預力 I 梁端部斷面與橫隔梁正／背面彎折。"""
+import os
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from bridgerepair.core import local_detail as ld
+from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core.annotations import (
+    DefectAnnotation, end_diaphragm_wrap_shapes, plan_part_of, plan_parts_for, wrap_side_labels,
+)
+from bridgerepair.core.diaphragm import compute_deck_plan_model
+from bridgerepair.core.section import RAILING_NJ_B, compute_section_model, pci_end_outline_points, pci_face_width_m
+
+T_BRIDGE = {'spans': '1', 'length': '20', 'full_width': '8.5', 'width_min': '7.7', 'girder_type': 'T型梁', 'girder_count': '3',
+            'girder_height': '1.2', 'girder_width': '0.4', 'cantilever_width': '0.9', 'inner_slab_width': '2.75', 'deck': '0.22',
+            'railing': '0.85', 'railing_type': RAILING_NJ_B}
+PCI_BRIDGE = {**T_BRIDGE, 'girder_type': '預力I型梁', 'girder_height': '1.4'}
+
+
+def _ann(i, code, **kw):
+    kw = {'view': 'plan', 'x': 1.0, 'y': 1.0, 'width': 1.0, 'height': 0.5, **kw}
+    return DefectAnnotation(id=str(i), target_no=f'No.{i}', component_code=code, **kw)
+
+
+@pytest.fixture
+def widget():
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
+    QApplication.instance() or QApplication([])
+    sd = SectionDiagramWidget()
+    sec = compute_section_model(T_BRIDGE)
+    sd.set_model(sec)
+    sd.set_plan_model(compute_deck_plan_model(sec, None, span_lengths=[20.0]))
+    sd.set_sheet_layout_context(bridge_name='測試橋', full_width_m=8.5, span_length_m=20.0)
+    yield sd
+    sd.deleteLater()
+
+
+def test_local_detail_positions_dims_and_annotation_bends():
+    sec = compute_section_model(T_BRIDGE)
+    plan = compute_deck_plan_model(sec, None, span_lengths=[20.0])
+    end, mid = [next(d for d in plan.diaphragms if d.is_end is e) for e in (True, False)]
+    assert ld.POSITIONS[ld.KEY_DIA_END][0][0] == 'bottom' and ld.POSITIONS[ld.KEY_DIA_MID][0][0] == 'both'
+    # 尺寸取自基本資料；標註的彎折長度優先於自訂值，端／中隔梁分開，主梁不受橫隔梁影響
+    bends = ld.annotation_bends([_ann(1, end.code, wrap_right_m=0.5), _ann(2, mid.code, wrap_left_m=0.3, wrap_right_m=0.2)], plan)
+    assert bends == {ld.KEY_DIA_END: (0.0, 0.5), ld.KEY_DIA_MID: (0.3, 0.2)}
+    d = ld.build_local_detail(ld.KEY_DIA_END, sec, plan, bend_cm=25, ann_bend=bends[ld.KEY_DIA_END])
+    assert max(y for _x, y in d.hatches[0]) == pytest.approx(0.5)
+    assert [t for *_a, t in d.vdims] == ['背面H=50', ld.cm_text(plan.height_m or 1.2)]
+    assert [t for *_a, t in d.hdims] == [ld.cm_text(plan.end_width_m)]
+    # 橋面板懸臂端：未合併尺寸在下方、合併後在上方，合併圖才可點護欄線段
+    s1 = ld.build_local_detail(ld.KEY_SLAB, sec, plan)
+    s2 = ld.build_local_detail(ld.KEY_SLAB, sec, plan, merge_railing=True)
+    assert s1.title == '橋面板懸臂端橫斷面修補示意圖' and not s1.segments and s2.segments
+    assert not any(h[4] for h in s1.hdims) and all(h[4] for h in s2.hdims)
+    assert '90' in [h[5] for h in s1.hdims] and '90' in [h[5] for h in s2.hdims]
+    # 護欄：只有點選的線段有剖面線
+    segs = ld.rail_segments(sec)
+    assert not ld.build_local_detail(ld.KEY_RAIL, sec).hatches
+    assert len(ld.build_local_detail(ld.KEY_RAIL, sec, rail_selected=[segs[0].id, segs[2].id]).hatches) == 2
+
+
+def test_local_detail_options_follow_basic_data():
+    sec = compute_section_model(T_BRIDGE)
+    plan = compute_deck_plan_model(sec, None, span_lengths=[20.0])
+    assert {ld.KEY_DIA_END, ld.KEY_DIA_MID} <= set(ld.available_details(sec, plan))
+    plan.diaphragms = [d for d in plan.diaphragms if d.is_end]
+    assert ld.KEY_DIA_MID not in ld.available_details(sec, plan)
+    slab = compute_section_model({**T_BRIDGE, 'girder_type': '實心板梁', 'girder_count': ''})
+    assert ld.available_details(slab, None) == [ld.KEY_SLAB, ld.KEY_RAIL]
+
+
+def test_local_detail_ui_click_merge_and_roundtrip(widget):
+    sd = widget
+    for c in sd._local_detail_chks.values():
+        c.setChecked(True)
+    cv = sd.local_detail_canvas
+    cv.setParent(None)
+    cv.resize(1200, 800)
+    cv.show()
+    cv.grab()
+    sid, a, b = next(h for h in cv._hits)
+    mid = QPoint(round((a.x() + b.x()) / 2), round((a.y() + b.y()) / 2))
+    QTest.mouseClick(cv, Qt.MouseButton.LeftButton, pos=mid)
+    assert sd._local_rail_segments == [sid]
+    QTest.mouseClick(cv, Qt.MouseButton.LeftButton, pos=mid)
+    assert sd._local_rail_segments == []
+    QTest.mouseClick(cv, Qt.MouseButton.LeftButton, pos=mid)
+    sd.local_merge_chk.setChecked(True)
+    assert ld.KEY_RAIL not in [d.key for d in cv.drawings()]          # 併入橋面板圖，不另出一張
+    # 標註彎折即時反映：欄位顯示標註長度並鎖住
+    code = next(d.code for d in sd._plan_model.diaphragms if d.is_end)
+    sd.set_annotations([_ann(1, code, wrap_left_m=0.35)])
+    sd._sync_overlays()
+    sd._refresh_wrap_strips()
+    assert sd._local_bend_spins[ld.KEY_DIA_END].value() == 35 and not sd._local_bend_spins[ld.KEY_DIA_END].isEnabled()
+    assert sd._local_pos_boxes[ld.KEY_DIA_END].currentData() == 'front'
+    plan = sl.SheetLayoutPlan.from_dict(sd.layout_composer.plan().to_dict())
+    assert plan.detail_merge_railing and plan.detail_rail_segments == [sid]
+
+
+def test_plan_parts_by_bridge_type_and_legacy_pages():
+    sec = compute_section_model(T_BRIDGE)
+    parts = plan_parts_for(sec)
+    assert parts == ['主梁', '橫隔梁', '橋面板']
+    assert [plan_part_of(_ann(1, c), parts) for c in ('1G2', '1D1-1', '1S2-1', 'S1-L', '')] == ['主梁', '橫隔梁', '橋面板', '橋面板', '橋面板']
+    culvert = compute_section_model({**T_BRIDGE, 'girder_type': '箱涵', 'girder_count': ''})
+    assert culvert.is_culvert and plan_parts_for(culvert) == ['頂板', '底板']
+    assert plan_part_of(_ann(1, '1S1'), ['頂板', '底板']) == '頂板'
+    assert plan_part_of(_ann(1, '1S1', output_group='底板'), ['頂板', '底板']) == '底板'
+    assert plan_parts_for(compute_section_model({**T_BRIDGE, 'girder_type': '實心板梁', 'girder_count': ''})) == []
+    # 舊「圖面2」：標註併回、排版區塊保留位置
+    raw = {'id': '1', 'view': 'plan', 'component_code': '1G1', 'output_group': '圖面2'}
+    assert DefectAnnotation.from_dict(raw).output_group == ''
+    blk = {'id': 'plan_lower_s2__圖面2', 'kind': 'plan_lower', 'ref': 2, 'group': '圖面2', 'x': 7.0, 'y': 8.0, 'width': 9, 'height': 9}
+    plan = sl.SheetLayoutPlan.from_dict({'blocks': [blk]})
+    assert [(b.id, b.group, b.x) for b in plan.blocks] == [('plan_lower_s2', '', 7.0)]
+
+
+def test_part_drawings_in_dxf_keep_other_spans(tmp_path):
+    """S1 插入「主梁」構件圖後，S1 總圖不再重複主梁缺失；S2 總圖的主梁缺失不受影響。"""
+    from bridgerepair.core import cad_export
+    vals = {**T_BRIDGE, 'spans': '2', 'length': '40', 'distribution': '2@20'}
+    anns = [_ann(1, '1G1'), _ann(2, '1S1-1'), _ann(3, '2G1', span_index=2)]
+    plan = sl.build_default_layout(full_width_m=8.5, span_length_m=20.0, span_count=2)
+    for b in plan.blocks:
+        b.visible = False
+    cat = {i.key: i for i in sl.drawing_catalog(2)}
+    for key in ('plan_lower', 'plan_lower__主梁', 'plan_lower_s2'):
+        sl.place_drawing(plan, cat[key], 0, context={'full_width_m': 8.5, 'span_length_m': 20.0})
+    doc, _ = cad_export.build_preview_dxf_doc(None, '測試橋', vals, scale=100, annotations=anns, layout_plan=plan)
+    assert not doc.audit().errors
+    txt = [e.plain_text() if e.dxftype() == 'MTEXT' else e.dxf.text for e in doc.modelspace() if e.dxftype() in ('MTEXT', 'TEXT')]
+    for n in (1, 2, 3):
+        assert sum(1 for t in txt if t.startswith(f'No.{n}')) == 1
+
+
+def test_catalog_grouped_by_span():
+    groups = [('plan_upper', 1, '護欄'), ('pier', 1, '橋墩'), ('plan_lower', 2, '橋面板')]
+    items = sl.drawing_catalog(4, [], groups=groups, enabled_local_details=[ld.KEY_GIRDER])
+    order = list(dict.fromkeys(i.group for i in items))
+    assert order == ['位置圖與照片', '全橋平面', 'S1（A1、S1、P1）', 'S2（S2、P2）', 'S3（S3、P3）', 'S4（S4、A2）', '局部斷面', '說明與統計']
+    s1 = [i.key for i in items if i.group == order[2]]
+    assert s1 == ['section_abut_a1', 'plan_upper', 'plan_upper__護欄', 'plan_lower', 'plan_lower__主梁', 'plan_lower__橫隔梁',
+                  'plan_lower__橋面板', 'pier', 'pier__橋墩', 'pier_back', 'abut_elev_a1', 'side_left', 'side_right']
+    assert len({i.key for i in items}) == len(items)
+    assert sl.drawing_catalog(1)[1].group == 'S1（A1、S1、A2）'
+
+
+def test_pci_end_section_and_diaphragm_bend_on_abutment():
+    sec = compute_section_model(PCI_BRIDGE)
+    spec, h = sec.pci_spec, sec.girder_height
+    face = pci_face_width_m(spec)
+    gtf, gbf = float(spec['GTF']), float(spec['GBF'])
+    assert face == pytest.approx(min(gtf, gbf) / (1000.0 if gtf > 100 else 100.0), abs=0.02)
+    pts = pci_end_outline_points(0.0, 0.0, spec, h)
+    assert max(y for _x, y in pts) - min(y for _x, y in pts) == pytest.approx(h)
+    plan = compute_deck_plan_model(sec, None, span_lengths=[20.0])
+    d, g1, g2 = plan.diaphragms[0], plan.girders[0], plan.girders[1]
+    assert d.x0 == pytest.approx(g1.center_x + face / 2, abs=2e-3) and d.x1 == pytest.approx(g2.center_x - face / 2, abs=2e-3)
+    assert wrap_side_labels(True) == ('正面', '背面') and wrap_side_labels(False) == ('左側面', '右側面')
+    a = _ann(1, d.code, x=d.x0, y=0.0, width=round(d.x1 - d.x0, 2), height=0.25, wrap_left_m=0.3, wrap_right_m=0.4)
+    faces = end_diaphragm_wrap_shapes([a], plan, at_start=True, girder_h_m=h, diaphragm_h_m=d.height_m)
+    assert [(f, z) for _a, f, z, _p in faces] == [('背面', 0.4)]        # A1 立面由 A2 往 A1 看，看到背面
+    assert a.area_m2 == pytest.approx(a.width * (0.25 + 0.7), abs=0.01)

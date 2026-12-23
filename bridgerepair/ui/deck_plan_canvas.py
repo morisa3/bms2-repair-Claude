@@ -13,7 +13,8 @@ from ..core.annotations import (
     VIEW_PLAN, VIEW_PLAN_UPPER, normalize_flow_direction,
 )
 from ..core.diaphragm import DeckPlanModel, support_end_label
-from ..core.section import fmt_num
+from ..core.annotations import PART_BOTTOM_SLAB, PART_DIAPHRAGM, PART_GIRDER, PART_SLAB, PART_TOP_SLAB
+from ..core.section import KIND_BOX_CULVERT, fmt_num
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
     _AXIS_RED,
@@ -49,6 +50,7 @@ class DeckPlanCanvas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._model = DeckPlanModel()
+        self._part = ''
         self._layer_mode = 'lower'  # 'lower' (下構：主梁＋橫隔梁) | 'upper' (上構：路面＋護欄)
         self._rotation_deg = 0      # 0 (直向：A1在下、A2在上) | 90 (橫向90°：A1在右、A2在左，同CAD rotation=90)
         self._flow_dir = FLOW_NONE
@@ -126,6 +128,20 @@ class DeckPlanCanvas(QWidget):
     def set_model(self, model: DeckPlanModel):
         self._model = model
         self.update()
+
+    def set_part(self, part: str):
+        """下構構件圖面（主梁、橫隔梁、橋面板、頂板、底板）；空白＝全部構件。其他構件淡化且不寫編碼。"""
+        if part != self._part:
+            self._part = part
+            self.update()
+
+    def _focused(self, part: str) -> bool:
+        return self._part in ('', part, PART_TOP_SLAB, PART_BOTTOM_SLAB)
+
+    def _whole_slab_text(self, code: str) -> str:
+        if self._model.bridge_kind == KIND_BOX_CULVERT:
+            return f'{self._part or "頂板／底板"} {code}'
+        return f'橋面板 {code}\n（實心板梁・無橫隔梁）'
 
     def set_layer_mode(self, mode: str):
         self._layer_mode = 'upper' if mode == 'upper' else 'lower'
@@ -361,6 +377,7 @@ class DeckPlanCanvas(QWidget):
             band_px = draw_h / max(1, n_rows - 1) if n_rows >= 2 else draw_h
             d_font_sz = 7.6 if (n_girders <= 5 and n_rows <= 6) else (6.6 if n_girders <= 8 else 5.8)
             for d in m.diaphragms:
+                p.setOpacity(1.0 if self._focused(PART_DIAPHRAGM) else 0.3)
                 x0 = wx(d.x0)
                 x1 = wx(d.x1)
                 # 依真實隔梁厚度比例繪製，僅保底最小可視高度 4px，避免縮放時隔梁異常粗大
@@ -389,7 +406,7 @@ class DeckPlanCanvas(QWidget):
                     fm = QFontMetrics(p.font())
                 p.setPen(QColor('#78350f'))
                 label_txt = d.code if fm.horizontalAdvance(d.code) <= d_rect.width() - 2 else d.code.split('-', 1)[-1]
-                if d_rect.width() >= 14:
+                if d_rect.width() >= 14 and self._focused(PART_DIAPHRAGM):
                     p.drawText(d_rect, Qt.AlignmentFlag.AlignCenter, label_txt)
 
             # 5. 主梁（綠色縱向長條，含 1G1 / 1G2 ... 編碼）
@@ -400,6 +417,7 @@ class DeckPlanCanvas(QWidget):
                 lbl_cy = (wy(mid_y0) + wy(mid_y1)) / 2.0
             else:
                 lbl_cy = deck_t + draw_h * 0.5
+            p.setOpacity(1.0 if self._focused(PART_GIRDER) else 0.3)
             for g in m.girders:
                 gw_px = max(3.0, g.width * sx)
                 cx_px = wx(g.center_x)
@@ -407,6 +425,8 @@ class DeckPlanCanvas(QWidget):
                 p.setBrush(_GIRDER_PLAN_FILL)
                 p.setPen(QPen(_GIRDER_PLAN_EDGE, 1.2))
                 p.drawRect(g_rect)
+                if not self._focused(PART_GIRDER):
+                    continue
 
                 p.setFont(QFont('Microsoft JhengHei', g_font_sz, QFont.Weight.Bold))
                 p.setPen(QColor('#14532d'))
@@ -418,7 +438,8 @@ class DeckPlanCanvas(QWidget):
 
             # 6. 橋面板編碼（1S1-1, 1S2-1 ... 或板橋 1S1）
             s_font_sz = 8.2 if n_girders <= 5 else (7.2 if n_girders <= 8 else 6.4)
-            for sp in m.slab_panels:
+            p.setOpacity(1.0)
+            for sp in (m.slab_panels if self._focused(PART_SLAB) else ()):
                 sx0 = wx(sp.x0)
                 sx1 = wx(sp.x1)
                 sy0 = wy(sp.y1_m)
@@ -427,7 +448,7 @@ class DeckPlanCanvas(QWidget):
                 p.setFont(QFont('Microsoft JhengHei', s_font_sz, QFont.Weight.Bold))
                 p.setPen(QColor('#1e293b'))
                 if sp.bay_id == 'ALL':
-                    p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, f'橋面板 {sp.code}\n（實心板梁・無橫隔梁）')
+                    p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, self._whole_slab_text(sp.code))
                 elif s_rect.width() >= 20 and s_rect.height() >= 18:
                     txt = f'橋面板\n{sp.code}' if (s_rect.height() >= 38 and s_rect.width() >= 52) else sp.code
                     sf = s_font_sz
@@ -777,6 +798,7 @@ class DeckPlanCanvas(QWidget):
                 p.setBrush(QColor(245, 158, 11, 45))
                 p.setPen(QPen(_JOINT_LINE, 1.2, Qt.PenStyle.DashLine))
                 p.drawRect(QRectF(deck_l, y0_j, deck_w, max(2.0, y1_j - y0_j)))
+            p.setOpacity(1.0 if self._focused(PART_DIAPHRAGM) else 0.3)
             for d in m.diaphragms:
                 ya_d = py_of_x(d.x0)
                 yb_d = py_of_x(d.x1)
@@ -792,16 +814,20 @@ class DeckPlanCanvas(QWidget):
                 p.setBrush(_DIAPHRAGM_CANT_FILL if d.is_cantilever else _DIAPHRAGM_FILL)
                 p.setPen(QPen(_DIAPHRAGM_CANT_EDGE if d.is_cantilever else _DIAPHRAGM_EDGE, 1.1))
                 p.drawRect(d_rect)
+            p.setOpacity(1.0 if self._focused(PART_GIRDER) else 0.3)
             for g in m.girders:
                 gh_px = max(3.0, g.width * sx)
                 cy_px = py_of_x(g.center_x)
                 p.setBrush(_GIRDER_PLAN_FILL)
                 p.setPen(QPen(_GIRDER_PLAN_EDGE, 1.2))
                 p.drawRect(QRectF(deck_l, cy_px - gh_px / 2.0, deck_w, gh_px))
+                if not self._focused(PART_GIRDER):
+                    continue
                 p.setFont(QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold))
                 p.setPen(QColor('#14532d'))
                 p.drawText(QRectF(deck_l + deck_w * 0.45 - 24, cy_px - 9, 48, 18), Qt.AlignmentFlag.AlignCenter, g.code)
-            for sp in m.slab_panels:
+            p.setOpacity(1.0)
+            for sp in (m.slab_panels if self._focused(PART_SLAB) else ()):
                 xa_s, xb_s = px_of_y(sp.y0_m), px_of_y(sp.y1_m)
                 ya_s, yb_s = py_of_x(sp.x0), py_of_x(sp.x1)
                 s_rect = QRectF(min(xa_s, xb_s), min(ya_s, yb_s),

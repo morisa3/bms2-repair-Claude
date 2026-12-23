@@ -1074,7 +1074,7 @@ def test_sheet_layout_composer_v112(tmp_path):
     # 測試平面圖上構/下構切換與繪製
     from bridgerepair.ui.section_diagram import TAB_LAYOUT, TAB_PLAN, TAB_SIDE
     sd.show_tab(TAB_PLAN)
-    sd.plan_layer_box.setCurrentIndex(1)  # 上構
+    sd.plan_layer_box.setCurrentIndex(sd.plan_layer_box.findData('upper'))
     assert sd.plan_canvas.layer_mode() == 'upper'
     img_up = QImage(720, 480, QImage.Format.Format_ARGB32)
     p_up = QPainter(img_up)
@@ -1296,9 +1296,8 @@ def test_annotation_note_dialog_zoom_keys_groups_and_side_sync(tmp_path, monkeyp
     assert '維修位置:S1橋面板-懸臂端' in seen['preview'] and '0.15m*2' not in seen['preview']
     assert abs(new.area_m2 - round((new.width + 0.15) * new.height, 2)) < 1e-9
 
-    # 輸出分組 → 出圖排版圖面清單多出「橋面板修復平面示意圖」
-    titles = [it.title for it in sd.layout_composer._catalog()]
-    assert any('橋面板修復平面示意圖' in t for t in titles)
+    # 下構平面各構件圖面固定列在出圖清單，同名輸出分組不重複列
+    assert sum(1 for it in sd.layout_composer._catalog() if it.out_group == '橋面板') == 1
 
     # v4.40.003：已移除平面圖下方同步側視預覽以最大化平面圖版面；轉折側面於「橋跨側視圖」同步顯示
     sd._on_overlay_selection_changed(new.id)
@@ -1963,7 +1962,8 @@ def test_v300_qty_table_local_details_tabs_and_girder_side():
     assert 'local_detail_2' not in cat0
     sd._local_detail_chks['detail_nj_typeb'].setChecked(True)
     sd._local_detail_chks['detail_girder_sides'].setChecked(True)
-    sd.local_break_spin.setValue(55)
+    sd._local_bend_spins['detail_girder_sides'].setValue(55)
+    assert sd.layout_composer.plan().detail_h_girder_cm == 55
     cat1 = {it.key for it in sd.layout_composer._catalog()}
     assert {'local_detail_2', 'local_detail_4'} <= cat1
 
@@ -2243,7 +2243,7 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     a0 = sd.add_rebar_annotation()
     assert a0.output_group == '' and [a.id for a in c.overlay.visible_items()] == [a0.id]
 
-    # 4. 平面圖：點選主梁＝底面扣 B2＋兩側面；位置代碼 1G1-…~…；新增圖面 2 獨立標註
+    # 4. 平面圖：點選主梁＝底面扣 B2＋兩側面；位置代碼 1G1-…~…；下構依構件分張
     from bridgerepair.ui.section_diagram import TAB_PLAN
     sd.show_tab(TAB_PLAN)
     pump(30)
@@ -2251,25 +2251,25 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     pa = sd._on_component_picked(g1.center_x, 5.0)
     assert pa.component_code == g1.code and pa.wrap_left_m > 0 and pa.shape_valid
     assert pa.location_code().startswith(f'{g1.code}-')
-    sd.plan_page_box.setCurrentIndex(sd.plan_page_box.findData('__new__'))
-    pump(10)
-    assert sd._plan_page_group() == '圖面2'
-    assert sd.plan_canvas.overlay.visible_items() == []
-    pb = sd.add_rebar_annotation()
-    assert pb.output_group == '圖面2'
-    assert ('plan_lower', 1, '圖面2') in output_groups_of(sd._annotations)
+    ids = lambda: {a.id for a in sd.plan_canvas.overlay.visible_items()}
+    assert not hasattr(sd, 'plan_page_box')
+    assert [sd.plan_layer_box.itemText(i) for i in range(sd.plan_layer_box.count())] == [
+        '上構：路面＋護欄', '下構：主梁＋隔梁＋橋面板', '下構：主梁', '下構：橫隔梁', '下構：橋面板']
+    pick = lambda d: (sd.plan_layer_box.setCurrentIndex(sd.plan_layer_box.findData(d)), pump(10))
+    pick('lower:橋面板')
+    assert ids() == set()
+    pb = sd.add_rebar_annotation()                      # 橋面板圖面：構件只從橋面板判讀
+    assert 'S' in pb.component_code and ids() == {pb.id}
     assert [a.id for a in sd._current_view_items()] == [pb.id]      # 「本圖」清單與畫布一致
-    sd.plan_page_box.setCurrentIndex(0)
-    pump(10)
-    assert pa.id in {a.id for a in sd.plan_canvas.overlay.visible_items()}
-    assert pb.id not in {a.id for a in sd.plan_canvas.overlay.visible_items()}
-    # 既有自訂輸出分組（非「圖面N」）的平面標註仍顯示在圖面1，不可因更新而消失
-    legacy = sd.add_rebar_annotation()
-    legacy.output_group = '橋面板'
+    pick('lower:主梁')
+    assert ids() == {pa.id}
+    pick('lower:橫隔梁')
+    assert ids() == set()
+    pick('lower')
+    legacy = sd.add_rebar_annotation()                  # 自訂輸出分組仍顯示在下構總圖
+    legacy.output_group = '自訂組'
     sd._sync_overlays()
-    vis = {a.id for a in sd.plan_canvas.overlay.visible_items()}
-    assert legacy.id in vis and vis == {a.id for a in sd._current_view_items()}
-    assert [sd.plan_page_box.itemData(i) for i in range(sd.plan_page_box.count())] == ['', '圖面2', '__new__']
+    assert {pa.id, pb.id, legacy.id} <= ids()
     panel.deleteLater()
 
 
@@ -2607,7 +2607,8 @@ def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path
     """v3.30：總表選單圖示對齊、基本資料獨立精簡預覽、移除儲存當前、全橋裁切局部斷面與護欄篩選、CAD通則不斷句。"""
     import ezdxf
     from bridgerepair.core.cad.primitives import _setup_doc, _wrap_cjk_text
-    from bridgerepair.core.cad.views import _draw_local_bent_detail, _railing_detail_metrics
+    from bridgerepair.core.cad.views import _draw_local_detail, _railing_detail_metrics
+    from bridgerepair.core.local_detail import build_local_detail, rail_segments
     from bridgerepair.core.section import (
         RAILING_OPEN_2PIPE, RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, compute_section_model,
     )
@@ -2670,7 +2671,8 @@ def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path
     doc = ezdxf.new('R2010')
     _setup_doc(doc)
     msp = doc.modelspace()
-    _draw_local_bent_detail(msp, sec_3p, 'detail_nj_typeb', 0.0, 0.0, k=1.0, h_slab_cm=20, repair_pos='outer')
+    d3 = build_local_detail('detail_nj_typeb', sec_3p, rail_selected=[rail_segments(sec_3p)[0].id])
+    _draw_local_detail(msp, d3, 0.0, 0.0, k=1.0, box_w=8.0, box_h=8.6)
     hatches = list(msp.query('HATCH'))
     assert hatches and all(h.dxf.color == 1 for h in hatches)
 
@@ -2687,7 +2689,8 @@ def test_v340_h_beam_steel_box_concrete_box_diaphragm_edit_and_steel_wording():
     import ezdxf
     from PySide6.QtGui import QImage, QPainter
     from bridgerepair.core.cad.primitives import _setup_doc
-    from bridgerepair.core.cad.views import _draw_local_bent_detail, _draw_one_girder_dxf
+    from bridgerepair.core.cad.views import _draw_local_detail, _draw_one_girder_dxf
+    from bridgerepair.core.local_detail import build_local_detail
     from bridgerepair.core.section import (
         KIND_CONCRETE_BOX, KIND_PCI, KIND_STEEL_BOX, KIND_STEEL_I,
         compute_section_model, match_h_beam_spec, match_steel_box_spec,
@@ -2738,7 +2741,7 @@ def test_v340_h_beam_steel_box_concrete_box_diaphragm_edit_and_steel_wording():
     doc = ezdxf.new('R2010')
     _setup_doc(doc)
     msp = doc.modelspace()
-    _draw_local_bent_detail(msp, sec_h, 'detail_girder_sides', 0.0, 0.0, k=1.0)
+    _draw_local_detail(msp, build_local_detail('detail_girder_sides', sec_h), 0.0, 0.0, k=1.0, box_w=8.0, box_h=8.6)
     mtexts = [e.text for e in msp.query('MTEXT')]
     assert any('塗裝剝落' in t and '修補' not in t for t in mtexts)
     _draw_one_girder_dxf(msp, sec_sb.kind, 10.0, 0.0, 0.6, 0.8, 0.0, None, steel_spec=sec_sb.steel_spec)
@@ -2828,7 +2831,7 @@ def test_v350_box_culvert_double_row_pier_and_persistence(tmp_path):
     pc.render_to(qp, img_p.rect())
     qp.end()
 
-    # 4. 舊橋未分組橫斷面標註不誤藏 ＋ 局部斷面讀檔完整回填 H／位置／截斷線
+    # 4. 舊橋未分組橫斷面標註不誤藏 ＋ 局部斷面讀檔完整回填彎折長度／位置
     sd = panel.section_diagram
     sd.set_annotations([DefectAnnotation(id='old1', view=VIEW_SECTION, x=1.0, y=0.0, width=0.5, height=0.3)])
     sd.apply_diagram_state({})
@@ -2839,11 +2842,11 @@ def test_v350_box_culvert_double_row_pier_and_persistence(tmp_path):
     saved_plan.detail_h_girder_cm = 35
     saved_plan.detail_h_slab_cm = 15
     saved_plan.enabled_local_details = ['detail_girder_sides']
-    saved_plan.detail_break_cm = {'detail_girder_sides': 60}
-    saved_plan.detail_positions = {'detail_girder_sides': 'outer'}
+    saved_plan.detail_positions = {'detail_girder_sides': 'outer'}      # v4.50 以前的代碼
+    saved_plan = SheetLayoutPlan.from_dict(saved_plan.to_dict())
     sd.set_sheet_layout_context(bridge_name='測試橋', full_width_m=10.0, span_length_m=15.0, saved_plan=saved_plan)
-    assert sd.local_hg_spin.value() == 35 and sd.local_hs_spin.value() == 15
-    assert sd.local_break_spin.value() == 60 and sd.local_pos_box.currentData() == 'outer'
+    assert sd._local_bend_spins['detail_girder_sides'].value() == 35 and sd._local_bend_spins['detail_slab_sides'].value() == 15
+    assert sd._local_pos_boxes['detail_girder_sides'].currentData() == 'front'
 
     # 5. v3.50.001：修改梁寬與懸臂板寬時即時重算梁間板寬與梁間距（無需先清空）
     lst = tmp_path / 'recalc.xlsx'
@@ -3513,7 +3516,7 @@ def test_v450_pier_elevation_switch_pier_and_face(tmp_path):
 
     # 出圖清單與 DXF
     cat = {it.key: it for it in sl.drawing_catalog(4)}
-    assert cat['pier_p2'].title == 'P2 橋墩立面（正面）' and cat['pier_back_p2'].title == 'P2 橋墩立面（背面）'
+    assert cat['pier_p2'].title == 'P2橋墩立面（正面）' and cat['pier_back_p2'].title == 'P2橋墩立面（背面）'
     assert 'pier_back_p4' not in cat
     assert ('pier_back', 2, '帽梁') in sl.output_groups_of([DefectAnnotation(id='g', view=VIEW_PIER_BACK, span_index=2, output_group='帽梁')])
     exts = [ExtensionLine(id='x', view=VIEW_PIER_BACK, span_index=2, x1=0, y1=0, x2=1, y2=1)]

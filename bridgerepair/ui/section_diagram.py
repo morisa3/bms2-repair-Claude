@@ -5,19 +5,17 @@
 """
 from __future__ import annotations
 
-import re
-
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..core.annotations import (
     FLOW_CHOICES, FLOW_NONE,
     PIER_VIEWS, PLAN_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction,
-    SECTION_ABUT_GROUPS, flip_annotation_x, is_plan_page_group, side_wrap_strips,
+    SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_wrap_strips, wrap_side_labels,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
@@ -31,6 +29,10 @@ from .zoom_area import ZoomArea
 from .abutment_canvas import AbutmentElevationCanvas
 from .deck_plan_canvas import DeckPlanCanvas
 from .pier_canvas import PierElevationCanvas
+from ..core.local_detail import (
+    DEFAULT_BEND_CM, KEY_DIA_END, KEY_DIA_MID, KEY_GIRDER, KEY_RAIL, KEY_SLAB, POSITIONS,
+    annotation_bends, available_details, build_local_detail, detail_title, resolve_repair,
+)
 from .local_detail_canvas import LocalDetailCanvas
 from .side_view_canvas import SideElevationCanvas
 from .sheet_layout_canvas import SheetLayoutComposer
@@ -240,16 +242,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_status_lbl.setWordWrap(True)
         self.plan_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
         self.plan_layer_box = WheelSafeCombo()
-        self.plan_layer_box.addItem('下構：主梁＋橫隔梁', 'lower')
-        self.plan_layer_box.addItem('上構：路面＋橋護欄', 'upper')
-        self.plan_layer_box.setToolTip('切換橋面板平面圖顯示下構（主梁／橫隔梁）或上構（路面／護欄），各自獨立標註劣化位置')
+        self.plan_layer_box.setToolTip('上構（路面／護欄）與下構各構件分張標註：下構各構件圖面只列該構件的缺失，出圖排版可分別插入')
+        self._plan_parts: list[str] = []
+        self._fill_plan_layer_box([])
+        self.plan_layer_box.setCurrentIndex(1)
         self.plan_layer_box.currentIndexChanged.connect(self._on_plan_layer_changed)
-        self.plan_pci_flange_box = WheelSafeCombo()
-        self.plan_pci_flange_box.addItem('梁底寬 GBF（主梁）', 'gbf')
-        self.plan_pci_flange_box.addItem('板底寬 GTF（橋面板）', 'gtf')
-        self.plan_pci_flange_box.setToolTip('預力 I 梁仰視基準：標註主梁時用下翼緣寬 GBF；標註橋面板時用上翼緣寬 GTF（依構件分組出圖時自動切換）')
-        self.plan_pci_flange_box.currentIndexChanged.connect(self._on_plan_pci_flange_changed)
-        self.plan_pci_flange_box.setVisible(False)
         self.plan_rot_box = WheelSafeCombo()
         self.plan_rot_box.addItem('↕ 直向 0° (A1在下)', 0)
         self.plan_rot_box.addItem('↔ 橫向 90° (A1在右)', 90)
@@ -259,16 +256,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         pl_lay.addWidget(self.plan_status_lbl, 1)
         pl_lay.addWidget(self.plan_rot_box)
         pl_lay.addWidget(self.plan_layer_box)
-        pl_lay.addWidget(self.plan_pci_flange_box)
-        # 平面圖分頁：可新開圖面分開標註（避免單一圖面資訊太多），各圖面獨立出圖
-        self._plan_pages_extra: set[str] = set()
-        self.plan_page_box = WheelSafeCombo()
-        self.plan_page_box.setToolTip('平面圖標註圖面：可「＋ 新增圖面」把缺失分到另一張圖面標註，'
-                                      '出圖排版會列出各圖面分別插入（例 橋面板修復平面示意圖(圖面2)）')
-        self.plan_page_box.addItem('圖面1', '')
-        self.plan_page_box.addItem('＋ 新增圖面', '__new__')
-        self.plan_page_box.currentIndexChanged.connect(self._on_plan_page_changed)
-        pl_lay.addWidget(self.plan_page_box)
         pl_lay.addWidget(self._make_save_btn())
         plan_lay.addWidget(self.plan_status_frame)
         self.plan_canvas = DeckPlanCanvas()
@@ -377,8 +364,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _build_abut_tab(self):
         """Tab 5：局部斷面圖（保留完整全橋橫斷面圖 521 ＋ 依橋型自動篩選之局部修補斷面勾選與截斷線）。"""
-        from PySide6.QtWidgets import QSpinBox, QStackedWidget
-        from ..core.sheet_layout import DEFAULT_LOCAL_BREAK_CM, LOCAL_DETAIL_SPECS
+        from ..core.sheet_layout import LOCAL_DETAIL_SPECS
 
         abut_page = QWidget()
         ab_lay = QVBoxLayout(abut_page)
@@ -392,7 +378,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.local_mode_box.addItem('🔍 局部修補斷面（勾選入排版）', 'local')
         self.local_mode_box.addItem('📐 完整全橋橫斷面圖', 'full_sec')
         self.local_mode_box.currentIndexChanged.connect(self._on_local_mode_changed)
-        self.abut_status_lbl = QLabel('勾選需要的修補斷面圖並調整截斷線，勾選後即加入「📄 出圖排版預覽」（依橋型自動篩選）')
+        self.local_hint_lbl = QLabel('斷面尺寸依基本資料；平面圖標註有設 90° 轉折時，依標註長度繪製')
+        self.local_hint_lbl.setWordWrap(True)
+        self.local_hint_lbl.setStyleSheet('color:#0f2c4c; border:none;')
+        self.abut_status_lbl = QLabel('')
         self.abut_status_lbl.setWordWrap(True)
         self.abut_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
         self.abut_end_box = WheelSafeCombo()
@@ -401,74 +390,95 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.abut_end_box.currentIndexChanged.connect(self._refresh_abut_canvas)
         self.abut_end_box.hide()
         abb_lay.addWidget(self.local_mode_box)
+        abb_lay.addWidget(self.local_hint_lbl, 1)
         abb_lay.addWidget(self.abut_status_lbl, 1)
+        self.abut_status_lbl.hide()
         abb_lay.addWidget(self._make_save_btn())
         ab_lay.addWidget(ab_bar)
 
-        # 局部修補斷面勾選列 ＋ 截斷線調整
+        # 局部斷面設定表：一列一張圖（勾選｜修補位置｜彎折長度｜其他選項）
         self.local_pick_bar = QFrame()
-        self.local_pick_bar.setStyleSheet('QFrame{background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px;}')
-        lpb_lay = QHBoxLayout(self.local_pick_bar)
-        lpb_lay.setContentsMargins(8, 4, 8, 4)
-        lpb_lay.setSpacing(8)
+        self.local_pick_bar.setObjectName('localPick')
+        self.local_pick_bar.setStyleSheet('#localPick{background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px;}')
+        grid = QGridLayout(self.local_pick_bar)
+        grid.setContentsMargins(10, 5, 10, 5)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(3)
+        grid.setColumnStretch(3, 1)
+        for c, t in enumerate(('出圖圖面', '修補位置', '彎折長度')):
+            head = QLabel(t)
+            head.setStyleSheet('color:#64748b; font-size:8.5pt;')
+            grid.addWidget(head, 0, c)
         self._local_detail_chks: dict[str, QCheckBox] = {}
-        for _r, d_key, d_lbl in LOCAL_DETAIL_SPECS:
+        self._local_pos_boxes: dict[str, WheelSafeCombo] = {}
+        self._local_bend_spins: dict[str, QSpinBox] = {}
+        self._local_extra: dict[str, QWidget] = {}
+        self._local_positions: dict[str, str] = {}      # 使用者選過的修補位置（未選＝依標註或預設）
+        self._local_bends: dict[str, int] = {}
+        self._local_rail_segments: list[str] = []
+        for row, (_r, d_key, d_lbl) in enumerate(LOCAL_DETAIL_SPECS, 1):
             cb = QCheckBox(d_lbl)
             cb.setToolTip(f'勾選後顯示「{d_lbl}」並加入出圖排版清單')
             cb.toggled.connect(self._on_local_detail_toggled)
             self._local_detail_chks[d_key] = cb
-            lpb_lay.addWidget(cb)
-        lpb_lay.addStretch(1)
-        lpb_lay.addWidget(QLabel('主梁H:'))
-        self.local_hg_spin = QSpinBox()
-        self.local_hg_spin.setRange(5, 150)
-        self.local_hg_spin.setSingleStep(5)
-        self.local_hg_spin.setSuffix(' cm')
-        self.local_hg_spin.setValue(25)
-        self.local_hg_spin.setFixedWidth(70)
-        self.local_hg_spin.setToolTip('主梁／橫隔梁修補高度 H (cm)')
-        self.local_hg_spin.valueChanged.connect(self._on_local_detail_toggled)
-        lpb_lay.addWidget(self.local_hg_spin)
-
-        lpb_lay.addWidget(QLabel('版/欄H:'))
-        self.local_hs_spin = QSpinBox()
-        self.local_hs_spin.setRange(5, 100)
-        self.local_hs_spin.setSingleStep(5)
-        self.local_hs_spin.setSuffix(' cm')
-        self.local_hs_spin.setValue(20)
-        self.local_hs_spin.setFixedWidth(70)
-        self.local_hs_spin.setToolTip('橋面板／護欄混凝土修補高度或寬度 H (cm)')
-        self.local_hs_spin.valueChanged.connect(self._on_local_detail_toggled)
-        lpb_lay.addWidget(self.local_hs_spin)
-
-        lpb_lay.addWidget(QLabel('修補位置:'))
-        self.local_pos_box = WheelSafeCombo()
-        self.local_pos_box.addItem('預設 (底面+兩側/外凸)', 'default')
-        self.local_pos_box.addItem('外側＋底面 (L形)', 'l_outer')
-        self.local_pos_box.addItem('僅外側立面', 'outer')
-        self.local_pos_box.addItem('僅內側立面', 'inner')
-        self.local_pos_box.addItem('頂面＋外側', 'top_outer')
-        self.local_pos_box.setToolTip('調整局部斷面圖紅色斜線修補區位置，即時同步 CAD 填充輸出')
-        self.local_pos_box.currentIndexChanged.connect(self._on_local_detail_toggled)
-        lpb_lay.addWidget(self.local_pos_box)
-
-        lpb_lay.addWidget(QLabel('截斷:'))
-        self.local_break_spin = QSpinBox()
-        self.local_break_spin.setRange(20, 150)
-        self.local_break_spin.setSingleStep(5)
-        self.local_break_spin.setSuffix(' cm')
-        self.local_break_spin.setValue(DEFAULT_LOCAL_BREAK_CM)
-        self.local_break_spin.setFixedWidth(70)
-        self.local_break_spin.setToolTip('調整局部斷面圖截斷線延伸深度 (cm)，同步輸出至 DXF')
-        self.local_break_spin.valueChanged.connect(self._on_local_detail_toggled)
-        lpb_lay.addWidget(self.local_break_spin)
+            grid.addWidget(cb, row, 0)
+            opts = POSITIONS.get(d_key)
+            if opts:
+                box = WheelSafeCombo()
+                for val, txt in opts:
+                    box.addItem(txt, val)
+                box.setEnabled(len(opts) > 1)
+                box.setMinimumWidth(130)
+                box.setToolTip('正面＝面向 A1 的一面、背面＝面向 A2 的一面（由 A1 往 A2 看）'
+                               if d_key in (KEY_DIA_END, KEY_DIA_MID) else '修補位置')
+                box.activated.connect(lambda _i, k=d_key: self._on_local_position_picked(k))
+                self._local_pos_boxes[d_key] = box
+                grid.addWidget(box, row, 1)
+                sp = QSpinBox()
+                sp.setRange(1, 300)
+                sp.setSingleStep(5)
+                sp.setSuffix(' cm')
+                sp.setValue(DEFAULT_BEND_CM[d_key])
+                sp.setFixedWidth(82)
+                sp.valueChanged.connect(lambda _v, k=d_key: self._on_local_bend_changed(k))
+                self._local_bend_spins[d_key] = sp
+                grid.addWidget(sp, row, 2)
+            else:
+                hint = QLabel('在下方圖面點選線段')
+                hint.setStyleSheet('color:#64748b;')
+                self._local_extra[d_key + ':hint'] = hint
+                grid.addWidget(hint, row, 1)
+        rail_row = [k for _r, k, _l in LOCAL_DETAIL_SPECS].index(KEY_RAIL) + 1
+        slab_row = [k for _r, k, _l in LOCAL_DETAIL_SPECS].index(KEY_SLAB) + 1
+        self.local_rail_clear_btn = QPushButton('清除線段')
+        self.local_rail_clear_btn.setToolTip('取消全部已點選的護欄剖面線')
+        self.local_rail_clear_btn.clicked.connect(lambda: self._set_rail_segments([]))
+        self._local_extra[KEY_RAIL] = self.local_rail_clear_btn
+        grid.addWidget(self.local_rail_clear_btn, rail_row, 2)
+        self.local_merge_chk = QCheckBox('與橋護欄斷面圖合併')
+        self.local_merge_chk.setToolTip('橋面板懸臂端與橋護欄畫成一張圖，尺寸改標在上方與左側')
+        self.local_merge_chk.toggled.connect(self._on_local_detail_toggled)
+        self._local_extra[KEY_SLAB] = self.local_merge_chk
+        grid.addWidget(self.local_merge_chk, slab_row, 3)
+        self._local_src_lbls: dict[str, QLabel] = {}
+        for row, (_r, d_key, _l) in enumerate(LOCAL_DETAIL_SPECS, 1):
+            if d_key in POSITIONS and d_key != KEY_SLAB:
+                lb = QLabel('')
+                lb.setStyleSheet('color:#b45309; font-size:8.5pt;')
+                self._local_src_lbls[d_key] = lb
+                grid.addWidget(lb, row, 3)
         ab_lay.addWidget(self.local_pick_bar)
 
         self.local_detail_canvas = LocalDetailCanvas()
+        self.local_detail_canvas.rail_segment_clicked.connect(self._on_rail_segment_clicked)
         self.local_full_sec_canvas = _BridgeCrossSectionCanvas()
         self.abut_canvas = AbutmentElevationCanvas()   # 保留相容物件
         self.local_stack = QStackedWidget()
-        self.local_stack.addWidget(self.local_detail_canvas)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self.local_detail_canvas)
+        self.local_stack.addWidget(scroll)
         self.local_stack.addWidget(ZoomArea(self.local_full_sec_canvas))
         ab_lay.addWidget(self.local_stack, 1)
         self.diagram_tabs.addTab(abut_page, '🔍 局部斷面圖')
@@ -477,61 +487,123 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         is_full = self.local_mode_box.currentData() == 'full_sec'
         self.local_stack.setCurrentIndex(1 if is_full else 0)
         self.local_pick_bar.setVisible(not is_full)
+        self.local_hint_lbl.setVisible(not is_full)
+        self.abut_status_lbl.setVisible(is_full)
 
     def _sync_local_detail_options_for_model(self, model: SectionModel):
-        """依橋梁型式與護欄型式增減局部斷面選項（實心板橋／箱涵隱藏主梁與橫隔梁；僅「舊式穿透式護欄」隱藏護欄斷面圖）。"""
+        """依基本資料增減局部斷面選項（板橋／箱涵無主梁與橫隔梁；無中間隔梁只留端隔梁；舊式穿透式護欄無護欄圖）。"""
         if not hasattr(self, '_local_detail_chks'):
             return
-        from ..core.section import RAILING_OPEN_OLD, normalize_railing_type
-        no_girder = model.is_slab_like
-        no_railing = normalize_railing_type(getattr(model, 'railing_type', '')) == RAILING_OPEN_OLD
+        avail = available_details(model, self._plan_model)
         changed = False
-        is_steel = bool(getattr(model, 'is_steel', False))
-        for dk, std_lbl, steel_lbl in (
-            ('detail_diaphragm', '橫隔梁縱斷面修補示意圖', '橫隔梁縱斷面除銹塗裝示意圖'),
-            ('detail_girder_sides', '主梁橫斷面修補示意圖', '主梁橫斷面除銹塗裝示意圖'),
-        ):
-            cb = self._local_detail_chks.get(dk)
-            if cb is not None:
-                cb.setText(steel_lbl if is_steel else std_lbl)
-                cb.setVisible(not no_girder)
-                if no_girder and cb.isChecked():
-                    cb.blockSignals(True)
-                    cb.setChecked(False)
-                    cb.blockSignals(False)
-                    changed = True
-        cb_rail = self._local_detail_chks.get('detail_nj_typeb')
-        if cb_rail is not None:
-            cb_rail.setVisible(not no_railing)
-            if no_railing and cb_rail.isChecked():
-                cb_rail.blockSignals(True)
-                cb_rail.setChecked(False)
-                cb_rail.blockSignals(False)
+        for dk, cb in self._local_detail_chks.items():
+            on = dk in avail
+            cb.setText(detail_title(dk, steel=bool(model.is_steel)))
+            for w in (cb, self._local_pos_boxes.get(dk), self._local_bend_spins.get(dk), self._local_extra.get(dk),
+                      self._local_extra.get(dk + ':hint'), self._local_src_lbls.get(dk)):
+                if w is not None:
+                    w.setVisible(on)
+            if not on and cb.isChecked():
+                cb.blockSignals(True)
+                cb.setChecked(False)
+                cb.blockSignals(False)
                 changed = True
         if changed:
             self._on_local_detail_toggled()
+        else:
+            self._refresh_local_details()
+
+    def _local_detail_on(self, key: str) -> bool:
+        """這張局部斷面是否輸出；護欄已併入橋面板懸臂端圖時不另外出一張。"""
+        cb = self._local_detail_chks[key]
+        if key == KEY_RAIL and self.local_merge_chk.isChecked() and self._local_detail_on(KEY_SLAB):
+            return False
+        return cb.isChecked() and not cb.isHidden()
+
+    def _on_local_position_picked(self, key: str):
+        self._local_positions[key] = str(self._local_pos_boxes[key].currentData())
+        self._on_local_detail_toggled()
+
+    def _on_local_bend_changed(self, key: str):
+        self._local_bends[key] = int(self._local_bend_spins[key].value())
+        self._on_local_detail_toggled()
+
+    def _on_rail_segment_clicked(self, seg_id: str):
+        cur = list(self._local_rail_segments)
+        cur.remove(seg_id) if seg_id in cur else cur.append(seg_id)
+        self._set_rail_segments(cur)
+
+    def _set_rail_segments(self, ids: list[str]):
+        self._local_rail_segments = list(ids)
+        self._on_local_detail_toggled()
+
+    def _refresh_local_details(self):
+        """依目前設定與平面圖標註的彎折長度重畫局部斷面圖，並讓位置／長度欄位顯示實際採用值。"""
+        if not hasattr(self, '_local_src_lbls') or not hasattr(self, 'local_detail_canvas'):
+            return
+        plan = self._plan_model
+        bends = annotation_bends(self._annotations, plan)
+        for key, box in self._local_pos_boxes.items():
+            ann = bends.get(key)
+            sp = self._local_bend_spins[key]
+            own = self._local_bends.get(key) or DEFAULT_BEND_CM[key]
+            pos, left, right = resolve_repair(key, self._local_positions.get(key, ''), own, ann)
+            box.setCurrentIndex(max(0, box.findData(pos)))
+            sp.blockSignals(True)
+            sp.setValue(int(round(max(ann) * 100)) if ann else own)
+            sp.blockSignals(False)
+            sp.setEnabled(ann is None and pos != 'bottom')
+            sp.setToolTip('平面圖標註已設定 90° 轉折，依標註長度繪製' if ann else '修補範圍轉折到側面的長度')
+            lb = self._local_src_lbls.get(key)
+            if lb is not None:
+                names = wrap_side_labels(key in (KEY_DIA_END, KEY_DIA_MID))
+                parts = [f'{n} {v * 100:g}' for n, v in zip(names, (left, right)) if v > 0]
+                lb.setText(f'依標註：{"、".join(parts)} cm' if (ann and parts) else ('依標註' if ann else ''))
+        merged = self.local_merge_chk.isChecked() and self._local_detail_on(KEY_SLAB)
+        self._local_detail_chks[KEY_RAIL].setEnabled(not merged)
+        self._local_detail_chks[KEY_RAIL].setToolTip('已併入橋面板懸臂端圖' if merged else '')
+        out = []
+        for key in self._local_detail_chks:
+            if not self._local_detail_on(key):
+                continue
+            d = build_local_detail(
+                key, self._model, plan, position=self._local_positions.get(key, ''), bend_cm=self._local_bends.get(key, 0),
+                ann_bend=bends.get(key), rail_selected=self._local_rail_segments, merge_railing=self.local_merge_chk.isChecked())
+            if d is not None:
+                out.append(d)
+        self.local_detail_canvas.set_drawings(out)
 
     def _on_local_detail_toggled(self, *_):
-        enabled = [k for k, cb in self._local_detail_chks.items() if cb.isChecked() and not cb.isHidden()]
-        brk_v = int(self.local_break_spin.value())
-        breaks = {k: brk_v for k in self._local_detail_chks}
-        h_g = int(self.local_hg_spin.value()) if hasattr(self, 'local_hg_spin') else 25
-        h_s = int(self.local_hs_spin.value()) if hasattr(self, 'local_hs_spin') else 20
-        pos_v = str(self.local_pos_box.currentData() or 'default') if hasattr(self, 'local_pos_box') else 'default'
-        positions = {k: pos_v for k in self._local_detail_chks}
+        self._refresh_local_details()
         plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
-        self.local_detail_canvas.set_detail_state(
-            enabled, breaks, h_girder_cm=h_g, h_slab_cm=h_s, positions=positions,
-        )
-        if plan is not None:
-            plan.enabled_local_details = list(enabled)
-            plan.detail_break_cm = dict(breaks)
-            plan.detail_h_girder_cm = h_g
-            plan.detail_h_slab_cm = h_s
-            plan.detail_positions = dict(positions)
-            self.layout_composer._rebuild_drawing_list()
-            self.layout_composer._schedule_cad_preview()
-            self.layout_changed.emit(plan)
+        if plan is None:
+            return
+        plan.enabled_local_details = [k for k in self._local_detail_chks if self._local_detail_on(k)]
+        plan.detail_h_girder_cm = self._local_bends.get(KEY_GIRDER) or DEFAULT_BEND_CM[KEY_GIRDER]
+        plan.detail_h_slab_cm = self._local_bends.get(KEY_SLAB) or DEFAULT_BEND_CM[KEY_SLAB]
+        plan.detail_bend_cm = {k: v for k, v in self._local_bends.items() if k in (KEY_DIA_END, KEY_DIA_MID)}
+        plan.detail_positions = dict(self._local_positions)
+        plan.detail_rail_segments = list(self._local_rail_segments)
+        plan.detail_merge_railing = self.local_merge_chk.isChecked()
+        self.layout_composer._rebuild_drawing_list()
+        self.layout_composer._schedule_cad_preview()
+        self.layout_changed.emit(plan)
+
+    def _load_local_detail_settings(self, plan):
+        """讀檔後把排版檔內的局部斷面設定帶回畫面。"""
+        enabled = list(plan.enabled_local_details or [])
+        for dk, cb in self._local_detail_chks.items():
+            cb.blockSignals(True)
+            cb.setChecked(dk in enabled and not cb.isHidden())
+            cb.blockSignals(False)
+        self._local_positions = {k: v for k, v in plan.detail_positions.items()
+                                 if v in [p for p, _l in POSITIONS.get(k, ())]}
+        self._local_bends = {**plan.detail_bend_cm, KEY_GIRDER: plan.detail_h_girder_cm, KEY_SLAB: plan.detail_h_slab_cm}
+        self._local_rail_segments = list(plan.detail_rail_segments)
+        self.local_merge_chk.blockSignals(True)
+        self.local_merge_chk.setChecked(plan.detail_merge_railing)
+        self.local_merge_chk.blockSignals(False)
+        self._refresh_local_details()
 
     def _build_girder_side_tab(self):
         """Tab 4：主梁兩側視圖（與橋跨側視圖完整一致，唯不顯示橋護欄；支援選跨、A1在右側、折斷線、左/右/並覽與橋台橋墩）。"""
@@ -628,6 +700,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _on_sheet_layout_changed_internal(self, plan):
         self._sync_overlay_sheet_scale(plan)
+        if (plan.detail_h_girder_cm, plan.detail_h_slab_cm) != tuple(
+                self._local_bends.get(k) or DEFAULT_BEND_CM[k] for k in (KEY_GIRDER, KEY_SLAB)):
+            self._load_local_detail_settings(plan)        # 出圖說明視窗也能改 H、h
         self.layout_changed.emit(plan)
 
     def _connect_overlays(self):
@@ -699,21 +774,47 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             return VIEW_SIDE_RIGHT if self.side_canvas.side() == 'right' else VIEW_SIDE_LEFT
         return VIEW_SECTION
 
-    def _on_plan_layer_changed(self, _idx: int):
-        mode = str(self.plan_layer_box.currentData() or 'lower')
-        self.plan_canvas.set_layer_mode(mode)
-        if hasattr(self, 'plan_pci_flange_box'):
-            self.plan_pci_flange_box.setVisible(bool(getattr(self._plan_model, 'pci_flange_mode', '')) and mode == 'lower')
-        self._refresh_plan_pages(select='')
+    def _fill_plan_layer_box(self, parts: list[str]):
+        """平面圖選單：上構、下構（全部構件）與各構件圖面；選項資料＝upper、lower、lower:構件。"""
+        box = self.plan_layer_box
+        cur = str(box.currentData() or 'lower')
+        items = [('上構：路面＋護欄', 'upper'), (f'下構：{plan_lower_text(parts)}', 'lower')]
+        items += [(f'下構：{p}', f'lower:{p}') for p in parts]
+        self._plan_parts = list(parts)
+        if items == [(box.itemText(i), box.itemData(i)) for i in range(box.count())]:
+            return
+        box.blockSignals(True)
+        box.clear()
+        for t, d in items:
+            box.addItem(t, d)
+        box.setCurrentIndex(max(1, box.findData(cur)) if cur != 'upper' else 0)
+        box.blockSignals(False)
+
+    def _plan_layer(self) -> str:
+        return 'upper' if self.plan_layer_box.currentData() == 'upper' else 'lower'
+
+    def _plan_part(self) -> str:
+        """下構平面圖目前的構件圖面（主梁、橫隔梁、橋面板、頂板、底板）；空白＝全部構件。"""
+        d = str(self.plan_layer_box.currentData() or '')
+        return d.split(':', 1)[1] if ':' in d else ''
+
+    def _on_plan_layer_changed(self, _idx: int = 0):
+        self._selected_ann_id, self._selected_ann_ids = '', []
+        self.plan_canvas.set_layer_mode(self._plan_layer())
+        self.plan_canvas.set_part(self._plan_part())
+        self._emit_plan_flange()
         self._sync_flow_widgets()
         self._sync_overlays()
         self._refresh_ann_inspector()
 
     def plan_pci_flange(self) -> str:
-        return str(self.plan_pci_flange_box.currentData() or 'gbf') if hasattr(self, 'plan_pci_flange_box') else 'gbf'
+        """預力 I 梁仰視寬度：橋面板圖面用板底寬 GTF，其餘用梁底寬 GBF。"""
+        return 'gtf' if self._plan_part() == PART_SLAB else 'gbf'
 
-    def _on_plan_pci_flange_changed(self, _idx: int):
-        self.plan_pci_flange_changed.emit(self.plan_pci_flange())
+    def _emit_plan_flange(self):
+        mode = str(getattr(self._plan_model, 'pci_flange_mode', '') or '')
+        if mode and mode != self.plan_pci_flange():
+            self.plan_pci_flange_changed.emit(self.plan_pci_flange())
 
     def _on_plan_rot_changed(self, _idx: int):
         deg = int(self.plan_rot_box.currentData() or 0)
@@ -853,7 +954,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             spans = getattr(self, '_span_lengths_cache', [])
             self._set_full_bridge_spans(spans)
             u_idx = self.plan_layer_box.findData('upper')
-            if u_idx >= 0 and self.plan_layer_box.currentIndex() != u_idx:
+            if self._plan_layer() != 'upper':
                 self.plan_layer_box.setCurrentIndex(u_idx)
             if self._plan_model.span_index != 1:
                 self.span_index_changed.emit(1)
@@ -868,9 +969,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None):
         self._plan_model = plan
-        if hasattr(self, 'plan_pci_flange_box'):
-            has_pci = bool(getattr(plan, 'pci_flange_mode', ''))
-            self.plan_pci_flange_box.setVisible(has_pci and self.plan_canvas.layer_mode() == 'lower')
+        parts = plan_parts_for(self._model, plan)
+        self._fill_plan_layer_box(parts)
+        self.plan_canvas.set_part(self._plan_part())
+        if hasattr(self, 'layout_composer'):
+            self.layout_composer.set_plan_parts(parts)
         self.plan_canvas.set_model(plan)
         self.side_canvas.set_models(self._model, plan)
         self.side_canvas_right.set_models(self._model, plan)
@@ -880,7 +983,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.girder_right_canvas.set_models(self._model, plan)
             self.girder_left_canvas.set_show_railing(False)
             self.girder_right_canvas.set_show_railing(False)
-            self.local_detail_canvas.set_model(self._model)
+            self._sync_local_detail_options_for_model(self._model)
             g_only = [(f'主梁 {g.code}', g.code) for g in (plan.girders or [])]
             cur_go = [(self.girder_only_box.itemText(k), self.girder_only_box.itemData(k)) for k in range(self.girder_only_box.count())]
             if g_only != cur_go:
@@ -1079,76 +1182,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.bridge_canvas.update()
         self._refresh_ann_inspector()
 
-    def _plan_page_group(self) -> str:
-        if not hasattr(self, 'plan_page_box'):
-            return ''
-        d = self.plan_page_box.currentData()
-        return '' if d in (None, '__new__') else str(d)
-
-    def _plan_page_filter(self) -> dict:
-        """圖面1＝除其他「圖面N」分頁以外的全部標註（含既有自訂輸出分組）；圖面N＝只顯示該分頁。"""
-        page = self._plan_page_group()
-        if page:
-            return {'group_filter': page}
-        pages = {a.output_group for a in self._annotations if is_plan_page_group(a.output_group)}
-        return {'group_filter': None, 'exclude_groups': pages}
-
     def _section_filter(self) -> dict:
         grp = self._section_group()
         if grp:
             return {'group_filter': grp}
         return {'group_filter': None, 'exclude_groups': SECTION_ABUT_GROUPS}
-
-    def _plan_page_view(self) -> str:
-        return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
-
-    def _refresh_plan_pages(self, select: str | None = None):
-        """平面圖分頁清單：圖面1（未分組）＋已有標註的分組＋本次新增的空白圖面。"""
-        if not hasattr(self, 'plan_page_box'):
-            return
-        v = self._plan_page_view()
-        groups = {a.output_group for a in self._annotations if a.view == v and is_plan_page_group(a.output_group)}
-        groups |= set(self._plan_pages_extra)
-
-        def _key(g: str):
-            m = re.match(r'^圖面(\d+)$', g)
-            return (0, int(m.group(1)), '') if m else (1, 0, g)
-
-        cur = self._plan_page_group() if select is None else select
-        box = self.plan_page_box
-        box.blockSignals(True)
-        box.clear()
-        box.addItem('圖面1', '')
-        for g in sorted(groups, key=_key):
-            box.addItem(g, g)
-        box.addItem('＋ 新增圖面', '__new__')
-        idx = box.findData(cur)
-        box.setCurrentIndex(idx if idx >= 0 else 0)
-        box.blockSignals(False)
-
-    def _on_plan_page_changed(self, _idx: int):
-        if self.plan_page_box.currentData() == '__new__':
-            used = {self.plan_page_box.itemData(i) for i in range(self.plan_page_box.count())}
-            n = 2
-            while f'圖面{n}' in used:
-                n += 1
-            name = f'圖面{n}'
-            self._plan_pages_extra.add(name)
-            self._refresh_plan_pages(select=name)
-        self._selected_ann_id = ''
-        self._selected_ann_ids = []
-        # 預力 I 梁依圖面分組名稱自動切換仰視寬度（橋面板→GTF、主梁→GBF）
-        if hasattr(self, 'plan_pci_flange_box') and self.plan_pci_flange_box.isVisible():
-            pg = str(self.plan_page_box.currentData() or '').strip()
-            if pg and pg != '__new__':
-                from ..core.diaphragm import infer_pci_flange_mode
-                want = infer_pci_flange_mode(pg)
-                f_idx = self.plan_pci_flange_box.findData(want)
-                if f_idx >= 0 and self.plan_pci_flange_box.currentIndex() != f_idx:
-                    self.plan_pci_flange_box.setCurrentIndex(f_idx)
-        self._sync_overlays()
-        self.plan_canvas.update()
-        self._refresh_ann_inspector()
 
     def set_abut_end_plans(self, first: DeckPlanModel | None, last: DeckPlanModel | None):
         """A1（第 1 跨頭端）／A2（末跨尾端）所用的橋面板平面模型（頭尾橫隔梁編號與懸臂隔梁）。"""
@@ -1167,9 +1205,20 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         ends = [d for d in pm.diaphragms if d.is_end] if pm else []
         d_h = float(ends[0].height_m) if ends else -1.0     # -1＝無頭尾橫隔梁
         cants = end_cantilever_diaphragms(pm, at_start=at_start)
+        self._refresh_section_wraps()
         self.bridge_canvas.set_abutment(abut, getattr(self, '_abut_af_blocks', []), d_h,
                                         [(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants],
                                         diaphragm_tags=end_diaphragm_tags(pm, at_start=at_start), abut_label=end)
+
+    def _refresh_section_wraps(self):
+        """端隔梁正／背面的 90° 轉折同步到橋台立面圖（A1 看到背面、A2 看到正面）。"""
+        end = str(self.sec_abut_end_box.currentData() or 'A1')
+        first, last = getattr(self, '_abut_end_plans', (None, None))
+        pm = (first if end == 'A1' else last) or self._plan_model
+        shapes = end_diaphragm_wrap_shapes(self._annotations, pm, at_start=end == 'A1',
+                                           girder_h_m=self._effective_girder_height())
+        self.bridge_canvas.set_wrap_shapes([(a.target_no or a.id, face, h, poly) for a, face, h, poly in shapes])
+        self._refresh_local_details()
 
     def _on_sec_railing_toggled(self, checked: bool):
         on = bool(checked)
@@ -1186,7 +1235,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if hasattr(self, 'local_full_sec_canvas'):
             self.local_full_sec_canvas.set_model(model)
         if hasattr(self, 'local_detail_canvas'):
-            self.local_detail_canvas.set_model(model)
             self._sync_local_detail_options_for_model(model)
         self.show_abut_cb.setVisible(self.diagram_tabs.currentIndex() == TAB_SECTION)
         if model.is_widened:
@@ -1390,38 +1438,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         )
         self._sync_overlay_sheet_scale()
         if hasattr(self, '_local_detail_chks') and self.layout_composer.plan() is not None:
-            pl_cur = self.layout_composer.plan()
-            en = list(getattr(pl_cur, 'enabled_local_details', None) or [])
-            brks = dict(getattr(pl_cur, 'detail_break_cm', None) or {})
-            poss = dict(getattr(pl_cur, 'detail_positions', None) or {})
-            for dk, cb in self._local_detail_chks.items():
-                cb.blockSignals(True)
-                cb.setChecked(dk in en)
-                cb.blockSignals(False)
-            if hasattr(self, 'local_hg_spin'):
-                self.local_hg_spin.blockSignals(True)
-                self.local_hg_spin.setValue(max(5, int(getattr(pl_cur, 'detail_h_girder_cm', 25) or 25)))
-                self.local_hg_spin.blockSignals(False)
-            if hasattr(self, 'local_hs_spin'):
-                self.local_hs_spin.blockSignals(True)
-                self.local_hs_spin.setValue(max(5, int(getattr(pl_cur, 'detail_h_slab_cm', 20) or 20)))
-                self.local_hs_spin.blockSignals(False)
-            if hasattr(self, 'local_break_spin') and brks:
-                first_brk = next(iter(brks.values()), 40)
-                self.local_break_spin.blockSignals(True)
-                self.local_break_spin.setValue(max(20, min(150, int(first_brk or 40))))
-                self.local_break_spin.blockSignals(False)
-            if hasattr(self, 'local_pos_box') and poss:
-                first_pos = next(iter(poss.values()), 'default')
-                pidx = self.local_pos_box.findData(first_pos)
-                if pidx >= 0:
-                    self.local_pos_box.blockSignals(True)
-                    self.local_pos_box.setCurrentIndex(pidx)
-                    self.local_pos_box.blockSignals(False)
-            self.local_detail_canvas.set_detail_state(
-                en, brks, h_girder_cm=pl_cur.detail_h_girder_cm, h_slab_cm=pl_cur.detail_h_slab_cm,
-                positions=poss,
-            )
+            self._load_local_detail_settings(self.layout_composer.plan())
         self._sync_side_break_from_plan()
         plan = self.layout_composer.plan()
         sr = bool(getattr(plan, 'section_show_railing', True))
@@ -1569,7 +1586,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'plan_rotation': rot_deg,
             'plan_rotated_90': rot_deg == 90,
             'plan_layer': str(self.plan_layer_box.currentData() or 'lower'),
-            'plan_pci_flange': self.plan_pci_flange(),
             'span_selection': int(sp_data) if sp_data is not None else 1,
             'show_abutment': bool(self.show_abut_cb.isChecked()),
             'side_show_railing': bool(self.side_railing_chk.isChecked()),
@@ -1633,19 +1649,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_rot_box.blockSignals(False)
         self.plan_canvas.set_rotation(int(self.plan_rot_box.currentData() or 0))
 
-        layer = str(st.get('plan_layer') or 'lower')
-        l_idx = self.plan_layer_box.findData(layer)
+        self._fill_plan_layer_box(plan_parts_for(self._model, self._plan_model))
+        l_idx = self.plan_layer_box.findData(str(st.get('plan_layer') or 'lower'))
         self.plan_layer_box.blockSignals(True)
-        self.plan_layer_box.setCurrentIndex(l_idx if l_idx >= 0 else 0)
+        self.plan_layer_box.setCurrentIndex(l_idx if l_idx >= 0 else 1)
         self.plan_layer_box.blockSignals(False)
-        self.plan_canvas.set_layer_mode(str(self.plan_layer_box.currentData() or 'lower'))
-
-        if hasattr(self, 'plan_pci_flange_box'):
-            pf = str(st.get('plan_pci_flange') or 'gbf')
-            pf_idx = self.plan_pci_flange_box.findData(pf)
-            self.plan_pci_flange_box.blockSignals(True)
-            self.plan_pci_flange_box.setCurrentIndex(pf_idx if pf_idx >= 0 else 0)
-            self.plan_pci_flange_box.blockSignals(False)
+        self.plan_canvas.set_layer_mode(self._plan_layer())
+        self.plan_canvas.set_part(self._plan_part())
+        self._emit_plan_flange()
 
         want_span = int(st.get('span_selection', 1))
         s_idx = self.span_box.findData(want_span)
@@ -1726,7 +1737,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if not all(hasattr(self, k) for k in ('plan_layer_box', 'plan_canvas', 'bridge_canvas', 'pier_canvas', 'side_canvas')):
             return
         in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
-        layer = str(self.plan_layer_box.currentData() or 'lower')
+        layer = self._plan_layer()
         plan_fd = self._flow_direction_upper if layer == 'upper' else self._flow_direction_lower
         elev_fd = self._flow_direction
         box_fd = plan_fd if in_plan else elev_fd
@@ -1744,7 +1755,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         """設定水流方向：平面圖分頁時依目前圖層獨立寫入上構或下構；其他分頁更新共用立面水流。"""
         fd = normalize_flow_direction(flow_dir)
         in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
-        layer = str(self.plan_layer_box.currentData() or 'lower')
+        layer = self._plan_layer()
         if scope == 'upper' or (scope == 'auto' and in_plan and layer == 'upper'):
             prev_fd = self._flow_direction_upper
             self._flow_direction_upper = fd
@@ -1823,9 +1834,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             out = self.pier_canvas.overlay.visible_items()
         else:
             out = [a for a in self._annotations if a.view == v]
-        # 「本圖」清單與畫布一致：平面圖分頁／橫斷面 A1、A2 圖面只列出目前圖面的標註
-        flt = self._plan_page_filter() if v in PLAN_VIEWS else (self._section_filter() if v == VIEW_SECTION else None)
-        if flt:
+        # 「本圖」清單與畫布一致：平面圖構件圖面／橫斷面 A1、A2 圖面只列出目前圖面的標註
+        if v == VIEW_PLAN and self._plan_part():
+            out = [a for a in out if plan_part_of(a, self._plan_parts) == self._plan_part()]
+        if v == VIEW_SECTION:
+            flt = self._section_filter()
             gf, ex = flt.get('group_filter'), set(flt.get('exclude_groups') or ())
             out = [a for a in out if (gf is None or (a.output_group or '') == gf) and (a.output_group or '') not in ex]
         return out
@@ -1859,7 +1872,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         )
         self.plan_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
-            plan_model=self._plan_model, extension_lines=exts, **self._plan_page_filter(),
+            plan_model=self._plan_model, extension_lines=exts,
+            plan_part=self._plan_part(), plan_parts=self._plan_parts,
         )
         self.pier_canvas.overlay.set_context(
             self._annotations, span_index=self.current_pier_no(), selected_id=self._selected_ann_id, selected_ids=sel_ids,
@@ -1972,7 +1986,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         return xs, ys
 
     def _on_annotations_changed_internal(self, items):
-        self._refresh_plan_pages()
         self.layout_composer.set_output_groups(output_groups_of(items))
         self.layout_composer.set_cad_preview_source(
             annotations=items,
@@ -2021,6 +2034,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         g_only = str(self.girder_only_box.currentData() or '')
         self.girder_left_canvas.set_wrap_strips(self._wrap_strips_for('left', g_only))
         self.girder_right_canvas.set_wrap_strips(self._wrap_strips_for('right', g_only))
+        self._refresh_section_wraps()
 
     def _sync_plan_side_preview(self):
         """v4.40.003：已移除平面圖下方同步側視預覽，保留空方法相容既有呼叫。"""

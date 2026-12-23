@@ -1123,7 +1123,14 @@ class SheetLayoutComposer(QWidget):
             self._context.get('photos') or [],
             getattr(self, '_out_groups', []),
             enabled_local_details=list(getattr(self._plan, 'enabled_local_details', None) or []),
+            plan_parts=getattr(self, '_plan_parts', ()),
         )
+
+    def set_plan_parts(self, parts: list[str]):
+        """下構平面圖可單獨插入的構件圖面（依基本資料）。"""
+        if list(parts) != list(getattr(self, '_plan_parts', ())):
+            self._plan_parts = list(parts)
+            self._rebuild_drawing_list()
 
     def set_output_groups(self, groups: list[tuple[str, int, str]]):
         """缺失標註的輸出分組變更 → 圖面清單同步列出可重複出圖的分組圖面。"""
@@ -1401,8 +1408,7 @@ class SheetLayoutComposer(QWidget):
         notes_text = self._plan.notes_text
         plan = build_default_layout(**self._context, scale=sc)
         plan.notes_text = notes_text
-        plan.detail_h_girder_cm = self._plan.detail_h_girder_cm
-        plan.detail_h_slab_cm = self._plan.detail_h_slab_cm
+        plan.copy_detail_settings(self._plan)
         self._page = 0
         self.set_plan(plan, emit=True)
 

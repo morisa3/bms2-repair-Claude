@@ -1217,7 +1217,7 @@ def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
     cat = {i.key: i for i in sl.drawing_catalog(3, [])}
     assert {'plan_upper_s2', 'plan_lower_s3', 'pier', 'pier_p2', 'side_left_s3'} <= set(cat)
     assert 'pier_p3' not in cat
-    assert cat['pier_p2'].title == 'P2 橋墩立面（正面）' and cat['plan_lower_s2'].title == 'S2 下構平面'
+    assert cat['pier_p2'].title == 'P2橋墩立面（正面）' and cat['plan_lower_s2'].title == 'S2下構平面'
 
     # ① 新增一頁 S-1a；② 只放 S2 下構與 P2 立面
     for b in plan.blocks:
@@ -1263,8 +1263,8 @@ def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
     assert len(doc.audit().errors) == 0
     texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
     assert any('第2跨' in t for t in texts)
-    assert any('P2 橋墩立面圖' in t for t in texts)
-    assert not any('第1跨' in t for t in texts) and not any('P1 橋墩立面圖' in t for t in texts)
+    assert any('P2橋墩立面圖' in t for t in texts)
+    assert not any('第1跨' in t for t in texts) and not any('P1橋墩立面圖' in t for t in texts)
     assert any('P1帽梁投影' in t or 'P2帽梁投影' in t for t in texts)
 
 
@@ -1347,7 +1347,7 @@ def test_break_lines_and_abutment_cross_sections(tmp_path):
     doc = ezdxf.readfile(str(res.dxf_path))
     assert len(doc.audit().errors) == 0
     texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() == 'TEXT']
-    assert any('A1 橫斷面圖（含橋台' in t for t in texts) and any('A2 橫斷面圖（含橋台' in t for t in texts)
+    assert any('A1橋台立面圖（' in t for t in texts) and any('A2橋台立面圖（' in t for t in texts)
     assert any(t.startswith('%%US1 橫斷面圖') for t in texts)
 
 
@@ -1581,7 +1581,7 @@ def test_v27_rail_u_filter_photo_caption_wrap_dims_and_output_groups(tmp_path):
     assert groups == [(sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')]
     cat = sheet_layout.drawing_catalog(1, groups=groups)
     gitem = next(it for it in cat if it.out_group == '橋面板')
-    assert '橋面板修復平面示意圖' in gitem.title
+    assert gitem.title == '下構平面（橋面板）' and sum(1 for it in cat if it.out_group == '橋面板') == 1
     plan = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12)
     sheet_layout.place_drawing(plan, gitem, 0)
     blk = sheet_layout.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')
@@ -2336,7 +2336,7 @@ def test_v221_support_labels_clearance_chain_and_abutment_elevation(tmp_path):
     assert ab.compute_abutment_model(sec, {'dim_flip': True}, clearance_m=3.0).dim_flip
 
     cat = {i.key: i for i in sl.drawing_catalog(1, [])}
-    assert cat['abut_elev_a1'].title == 'A1 橋台立面' and cat['abut_elev_a2'].ref == 2
+    assert cat['abut_elev_a1'].title == 'A1橋台側視圖' and cat['abut_elev_a2'].ref == 2
     plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=1, scale=100)
     for b in plan.blocks:
         b.visible = False
@@ -2356,7 +2356,7 @@ def test_v221_support_labels_clearance_chain_and_abutment_elevation(tmp_path):
     assert len(doc.audit().errors) == 0
     texts = [e.dxf.text for e in doc.modelspace() if e.dxftype() in ('TEXT', 'MTEXT')]
     joined = '\n'.join(texts)
-    assert 'A1橋台立面圖' in joined and 'A2橋台立面圖' in joined
+    assert 'A1橋台側視圖' in joined and 'A2橋台側視圖' in joined
     assert any(t == '90' for t in texts)                       # B2 60＋背牆 30 合併
     assert not any(t.startswith('B2=') for t in texts)
     assert any('梁下淨高300' in t for t in texts) and any(t == '245' for t in texts)
@@ -2514,7 +2514,7 @@ def test_v222_component_pick_location_codes_and_abutment_section_groups(tmp_path
     assert is_section_abut_group(ann_a1) and not is_section_abut_group(plain)
     assert sheet_layout.output_groups_of([ann_a1, plain]) == []
     assert sheet_layout.callout_block_kinds([ann_a1]) == (sheet_layout.BLOCK_SECTION_ABUT,)
-    assert sheet_layout.group_drawing_title(sheet_layout.BLOCK_PLAN_LOWER, 1, '圖面2', 2) == 'S1橋面板修復平面示意圖(圖面2)'
+    assert sheet_layout.group_drawing_title(sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板', 2) == 'S1橋面板修復平面示意圖'
 
     cat = {i.key: i for i in sheet_layout.drawing_catalog(1, [])}
     plan = sheet_layout.build_default_layout(full_width_m=8.1, span_length_m=15)

@@ -14,7 +14,7 @@ from ..core.pier import (
     max_anti_fall_height, pier_face_info,
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
-from ..core.section import KIND_PCI, SectionModel, fmt_num, pci_outline_points
+from ..core.section import KIND_PCI, SectionModel, fmt_num, pci_end_outline_points
 from .abutment_canvas import draw_break_line, draw_vbreak_line
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
@@ -301,8 +301,8 @@ class PierElevationCanvas(QWidget):
             p.setPen(QPen(QColor('#3b82f6'), 1.0))
             spec = _girder_pci_spec(sec, g)
             if spec:
-                # 預力 I 梁以 I 形斷面呈現（防落緊貼下翼板、支承與下翼板同寬）
-                pts = pci_outline_points(cx, 0.0, spec, gh)
+                # 預力 I 梁於墩上為梁端，以端塊斷面呈現（防落緊貼下翼板、支承與下翼板同寬）
+                pts = pci_end_outline_points(cx, 0.0, spec, gh)
                 p.drawPolygon(QPolygonF([QPointF(px(xm), y_girder_bot - gh * scale - ym * scale) for xm, ym in pts]))
             else:
                 p.drawRect(QRectF(gx0, g_top, gw_px, max(8.0, gh * scale)))
