@@ -86,10 +86,15 @@ def test_local_detail_ui_click_merge_and_roundtrip(widget):
     sid, a, b = next(h for h in cv._hits)
     mid = QPoint(round((a.x() + b.x()) / 2), round((a.y() + b.y()) / 2))
     QTest.mouseClick(cv, Qt.MouseButton.LeftButton, pos=mid)
-    assert sd._local_rail_segments == [sid]
+    # 點選只是標示，按「確認範圍」才畫剖面線
+    assert sd._local_rail_segments == [] and cv._pending == {sid} and sd.local_rail_ok_btn.isEnabled()
+    rail = lambda: next(d for d in cv.drawings() if d.key == ld.KEY_RAIL)          # noqa: E731
+    assert not rail().hatches
     QTest.mouseClick(cv, Qt.MouseButton.LeftButton, pos=mid)
-    assert sd._local_rail_segments == []
+    assert cv._pending == set() and not sd.local_rail_ok_btn.isEnabled()
     QTest.mouseClick(cv, Qt.MouseButton.LeftButton, pos=mid)
+    sd.local_rail_ok_btn.click()
+    assert sd._local_rail_segments == [sid] and rail().hatches and not sd.local_rail_ok_btn.isEnabled()
     sd.local_merge_chk.setChecked(True)
     assert ld.KEY_RAIL not in [d.key for d in cv.drawings()]          # 併入橋面板圖，不另出一張
     # 標註彎折即時反映：欄位顯示標註長度並鎖住
@@ -229,3 +234,32 @@ def test_photo_popup_reopens_at_previous_size():
     assert d.width() == single[2] and d.height() >= 480
     d.close()
     d.deleteLater()
+
+
+def test_rail_bands_are_square_and_joined():
+    """單一線段的修補帶為等厚矩形；相鄰線段連成一條。"""
+    sec = compute_section_model(T_BRIDGE)
+    segs = ld.rail_segments(sec)
+    under = next(s for s in segs if s.p0[1] == s.p1[1] and s.p1[0] < s.p0[0])          # 外凸段底面
+    (band,) = ld.rail_repair_bands(sec, [under.id])
+    xs, ys = sorted({round(x, 4) for x, _y in band}), sorted({round(y, 4) for _x, y in band})
+    assert xs == sorted({under.p0[0], under.p1[0]}) and ys == pytest.approx([under.p0[1], under.p0[1] + ld.STRIP_M])
+    i = segs.index(under)
+    assert len(ld.rail_repair_bands(sec, [s.id for s in segs[i - 1:i + 2]])) == 1
+    assert len(ld.rail_repair_bands(sec, [segs[0].id, segs[2].id])) == 2
+    assert min(y for b in ld.rail_repair_bands(sec, [s.id for s in segs]) for _x, y in b) == pytest.approx(0.0)
+
+
+def test_slab_detail_width_follows_edge_annotation():
+    sec = compute_section_model(T_BRIDGE)
+    plan = compute_deck_plan_model(sec, None, span_lengths=[20.0])
+
+    def width(*anns):
+        return ld.annotation_slab_width(anns, plan)
+    assert width(_ann(1, 'S1-L', x=0.0, width=0.3), _ann(2, 'S1-R', x=8.1, width=0.4)) == pytest.approx(0.4)
+    assert width(_ann(1, 'S1-L', x=0.2, width=0.3)) == 0.0                 # 沒有緊貼橋緣
+    assert width(_ann(1, '1S1-1', x=0.0, width=0.3)) == 0.0                # 未判讀為左／右端
+    for merge in (False, True):
+        d = ld.build_local_detail(ld.KEY_SLAB, sec, plan, merge_railing=merge, slab_width=0.3)
+        assert max(x for x, _y in d.hatches[0]) == pytest.approx(0.3) and '30' in [h[5] for h in d.hdims]
+        assert '90' in [h[5] for h in ld.build_local_detail(ld.KEY_SLAB, sec, plan, merge_railing=merge).hdims]

@@ -35,7 +35,7 @@ from ..annotations import (
 )
 from .. import cad_photos
 from ..abutment import abutment_anti_fall_blocks, compute_abutment_model, plan_support_kwargs
-from ..local_detail import annotation_bends, drawing_from_layout
+from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout
 from ..diaphragm import (
     PCI_FLANGE_GBF,
     DeckPlanModel,
@@ -1008,7 +1008,7 @@ class _SheetBuilder:
         bends = annotation_bends(anns, pm)
         for blk in blocks:
             d_key, _lbl = LOCAL_DETAIL_BY_REF.get(blk.ref_no, ('detail_girder_sides', ''))
-            drawing = drawing_from_layout(d_key, sec, pm, active_plan, bends)
+            drawing = drawing_from_layout(d_key, sec, pm, active_plan, bends, annotation_slab_width(anns, pm))
             if drawing is None:
                 continue
             bx, by = active_plan.block_model_origin(blk)

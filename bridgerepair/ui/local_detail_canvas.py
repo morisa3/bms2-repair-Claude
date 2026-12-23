@@ -5,7 +5,7 @@ from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
-from ..core.local_detail import KEY_RAIL, DetailDrawing
+from ..core.local_detail import DetailDrawing
 
 _BG = QColor('#ffffff')
 _BORDER = QColor('#cbd5e1')
@@ -27,6 +27,7 @@ class LocalDetailCanvas(QWidget):
         self._drawings: list[DetailDrawing] = []
         self._hits: list[tuple[str, QPointF, QPointF]] = []
         self._hover = ''
+        self._pending: set[str] = set()       # 已點選、待確認的護欄線段
         self.setMinimumHeight(240)
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -34,6 +35,11 @@ class LocalDetailCanvas(QWidget):
     def set_drawings(self, drawings: list[DetailDrawing]):
         self._drawings = list(drawings)
         self._fit_min_height()
+        self.update()
+
+    def set_pending_segments(self, ids):
+        """已點選的護欄線段（橘色粗線）；按「確認範圍」後才畫剖面線。"""
+        self._pending = set(ids)
         self.update()
 
     def _grid(self, width: int) -> tuple[int, int]:
@@ -88,7 +94,7 @@ class LocalDetailCanvas(QWidget):
 
     def event(self, ev):
         if ev.type() == QEvent.Type.ToolTip and self._segment_at(QPointF(ev.pos())):
-            QToolTip.showText(ev.globalPos(), '點一下畫上／取消這一段的剖面線', self)
+            QToolTip.showText(ev.globalPos(), '點一下選取／取消這一段（可多選），再按上方「確認範圍」畫上剖面線', self)
             return True
         return super().event(ev)
 
@@ -133,7 +139,7 @@ class LocalDetailCanvas(QWidget):
         note_font = QFont('Microsoft JhengHei', 7.6)
         note = d.note
         if d.segments:
-            note = ('點選護欄外形線段，畫上或取消剖面線。\n' if d.key == KEY_RAIL else '點選護欄線段可畫剖面線。\n') + note
+            note = '點選護欄線段（可多選），再按上方「確認範圍」畫上剖面線。\n' + note
         nr = QFontMetrics(note_font).boundingRect(QRect(0, 0, card.width() - 20, 400), int(Qt.TextFlag.TextWordWrap), note)
         note_h = min(nr.height() + 4, card.height() * 0.3)
         p.setFont(note_font)
@@ -200,8 +206,8 @@ class LocalDetailCanvas(QWidget):
         for s in d.segments:
             a, b = P(*s.p0), P(*s.p1)
             self._hits.append((s.id, a, b))
-            if s.id == self._hover:
-                p.setPen(QPen(QColor('#f59e0b'), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            if s.id == self._hover or s.id in self._pending:
+                p.setPen(QPen(QColor('#fbbf24' if s.id not in self._pending else '#f59e0b'), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(a, b)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(_OUTLINE)

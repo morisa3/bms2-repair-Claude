@@ -47,11 +47,10 @@ def detail_title(key: str, *, steel: bool = False, merged: bool = False) -> str:
 
 @dataclass
 class RailSegment:
-    """護欄外形的一段（可點選）；strip＝選取時的剖面線範圍。"""
+    """護欄外形的一段（可點選）。"""
     id: str
     p0: tuple[float, float]
     p1: tuple[float, float]
-    strip: list[tuple[float, float]]
 
 
 @dataclass
@@ -230,13 +229,30 @@ def railing_outline(sec: SectionModel) -> tuple[list[tuple[float, float]], dict]
 def rail_segments(sec: SectionModel) -> list[RailSegment]:
     """護欄可點選的線段（不含貼在橋面上的底邊）；id 帶護欄型式，換型式後舊選取自動失效。"""
     pts, m = railing_outline(sec)
-    inner = _offset(pts, -STRIP_M)
-    for end, nb in ((0, 1), (-1, -2)):         # 兩端沿側面延伸到橋面，斜面時剖面線不超出底邊
-        (x0, y0), (x1, y1) = inner[end], inner[nb]
-        if abs(y1 - y0) > 1e-6:
-            inner[end] = (x0 + (x1 - x0) * (0.0 - y0) / (y1 - y0), 0.0)
-    return [RailSegment(f'{m["kind"]}:{i}', pts[i], pts[i + 1], [pts[i], pts[i + 1], inner[i + 1], inner[i]])
-            for i in range(len(pts) - 1)]
+    return [RailSegment(f'{m["kind"]}:{i}', pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+
+
+def rail_repair_bands(sec: SectionModel, selected) -> list[list[tuple[float, float]]]:
+    """已選護欄線段的修補帶：等厚、兩端垂直於線段；相鄰線段連成一條，轉角斜接。"""
+    pts, _m = railing_outline(sec)
+    on = [s.id in (selected or ()) for s in rail_segments(sec)]
+    out, i = [], 0
+    while i < len(on):
+        if not on[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(on) and on[j]:
+            j += 1
+        path = pts[i:j + 1]
+        inner = _offset(path, -STRIP_M)
+        for end, nb, at_deck in ((0, 1, i == 0), (-1, -2, j == len(on))):     # 接橋面的端部：沿側面收到橋面，不超出底邊
+            (x0, y0), (x1, y1) = inner[end], inner[nb]
+            if at_deck and abs(y1 - y0) > 1e-6:
+                inner[end] = (x0 - (x1 - x0) * y0 / (y1 - y0), 0.0)
+        out.append(path + inner[::-1])
+        i = j
+    return out
 
 
 # ── 標註彎折 → 圖面 ──────────────────────────────────────────────────────
@@ -262,6 +278,21 @@ def annotation_bends(anns, plan=None) -> dict[str, tuple[float, float]]:
         p = out.get(key, (0.0, 0.0))
         out[key] = (max(p[0], l), max(p[1], r))
     return out
+
+
+def annotation_slab_width(anns, plan) -> float:
+    """平面圖上緊貼橋緣的橋面板左／右端標註（S1-L、S1-R）實際寬度（m），多處取最大值；沒有時回傳 0。"""
+    fw = float(getattr(plan, 'full_width_m', 0.0) or 0.0)
+    best = 0.0
+    for a in anns or []:
+        code = str(a.component_code or '').strip()
+        side = re.match(r'^S\d+-([LR])$', code)
+        if a.view != VIEW_PLAN or not (side or (max(a.wrap_left_m, a.wrap_right_m) > 0 and re.match(r'^\d+S\d', code))):
+            continue
+        at_left, at_right = a.x <= 0.06, fw > 0 and a.x + a.width >= fw - 0.06
+        if at_left != at_right and (side is None or (side.group(1) == 'L') == at_left):
+            best = max(best, float(a.width))
+    return best
 
 
 def resolve_repair(key: str, position: str = '', bend_cm: float = 0.0,
@@ -409,10 +440,8 @@ def _add_railing(d: DetailDrawing, sec: SectionModel, y0: float, selected, *, di
         for i in range(m['pipe_count']):
             d.circles.append((cx + 0.085, y0 + h + m['pipe_h'] * (i + 1) / m['pipe_count'] - 0.07, 0.057))
     for s in rail_segments(sec):
-        seg = RailSegment(s.id, (s.p0[0], s.p0[1] + y0), (s.p1[0], s.p1[1] + y0), [(x, y + y0) for x, y in s.strip])
-        d.segments.append(seg)
-        if s.id in (selected or ()):
-            d.hatches.append(seg.strip)
+        d.segments.append(RailSegment(s.id, (s.p0[0], s.p0[1] + y0), (s.p1[0], s.p1[1] + y0)))
+    d.hatches += [[(x, y + y0) for x, y in band] for band in rail_repair_bands(sec, selected)]
     if not dims:
         return
     xs, ys = _chain((x for x, _y in pts), 0.045), _chain((y for _x, y in pts), 0.06)
@@ -432,7 +461,7 @@ def _add_railing(d: DetailDrawing, sec: SectionModel, y0: float, selected, *, di
 RAIL_NOTE = '護欄混凝土修補範圍應視現況調整，以修補表面混凝土破裂處為原則，依實作數量結算。'
 
 
-def _build_slab(sec: SectionModel, bend: float, selected, merge: bool) -> DetailDrawing:
+def _build_slab(sec: SectionModel, bend: float, selected, merge: bool, width: float = 0.0) -> DetailDrawing:
     g = _first_girder(sec, both_haunch=False)
     d = DetailDrawing(KEY_SLAB, detail_title(KEY_SLAB, merged=merge))
     t = g.deck_t if g else float(sec.deck_thickness or 0.25)
@@ -444,27 +473,28 @@ def _build_slab(sec: SectionModel, bend: float, selected, merge: bool) -> Detail
         d.outlines.append([(cx - x, -y) for x, y in le] + [(cx + x, -y) for x, y in reversed(re_)])
         if dep < g.h:
             d.hbreaks.append((cx - le[-1][0] - 0.06, cx + re_[-1][0] + 0.06, -dep))
-        repair_w = g.cant
+        repair_w = min(width, g.cant) if width > 0.02 else g.cant        # 有緊貼橋緣的標註時依標註寬度
         d.labels.append((cx, -dep * 0.55, '主梁'))
     else:
-        cut, repair_w = 1.2, 0.8
+        repair_w = width if width > 0.02 else 0.8
+        cut = max(1.2, repair_w + BREAK_EXT_M)
     d.outlines.append([(0.0, 0.0), (cut, 0.0), (cut, t), (0.0, t)])
     d.vbreaks.append((cut, -0.06, t + 0.06))
     up = min(bend, t)
     d.hatches.append(_band([(repair_w, 0.0), (0.0, 0.0), (0.0, up)], -STRIP_M))
-    d.labels.append(((repair_w + cut) / 2.0 if g is None else repair_w * 0.6, t / 2.0, '頂板' if sec.is_culvert else '橋面板'))
+    d.labels.append(((repair_w + cut) / 2.0 if g is None else g.cant * 0.6, t / 2.0, '頂板' if sec.is_culvert else '橋面板'))
     _add_railing(d, sec, t, selected if merge else (), dims='above' if merge else '')
     if not merge:
         d.segments = []
     x_edge = min(0.0, min(x for x, _y in railing_outline(sec)[0]))
     d.vdims.append((0.0, up, x_edge, 0, f'h={cm_text(up)}'))
     d.vdims.append((0.0, t, x_edge, 1, cm_text(t)))
-    if g is not None and g.cant > 0.05:
+    if width > 0.02 or (g is not None and g.cant > 0.05):
         if merge:
             tier = max((n for *_a, n, u, _s in d.hdims if u), default=-1) + 1
-            d.hdims.append((0.0, g.cant, d.bbox()[3], tier, True, cm_text(g.cant)))
+            d.hdims.append((0.0, repair_w, d.bbox()[3], tier, True, cm_text(repair_w)))
         else:
-            d.hdims.append((0.0, g.cant, 0.0, 0, False, cm_text(g.cant)))
+            d.hdims.append((0.0, repair_w, 0.0, 0, False, cm_text(repair_w)))
     d.note = f'註:橋面板側面修補高度h應視現況調整，以修補表面混凝土破裂處為原則(平均{cm_text(up)}cm)，依實作數量結算。'
     if merge:
         d.note += RAIL_NOTE
@@ -482,7 +512,7 @@ def _build_railing(sec: SectionModel, selected) -> DetailDrawing:
 
 def build_local_detail(key: str, sec: SectionModel, plan=None, *, position: str = '', bend_cm: float = 0.0,
                        ann_bend: tuple[float, float] | None = None, rail_selected=(),
-                       merge_railing: bool = False) -> DetailDrawing | None:
+                       merge_railing: bool = False, slab_width: float = 0.0) -> DetailDrawing | None:
     """產生一張局部斷面圖；此橋型沒有該構件時回傳 None。"""
     pos, left, right = resolve_repair(key, position, bend_cm, ann_bend)
     if key in (KEY_DIA_MID, KEY_DIA_END):
@@ -490,7 +520,7 @@ def build_local_detail(key: str, sec: SectionModel, plan=None, *, position: str 
     if key == KEY_GIRDER:
         return _build_girder(sec, left, right)
     if key == KEY_SLAB:
-        return _build_slab(sec, max(left, right), rail_selected, merge_railing)
+        return _build_slab(sec, max(left, right), rail_selected, merge_railing, slab_width)
     if key == KEY_RAIL:
         return _build_railing(sec, rail_selected)
     return None
@@ -512,15 +542,16 @@ def available_details(sec: SectionModel, plan=None) -> list[str]:
     return out
 
 
-def drawing_from_layout(key: str, sec: SectionModel, plan, layout, bends: dict) -> DetailDrawing | None:
+def drawing_from_layout(key: str, sec: SectionModel, plan, layout, bends: dict, slab_width: float = 0.0) -> DetailDrawing | None:
     """依排版設定（修補位置、彎折長度、護欄線段、合併）與標註彎折產生圖面；畫面與 DXF 共用。"""
     return build_local_detail(
         key, sec, plan, position=str(layout.detail_positions.get(key, '')), bend_cm=layout.detail_bend(key),
-        ann_bend=bends.get(key), rail_selected=layout.detail_rail_segments, merge_railing=layout.detail_merge_railing)
+        ann_bend=bends.get(key), rail_selected=layout.detail_rail_segments, merge_railing=layout.detail_merge_railing,
+        slab_width=slab_width)
 
 
 __all__ = [
     'KEY_DIA_MID', 'KEY_DIA_END', 'KEY_GIRDER', 'KEY_SLAB', 'KEY_RAIL', 'POSITIONS', 'DEFAULT_BEND_CM',
-    'DetailDrawing', 'RailSegment', 'annotation_bends', 'available_details', 'build_local_detail', 'cm_text',
-    'detail_title', 'drawing_from_layout', 'rail_segments', 'railing_detail_metrics', 'railing_outline', 'resolve_repair',
+    'DetailDrawing', 'RailSegment', 'annotation_bends', 'annotation_slab_width', 'available_details', 'build_local_detail', 'cm_text',
+    'detail_title', 'drawing_from_layout', 'rail_repair_bands', 'rail_segments', 'railing_detail_metrics', 'railing_outline', 'resolve_repair',
 ]

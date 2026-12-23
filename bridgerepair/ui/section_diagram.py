@@ -31,7 +31,7 @@ from .deck_plan_canvas import DeckPlanCanvas
 from .pier_canvas import PierElevationCanvas
 from ..core.local_detail import (
     DEFAULT_BEND_CM, KEY_DIA_END, KEY_DIA_MID, KEY_GIRDER, KEY_RAIL, KEY_SLAB, POSITIONS,
-    annotation_bends, available_details, build_local_detail, detail_title, resolve_repair,
+    annotation_bends, annotation_slab_width, available_details, build_local_detail, detail_title, rail_segments, resolve_repair,
 )
 from .local_detail_canvas import LocalDetailCanvas
 from .side_view_canvas import SideElevationCanvas
@@ -410,7 +410,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._local_extra: dict[str, QWidget] = {}
         self._local_positions: dict[str, str] = {}      # 使用者選過的修補位置（未選＝依標註或預設）
         self._local_bends: dict[str, int] = {}
-        self._local_rail_segments: list[str] = []
+        self._local_rail_segments: list[str] = []       # 已確認（畫剖面線並出圖）的護欄線段
+        self._local_rail_picks: list[str] = []          # 已點選、待按「確認範圍」的線段
         for row, (_r, d_key, d_lbl) in enumerate(LOCAL_DETAIL_SPECS, 1):
             cb = QCheckBox(d_lbl)
             cb.setToolTip(f'勾選後顯示「{d_lbl}」並加入出圖排版清單')
@@ -439,17 +440,22 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 self._local_bend_spins[d_key] = sp
                 grid.addWidget(sp, row, 2)
             else:
-                hint = QLabel('在下方圖面點選線段')
+                hint = QLabel('在下方圖面點選線段（可多選）')
                 hint.setStyleSheet('color:#64748b;')
                 self._local_extra[d_key + ':hint'] = hint
                 grid.addWidget(hint, row, 1)
         rail_row = [k for _r, k, _l in LOCAL_DETAIL_SPECS].index(KEY_RAIL) + 1
         slab_row = [k for _r, k, _l in LOCAL_DETAIL_SPECS].index(KEY_SLAB) + 1
+        self.local_rail_ok_btn = QPushButton('確認範圍')
+        self.local_rail_ok_btn.setToolTip('把已點選的護欄線段畫上修補剖面線（相鄰線段連成一條），並同步到出圖')
+        self.local_rail_ok_btn.clicked.connect(lambda: self._set_rail_segments(self._local_rail_picks))
+        self._local_extra[KEY_RAIL + ':ok'] = self.local_rail_ok_btn
+        grid.addWidget(self.local_rail_ok_btn, rail_row, 2)
         self.local_rail_clear_btn = QPushButton('清除線段')
         self.local_rail_clear_btn.setToolTip('取消全部已點選的護欄剖面線')
         self.local_rail_clear_btn.clicked.connect(lambda: self._set_rail_segments([]))
         self._local_extra[KEY_RAIL] = self.local_rail_clear_btn
-        grid.addWidget(self.local_rail_clear_btn, rail_row, 2)
+        grid.addWidget(self.local_rail_clear_btn, rail_row, 3, Qt.AlignmentFlag.AlignLeft)
         self.local_merge_chk = QCheckBox('與橋護欄斷面圖合併')
         self.local_merge_chk.setToolTip('橋面板懸臂端與橋護欄畫成一張圖，尺寸改標在上方與左側')
         self.local_merge_chk.toggled.connect(self._on_local_detail_toggled)
@@ -495,7 +501,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             on = dk in avail
             cb.setText(detail_title(dk, steel=bool(model.is_steel)))
             for w in (cb, self._local_pos_boxes.get(dk), self._local_bend_spins.get(dk), self._local_extra.get(dk),
-                      self._local_extra.get(dk + ':hint'), self._local_src_lbls.get(dk)):
+                      self._local_extra.get(dk + ':hint'), self._local_extra.get(dk + ':ok'), self._local_src_lbls.get(dk)):
                 if w is not None:
                     w.setVisible(on)
             if not on and cb.isChecked():
@@ -524,12 +530,20 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._on_local_detail_toggled()
 
     def _on_rail_segment_clicked(self, seg_id: str):
-        cur = list(self._local_rail_segments)
+        cur = self._local_rail_picks
         cur.remove(seg_id) if seg_id in cur else cur.append(seg_id)
-        self._set_rail_segments(cur)
+        self._show_rail_picks()
+
+    def _show_rail_picks(self):
+        """標示已點選的線段；與已確認範圍不同時才可按「確認範圍」。"""
+        valid = {s.id for s in rail_segments(self._model)}
+        picks, done = set(self._local_rail_picks) & valid, set(self._local_rail_segments) & valid
+        self.local_detail_canvas.set_pending_segments(picks if picks != done else ())
+        self.local_rail_ok_btn.setEnabled(picks != done)
+        self.local_rail_ok_btn.setText(f'確認範圍（{len(picks)} 段）' if picks != done else '確認範圍')
 
     def _set_rail_segments(self, ids: list[str]):
-        self._local_rail_segments = list(ids)
+        self._local_rail_segments, self._local_rail_picks = list(ids), list(ids)
         self._on_local_detail_toggled()
 
     def _refresh_local_details(self):
@@ -563,10 +577,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 continue
             d = build_local_detail(
                 key, self._model, plan, position=self._local_positions.get(key, ''), bend_cm=self._local_bends.get(key, 0),
-                ann_bend=bends.get(key), rail_selected=self._local_rail_segments, merge_railing=self.local_merge_chk.isChecked())
+                ann_bend=bends.get(key), rail_selected=self._local_rail_segments, merge_railing=self.local_merge_chk.isChecked(),
+                slab_width=annotation_slab_width(self._annotations, plan))
             if d is not None:
                 out.append(d)
         self.local_detail_canvas.set_drawings(out)
+        self._show_rail_picks()
 
     def _on_local_detail_toggled(self, *_):
         self._refresh_local_details()
@@ -595,6 +611,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                                  if v in [p for p, _l in POSITIONS.get(k, ())]}
         self._local_bends = {**plan.detail_bend_cm, KEY_GIRDER: plan.detail_h_girder_cm, KEY_SLAB: plan.detail_h_slab_cm}
         self._local_rail_segments = list(plan.detail_rail_segments)
+        self._local_rail_picks = list(plan.detail_rail_segments)
         self.local_merge_chk.blockSignals(True)
         self.local_merge_chk.setChecked(plan.detail_merge_railing)
         self.local_merge_chk.blockSignals(False)
