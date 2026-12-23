@@ -18,7 +18,7 @@ from ..core.pier import (
 )
 from ..core.section import SectionModel, fmt_num, side_railing_lines
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
-from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform, stack_tag
 from .canvas_common import (
     _BEARING_FILL,
     _BG,
@@ -528,6 +528,7 @@ class SideElevationCanvas(QWidget):
         # 平面圖缺失 90° 轉折到側面的範圍（主梁側面 H／懸臂端面 h）
         tf = self.overlay.transform()
         strips = getattr(self, '_wrap_strips', [])
+        self.overlay.reserved_tags = []
         if tf is not None and strips:
             p.save()
             font = QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold)
@@ -542,14 +543,14 @@ class SideElevationCanvas(QWidget):
                 p.setBrush(QBrush(QColor(220, 38, 38, 120 if hl else 70), Qt.BrushStyle.BDiagPattern))
                 p.setPen(QPen(QColor('#dc2626'), 2.2 if hl else 1.3))
                 p.drawRect(r)
-                lbl_txt = f'{tag} 側面 {fmt_num(sh_m * 100, 0)}cm'
+                lbl_txt = item[6] if len(item) >= 7 else tag      # No.2 3G1-4L~6L
                 tw = fm.horizontalAdvance(lbl_txt) + 6
                 th = fm.height() + 2
                 lx = max(rect.left() + 4, min(rect.right() - tw - 4, r.left()))
                 ly = r.top() - th - 2
                 if ly < rect.top() + 22:
                     ly = r.bottom() + 2
-                pill = QRectF(lx, ly, tw, th)
+                pill = stack_tag(QRectF(lx, ly, tw, th), self.overlay.reserved_tags)
                 p.setBrush(QColor(255, 255, 255, 220))
                 p.setPen(QPen(QColor('#fca5a5'), 0.8))
                 p.drawRoundedRect(pill, 2.5, 2.5)

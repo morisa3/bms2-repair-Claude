@@ -10,7 +10,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
@@ -33,6 +33,10 @@ from ..core.annotations import (
     DefectAnnotation,
     detect_plan_component,
     plan_part_of,
+    side_ann_tag,
+    side_group_match,
+    side_note_on_plan,
+    side_notes_for_plan,
     snap_val,
 )
 
@@ -153,6 +157,15 @@ class WorldTransform:
         return QRectF(p1, p2).normalized()
 
 
+def stack_tag(rect: QRectF, placed: list[QRectF]) -> QRectF:
+    """標示與已畫出者重疊時往上錯開，並記入 placed。"""
+    r = QRectF(rect)
+    while any(r.intersects(q) for q in placed):
+        r.translate(0.0, -(r.height() + 2.0))
+    placed.append(r)
+    return r
+
+
 class InteractiveAnnotationOverlay(QObject):
     """附加於單一 QWidget 畫布上的即時拖動與縮放標註控制器。"""
 
@@ -161,6 +174,7 @@ class InteractiveAnnotationOverlay(QObject):
     annotation_changed = Signal(str)          # modified ann.id
     drag_started = Signal()                   # 開始拖曳（供 Undo 快照）
     edit_requested = Signal(str)              # 連點兩下：開啟備註視窗（ann.id）
+    pressed = Signal()                       # 畫布被點按（左右並覽時用來判斷目前操作的視圖）
     context_menu_requested = Signal(object, str)  # (global QPoint, hit ann.id or '')
     delete_requested = Signal()
     duplicate_requested = Signal()
@@ -193,6 +207,8 @@ class InteractiveAnnotationOverlay(QObject):
         self._transform: WorldTransform | None = None
         self._plan_model = None
         self._plan_part, self._plan_parts = '', ()
+        self.span_length_m = 0.0                # 側視圖：目前跨長（右側視圖里程換算用）
+        self.reserved_tags: list[QRectF] = []   # 側視圖：已畫出的彎折側面標示，其他標示避開
         self._group_filter: str | None = None   # None=全部, ''=未分組, '1G2'=僅顯示該主梁/分組
         self._group_exclude: frozenset[str] = frozenset()   # 不顯示的分組（例 橫斷面未顯示橋台時排除 A1／A2）
         self.component_detector = None          # 非平面圖的構件自動判讀 callable(x, y, w, h) -> code
@@ -523,7 +539,8 @@ class InteractiveAnnotationOverlay(QObject):
             out = [a for a in self._items if a.view == self._view_kind]
         if self._group_filter is not None:
             gf = self._group_filter
-            out = [a for a in out if (a.output_group or '') == gf]
+            side = self._view_kind in ('side_left', 'side_right')
+            out = [a for a in out if (side_group_match(a, gf) if side and gf else (a.output_group or '') == gf)]
         if self._group_exclude:
             out = [a for a in out if (a.output_group or '') not in self._group_exclude]
         if self._plan_part and self._view_kind == VIEW_PLAN:
@@ -545,7 +562,8 @@ class InteractiveAnnotationOverlay(QObject):
             return
         vis = self.visible_items()
         ext_lines = self.visible_extension_lines()
-        if not vis and not ext_lines and not self._mirror_active and not self._line_active:
+        notes = self._side_notes() if self.show_callouts else []
+        if not vis and not notes and not ext_lines and not self._mirror_active and not self._line_active:
             return
 
         p.save()
@@ -554,8 +572,9 @@ class InteractiveAnnotationOverlay(QObject):
         # 1b. 構件邊緣磁吸即時導引線（青色虛線）
         if self._drag_mode and any(v is not None for v in self._active_snap_guides):
             self._paint_snap_guides(p, tf)
-        if vis and self.show_callouts:
-            self._paint_callouts(p, tf, vis)
+        if (vis or notes) and self.show_callouts:
+            self._paint_callouts(p, tf, vis, notes)
+        tag_rects = list(self.reserved_tags)
         sel_set = set(self._selected_ids)
         if self._selected_id:
             sel_set.add(self._selected_id)
@@ -585,7 +604,7 @@ class InteractiveAnnotationOverlay(QObject):
                 p.drawRect(r)
                 _tree(p, r)
                 badge_bg = _VEG_BADGE
-            elif rtype == REPAIR_TYPE_CLEAN or ann.leader_side == 'center':
+            elif rtype == REPAIR_TYPE_CLEAN or (ann.leader_side == 'center' and not side_note_on_plan(ann)):
                 # 橋面清理（算座）或指定「雙引線置中」：0° 左右拉雙引線、90° 橫向則上下拉雙引線，完整顯示 No.x 與敘述說明
                 from ..core.cad_export import format_group_callout
                 lbl_txt = format_group_callout([ann], tf.max_x_m)
@@ -660,12 +679,15 @@ class InteractiveAnnotationOverlay(QObject):
             # 角落標籤徽章
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
             fm = QFontMetrics(p.font())
-            tag = ann.short_label()
+            side_tag = side_note_on_plan(ann)
+            tag = side_ann_tag(ann, self.span_length_m or tf.max_x_m) if side_tag else ann.short_label()
             tw = fm.horizontalAdvance(tag) + 8
             th = fm.height() + 3
             bx = r.left()
             by = r.top() - th - 2 if r.top() - th - 2 >= 24 else r.top() + 2
             badge_rect = QRectF(bx, by, tw, th)
+            if side_tag:
+                badge_rect = stack_tag(badge_rect, tag_rects)
             p.setBrush(badge_bg)
             p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(badge_rect, 3, 3)
@@ -852,7 +874,27 @@ class InteractiveAnnotationOverlay(QObject):
                 p.drawRect(gr)
         p.restore()
 
-    def _paint_callouts(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation]):
+    def _side_notes(self) -> list[DefectAnnotation]:
+        """下構平面圖：側視圖的側面標註也在此寫引線說明（與同編號者併成一則）。"""
+        if self._view_kind != VIEW_PLAN or self._plan_model is None:
+            return []
+        spans = range(1, len(self._full_bridge_spans) + 1) if len(self._full_bridge_spans) >= 2 else (self._span_index,)
+        out = []
+        for i in spans:
+            pm = self._plan_model
+            if len(self._full_bridge_spans) >= 2:
+                pm = replace(pm, span_length_m=self._full_bridge_spans[i - 1])
+            out += side_notes_for_plan(self._items, i, pm)
+        if self._plan_part:
+            out = [a for a in out if plan_part_of(a, self._plan_parts) == self._plan_part]
+        return out
+
+    def _callout_sources(self, group: list[DefectAnnotation]) -> list[DefectAnnotation]:
+        """引線群組對應的實際標註（側視圖投影的副本換回原標註），拖曳引線時寫回。"""
+        by_id = {a.id: a for a in self._items}
+        return [by_id.get(a.id, a) if a.from_side else a for a in group]
+
+    def _paint_callouts(self, p: QPainter, tf: WorldTransform, vis: list[DefectAnnotation], notes=()):
         """與 DXF 相同的配置：連續尺寸（cm）＋同引線群組共用引線＋圖面右側說明文字（防底部裁切）。"""
         from ..core.cad.callouts import wrap_formula_lines, wrap_text_lines
         from ..core.cad_export import format_group_callout
@@ -899,11 +941,12 @@ class InteractiveAnnotationOverlay(QObject):
 
         # 引線說明（依目前出圖比例尺 1:50/1:100/1:200 與 WorldTransform 換算真實 CAD 字高與 MTEXT 欄寬）
         groups: dict[str, list[DefectAnnotation]] = {}
-        for a in vis:
-            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or a.leader_side == 'center':
+        for a in [*(v for v in vis if not side_note_on_plan(v)), *notes]:
+            if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or (a.leader_side == 'center' and not a.from_side):
                 continue
             groups.setdefault(callout_group_key(a), []).append(a)
         if not groups:
+            self._callout_rects = []
             p.restore()
             return
         callout_font, wrap_w_px = self._callout_font_and_wrap(tf)
@@ -1124,6 +1167,8 @@ class InteractiveAnnotationOverlay(QObject):
         return None
 
     def eventFilter(self, obj, event):
+        if obj is self._canvas and event.type() == QEvent.Type.MouseButtonPress:
+            self.pressed.emit()
         if obj is not self._canvas or not self._enabled or self._transform is None:
             return False
         et = event.type()
@@ -1357,7 +1402,7 @@ class InteractiveAnnotationOverlay(QObject):
             px_per_y = self._transform.sx if self._transform.rotation_deg in (90, 270) else self._transform.sy
             ndx = max(-15.0, min(15.0, snap_val(self._drag_callout_orig_dxy[0] + dpx / max(px_per_x, 1e-6), step)))
             ndy = max(-12.0, min(12.0, snap_val(self._drag_callout_orig_dxy[1] - dpy / max(px_per_y, 1e-6), step)))
-            for a in self._drag_callout:
+            for a in self._drag_callout + [s for s in self._callout_sources(self._drag_callout) if s not in self._drag_callout]:
                 a.leader_dx = ndx
                 a.leader_dy = ndy
             self._canvas.update()
@@ -1439,7 +1484,7 @@ class InteractiveAnnotationOverlay(QObject):
         else:
             return
         new_dx = max(-15.0, min(15.0, snap_val(new_dx, 0.1)))
-        for a in group:
+        for a in group + [s for s in self._callout_sources(group) if s not in group]:
             a.leader_side = new_side
             a.leader_dx = new_dx
 

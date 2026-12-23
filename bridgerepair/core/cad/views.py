@@ -26,7 +26,10 @@ from ..annotations import (
     on_pier,
     side_flow_tag,
     end_diaphragm_wrap_shapes,
+    side_ann_tag,
+    side_note_on_plan,
     side_wrap_strips,
+    wrap_strip_tag,
 )
 from ..abutment import (
     ABUT_CANTILEVER,
@@ -1262,6 +1265,7 @@ def _draw_side_elevation(
     # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)；a1_on_right=True 時水平鏡像 X）
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
     side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
+    tags = [(a.x, a.y, a.width, a.height, side_ann_tag(a, span_l)) for a in side_anns if side_note_on_plan(a)]
     if a1_on_right:
         side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3))) for a in side_anns]
     side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index]
@@ -1285,8 +1289,17 @@ def _draw_side_elevation(
         in_left = (rx + sw / 2.0) < ox + span_l / 2.0
         _draw_vdim(msp, rx + sw + 0.35 * k if in_left else rx - 0.35 * k, ry, ry + sh, _cm(sh),
                    ext_x=rx + sw if in_left else rx, k=k * 0.8, right=in_left, text_k=k)
-        _add_text(msp, ann_w.target_no or ann_w.id, rx + sw / 2.0, ry + sh + 0.1 * k, 0.40 * k, layer='TEXT',
-                  align=TextEntityAlignment.BOTTOM_CENTER)
+        tags.append((sx, sz, sw, sh, wrap_strip_tag(ann_w, side)))
+    # 側面缺失旁的編號與位置（No.2 3G1-4L~6L）；左右相鄰會重疊時往上錯開一行
+    th_t, placed = 0.40 * k, []
+    for tx, tz, tw, t_h, txt in sorted(tags):
+        cx = ox + ((span_l - tx - tw) if a1_on_right else tx) + tw / 2.0
+        half = 0.5 * th_t * sum(1.0 if ord(ch) > 255 else 0.75 for ch in txt)
+        base = y_gbot + tz + t_h + 0.1 * k
+        while any(cx - half < x1 and cx + half > x0 and abs(base - y) < 1.2 * th_t for x0, x1, y in placed):
+            base += 1.25 * th_t
+        placed.append((cx - half, cx + half, base))
+        _add_text(msp, txt, cx, base, th_t, layer='TEXT', align=TextEntityAlignment.BOTTOM_CENTER)
 
     side_name = '右側視圖' if side == 'right' else '左側視圖'
     ftag = side_flow_tag(flow_direction, side)

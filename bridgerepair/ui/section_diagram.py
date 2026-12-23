@@ -15,7 +15,7 @@ from ..core.annotations import (
     FLOW_CHOICES, FLOW_NONE,
     PIER_VIEWS, PLAN_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction,
-    SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_wrap_strips, wrap_side_labels,
+    SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_wrap_strips, wrap_side_labels, wrap_strip_tag,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
@@ -672,6 +672,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             c.set_show_railing(False)
         self.girder_left_zoom.setVisible(mode in ('both', 'left'))
         self.girder_right_zoom.setVisible(mode in ('both', 'right'))
+        self._refresh_ann_inspector()
 
     def _on_girder_only_changed(self):
         gcode = str(self.girder_only_box.currentData() or '').strip()
@@ -681,6 +682,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.girder_right_canvas.set_show_railing(False)
         self._refresh_wrap_strips()
         self._sync_overlays()
+        self._refresh_ann_inspector()
 
     def _build_layout_tab(self):
         """Tab 5：出圖排版預覽（鎖定 乾淨圖框.dxf 實測 79.4×55.4 @ 1:100 圖框）。"""
@@ -690,12 +692,50 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
 
+    def _side_canvases(self) -> tuple[SideElevationCanvas, ...]:
+        """橋跨側視圖與主梁兩側視圖的四個畫布（編輯功能相同）。"""
+        return self.side_canvas, self.side_canvas_right, self.girder_left_canvas, self.girder_right_canvas
+
+    def _edit_overlays(self) -> list[InteractiveAnnotationOverlay]:
+        return [c.overlay for c in (self.bridge_canvas, self.plan_canvas, self.pier_canvas, *self._side_canvases())]
+
+    def _active_side(self) -> str:
+        """側視圖分頁目前操作的一側；左右並覽時為最後點按的視圖。"""
+        if self.diagram_tabs.currentIndex() == TAB_GIRDER_SIDE:
+            mode = str(self.girder_view_box.currentData() or 'both')
+        else:
+            mode = str(self.side_view_box.currentData() or 'left')
+            if mode != 'both':
+                return self.side_canvas.side()
+        return self._active_side_pane if mode == 'both' else mode
+
+    def _side_canvas_and_zoom(self, side: str) -> tuple[SideElevationCanvas, ZoomArea]:
+        """目前側視圖分頁中，顯示 side（left／right）的畫布與縮放區。"""
+        if self.diagram_tabs.currentIndex() == TAB_GIRDER_SIDE:
+            return (self.girder_right_canvas, self.girder_right_zoom) if side == 'right' else (self.girder_left_canvas, self.girder_left_zoom)
+        if side == 'right' and self.side_canvas.side() != 'right':
+            return self.side_canvas_right, self.side_zoom_right
+        return self.side_canvas, self.side_zoom
+
+    def _side_girder_code(self) -> str:
+        """側視圖分頁目前指定的主梁；橋跨側視圖選「全橋外側」時為空白。"""
+        box = self.girder_only_box if self.diagram_tabs.currentIndex() == TAB_GIRDER_SIDE else self.side_girder_box
+        return str(box.currentData() or '').strip()
+
+    def _on_side_pane_pressed(self, canvas: SideElevationCanvas):
+        if self._active_side_pane != canvas.side():
+            self._active_side_pane = canvas.side()
+            self._refresh_ann_inspector()
+
+    def _cancel_side_pick(self):
+        for c in self._side_canvases():
+            c.overlay.cancel_pick_mode(emit=False)
+
     def _sync_overlay_sheet_scale(self, plan=None):
         """將出圖排版比例尺（1:50/1:100/1:200）同步給各製圖畫布，使引線文字與 CAD 實際佔比一致。"""
         p = plan if plan is not None else (self.layout_composer.plan() if hasattr(self, 'layout_composer') else None)
         sc = int(getattr(p, 'scale', 100) or 100)
-        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay,
-                   self.side_canvas.overlay, self.side_canvas_right.overlay):
+        for ov in self._edit_overlays():
             ov.set_sheet_scale(sc)
 
     def _on_sheet_layout_changed_internal(self, plan):
@@ -707,8 +747,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _connect_overlays(self):
         """綁定各畫布的互動標註控制器（橫斷面、平面、橋墩、左右側視）與縮放倍率同步。"""
-        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay,
-                   self.side_canvas.overlay, self.side_canvas_right.overlay):
+        for ov in self._edit_overlays():
             ov.selection_changed.connect(self._on_overlay_selection_changed)
             ov.multi_selection_changed.connect(self._on_overlay_multi_selection_changed)
             ov.annotation_changed.connect(self._on_overlay_annotation_changed)
@@ -723,10 +762,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             ov.extension_line_added.connect(self._on_extension_line_added)
             ov.extension_line_deleted.connect(self.delete_extension_line)
             ov.component_picked.connect(self._on_component_picked)
+        for sc in self._side_canvases():
+            sc.overlay.pressed.connect(lambda _c=sc: self._on_side_pane_pressed(_c))
+            sc.overlay.pick_mode_cancelled.connect(self._cancel_side_pick)
         self.annotations_changed.connect(self._on_annotations_changed_internal)
         self.plan_canvas.flow_offset_changed.connect(lambda _dx, _dy: self.annotations_changed.emit(list(self._annotations)))
         # Ctrl+滾輪縮放時即時同步上方倍率顯示（雙側視圖並覽同步縮放）
-        for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right):
+        for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right,
+                    self.girder_left_zoom, self.girder_right_zoom):
             _za.zoom_changed.connect(self._on_zoom_area_changed)
 
     def show_tab(self, index: int):
@@ -767,11 +810,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
         if idx == TAB_PIER:
             return VIEW_PIER_BACK if self.pier_is_back() else VIEW_PIER
-        if idx == TAB_SIDE:
-            mode = str(self.side_view_box.currentData() or 'left')
-            if mode == 'both':
-                return VIEW_SIDE_RIGHT if self._active_side_pane == 'right' else VIEW_SIDE_LEFT
-            return VIEW_SIDE_RIGHT if self.side_canvas.side() == 'right' else VIEW_SIDE_LEFT
+        if idx in (TAB_SIDE, TAB_GIRDER_SIDE):
+            return VIEW_SIDE_RIGHT if self._active_side() == 'right' else VIEW_SIDE_LEFT
         return VIEW_SECTION
 
     def _fill_plan_layer_box(self, parts: list[str]):
@@ -1366,6 +1406,16 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             self.pier_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
             p.end()
+        elif tab_idx == TAB_GIRDER_SIDE:
+            shown = [c for c, z in ((self.girder_left_canvas, self.girder_left_zoom), (self.girder_right_canvas, self.girder_right_zoom))
+                     if not z.isHidden()]
+            pix = QPixmap(1200, 620 * len(shown))
+            pix.fill(_BG)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            for i, c in enumerate(shown):
+                c.render_to(p, QRectF(0, 620 * i, 1200, 620).toRect())
+            p.end()
         elif tab_idx == TAB_SIDE:
             pix = QPixmap(1200, 720)
             pix.fill(_BG)
@@ -1478,7 +1528,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def refresh_theme(self):
         for canvas in (
             self.bridge_canvas, self.detail_canvas, self.plan_canvas,
-            self.pier_canvas, self.side_canvas,
+            self.pier_canvas, *self._side_canvases(),
         ):
             canvas.update()
         self.layout_composer.refresh_theme()
@@ -1492,8 +1542,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.annotate_btn.blockSignals(True)
             self.annotate_btn.setChecked(self._annotate_mode)
             self.annotate_btn.blockSignals(False)
-        for ov in (self.bridge_canvas.overlay, self.plan_canvas.overlay, self.pier_canvas.overlay,
-                   self.side_canvas.overlay, self.side_canvas_right.overlay):
+        for ov in self._edit_overlays():
             ov.set_enabled(self._annotate_mode)
         is_layout = self.diagram_tabs.currentIndex() in (TAB_LAYOUT, TAB_ABUT)
         self.ann_panel.setVisible(
@@ -1725,7 +1774,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.sec_abut_end_box.setVisible(show_ab and self.diagram_tabs.currentIndex() == TAB_SECTION)
         self._refresh_section_abutment()
         # 切換橋梁時一律恢復各畫布縮放至 100%，避免前一座橋的放大倍率殘留造成比例失真
-        for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right):
+        for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right,
+                    self.girder_left_zoom, self.girder_right_zoom):
             _za.reset_zoom()
         if hasattr(self, 'zoom_lbl'):
             self.zoom_lbl.setText('100%')
@@ -1790,8 +1840,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             return self.plan_canvas.overlay
         if idx == TAB_PIER:
             return self.pier_canvas.overlay
-        if idx == TAB_SIDE:
-            return self.side_canvas.overlay
+        if idx in (TAB_SIDE, TAB_GIRDER_SIDE):
+            return self._side_canvas_and_zoom(self._active_side())[0].overlay
         return None
 
     def _ref_width_for_view(self, view: str) -> float:
@@ -1828,7 +1878,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _current_view_items(self) -> list[DefectAnnotation]:
         v = self._current_view_kind()
         si = self.current_span_index()
-        if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+        if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            out = self._active_overlay().visible_items()
+        elif v in PLAN_VIEWS:
             out = [a for a in self._annotations if a.view == v and a.span_index == si]
         elif v in PIER_VIEWS:
             out = self.pier_canvas.overlay.visible_items()
@@ -1861,10 +1913,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.bridge_canvas.overlay.component_detector = self.bridge_canvas.detect_component
         self.bridge_canvas.overlay.snap_edges_provider = self._section_snap_edges
         self.pier_canvas.overlay.snap_edges_provider = self._pier_snap_edges
-        for sc in (self.side_canvas, self.side_canvas_right):
-            sc.overlay.component_detector = (
-                lambda x, y, w, h, _c=sc: _c.detect_component(x, y, w, h, str(self.side_girder_box.currentData() or '').strip()))
-            sc.overlay.snap_edges_provider = self._side_snap_edges
         self.bridge_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
             extension_lines=exts, group_filter=sec_grp,
@@ -1879,16 +1927,18 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._annotations, span_index=self.current_pier_no(), selected_id=self._selected_ann_id, selected_ids=sel_ids,
             extension_lines=exts,
         )
-        side_gf = str(self.side_girder_box.currentData() or '') if hasattr(self, 'side_girder_box') else ''
-        side_filter = side_gf if side_gf else None
-        self.side_canvas.overlay.set_context(
-            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
-            extension_lines=exts, group_filter=side_filter,
-        )
-        self.side_canvas_right.overlay.set_context(
-            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
-            extension_lines=exts, group_filter=side_filter,
-        )
+        inner = [g.code for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)][1:-1]
+        for box, canvases in ((self.side_girder_box, self._side_canvases()[:2]), (self.girder_only_box, self._side_canvases()[2:])):
+            gc = str(box.currentData() or '').strip()
+            for sc in canvases:
+                sc.overlay.component_detector = lambda x, y, w, h, _c=sc, _g=gc: _c.detect_component(x, y, w, h, _g)
+                sc.overlay.snap_edges_provider = self._side_snap_edges
+                sc.overlay.span_length_m = float(self._plan_model.span_length_m or 15.0)
+                sc.overlay.set_context(
+                    self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
+                    extension_lines=exts, group_filter=gc or None,
+                    exclude_groups=None if gc else inner,        # 全橋外側看不到中間主梁
+                )
         self.plan_side_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id='', selected_ids=[],
             extension_lines=exts,
@@ -1903,27 +1953,31 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _current_zoom_area(self) -> ZoomArea | None:
         idx = self.diagram_tabs.currentIndex()
-        names = {TAB_SECTION: 'bridge_zoom', TAB_PLAN: 'plan_zoom', TAB_PIER: 'pier_zoom', TAB_SIDE: 'side_zoom'}
+        names = {TAB_SECTION: 'bridge_zoom', TAB_PLAN: 'plan_zoom', TAB_PIER: 'pier_zoom', TAB_SIDE: 'side_zoom', TAB_GIRDER_SIDE: 'girder_left_zoom'}
         return getattr(self, names.get(idx, ''), None) if idx in names else None
 
     def _on_zoom_area_changed(self, z: float):
         if hasattr(self, 'zoom_lbl'):
             self.zoom_lbl.setText(f'{int(round(z * 100))}%')
-        if self.diagram_tabs.currentIndex() == TAB_SIDE and self.sender() is self.side_zoom:
-            self.side_zoom_right.set_zoom(z)
+        for a, b in ((self.side_zoom, self.side_zoom_right), (self.girder_left_zoom, self.girder_right_zoom)):
+            if self.sender() in (a, b):
+                other = b if self.sender() is a else a
+                if not other.isHidden() and abs(other.zoom() - z) > 1e-6:
+                    other.set_zoom(z)
 
     def _zoom_current(self, how: str):
         za = self._current_zoom_area()
         if za is None:
             return
         {'in': za.zoom_in, 'out': za.zoom_out, 'reset': za.reset_zoom}[how]()
-        if za is self.side_zoom and hasattr(self, 'side_zoom_right') and not self.side_zoom_right.isHidden():
-            self.side_zoom_right.set_zoom(za.zoom())
+        for a, b in ((self.side_zoom, self.side_zoom_right), (self.girder_left_zoom, self.girder_right_zoom)):
+            if za is a:
+                b.set_zoom(za.zoom())
         self.zoom_lbl.setText(f'{int(round(za.zoom() * 100))}%')
 
     def _on_callout_toggled(self, on: bool):
         InteractiveAnnotationOverlay.show_callouts = bool(on)
-        for c in (self.bridge_canvas, self.plan_canvas, self.pier_canvas, self.side_canvas, self.plan_side_canvas):
+        for c in (self.bridge_canvas, self.plan_canvas, self.pier_canvas, *self._side_canvases(), self.plan_side_canvas):
             c.update()
 
     def _on_snap_toggled(self, on: bool):
@@ -2025,7 +2079,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             girder_code=girder_code,
             plan_model=self._plan_model,
         )
-        return [(a.target_no or a.id, x, z, w, h, a.id) for a, x, z, w, h in strips]
+        return [(a.target_no or a.id, x, z, w, h, a.id, wrap_strip_tag(a, side)) for a, x, z, w, h in strips]
 
     def _refresh_wrap_strips(self):
         gc = str(self.side_girder_box.currentData() or '') if hasattr(self, 'side_girder_box') else ''

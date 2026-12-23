@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -316,6 +317,9 @@ class DefectAnnotation:
     area_formula: str = ''                # 單處尺寸算式（例 (1.1m+0.3m)/2*1m）
     shape_box: list[float] = field(default_factory=list)       # 帶入時的 [x, y, w, h, 左轉折, 右轉折]
     shape_poly: list[list[float]] = field(default_factory=list)  # 構件外形（世界座標，供畫面／DXF 繪製梯形）
+    # 以下不存檔，只在繪圖時使用
+    from_side: bool = False               # 側視圖標註投影到平面圖：只寫引線說明，不畫範圍
+    loc_override: str = ''                # 已依跨長換算的維修位置代碼（例 3G1-20L）
 
     def __post_init__(self) -> None:
         if self.unit not in VALID_UNITS:
@@ -359,23 +363,28 @@ class DefectAnnotation:
     def area_m2(self) -> float:
         return _round2(self.raw_area)
 
-    def location_code(self) -> str:
+    def location_code(self, span_length_m: float = 0.0) -> str:
         """主梁沿跨長位置代碼：自背牆端（Y=0）起算，例 1G1-3~5；單側面（側視圖 L／R）寫 1G1-3L~5L。
+
+        右側視圖的 x 由 A2 端量起，給 span_length_m（跨長）時換算成與平面圖相同、由 A1 端起算的里程。
 
         平面圖（含設定 90° 轉折）以底面範圍為主；側視圖指定主梁時依左／右側加 L／R。非主梁回傳空字串。
         """
+        if self.loc_override:
+            return self.loc_override
         code = str(self.component_code or '').strip()
         if not _GIRDER_CODE_RE.match(code):
             return ''
         if self.view == VIEW_PLAN:
-            a, b = self.y, self.y + self.height
-            suf = ''
+            return f'{code}-{_num_txt(self.y)}~{_num_txt(self.y + self.height)}'
         elif self.view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             a, b = self.x, self.x + self.width
-            suf = 'L' if self.view == VIEW_SIDE_LEFT else 'R'
-        else:
-            return ''
-        return f'{code}-{_num_txt(a)}{suf}~{_num_txt(b)}{suf}'
+            if self.view == VIEW_SIDE_LEFT:
+                return girder_side_location(code, a, b, 'L')
+            if span_length_m > 0:
+                a, b = _round2(span_length_m - b), _round2(span_length_m - a)
+            return girder_side_location(code, a, b, 'R')
+        return ''
 
     @property
     def volume_m3(self) -> float:
@@ -556,6 +565,15 @@ class DefectAnnotation:
 
 
 _GIRDER_CODE_RE = re.compile(r'^\d+G\d+$')
+_DECK_EDGE_CODE_RE = re.compile(r'^S\d+-[LR]$')
+
+
+def girder_side_location(code: str, a: float, b: float, suffix: str) -> str:
+    """主梁側面位置：3G1-4L~6L；範圍短於 1m 且兩端四捨五入為同一公尺時寫單點 3G1-20L。"""
+    whole = math.floor(a + 0.5)
+    if b - a < 1.0 - 1e-6 and whole == math.floor(b + 0.5):
+        return f'{code}-{whole}{suffix}'
+    return f'{code}-{_num_txt(a)}{suffix}~{_num_txt(b)}{suffix}'
 _DIAPHRAGM_CODE_RE = re.compile(r'^\d+D\d+')
 SECTION_ABUT_GROUPS = ('A1', 'A2')     # 橫斷面（顯示橋台）A1／A2 各自獨立圖面的輸出分組
 
@@ -1025,6 +1043,78 @@ def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int,
         sx = max(0.0, _round2(sl - (a.y + a.height))) if (side == 'right' and sl > 0) else a.y
         out.append((a, sx, z0, a.height, wrap))
     return out
+
+
+def wrap_strip_tag(ann: 'DefectAnnotation', side: str) -> str:
+    """平面圖 90° 轉折側面在側視圖上的標示：No.2 3G1-4L~6L（橋面板端緣為 No.2 S1-L）。"""
+    code = ann.component_code.strip()
+    loc = code
+    if _GIRDER_CODE_RE.match(code):
+        loc = girder_side_location(code, ann.y, ann.y + ann.height, 'L' if side == 'left' else 'R')
+    return f'{ann.target_no.strip() or ann.id} {loc}'.strip()
+
+
+def side_note_on_plan(ann: 'DefectAnnotation') -> bool:
+    """側視圖的主梁側面／橋面板端緣標註：側視圖只標編號與位置，引線說明寫在下構平面圖。護欄等平面圖看不到者仍留在側視圖。"""
+    code = ann.component_code.strip()
+    return ann.view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and bool(_GIRDER_CODE_RE.match(code) or _DECK_EDGE_CODE_RE.match(code))
+
+
+def _side_location(ann: 'DefectAnnotation', span_length_m: float) -> str:
+    """側面標註的維修位置：自訂文字優先（只寫 20L 時補上主梁編號）。"""
+    code = ann.component_code.strip()
+    txt = ann.location_text.strip().replace('\n', ' ')
+    if txt and re.fullmatch(r'[\d.]+[LR](~[\d.]+[LR])?', txt):
+        return f'{code}-{txt}'
+    return txt or ann.location_code(span_length_m) or code
+
+
+def side_ann_tag(ann: 'DefectAnnotation', span_length_m: float) -> str:
+    return f'{ann.target_no.strip() or ann.id} {_side_location(ann, span_length_m)}'.strip()
+
+
+def _same_place(plan_ann: 'DefectAnnotation', side_ann: 'DefectAnnotation', mid: float) -> bool:
+    """側視圖標註與同編號平面圖標註是否為同一處（里程範圍相同，且該側已設彎折或為同一個框）：數量已計於平面圖，不重複列。"""
+    if plan_ann.component_code.strip() != side_ann.component_code.strip():
+        return False
+    if abs(plan_ann.height - side_ann.width) > 0.05 or abs(plan_ann.y + plan_ann.height / 2.0 - mid) > 0.05:
+        return False
+    wrap = plan_ann.wrap_left_m if side_ann.view == VIEW_SIDE_LEFT else plan_ann.wrap_right_m
+    return wrap > 0 or abs(plan_ann.width - side_ann.height) <= 0.05
+
+
+def side_notes_for_plan(anns: list['DefectAnnotation'], span_index: int, plan_model) -> list['DefectAnnotation']:
+    """側視圖的側面標註投影成平面圖標註（只供引線說明；位於主梁左／右緣），與同編號的平面圖標註併成一則。"""
+    out = []
+    span_l = max(3.0, float(getattr(plan_model, 'span_length_m', 0.0) or 15.0))
+    girders = {g.code.lstrip('0123456789'): g for g in (getattr(plan_model, 'girders', None) or [])}
+    for a in anns or []:
+        if a.span_index != span_index or not side_note_on_plan(a):
+            continue
+        left = a.view == VIEW_SIDE_LEFT
+        g = girders.get(a.component_code.strip().lstrip('0123456789'))
+        if g is not None:
+            edge = g.x_left if left else g.x_right
+        else:
+            edge = 0.0 if left else float(getattr(plan_model, 'full_width_m', 0.0) or 0.0)
+        mid = a.x + a.width / 2.0
+        mid = mid if left else span_l - mid
+        peers = [p for p in anns if p.view == VIEW_PLAN and p.span_index == span_index and callout_group_key(p) == callout_group_key(a)]
+        if any(_same_place(p, a, mid) for p in peers):
+            continue
+        peer = peers[0] if peers else None
+        # 寬高保留原尺寸供數量算式，只把中心放在主梁側緣
+        out.append(replace(
+            a, view=VIEW_PLAN, x=edge - a.width / 2.0, y=mid - a.height / 2.0, loc_override=_side_location(a, span_l),
+            location_text='', output_group=peer.output_group if peer is not None else '',
+            shape_box=[], shape_poly=[], area_override_m2=0.0, area_formula='', from_side=True,
+        ))
+    return out
+
+
+def side_group_match(ann: 'DefectAnnotation', group: str) -> bool:
+    """側視圖標註是否屬於指定主梁圖面：輸出分組相同，或未分組但構件編號就是該主梁。"""
+    return ann.output_group == group or (not ann.output_group and ann.component_code.strip() == group)
 
 
 # ── 引線合併與 CAD 鏡像 ──────────────────────────────────────────────────

@@ -28,6 +28,7 @@ from ..annotations import (
     boundary_extension_lines,
     callout_group_key,
     normalize_repair_type,
+    side_note_on_plan,
 )
 from ..diaphragm import DeckPlanModel
 from ..sheet_layout import (
@@ -261,8 +262,12 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     custom = list(dict.fromkeys(a.location_text.strip() for a in group if a.location_text.strip()))
     # 主梁依沿跨長位置寫成 1G1-3~5（側視單側 1G1-3L~5L），同主梁多段自動合併（2G1-8.5~11.5、15~15.5）
     locs = _merge_girder_locations(
-        list(dict.fromkeys((a.location_code() or a.component_code) for a in group if a.component_code))
+        list(dict.fromkeys((a.location_code(ref_width_m) or a.component_code) for a in group if a.component_code))
     )
+    if custom and any(a.from_side for a in group):       # 併入側視圖標註：平面圖自訂位置與側面位置並列
+        locs = _merge_girder_locations(list(dict.fromkeys(
+            a.location_text.strip() or a.location_code(ref_width_m) or a.component_code for a in group)))
+        custom = []
     if custom:
         loc_line = f'維修位置:{"、".join(custom)}'
     elif locs:
@@ -434,9 +439,11 @@ def _draw_annotations_in_view(
     範圍尺寸；標註移出橋梁本體邊界外時自動補上邊界延伸虛線；同一編號或同一引線群組的缺失共用一條引線，
     說明文字靠圖面右側、左對齊。
     """
+    notes = [a for a in anns if a.from_side]             # 側視圖標註：只併入引線說明，不畫範圍
+    anns = [a for a in anns if not a.from_side]
     _draw_view_extension_lines(msp, anns, ext_lines, origin_x, origin_y, ref_width_m, ref_height_m, k)
 
-    if not anns:
+    if not anns and not notes:
         return
     groups: dict[str, list[DefectAnnotation]] = {}
     for ann in anns:
@@ -462,8 +469,11 @@ def _draw_annotations_in_view(
         if _annotation_needs_dims(ann, plan_model, ref_width_m):
             _draw_annotation_dims(msp, ann, rx, ry, rw, rh, k, text_rot)
 
-        groups.setdefault(_ann_key(ann), []).append(ann)
         _state.ANN_DRAWN.add(ann.id)
+        if not side_note_on_plan(ann):                   # 側面缺失只在旁邊標編號與位置，引線說明放平面圖
+            groups.setdefault(_ann_key(ann), []).append(ann)
+    for ann in notes:
+        groups.setdefault(_ann_key(ann), []).append(ann)
 
     if not draw_callouts or not groups:
         return

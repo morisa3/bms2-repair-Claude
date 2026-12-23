@@ -2562,7 +2562,8 @@ def test_v226_side_girder_code_span_labels_layout_list_and_compact_header(tmp_pa
     assert right.detect_component(2.0, 0.2, 1.0, 0.4) == '2G5'
     assert left.detect_component(2.0, 1.1, 1.0, 0.4) == ''
     assert left.detect_component(2.0, 0.2, 1.0, 0.4, '2G3') == '2G3'
-    sd.show_tab(2)
+    from bridgerepair.ui.section_diagram import TAB_SIDE
+    sd.show_tab(TAB_SIDE)
     pump(10)
     sd._sync_overlays()
     assert left.overlay.component_detector(2.0, 0.2, 1.0, 0.4) == '2G1'

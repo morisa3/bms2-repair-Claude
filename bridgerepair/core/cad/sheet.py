@@ -18,6 +18,9 @@ from ..annotations import (
     FLOW_R2L,
     FLOW_T2B,
     VIEW_PLAN,
+    side_group_match,
+    side_note_on_plan,
+    side_notes_for_plan,
     VIEW_PLAN_UPPER,
     VIEW_SIDE_LEFT,
     VIEW_SIDE_RIGHT,
@@ -557,7 +560,7 @@ class _SheetBuilder:
                         if abs(p_ox - s_ox) <= 0.6 and p_oy > s_oy:
                             s_keys = {
                                 _ann_key(a) for a in anns
-                                if a.view == sv_kind and a.span_index == sb.ref_no and a.target_no.strip()
+                                if a.view == sv_kind and a.span_index == sb.ref_no and a.target_no.strip() and not side_note_on_plan(a)
                             }
                             shared = p_keys & s_keys
                             if shared:
@@ -681,6 +684,10 @@ class _SheetBuilder:
             own = a.output_group and a.output_group not in parts and a.output_group in placed
             return '' if own or a.view != VIEW_PLAN else plan_part_of(a, parts)
 
+        if blk.kind in (BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL):
+            anns = anns + [n for i in range(1, self.span_count + 1) for n in side_notes_for_plan(anns, i, self._plan_of(i))]
+        if blk.group and blk.kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+            return [a for a in anns if side_group_match(a, blk.group)]
         if blk.group:
             return [a for a in anns if a.output_group == blk.group or part_of(a) == blk.group]
         # 橫斷面 A1／A2（顯示橋台）分組只畫在 A1／A2 橋台端橫斷面，不混入一般橫斷面
@@ -1129,7 +1136,7 @@ class _SheetBuilder:
                         sw_s, sh_s = _draw_side_elevation(
                             msp, sec, pm_sd, sx, sy, self._anns_for(blk_sd),
                             side=side, scale=scale, k=k, title=self._title_for(blk_sd),
-                            wrap_anns=None if blk_sd.group else anns, flow_direction=flow_dir, ext_lines=ext_lines,
+                            wrap_anns=anns, flow_direction=flow_dir, ext_lines=ext_lines,
                             show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                             girder_code=blk_sd.group,
                             a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),
@@ -1146,7 +1153,7 @@ class _SheetBuilder:
                             lambda target, ox, oy, kk, _b=blk_sd, _s=side: _draw_side_elevation(
                                 target, sec, self._plan_of(_b.ref_no), ox, oy, self._anns_for(_b),
                                 side=_s, scale=scale, k=kk, title=self._title_for(_b),
-                                wrap_anns=None if _b.group else anns, flow_direction=flow_dir, ext_lines=ext_lines,
+                                wrap_anns=anns, flow_direction=flow_dir, ext_lines=ext_lines,
                                 show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                                 girder_code=_b.group,
                                 a1_on_right=bool(getattr(active_plan, 'side_a1_right', False)),

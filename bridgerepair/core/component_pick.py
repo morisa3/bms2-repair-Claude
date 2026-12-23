@@ -89,6 +89,27 @@ def _near_edge(x: float, y: float, poly, tol: float) -> bool:
     return False
 
 
+def side_component_shapes(plan_model, side: str, *, girder_code: str, girder_h: float, deck_t: float, rail_h: float) -> list[ComponentShape]:
+    """側視圖構件：主梁側面、橋面板端緣、護欄外側面（x 沿側視圖量起，右側視圖自 A2 端；z 自主梁底）。"""
+    if plan_model is None:
+        return []
+    span_l = max(3.0, float(getattr(plan_model, 'span_length_m', 0.0) or 15.0))
+    y0 = float(getattr(plan_model, 'girder_y0_m', 0.0) or 0.0)
+    y1 = float(getattr(plan_model, 'girder_y1_m', 0.0) or span_l)
+    x0, x1 = (y0, y1) if side == 'left' else (span_l - y1, span_l - y0)
+    edge = f'S{max(1, int(getattr(plan_model, "span_index", 1) or 1))}-{"L" if side == "left" else "R"}'
+    out = []
+    z = 0.0
+    for kind, code, h, label in (('girder_side', girder_code, girder_h, f'主梁 {girder_code} 側面'),
+                                 ('slab_side', edge, deck_t, f'橋面板端緣 {edge}'), ('rail_side', '', rail_h, '護欄外側面')):
+        if h > 0.02:
+            out.append(ComponentShape(
+                code=code, kind=kind, poly=[(x0, z), (x1, z), (x1, z + h), (x0, z + h)],
+                area=round((x1 - x0) * h, 4), formula=f'{fmt_m(x1 - x0)}*{fmt_m(h)}', label=label))
+        z += max(0.0, h)
+    return out
+
+
 def shape_at(shapes: list[ComponentShape], x: float, y: float) -> ComponentShape | None:
     """點選位置所在構件；重疊時取面積最小者（例 隔梁優先於主梁）。"""
     hits = [s for s in shapes or [] if s.contains(x, y)]

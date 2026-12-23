@@ -75,6 +75,7 @@ class AnnotationActionsMixin:
             '點選構件位置，自動帶入該構件的範圍與面積並拉線標註：\n'
             '• 橫斷面（顯示橋台）：梯形懸臂隔梁＝(隔梁高＋端部高)/2×寬、梁間頭尾隔梁、主梁\n'
             '• 平面圖（下構）：主梁＝底面（扣除兩端 B2 支承範圍）＋兩側面（全長，含 B2）、橫隔梁、橋面板\n'
+            '• 橋跨側視圖／主梁兩側視圖：主梁側面、橋面板端緣、護欄外側面\n'
             '標註框移動或縮放後改回一般框面積計算（Esc／右鍵取消點選）')
         self.ann_pick_btn.clicked.connect(self.start_component_pick)
 
@@ -445,6 +446,7 @@ class AnnotationActionsMixin:
 
     def _populate_rebar_target_menu(self):
         self._ann_import_menu.clear()
+        self._add_bend_copy_actions(self._ann_import_menu)
         self._rebar_targets = extract_rebar_targets(self._latest_scan, min_u=2 if self._u_filter else 0)
         u_act = self._ann_import_menu.addAction('只列 U≥2（剔除 U=1 缺失）')
         u_act.setCheckable(True)
@@ -744,6 +746,7 @@ class AnnotationActionsMixin:
             menu.addSeparator()
             menu.addAction('🗑 刪除已選標註 (Del)', self.delete_selected_annotation)
         else:
+            self._add_bend_copy_actions(menu, global_pos)
             menu.addAction('＋ 在本圖新增標註', lambda: self.add_rebar_annotation(repair_type=self.ann_type_box.currentData()))
             menu.addAction('📐 繪製延伸線段…', self.start_extension_line_mode)
             menu.addAction('↔ 延伸橋台邊界線（左／右 1.5m）', lambda: self.add_boundary_extension_guides(1.5))
@@ -832,6 +835,8 @@ class AnnotationActionsMixin:
         if not self._annotate_mode:
             self.set_annotate_mode(True)
         v = view or self._current_view_kind()
+        if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            self._leave_full_bridge('right' if v == VIEW_SIDE_RIGHT else 'left')
         # 單跨橋梁絕不建立於橋墩圖
         from .section_diagram import TAB_PIER
         if v in PIER_VIEWS and not self.diagram_tabs.isTabVisible(TAB_PIER):
@@ -860,17 +865,15 @@ class AnnotationActionsMixin:
             comp = target['code'] if target else ''
             if not comp and v == VIEW_SECTION and hasattr(self, 'bridge_canvas'):
                 comp = self.bridge_canvas.detect_component(x, y, w, h)
-            if not comp and v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and hasattr(self, 'side_canvas'):
-                sc = self.side_canvas_right if (v == VIEW_SIDE_RIGHT and hasattr(self, 'side_canvas_right')) else self.side_canvas
-                if getattr(sc, '_side', '') != ('right' if v == VIEW_SIDE_RIGHT else 'left'):
-                    sc = self.side_canvas
-                comp = sc.detect_component(x, y, w, h)
+            if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+                x, y, h = self._new_side_box(v, w, h, keep_h=bool(target))
+                comp = comp or self._side_canvas_and_zoom('right' if v == VIEW_SIDE_RIGHT else 'left')[0].detect_component(x, y, w, h)
             side = 'L' if (x + w / 2.0) <= ref_w / 2.0 else 'R'
 
         from ..core.annotations import DEFAULT_LOCATIONS
         side_gcode = ''
-        if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and hasattr(self, 'side_girder_box'):
-            side_gcode = str(self.side_girder_box.currentData() or '').strip()
+        if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            side_gcode = self._side_girder_code()
         loc_default = DEFAULT_LOCATIONS.get(rtype, '') if not target else ''
         # 指定主梁側視：維修位置自動寫成沿跨長範圍（例 1G1-3L~5L），不再預填「1G1左側」
         out_grp = side_gcode
@@ -909,6 +912,117 @@ class AnnotationActionsMixin:
         self.ann_panel.setVisible(True)
         self.annotations_changed.emit(list(self._annotations))
         return ann
+
+    def _side_view_center_x(self, side: str) -> float | None:
+        """側視圖目前可見範圍中央的世界座標 x（放大捲動後新標註才會出現在眼前）。"""
+        canvas, zoom = self._side_canvas_and_zoom(side)
+        if not canvas.isVisible():
+            return None
+        canvas.repaint()                                  # 確保座標轉換為目前尺寸
+        tf = canvas.overlay.transform()
+        if tf is None:
+            return None
+        vp = zoom.viewport()
+        pt = canvas.mapFrom(vp, vp.rect().center())
+        return min(max(0.0, float(tf.to_world(pt.x(), pt.y())[0])), float(tf.max_x_m))
+
+    def _leave_full_bridge(self, side: str):
+        """側視圖選全橋時無法編輯單一標註：新增前自動切到畫面中央所在的橋跨。"""
+        if self.span_box.currentData() != 0:
+            return
+        x = self._side_view_center_x(side) or 0.0
+        spans = list(self._span_lengths_cache or [])
+        order = range(len(spans), 0, -1) if side == 'right' else range(1, len(spans) + 1)      # 右側視圖自 A2 端起算
+        want, acc = 1, 0.0
+        for i in order:
+            want, acc = i, acc + spans[i - 1]
+            if x <= acc:
+                break
+        idx = self.span_box.findData(want)
+        if idx >= 0:
+            self.span_box.setCurrentIndex(idx)
+
+    def _side_bends(self, view: str) -> list[DefectAnnotation]:
+        """目前側視圖上看得到的平面圖側面彎折（來源為平面圖標註）。"""
+        side = 'right' if view == VIEW_SIDE_RIGHT else 'left'
+        by_id = {a.id: a for a in self._annotations}
+        return [by_id[s[5]] for s in self._wrap_strips_for(side, self._side_girder_code()) if s[5] in by_id]
+
+    def _new_side_box(self, view: str, w: float, h: float, *, keep_h: bool) -> tuple[float, float, float]:
+        """側視圖新標註的 (x, y, 高)：置於可見範圍中央、主梁底起算；高度沿用同主梁平面圖標註的側面彎折。"""
+        ref_w = self._ref_width_for_view(view)
+        cx = self._side_view_center_x('right' if view == VIEW_SIDE_RIGHT else 'left')
+        x = round(min(max(0.0, (ref_w / 2.0 if cx is None else round(cx, 1)) - w / 2.0), max(0.0, ref_w - w)), 2)
+        bends = self._side_bends(view)
+        if bends and not keep_h:
+            h = bends[-1].wrap_right_m if view == VIEW_SIDE_RIGHT else bends[-1].wrap_left_m
+        # 避開已有的彎折側面與標註，往右找空位；沒有空位時維持原位
+        side = 'right' if view == VIEW_SIDE_RIGHT else 'left'
+        used = [(s[1], s[1] + s[3]) for s in self._wrap_strips_for(side, self._side_girder_code())]
+        used += [(a.x, a.x + a.width) for a in self._side_canvas_and_zoom(side)[0].overlay.visible_items() if a.y < h]
+        free = x
+        for u0, u1 in sorted(used):
+            if free < u1 + 0.2 and free + w > u0 - 0.2:
+                free = round(u1 + 0.3, 2)
+        if free + w <= ref_w:
+            x = free
+        return x, 0.0, max(0.05, round(h, 2))
+
+    def copy_bend_to_side(self, src_ann_id: str, view: str | None = None) -> DefectAnnotation | None:
+        """複製平面圖標註的側面彎折（編號、長度、高度）為側視圖獨立標註，供只有側面的缺失移到正確位置。
+
+        與來源不連動；同編號者的位置與數量併入平面圖引線說明。
+        """
+        src = next((a for a in self._annotations if a.id == src_ann_id), None)
+        v = view or self._current_view_kind()
+        if src is None or v not in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            return None
+        right = v == VIEW_SIDE_RIGHT
+        strip = next((s for s in self._span_wrap_strips('right' if right else 'left', self._side_girder_code(), src.span_index,
+                                                        self._ref_width_for_view(v)) if s[5] == src.id), None)
+        if strip is None:
+            return None
+        if not self._annotate_mode:
+            self.set_annotate_mode(True)
+        self._leave_full_bridge('right' if right else 'left')
+        _tag, sx, sz, sw, sh = strip[:5]
+        ref_w = self._ref_width_for_view(v)
+        # 放在來源旁邊的空位；靠近跨端放不下時改放另一側
+        x = sx + sw + 0.5 if sx + 2 * sw + 0.5 <= ref_w else max(0.0, sx - sw - 0.5)
+        self._push_undo()
+        ann = replace(
+            src, id=next_annotation_id(self._annotations), view=v, x=round(x, 2), y=round(sz, 2), width=round(sw, 2), height=round(sh, 2),
+            side='', wrap_left_m=0.0, wrap_right_m=0.0, location_text='', output_group=self._side_girder_code(), note='',
+            area_override_m2=0.0, area_formula='', shape_box=[], shape_poly=[], photo_refs=list(src.photo_refs or ()),
+        )
+        ann.update_auto_side(ref_w)
+        self._annotations.append(ann)
+        self._selected_ann_id, self._selected_ann_ids = ann.id, [ann.id]
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self.ann_panel.setVisible(True)
+        self.annotations_changed.emit(list(self._annotations))
+        return ann
+
+    def _add_bend_copy_actions(self, menu: QMenu, global_pos=None) -> bool:
+        """側視圖選單：列出可複製的側面彎折；游標正在某一段上時只列該段。"""
+        v = self._current_view_kind()
+        if v not in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            return False
+        side = 'right' if v == VIEW_SIDE_RIGHT else 'left'
+        strips = self._wrap_strips_for(side, self._side_girder_code())
+        if global_pos is not None:
+            canvas = self._side_canvas_and_zoom(side)[0]
+            tf = canvas.overlay.transform()
+            pt = canvas.mapFromGlobal(global_pos)
+            hit = [s for s in strips if tf is not None and tf.rect_to_px(*s[1:5]).adjusted(-3, -3, 3, 3).contains(pt.x(), pt.y())]
+            strips = hit or strips
+        for s in strips:
+            menu.addAction(f'📋 複製側面彎折 {s[6]}（高 {s[4] * 100:.0f}cm）→ 獨立側面標註', lambda _c=False, i=s[5]: self.copy_bend_to_side(i, v))
+        if strips:
+            menu.addSeparator()
+        return bool(strips)
 
     def add_grouped_annotation_from(self, src_ann_id: str) -> DefectAnnotation | None:
         """右鍵「標註其他劣化位置」：新增一筆同群組標註（共用引線、編號與備註文字），方便標註多處相同缺失。"""
@@ -978,7 +1092,14 @@ class AnnotationActionsMixin:
     # ── 點選構件：自動帶入構件範圍與面積 ────────────────────────────
 
     def _component_shapes_for(self, view: str):
-        from ..core.component_pick import plan_component_shapes
+        from ..core.component_pick import plan_component_shapes, side_component_shapes
+        if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            side = 'right' if view == VIEW_SIDE_RIGHT else 'left'
+            canvas = self._side_canvas_and_zoom(side)[0]
+            g_h = self._effective_girder_height()
+            return side_component_shapes(
+                self._plan_model, side, girder_code=canvas.detect_component(0.0, 0.0, 0.1, 0.02, self._side_girder_code()), girder_h=g_h,
+                deck_t=float(self._model.deck_thickness or 0.25), rail_h=float(self._model.railing_height or 0.85) if canvas.show_railing() else 0.0)
         if view == VIEW_SECTION:
             return self.bridge_canvas.component_shapes()
         if view == VIEW_PLAN:
@@ -987,8 +1108,10 @@ class AnnotationActionsMixin:
 
     def start_component_pick(self):
         v = self._current_view_kind()
-        if v not in (VIEW_SECTION, VIEW_PLAN):
-            QMessageBox.information(self, '點選構件', '點選構件目前支援「橫斷面圖」與「橋面板平面圖（下構）」。')
+        if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            self._leave_full_bridge(self._active_side())
+        elif v not in (VIEW_SECTION, VIEW_PLAN):
+            QMessageBox.information(self, '點選構件', '點選構件目前支援「橫斷面圖」、「橋面板平面圖（下構）」、「橋跨側視圖」與「主梁兩側視圖」。')
             return
         if not self._component_shapes_for(v):
             QMessageBox.information(self, '點選構件', '此圖面目前沒有可點選的構件（請確認主梁／橫隔梁資料）。')
@@ -998,19 +1121,28 @@ class AnnotationActionsMixin:
         ov = self._active_overlay()
         if ov is None:
             return
+        if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+            # 左右並覽時兩側都可點選，點到哪一側就建立在哪一側
+            for c in self._side_canvases():
+                if c.isVisible():
+                    c.overlay.start_pick_mode()
+            return
         ov.start_pick_mode()
 
     def _on_component_picked(self, x: float, y: float):
+        self._cancel_side_pick()
         v = self._current_view_kind()
         from ..core.component_pick import apply_shape, shape_at
         shp = shape_at(self._component_shapes_for(v), x, y)
         if shp is None:
             from PySide6.QtGui import QCursor
             from PySide6.QtWidgets import QToolTip
-            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁或橋面板上）')
+            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁、橋面板或護欄上）')
             return
         ann = self.add_rebar_annotation(view=v, repair_type=self.ann_type_box.currentData())
         apply_shape(ann, shp)
+        if shp.kind == 'rail_side':
+            ann.component_code, ann.location_text = '', ann.location_text or '護欄外側面'
         if v == VIEW_SECTION:
             ann.update_auto_side(self._ref_width_for_view(v))
         self._sync_overlays()
