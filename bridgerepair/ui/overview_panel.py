@@ -240,6 +240,7 @@ class _LocationPreviewDialog(QDialog):
     """點選位置圖按鈕時彈出的簡潔預覽／重截視窗。"""
 
     recapture_requested = Signal()
+    google_requested = Signal()
 
     def __init__(self, image_path: Path | None, title: str, parent=None):
         super().__init__(parent)
@@ -255,7 +256,7 @@ class _LocationPreviewDialog(QDialog):
             view.setPixmap(pix.scaled(820, 580, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             note = QLabel(f'{image_path}（{pix.width()}×{pix.height()}）')
         else:
-            view.setText('（尚無位置圖：請按下方「重截 GIS 位置圖」）')
+            view.setText('（尚無位置圖：請按下方按鈕截取）')
             note = QLabel('')
         note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         note.setStyleSheet('color:#555;')
@@ -266,7 +267,10 @@ class _LocationPreviewDialog(QDialog):
         recap.clicked.connect(lambda: (self.accept(), self.recapture_requested.emit()))
         close = QPushButton('關閉')
         close.clicked.connect(self.reject)
+        google = QPushButton('🌐 用 Google 地圖截取（依座標）')
+        google.clicked.connect(lambda: (self.accept(), self.google_requested.emit()))
         btns.addWidget(recap)
+        btns.addWidget(google)
         btns.addStretch()
         btns.addWidget(close)
 
@@ -407,6 +411,7 @@ class OverviewPanel(QWidget):
     save_edits_requested = Signal(object, object)  # (BridgeRow, {col_int: new_text})
     rewrite_requested = Signal()
     gis_requested = Signal()
+    google_requested = Signal()
     cad_requested = Signal()
     open_folder_requested = Signal()
     add_bridge_requested = Signal(str)
@@ -2870,11 +2875,9 @@ class OverviewPanel(QWidget):
     def _open_location_preview(self):
         if self._current_bridge is None:
             return
-        if self._current_location is None:
-            self.gis_requested.emit()
-            return
         dlg = _LocationPreviewDialog(self._current_location, self._current_bridge.name, self)
         dlg.recapture_requested.connect(self.gis_requested)
+        dlg.google_requested.connect(self.google_requested)
         dlg.exec()
 
     def _emit_add_bridge(self):

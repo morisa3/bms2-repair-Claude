@@ -461,3 +461,65 @@ def test_v400_logout_site(tmp_path, profile, monkeypatch):
         assert not any(t.startswith('已登出') for t in logs) and any('無法確認' in t for t in logs)
     finally:
         window.close()
+
+
+FAKE_GOOGLE = ("data:text/html,<body style='margin:0;background:rgb(0,170,0)'><div class='gm-style'><canvas width=10 height=10></canvas></div>"
+               "<div style='position:fixed;left:calc(50%25 - 5px);top:calc(50%25 - 5px);width:10px;height:10px;"
+               "background:rgb(255,0,0)' title='{lat},{lng},{zoom},{kind}'></div></body>")
+
+
+def test_parse_gps_text():
+    from bridgerepair.core.geo import parse_degree, taiwan_lat_lon
+    assert taiwan_lat_lon('23.65', 120.25) == (23.65, 120.25)
+    assert taiwan_lat_lon('120.25', '23.65') == (23.65, 120.25)          # 兩欄填反
+    assert taiwan_lat_lon('N 23°39\'00"', 'E 120°15\'00"') == (23.65, 120.25)
+    assert taiwan_lat_lon('', '120.2') is None and taiwan_lat_lon('0', '0') is None
+    assert taiwan_lat_lon('2617000', '170000') is None and parse_degree('未知') is None
+
+
+def test_google_capture_by_coordinates(tmp_path, profile):
+    from bridgerepair.ui.gis_capture import GisError
+    from bridgerepair.ui.google_capture import GoogleMapCaptureDialog
+    dest = tmp_path / 'loc' / '位置圖.png'
+    opts = dict(width=200, height=150, zoom=17, offset=0, margin=(40, 30), settle_ms=300)
+    dialog = GoogleMapCaptureDialog(profile, 23.65, 120.25, dest, kind='k', url=FAKE_GOOGLE, timeout_ms=15000, **opts)
+    assert dialog.capture(auto=True) == dest
+    image = QImage(str(dest))
+    center, corner = QColor(image.pixel(100, 75)), QColor(image.pixel(5, 5))
+    assert (image.width(), image.height()) == (200, 150)
+    assert center.red() > 200 and center.green() < 80 and corner.green() > 120 and corner.red() < 80
+    meta = json.loads(dest.with_suffix('.json').read_text(encoding='utf-8'))
+    assert (meta['lat'], meta['lng'], meta['zoom'], meta['source'], meta['map_type']) == (23.65, 120.25, 17, 'google', 'k')
+    # 地圖沒有載入（斷線等）：報錯而且不存檔
+    bad = tmp_path / 'bad.png'
+    with pytest.raises(GisError):
+        GoogleMapCaptureDialog(profile, 23.65, 120.25, bad, url='data:text/html,offline', timeout_ms=1500, **opts).capture()
+    assert not bad.exists()
+
+
+def test_capture_source_choice(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import bridgerepair.ui.site_build_actions as sba
+    from bridgerepair.ui.gis_capture import GisError
+    from bridgerepair.ui.settings import Settings
+    calls, logs = [], []
+
+    def system(*a, **k):
+        calls.append('system')
+        raise GisError('登入逾時')
+    monkeypatch.setattr(sba, 'capture_location', system)
+    monkeypatch.setattr(sba, 'capture_google_map', lambda p, lat, lng, dest, **k: calls.append((lat, lng, k['kind'])) or dest)
+    cls = next(c for c in vars(sba).values() if isinstance(c, type) and 'capture_google' in vars(c))
+    me = SimpleNamespace(settings=Settings(gis_map_type='k'), profile=None, log=logs.append)
+    me.bridge_lat_lon = lambda b, f: cls.bridge_lat_lon(me, b, f)
+    me.capture_location = lambda *a, **k: cls.capture_location(me, *a, **k)
+    monkeypatch.setattr(sba, 'QMessageBox', None)
+    bridge = SimpleNamespace(label='測試橋', values={'lat': '23.65', 'lon': '120.25'})
+    assert me.capture_location(bridge, tmp_path, '1', source='fallback') and calls == ['system', (23.65, 120.25, 'k')]
+    calls.clear()
+    with pytest.raises(GisError):
+        me.capture_location(bridge, tmp_path, '1')                       # 預設只用系統 GIS
+    assert calls == ['system']
+    bridge.values = {}
+    with pytest.raises(GisError, match='GPS'):
+        me.capture_location(bridge, tmp_path, '1', source='google')

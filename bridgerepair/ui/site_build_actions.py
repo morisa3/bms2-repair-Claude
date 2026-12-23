@@ -27,7 +27,9 @@ from bridgefill.ui.fetcher import FetchError, SessionExpiredError
 from ..core import folders, matching_bridge, photos, repair_list, shortcuts, workspace
 from ..core.repair_list import BridgeRow, RepairListError
 from ..core.wording import heights_value, roc_year
+from ..core.geo import taiwan_lat_lon
 from .gis_capture import GisError, capture_location
+from .google_capture import capture_google_map
 from .main_dialogs import (
     BridgeChoice,
 )
@@ -572,7 +574,7 @@ class SiteBuildMixin:
         loc_file = folder / folders.LOCATION / workspace.LOCATION_FILE
         if self.settings.gis_on_build and not self.stopped() and (rescan or not loc_file.is_file()):
             try:
-                self.capture_location(bridge, folder, inventory)
+                self.capture_location(bridge, folder, inventory, source=self.settings.gis_source)
             except GisError as error:
                 self.log(f'{bridge.label}：位置圖截圖失敗：{error}')
         if self.settings.photos_on_build and latest and not self.stopped():
@@ -653,19 +655,24 @@ class SiteBuildMixin:
             self.log(f'  {e}')
         return got
 
-    def capture_gis(self, bridge, ask=False):
+    def capture_google(self, bridge, ask=True):
+        """依 GPS 座標以 Google 地圖截取位置圖（不需登入網站）。"""
+        self.capture_gis(bridge, ask=ask, source='google')
+
+    def capture_gis(self, bridge, ask=False, source='system'):
         if bridge is None or self.busy:
             return
         folder = self.folder_of(bridge)
         inventory = (workspace.load(folder).inventory_id if folder else '') or bridge.inventory_id
-        if not inventory:
-            QMessageBox.information(self, 'GIS 位置圖', f'{bridge.label} 沒有系統ID：請先「建立總表資料」或在總覽填入二代系統ID。')
+        if not inventory and source != 'google':
+            QMessageBox.information(self, 'GIS 位置圖', f'{bridge.label} 沒有系統ID：請先「建立總表資料」或在總覽填入二代系統ID；'
+                                    '或改用「Google 地圖」依座標截圖。')
             return
         if folder is None:
             folder = self.folder_of(bridge, create=True)
         self.set_busy(True)
         try:
-            path = self.capture_location(bridge, folder, inventory, review=True if ask else None)
+            path = self.capture_location(bridge, folder, inventory, review=True if ask else None, source=source)
             if path:
                 data = workspace.load(folder)
                 workspace.save_cad(data, f'{bridge.sheet}/{bridge.label}', excel_values=bridge.values)
@@ -675,14 +682,35 @@ class SiteBuildMixin:
             self.set_busy(False)
             self.show_bridge()
 
-    def capture_location(self, bridge, folder, inventory, review=None):
+    def bridge_lat_lon(self, bridge, folder):
+        """(緯度, 經度)：總表的橋頭 GPS 座標優先，沒有時用系統讀到的。"""
+        values = bridge.values or {}
+        found = taiwan_lat_lon(values.get('lat'), values.get('lon'))
+        if found is None and folder:
+            read = workspace.load(folder).list_values()
+            found = taiwan_lat_lon(read.get('lat'), read.get('lon'))
+        return found
+
+    def capture_location(self, bridge, folder, inventory, review=None, source='system'):
+        """source：system 系統 GIS；google 依座標開 Google 地圖；fallback 系統失敗時改用 Google。"""
+        if source == 'fallback':
+            try:
+                return self.capture_location(bridge, folder, inventory, review)
+            except GisError as error:
+                self.log(f'{bridge.label}：系統 GIS 截圖失敗（{error}），改用 Google 地圖')
+                source = 'google'
         s = self.settings
         dest = Path(folder) / folders.LOCATION / workspace.LOCATION_FILE
         review = s.gis_review if review is None else review
-        path = capture_location(
-            self.profile, inventory, dest, auto=not review, parent=self,
-            width=s.gis_width, height=s.gis_height, zoom=s.gis_zoom, offset=s.gis_offset, title=bridge.label,
-        )
+        options = dict(auto=not review, parent=self, width=s.gis_width, height=s.gis_height, zoom=s.gis_zoom,
+                       offset=s.gis_offset, title=bridge.label)
+        if source == 'google':
+            point = self.bridge_lat_lon(bridge, folder)
+            if point is None:
+                raise GisError(f'{bridge.label} 沒有可用的 GPS 座標：請先「建立總表資料」，或在總覽填入橋頭 GPS 經度、緯度。')
+            path = capture_google_map(self.profile, *point, dest, kind=s.gis_map_type, inventory_id=inventory, **options)
+        else:
+            path = capture_location(self.profile, inventory, dest, **options)
         if path:
             self.log(f'{bridge.label}：位置圖已存 {path}')
         return path

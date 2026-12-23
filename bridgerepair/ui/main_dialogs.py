@@ -13,6 +13,7 @@ from bridgefill.ui.fetcher import FetchError
 
 from ..core import shortcuts
 from ..core.repair_list import BridgeRow
+from .google_capture import MAP_KINDS
 from .photo_viewer import RootsDialog
 from .settings import Settings
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
@@ -128,6 +129,13 @@ class SettingsDialog(QDialog):
         self.zoom.setToolTip('16 ≈ 比例尺 100 公尺；17 ≈ 50 公尺；15 ≈ 200 公尺')
         self.offset.setToolTip('橋梁圖標的定位點在圖標下緣；往上偏移讓圖標本體位於截圖正中央')
 
+        self.gis_source, self.gis_map_type = WheelSafeCombo(), WheelSafeCombo()
+        for key, name in (('system', '系統 GIS（需登入）'), ('fallback', '系統 GIS，失敗時改用 Google 地圖'), ('google', 'Google 地圖（依座標）')):
+            self.gis_source.addItem(name, key)
+        for key, name in MAP_KINDS:
+            self.gis_map_type.addItem(name, key)
+        for box, value in ((self.gis_source, settings.gis_source), (self.gis_map_type, settings.gis_map_type)):
+            box.setCurrentIndex(max(0, box.findData(value)))
         self.gis_on_build = QCheckBox('讀取基本資料時一併截取 GIS 位置圖（建議開啟）')
         self.gis_on_build.setChecked(settings.gis_on_build)
         self.gis_review = QCheckBox('GIS 截圖前先讓我手動調整範圍（不勾：自動截圖）')
@@ -147,6 +155,8 @@ class SettingsDialog(QDialog):
         form.addRow('照片捷徑資料夾', sc_row)
         form.addRow('資料夾層級', self.layout_box)
         form.addRow('位置圖尺寸（像素）', size)
+        form.addRow('建檔時位置圖來源', self.gis_source)
+        form.addRow('Google 地圖圖層', self.gis_map_type)
         form.addRow('地圖縮放等級', self.zoom)
         form.addRow('圖標置中偏移（像素）', self.offset)
         for box in (self.gis_on_build, self.gis_review, self.photos_on_build, self.deck_on_build):
@@ -185,6 +195,7 @@ class SettingsDialog(QDialog):
         s.gis_width, s.gis_height, s.gis_zoom, s.gis_offset = (
             self.w.value(), self.h.value(), self.zoom.value(), self.offset.value(),
         )
+        s.gis_source, s.gis_map_type = self.gis_source.currentData(), self.gis_map_type.currentData()
         s.gis_on_build, s.gis_review = self.gis_on_build.isChecked(), self.gis_review.isChecked()
         s.photos_on_build, s.deck_on_build = self.photos_on_build.isChecked(), self.deck_on_build.isChecked()
 

@@ -276,6 +276,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         ot_menu.addAction('① 建立目前橋梁總表資料', lambda: self.build_bridges([self.current] if self.current else []))
         ot_menu.addAction('② 下載目前橋梁系統照片', lambda: self.download_photos_for([self.current] if self.current else []))
         ot_menu.addAction('③ 截取目前橋梁 GIS 位置圖', lambda: self.capture_gis(self.current, ask=True))
+        ot_menu.addAction('③ 以 Google 地圖截取目前橋梁位置圖（依座標）', lambda: self.capture_google(self.current))
         ot_menu.addAction('🔍 在網站查詢目前橋梁', lambda: (self.set_work_mode(True), self.search_site()))
         self.online_tools_btn.setMenu(ot_menu)
 
@@ -378,6 +379,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.buttons['gis'].setToolTip('開啟系統 GIS 並手動確認截取目前這座橋的位置圖（需登入）')
         self.buttons['gis'].clicked.connect(lambda: self.capture_gis(self.current, ask=True))
 
+        self.buttons['google'] = QPushButton('Google 地圖')
+        self.buttons['google'].setToolTip('依總表或系統讀到的橋頭 GPS 座標開啟 Google 地圖截取位置圖（不需登入網站）')
+        self.buttons['google'].clicked.connect(lambda: self.capture_google(self.current))
+
         self.buttons['search'] = QPushButton('🔍 查詢網站')
         self.buttons['search'].setToolTip('在左側網站查詢橋名並開啟基本資料頁（需登入）')
         self.buttons['search'].clicked.connect(self.search_site)
@@ -404,6 +409,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
                 arrow = QLabel('›')
                 arrow.setStyleSheet('color:#94a3b8; font-size:13pt; padding:0 2px;')
                 row2.addWidget(arrow)
+        row2.addWidget(self.buttons['google'])
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setStyleSheet('color:#cbd5e1;')
@@ -419,6 +425,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.save_edits_requested.connect(self.save_row_edits)
         self.overview_panel.rewrite_requested.connect(self.rewrite_list_row)
         self.overview_panel.gis_requested.connect(lambda: self.capture_gis(self.current, ask=True))
+        self.overview_panel.google_requested.connect(lambda: self.capture_google(self.current))
         self.overview_panel.cad_requested.connect(self.regenerate_cad)
         self.overview_panel.open_folder_requested.connect(self.open_bridge_folder)
         self.overview_panel.add_bridge_requested.connect(self.add_bridge_dialog)

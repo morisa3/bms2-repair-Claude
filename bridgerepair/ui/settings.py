@@ -25,6 +25,8 @@ class Settings:
     gis_height: int = 600
     gis_zoom: int = 16                  # 16 ≈ 比例尺 100 公尺
     gis_offset: int = 16                # 圖標本體置中（中心點往上偏移像素）
+    gis_source: str = 'system'          # 建檔自動截圖來源：system 系統GIS、google、fallback（系統失敗時改用 Google）
+    gis_map_type: str = 'm'             # Google 地圖圖層：m 一般、k 衛星影像
     gis_on_build: bool = True           # 建立總表時一併截取位置圖
     gis_review: bool = False            # 截圖前先手動確認範圍
     photos_on_build: bool = False       # 建立總表時預設不一次全下載照片（依繪圖橋梁在比對模式按需下載）
