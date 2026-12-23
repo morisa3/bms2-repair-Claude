@@ -1127,8 +1127,19 @@ def side_notes_for_plan(anns: list['DefectAnnotation'], span_index: int, plan_mo
 
 
 def side_group_match(ann: 'DefectAnnotation', group: str) -> bool:
-    """側視圖標註是否屬於指定主梁圖面：輸出分組相同，或未分組但構件編號就是該主梁。"""
-    return ann.output_group == group or (not ann.output_group and ann.component_code.strip() == group)
+    """側視圖標註是否屬於指定主梁圖面：輸出分組相同，或歸在該主梁（side_out_group）。"""
+    return ann.output_group == group or side_out_group(ann) == group
+
+
+def is_girder_group(group: str) -> bool:
+    """輸出分組是單根主梁（1G2、3G4…），對應該主梁自己的側視圖。"""
+    return bool(_GIRDER_CODE_RE.match(str(group or '').strip()))
+
+
+def side_out_group(ann: 'DefectAnnotation') -> str:
+    """側視圖標註的出圖分組：主梁側面一律歸到該主梁（未分組或只寫「主梁」者不混成一張），其餘依輸出分組。"""
+    code, g = ann.component_code.strip(), ann.output_group.strip()
+    return code if is_girder_group(code) and g in ('', PART_GIRDER) else g
 
 
 # ── 引線合併與 CAD 鏡像 ──────────────────────────────────────────────────

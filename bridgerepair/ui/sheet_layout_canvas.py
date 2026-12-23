@@ -1126,10 +1126,19 @@ class SheetLayoutComposer(QWidget):
         return drawing_catalog(
             int(self._context.get('span_count', 1) or 1),
             self._context.get('photos') or [],
-            getattr(self, '_out_groups', []),
+            self._listed_groups(),
             enabled_local_details=list(getattr(self._plan, 'enabled_local_details', None) or []),
             plan_parts=getattr(self, '_plan_parts', ()),
         )
+
+    def _listed_groups(self) -> list[tuple[str, int, str]]:
+        """標註的分組圖面，加上已插入但已無標註對應的側視圖（例舊版「主梁」合併圖），才能在清單取消勾選。"""
+        out = list(getattr(self, '_out_groups', []))
+        for b in self._plan.blocks if self._plan is not None else ():
+            key = (b.kind, b.ref_no, b.group)
+            if b.visible and b.group and b.kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT) and key not in out:
+                out.append(key)
+        return out
 
     def set_plan_parts(self, parts: list[str]):
         """下構平面圖可單獨插入的構件圖面（依基本資料）。"""
@@ -1147,6 +1156,7 @@ class SheetLayoutComposer(QWidget):
 
     def _rebuild_drawing_list(self):
         lst = self.drawing_list
+        scroll = lst.verticalScrollBar().value()
         lst.blockSignals(True)
         lst.clear()
         cur = self._page
@@ -1171,6 +1181,8 @@ class SheetLayoutComposer(QWidget):
                 it.setForeground(QColor('#94a3b8'))
             it.setData(Qt.ItemDataRole.UserRole, item.key)
             lst.addItem(it)
+        lst.doItemsLayout()                    # 先排好才有捲動範圍，停留在原本的位置
+        lst.verticalScrollBar().setValue(scroll)
         lst.blockSignals(False)
         self.step2_lbl.setText(f'② 選擇要插入 {page_code(cur)} 的圖面')
 

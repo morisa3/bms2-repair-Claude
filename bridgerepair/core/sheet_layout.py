@@ -10,10 +10,11 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .annotations import PLAN_PARTS, is_plan_page_group
+from .annotations import PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, side_out_group
 from .folders import BASIC, atomic_write_json
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -212,10 +213,13 @@ class LayoutBlock:
         rot = int(raw.get('rotation') or 0) % 360
         if rot not in VALID_ROTATIONS:
             rot = 0
+        label, group = str(raw.get('label') or ''), str(raw.get('group') or '').strip()
+        if is_girder_group(group):          # 舊檔「S33G2修復…」→「3G2修復…」
+            label = re.sub(rf'S\d+(?={group}修復)', '', label)
         return cls(
             id=str(raw.get('id') or 'block'),
             kind=kind,
-            label=str(raw.get('label') or ''),
+            label=label,
             page=max(0, int(raw.get('page') or 0)),
             x=round(float(raw.get('x') or 0.0), 2),
             y=round(float(raw.get('y') or 0.0), 2),
@@ -225,7 +229,7 @@ class LayoutBlock:
             rotation=rot,
             photo_filename=str(raw.get('photo_filename') or ''),
             ref=max(0, int(raw.get('ref') or 0)),
-            group=str(raw.get('group') or '').strip(),
+            group=group,
             custom_scale=max(0.05, min(5.0, float(raw.get('custom_scale') or 1.0))),
             scale_x=max(0.05, min(5.0, float(raw.get('scale_x') or 1.0))),
             scale_y=max(0.05, min(5.0, float(raw.get('scale_y') or 1.0))),
@@ -939,27 +943,33 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
 def output_groups_of(annotations) -> list[tuple[str, int, str]]:
     """缺失標註中有設定「輸出分組」者 → [(圖面種類, 跨／墩號, 分組)]（供圖面清單列出重複出圖的項目）。
 
-    若任一側視圖分組（例主梁 1G2）有標註，自動同時成對列出左／右側視圖，方便出圖時一次勾選同時出圖。
+    主梁側面有缺失者（側視圖標註或平面圖的側面彎折）每根主梁各自成對列出左／右側視圖，不與橋跨側視圖混在一起。
     """
     out: list[tuple[str, int, str]] = []
+
+    def add(*keys):
+        out.extend(k for k in keys if k not in out)
     for a in annotations or []:
+        code = str(getattr(a, 'component_code', '') or '').strip()
+        if getattr(a, 'view', '') == VIEW_PLAN and is_girder_group(code) and max(a.wrap_left_m, a.wrap_right_m) > 0:
+            add((BLOCK_SIDE_LEFT, max(1, int(a.span_index or 1)), code), (BLOCK_SIDE_RIGHT, max(1, int(a.span_index or 1)), code))
         g = str(getattr(a, 'output_group', '') or '').strip()
         kind = _VIEW_TO_BLOCK.get(getattr(a, 'view', ''))
+        if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+            g = side_out_group(a)
         if not g or not kind:
             continue
         if getattr(a, 'view', '') == 'section' and g in ('A1', 'A2'):
             continue      # 橫斷面 A1／A2 由「A1／A2 橋台端橫斷面」圖面輸出
         ref = 0 if kind == BLOCK_SECTION else max(1, int(getattr(a, 'span_index', 1) or 1))
         keys = [(BLOCK_SIDE_LEFT, ref, g), (BLOCK_SIDE_RIGHT, ref, g)] if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT) else [(kind, ref, g)]
-        for key in keys:
-            if key not in out:
-                out.append(key)
+        add(*keys)
     return out
 
 
 def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) -> str:
     """輸出分組圖面的圖名（依個人出圖習慣，例「橋面板修復平面示意圖」「P1橋墩修復立面示意圖」）。"""
-    s = f'S{max(1, ref)}' if span_count >= 2 else ''
+    s = f'S{max(1, ref)}' if span_count >= 2 and not is_girder_group(group) else ''      # 主梁編號 3G2 已含跨號
     if kind == BLOCK_PLAN_LOWER:
         return f'{s}{group}修復平面示意圖'
     if kind == BLOCK_PLAN_UPPER:

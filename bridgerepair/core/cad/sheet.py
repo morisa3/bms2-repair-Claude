@@ -19,6 +19,7 @@ from ..annotations import (
     FLOW_T2B,
     VIEW_PLAN,
     side_group_match,
+    side_out_group,
     side_note_on_plan,
     side_notes_for_plan,
     VIEW_PLAN_UPPER,
@@ -701,13 +702,29 @@ class _SheetBuilder:
 
         if blk.kind in (BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL):
             anns = anns + [n for i in range(1, self.span_count + 1) for n in side_notes_for_plan(anns, i, self._plan_of(i))]
-        if blk.group and blk.kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
-            return [a for a in anns if side_group_match(a, blk.group)]
+        if blk.kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
+            if blk.group:
+                return [a for a in anns if side_group_match(a, blk.group)]
+            # 橋跨側視圖只畫外側看得到的：最外側主梁、橋面板與護欄；其他主梁畫在各自的主梁側視圖
+            hidden = placed | self._inner_girders(blk)
+            return [a for a in anns if a.output_group not in placed and side_out_group(a) not in hidden]
         if blk.group:
             return [a for a in anns if a.output_group == blk.group or part_of(a) == blk.group]
         # 橫斷面 A1／A2（顯示橋台）分組只畫在 A1／A2 橋台端橫斷面，不混入一般橫斷面
         return [a for a in anns if (not a.output_group or a.output_group not in placed)
                 and part_of(a) not in placed and not is_section_abut_group(a)]
+
+    def _inner_girders(self, blk) -> set[str]:
+        """橋跨側視圖從該側看不到的主梁編號（左側視圖只看得到 G1、右側視圖只看得到最後一根）。"""
+        gs = sorted(self._plan_of(blk.ref_no).girders or [], key=lambda g: g.center_x)
+        return {g.code for g in (gs[1:] if blk.kind == BLOCK_SIDE_LEFT else gs[:-1])} if len(gs) >= 2 else set()
+
+    def _wrap_anns_for(self, blk) -> list[DefectAnnotation]:
+        """側視圖要畫側面彎折的平面圖標註；最外側主梁已插入自己的側視圖時，橋跨側視圖不重複畫。"""
+        if blk.group:
+            return self.anns
+        placed = {b.group for b in self.active_plan.blocks_of(blk.kind) if b.visible and b.group and b.ref_no == blk.ref_no}
+        return [a for a in self.anns if a.component_code.strip() not in placed]
 
     def _title_for(self, blk) -> str:
         span_count = self.span_count
@@ -1137,7 +1154,7 @@ class _SheetBuilder:
 
     def draw_side_views(self):
         """Zone 5b：左／右側視圖（左緣與 90° 平面圖對齊；支援跨視圖投影與合併引線）。"""
-        active_plan, anns, block_name, cross_centers = self.active_plan, self.anns, self.block_name, self.cross_centers
+        active_plan, block_name, cross_centers = self.active_plan, self.block_name, self.cross_centers
         cross_skip_side, drawn_sides, ext_lines, flow_dir = self.cross_skip_side, self.drawn_sides, self.ext_lines, self.flow_dir
         k, msp, scale, sec = self.k, self.msp, self.scale, self.sec
         for kind, side in ((BLOCK_SIDE_LEFT, 'left'), (BLOCK_SIDE_RIGHT, 'right')):
@@ -1155,7 +1172,7 @@ class _SheetBuilder:
                         sw_s, sh_s = _draw_side_elevation(
                             msp, sec, pm_sd, sx, sy, self._anns_for(blk_sd),
                             side=side, scale=scale, k=k, title=self._title_for(blk_sd),
-                            wrap_anns=anns, flow_direction=flow_dir, ext_lines=ext_lines,
+                            wrap_anns=self._wrap_anns_for(blk_sd), flow_direction=flow_dir, ext_lines=ext_lines,
                             show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                             girder_code=blk_sd.group,
                             abut=self.abut, pier=self.pier,
@@ -1171,7 +1188,7 @@ class _SheetBuilder:
                             lambda target, ox, oy, kk, _b=blk_sd, _s=side: _draw_side_elevation(
                                 target, sec, self._plan_of(_b.ref_no), ox, oy, self._anns_for(_b),
                                 side=_s, scale=scale, k=kk, title=self._title_for(_b),
-                                wrap_anns=anns, flow_direction=flow_dir, ext_lines=ext_lines,
+                                wrap_anns=self._wrap_anns_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                                 show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                                 girder_code=_b.group,
                                 abut=self.abut, pier=self.pier,

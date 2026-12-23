@@ -35,6 +35,7 @@ from ..core.annotations import (
     plan_part_of,
     side_ann_tag,
     side_group_match,
+    side_out_group,
     side_note_on_plan,
     side_notes_for_plan,
     snap_val,
@@ -542,7 +543,8 @@ class InteractiveAnnotationOverlay(QObject):
             side = self._view_kind in ('side_left', 'side_right')
             out = [a for a in out if (side_group_match(a, gf) if side and gf else (a.output_group or '') == gf)]
         if self._group_exclude:
-            out = [a for a in out if (a.output_group or '') not in self._group_exclude]
+            side = self._view_kind in ('side_left', 'side_right')
+            out = [a for a in out if (side_out_group(a) if side else (a.output_group or '')) not in self._group_exclude]
         if self._plan_part and self._view_kind == VIEW_PLAN:
             out = [a for a in out if plan_part_of(a, self._plan_parts) == self._plan_part]
         return out

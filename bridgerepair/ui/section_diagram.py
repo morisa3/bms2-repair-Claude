@@ -1952,17 +1952,18 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._annotations, span_index=self.current_pier_no(), selected_id=self._selected_ann_id, selected_ids=sel_ids,
             extension_lines=exts,
         )
-        inner = [g.code for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)][1:-1]
+        codes = [g.code for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)]
         for box, canvases in ((self.side_girder_box, self._side_canvases()[:2]), (self.girder_only_box, self._side_canvases()[2:])):
             gc = str(box.currentData() or '').strip()
             for sc in canvases:
+                inner = codes[:-1] if sc.side() == 'right' else codes[1:]
                 sc.overlay.component_detector = lambda x, y, w, h, _c=sc, _g=gc: _c.detect_component(x, y, w, h, _g)
                 sc.overlay.snap_edges_provider = self._side_snap_edges
                 sc.overlay.span_length_m = float(self._plan_model.span_length_m or 15.0)
                 sc.overlay.set_context(
                     self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
                     extension_lines=exts, group_filter=gc or None,
-                    exclude_groups=None if gc else inner,        # 全橋外側看不到中間主梁
+                    exclude_groups=None if gc else inner,        # 從外側只看得到該側最外側主梁
                 )
         self.plan_side_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id='', selected_ids=[],

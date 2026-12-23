@@ -2117,11 +2117,11 @@ def test_v216_pe_seal_four_zone_edge_guard_and_cross_view_merge(tmp_path):
     }
     a_plan = ann_mod.DefectAnnotation(
         id='ann_p5', view=ann_mod.VIEW_PLAN, span_index=1,
-        x=7.8, y=4.0, width=0.45, height=3.8, target_no='No.5', component_code='1G4',
+        x=0.65, y=4.0, width=0.45, height=3.8, target_no='No.5', component_code='1G1',
     )
     a_side = ann_mod.DefectAnnotation(
         id='ann_s5', view=ann_mod.VIEW_SIDE_LEFT, span_index=1,
-        x=4.0, y=0.2, width=3.8, height=0.45, side='L', target_no='No.5', component_code='1G4',
+        x=4.0, y=0.2, width=3.8, height=0.45, side='L', target_no='No.5', component_code='1G1',
     )
     # 額外測試靠近右緣的單獨標註：文字應被防切邊保護夾在黃色內框右緣內
     a_edge = ann_mod.DefectAnnotation(
@@ -2139,7 +2139,7 @@ def test_v216_pe_seal_four_zone_edge_guard_and_cross_view_merge(tmp_path):
     mtexts = [e for e in msp if e.dxftype() == 'MTEXT']
     plain_mts = [e.plain_text() for e in mtexts]
     # 主梁側面與平面圖同一處（No.5）：引線說明只在平面圖寫一次、面積不重複，側視圖僅標編號與位置
-    assert 'No.5 1G4-4L~7.8L' in [e.dxf.text for e in msp.query('TEXT')]
+    assert 'No.5 1G1-4L~7.8L' in [e.dxf.text for e in msp.query('TEXT')]
     merged = [t for t in plain_mts if 'No.5' in t]
     assert len(merged) == 1 and '0.45m*3.8m=1.71m²' in merged[0]
     # 靠近右緣的 No.6 引線 MTEXT 寬度與位置被鎖在黃框右緣內（不切邊）
