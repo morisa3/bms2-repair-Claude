@@ -41,6 +41,29 @@ class ExportResult:
     block_name: str = ''
     photo_issues: dict = field(default_factory=dict)   # 檔名 → 原始照片格式問題（已於出圖副本中修正）
     backup_export_dir: Path | None = None              # 設定維修資料夾時同步備份於程式端工作資料夾的路徑
+    stale_images: list[Path] = field(default_factory=list)   # 刪不掉的舊照片副本（多為 CAD 開啟中占用）
+
+
+def remove_files(paths) -> list[Path]:
+    """刪除檔案（唯讀者先解除），回傳仍刪不掉的（例：CAD 開啟中占用）。"""
+    left: list[Path] = []
+    for p in map(Path, paths):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            try:
+                p.chmod(0o666)
+                p.unlink(missing_ok=True)
+            except OSError:
+                left.append(p)
+    return left
+
+
+def _clean_images(img_dir: Path, keep: set[str]) -> list[Path]:
+    """清掉 images 內不屬於本次匯出的舊照片副本（keep＝本次檔名），回傳刪不掉的。"""
+    if not img_dir.is_dir():
+        return []
+    return remove_files([p for p in img_dir.iterdir() if p.is_file() and p.name not in keep])
 
 
 def _scr_path(path: Path) -> str:
@@ -258,13 +281,6 @@ def export_zwcad_package(
     export_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime('%Y%m%d%H%M%S')
     img_dir = export_dir / IMAGE_SUBDIR
-    if img_dir.is_dir():   # 清掉上一版的出圖照片副本（新版檔名帶時間戳記，CAD 不會沿用舊快取）
-        for old in img_dir.iterdir():
-            if old.is_file():
-                try:
-                    old.unlink()
-                except OSError:
-                    pass
     legacy_scr = export_dir / LEGACY_ATTACH_SCR_NAME
     if legacy_scr.is_file():
         try:
@@ -295,6 +311,9 @@ def export_zwcad_package(
     safe_name = safe(bridge_name)
     dxf_path = export_dir / f'{safe_name}_工程圖.dxf'
     doc.saveas(str(dxf_path))
+    # DXF 存檔成功後才清掉上一版的照片副本：匯出中途失敗時，舊 DXF 的照片仍在
+    images = {str(d.dxf.filename).replace('\\', '/').rsplit('/', 1)[-1] for d in doc.objects.query('IMAGEDEF')}
+    stale_images = _clean_images(img_dir, images)
 
     # 「載入本橋到範本.scr」：刪除本橋舊圖塊 → 以新圖塊名稱插入（不會遇到「圖塊已存在」而沿用舊版）→ 凍結重複圖框
     ins_x, ins_y = frame_insert_point(sheet_no)
@@ -390,19 +409,12 @@ def export_zwcad_package(
                 import shutil
                 work_exp.mkdir(parents=True, exist_ok=True)
                 bk_img_dir = work_exp / IMAGE_SUBDIR
-                if bk_img_dir.is_dir():
-                    for old in bk_img_dir.iterdir():
-                        if old.is_file():
-                            try:
-                                old.unlink()
-                            except OSError:
-                                pass
-                if img_dir.is_dir():
+                if images:
                     bk_img_dir.mkdir(parents=True, exist_ok=True)
-                    for img_f in img_dir.iterdir():
-                        if img_f.is_file():
-                            shutil.copy2(img_f, bk_img_dir / img_f.name)
+                    for name in sorted(images):
+                        shutil.copy2(img_dir / name, bk_img_dir / name)
                 shutil.copy2(dxf_path, work_exp / dxf_path.name)
+                stale_images += _clean_images(bk_img_dir, images)
                 shutil.copy2(template_scr, work_exp / template_scr.name)
                 shutil.copy2(readme_path, work_exp / readme_path.name)
                 backup_dir = work_exp
@@ -424,4 +436,5 @@ def export_zwcad_package(
         block_name=block_name,
         photo_issues=photo_issues,
         backup_export_dir=backup_dir,
+        stale_images=stale_images,
     )

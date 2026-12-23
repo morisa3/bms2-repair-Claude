@@ -57,6 +57,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     detach_toggled = Signal()
     annotations_changed = Signal(list)       # list[DefectAnnotation]
     layout_changed = Signal(object)          # SheetLayoutPlan
+    history_requested = Signal()             # 還原標註／排版的先前版本
     save_state_requested = Signal()          # 儲存本橋製圖區按鈕狀態、標註、水流與排版設定
     layout_export_requested = Signal(object) # SheetLayoutPlan
     layout_refresh_photos_requested = Signal()
@@ -192,6 +193,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.zoom_out_btn.clicked.connect(lambda: self._zoom_current('out'))
         self.zoom_in_btn.clicked.connect(lambda: self._zoom_current('in'))
         self.zoom_lbl.clicked.connect(lambda: self._zoom_current('reset'))
+        self.history_btn = QPushButton('↺ 先前版本')
+        self.history_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
+        self.history_btn.setToolTip('修改前自動備份的標註與出圖排版，可選時間點還原（誤刪標註、誤按自動排列時使用）')
+        self.history_btn.clicked.connect(self.history_requested)
+        bar.addWidget(self.history_btn)
         bar.addWidget(self.export_btn)
         bar.addWidget(self.max_btn)
         bar.addWidget(self.detach_btn)

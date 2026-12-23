@@ -1,6 +1,7 @@
 """維修設計助手畫面測試（offscreen；不連網站）。"""
 import json
 import shutil
+from unittest import mock
 
 import pytest
 
@@ -128,7 +129,13 @@ def test_main_window_offline(tmp_path, profile):
         assert '四湖N40' in win.windowTitle()
         window.detach_own_photos()
         assert window.is_compare_detached() and window.is_own_photos_detached()
+        # v5.90 兩項共用一個視窗、以分頁切換；已拆出的滑軌隱藏，只剩一項時不顯示分頁列
+        bar, rail = win.tabs.tabBar(), window.rail_btns
+        assert window.own_explorer.window() is win and win.tabs.count() == 2 and bar.isVisible()
+        assert rail['compare'].isHidden() and rail['photos'].isHidden() and window.dual_screen_btn.isChecked()
         window.reattach_own_photos()
+        assert win.isVisible() and win.tabs.count() == 1 and not bar.isVisible()
+        assert rail['compare'].isHidden() and not rail['photos'].isHidden() and not window.dual_screen_btn.isChecked()
         window.select_bridge(window.bridges[0])
         assert window.bridges[0].name in win.windowTitle() and '尚未建檔' in cv.info_label.text()
         window.select_bridge(target)
@@ -140,6 +147,14 @@ def test_main_window_offline(tmp_path, profile):
         assert not window.is_compare_detached() and cv.window() is window and cv.isVisible()
         assert cv.search_edit.text() == '主梁' and '拆到副螢幕' in cv.detach_btn.text()
         cv.search_edit.clear()
+        window.dual_screen_btn.click()                      # 一鍵拆出兩項、再按一次收回兩項
+        both = window._second_win
+        assert both.tabs.count() == 2 and cv.window() is both and window.own_explorer.window() is both
+        both.close()                                        # 按 × 兩項一起收回
+        assert window._second_win is None and cv.window() is window and window.own_explorer.window() is window
+        window.dual_screen_btn.click()
+        window.dual_screen_btn.click()
+        assert window._second_win is None and not any(rail[k].isHidden() for k in ('compare', 'photos'))
         window.switch_workspace_track('basic')
 
         # 檔案總管模式：初始停留在捷徑根資料夾（顯示「北港」資料夾，不直接進最底層照片）
@@ -148,8 +163,91 @@ def test_main_window_offline(tmp_path, profile):
         pump(300)
         assert len(window.own_explorer.files) == 2
 
+        # v6.10 DXF 需重新匯出提醒：切換檢視不提醒，改標註才提醒，重新匯出後消失
+        panel, sd = window.overview_panel, window.overview_panel.section_diagram
+        mark = lambda: (pump(900), panel.bridge_list.item(1).text())[1]
+        window.switch_workspace_track('draw')
+        assert mark() == '四湖N40' and window.dxf_btn.isHidden()
+        window._run_zwcad_export(scale=100, open_folder=False)
+        assert mark() == '四湖N40'
+        sd.show_abut_cb.setChecked(not sd.show_abut_cb.isChecked())
+        window.save_bridge_diagram_state()
+        window._run_zwcad_export(scale=100, open_folder=False)
+        sd.show_abut_cb.setChecked(not sd.show_abut_cb.isChecked())
+        window.save_bridge_diagram_state()
+        assert mark() == '四湖N40' and window.dxf_btn.isHidden()
+        window.show_bridge()                                # 重新載入本橋也不誤報
+        assert mark() == '四湖N40'
+        sd.add_rebar_annotation()
+        assert mark() == '⚠ 四湖N40' and not window.dxf_btn.isHidden() and '標註' in window.dxf_btn.toolTip()
+        assert 'DXF 需重新匯出 1 座' in panel.sheet_summary.text()
+        window._run_zwcad_export(scale=100, open_folder=False)
+        assert mark() == '四湖N40' and window.dxf_btn.isHidden()
+        window.switch_workspace_track('basic')
+
+        # v6.10 切換橋梁途中（畫面仍是前一座橋的排版）觸發的存檔不可寫入新的橋
+        layout_file = window.folder_of(window.current) / '01.brigdeFEdata' / 'sheet_layout.json'
+        window.save_bridge_sheet_layout(sd.sheet_layout())
+        before, show_detail = layout_file.read_bytes(), panel.show_bridge_detail
+        from bridgerepair.core import sheet_layout
+        other = sheet_layout.build_default_layout(full_width_m=5, span_length_m=9, span_count=1, scale=50)
+
+        def _show(*args):
+            panel.sheet_layout_changed.emit(other)
+            show_detail(*args)
+        panel.show_bridge_detail = _show
+        window.show_bridge()
+        panel.show_bridge_detail = show_detail
+        assert layout_file.read_bytes() == before and not window._loading_bridge
+
+        # v6.20 還原先前版本：刪除全部標註後還原，畫面、存檔與 cad.json 一起回復
+        from bridgerepair.core import history, workspace as ws
+        from bridgerepair.ui.history_dialog import HistoryDialog
+        folder = window.folder_of(window.current)
+        kept = [a.id for a in sd.annotations()]
+        assert kept
+        history._sessions.clear()
+        window.save_bridge_annotations([])
+        sd.set_annotations([])
+        with mock.patch.object(HistoryDialog, 'exec', lambda dlg: dlg.ok_btn.isEnabled()):
+            with mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=False):
+                sd.history_btn.click()                  # 表單有未儲存修改且選擇取消：不還原
+            assert sd.annotations() == []
+            with mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=True):
+                sd.history_btn.click()
+        assert [a.id for a in sd.annotations()] == kept == [a.id for a in ws.load_annotations(folder)]
+        assert history.versions(folder)[0].annotation_count == 0        # 還原前的內容也留著
+
+        # v6.30 批次匯出：沿用上次圖框欄位、失敗不中斷、結束後回到原本的橋
+        from bridgerepair.core import dxf_status
+        from bridgerepair.ui import cad_export_actions as cea
+        here = window.current
+        other_bridge = next(b for b in window.bridges if window.folder_of(b) is None)
+        window._run_zwcad_export(scale=100, layout_plan=sd.sheet_layout(), sheet_no=7, open_folder=False)
+        with mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=True):
+            rows = window.export_bridges([other_bridge, here])
+        assert [r.state for r in rows][0] == cea.FAIL and rows[1].state in (cea.OK, cea.WARN)
+        assert window.current.key == here.key and not window.busy
+        assert dxf_status.last_export(folder)['options']['sheet_no'] == 7
+        dxf = next(rows[1].export_dir.glob('*.dxf'))
+        dxf.chmod(0o444)
+        rows = window.export_bridges([here])
+        dxf.chmod(0o666)
+        assert rows[0].state == cea.FAIL and '被占用' in rows[0].notes[0]
+        cea.BatchResultDialog(rows, window).close()
+        dlg = cea.BatchExportDialog([(here, dxf_status.DxfStatus(True, '標註已變更'), ''), (other_bridge, None, '')], set(), '測試')
+        assert dlg.chosen() == [here] and '1' in dlg.ok_btn.text()
+        dlg._check_by(lambda st, at: False)
+        assert not dlg.ok_btn.isEnabled()
+        panel.set_dxf_status({here.key: dxf_status.DxfStatus(True, '標註已變更'), other_bridge.key: None})
+        panel._filter_pills['export'].click()
+        assert [b.key for b in panel._visible_bridges] == [here.key]
+        panel._filter_pills['export'].click()
+        assert len(panel._visible_bridges) > 1
+
         # 編輯總表欄位並回存
         window.save_row_edits(target, {'girder_height': '1.35'})
+        assert mark() == '⚠ 四湖N40' and '橋梁尺寸' in window.dxf_btn.toolTip()
         window.rewrite_list_row()
         from openpyxl import load_workbook
         ws = load_workbook(lst)['北港待維修橋梁總表']

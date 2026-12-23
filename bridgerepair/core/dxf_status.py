@@ -1,0 +1,136 @@
+"""DXF 是否需重新匯出：匯出時記下圖面內容，之後比對內容是否改過。
+
+不以檔案時間判斷：切換跨號、圖層等檢視狀態也會重存 annotations.json，但圖面沒有變。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from .annotations import ANNOTATIONS_FILE
+from .folders import BASIC, atomic_write_json
+from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, SHEET_LAYOUT_FILE, SheetLayoutPlan
+from .workspace import CAD_FILE, META, REPAIR_EXPORT_SUBDIR, REPAIR_FOLDER_KEY
+
+STATE_FILE = 'export_state.json'
+
+
+@dataclass(frozen=True)
+class DxfStatus:
+    stale: bool                       # True＝內容已改，需重新匯出；False＝舊版匯出、無法確定
+    reason: str
+
+
+def _read(path: Path) -> dict:
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _digest(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16] if obj else ''
+
+
+def annotation_digest(ann: dict) -> str:
+    """標註檔中影響圖面的內容（不含圖層、跨號等檢視狀態）。"""
+    drawn = {k: v for k, v in ann.items() if k not in ('schema', 'summary', 'diagram_state')}
+    drawn['flow_plans'] = (ann.get('diagram_state') or {}).get('flow_plans') or {}
+    return _digest(drawn if ann else None)
+
+
+def layout_digest(raw: dict) -> str:
+    """排版檔中影響圖面的內容。"""
+    layout = SheetLayoutPlan.from_dict(raw).to_dict() if raw else {}
+    layout.pop('confirmed_pages', None)
+    if layout:
+        # 載入時會自動補上未採用的照片（隱藏）並重編 id、label，這些都不影響圖面
+        layout['blocks'] = sorted(
+            (json.dumps({k: v for k, v in b.items() if k not in ('id', 'label')}, ensure_ascii=False, sort_keys=True)
+             for b in layout.get('blocks') or [] if b.get('kind') != BLOCK_PHOTO or b.get('visible', True)))
+    return _digest(layout)
+
+
+def drawing_parts(folder: Path) -> dict[str, str]:
+    """影響圖面的存檔內容摘要；沒有資料的部分為空字串。"""
+    base = Path(folder) / BASIC
+    dims = _read(base / CAD_FILE).get('dimensions') or {}
+    return {'標註': annotation_digest(_read(base / ANNOTATIONS_FILE)),
+            '出圖排版': layout_digest(_read(base / SHEET_LAYOUT_FILE)),
+            '橋梁尺寸': _digest({k: v for k, v in dims.items() if v not in ('', None)})}
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return -1
+
+
+def used_images(data, plan: SheetLayoutPlan | None) -> list[Path]:
+    """本次出圖用到的位置圖與照片原檔（plan＝None 時為全部照片）。"""
+    if data is None:
+        return []
+    blocks = [b for b in plan.blocks if b.visible] if plan is not None else None
+    out = [data.location_image] if blocks is None or any(b.kind == BLOCK_LOCATION for b in blocks) else []
+    photos = data.other_photos
+    if blocks is not None:
+        out += [photos / b.photo_filename for b in blocks if b.photo_filename]
+    elif photos.is_dir():
+        out += [p for p in photos.iterdir() if p.is_file()]
+    return [p for p in out if p.is_file()]
+
+
+def record_export(folder: Path, dxf_path: Path, images: list[Path], options: dict | None = None) -> None:
+    """匯出成功後記下當時的圖面內容與匯出設定（批次重新匯出時沿用）。"""
+    atomic_write_json(Path(folder) / BASIC / STATE_FILE, {
+        'exported_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'dxf': str(dxf_path),
+        'options': options or {},
+        'parts': drawing_parts(folder),
+        'images': {str(p): _size(p) for p in images},
+    })
+
+
+def last_export(folder: Path | None) -> dict:
+    """上次匯出的紀錄（exported_at、options…）；6.10 以前匯出或從未匯出為空。"""
+    return _read(Path(folder) / BASIC / STATE_FILE) if folder is not None else {}
+
+
+def check(folder: Path | None) -> DxfStatus | None:
+    """需提醒時回傳狀態；從未匯出或仍是最新回傳 None。"""
+    if folder is None:
+        return None
+    base = Path(folder) / BASIC
+    state = _read(base / STATE_FILE)
+    if not state:
+        return _check_legacy(Path(folder))
+    now = drawing_parts(folder)
+    changed = [k for k, v in (state.get('parts') or {}).items() if v and now.get(k) != v]
+    # 資料夾連不到（網路磁碟離線、換電腦）時不判斷照片
+    if any(Path(p).parent.is_dir() and _size(Path(p)) != size for p, size in (state.get('images') or {}).items()):
+        changed.append('照片或位置圖')
+    if not changed:
+        return None
+    return DxfStatus(True, f'{"、".join(changed)}在匯出後已變更（上次匯出 {state.get("exported_at", "")}）')
+
+
+def _check_legacy(folder: Path) -> DxfStatus | None:
+    """6.10 以前匯出的沒有內容紀錄：只能比檔案時間，存檔較晚者列為待確認。"""
+    base = folder / BASIC
+    places = [base / REPAIR_EXPORT_SUBDIR]
+    repair = str(_read(folder / META).get(REPAIR_FOLDER_KEY) or '').strip()
+    if repair:
+        places.append(Path(repair) / REPAIR_EXPORT_SUBDIR)
+    try:
+        dxf = max((p.stat().st_mtime for d in places if d.is_dir() for p in d.glob('*.dxf')), default=0.0)
+        saved = max((p.stat().st_mtime for p in (base / ANNOTATIONS_FILE, base / SHEET_LAYOUT_FILE) if p.is_file()), default=0.0)
+    except OSError:
+        return None
+    if not dxf or saved <= dxf + 2:
+        return None
+    return DxfStatus(False, 'DXF 由舊版程式匯出，之後標註或排版有存檔，無法確定圖面是否改過；重新匯出一次後即可準確判斷')

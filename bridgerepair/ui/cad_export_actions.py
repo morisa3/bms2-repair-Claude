@@ -1,16 +1,21 @@
 """標註、排版與製圖狀態的保存，以及 ZWCAD／AutoCAD 素材包匯出（由 main_window.py 拆出）。"""
 from __future__ import annotations
 
+import threading
 
-from PySide6.QtCore import QUrl
+
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QSpinBox, QVBoxLayout,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QProgressDialog, QSpinBox,
+    QVBoxLayout,
 )
 
 from bridgefill.ui import theme
 
 from ..core import folders, workspace
+from .batch_export_dialog import FAIL, OK, WARN, BatchExportDialog, BatchResultDialog, BatchRow
+from .batch_export_dialog import summary as batch_summary
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .site_build_actions import name_variants  # noqa: F401
 
@@ -21,7 +26,7 @@ class CadExportActionsMixin:
     # ================================================================ 離線：重新整理資料
     def save_bridge_annotations(self, items: list):
         """即時將缺失位置標註（鋼筋外露修補 m²）寫入 01.brigdeFEdata\\annotations.json 並同步更新 cad.json。"""
-        if self.current is None:
+        if self.current is None or self._loading_bridge:
             return
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
@@ -59,6 +64,7 @@ class CadExportActionsMixin:
                 excel_values=merged_vals,
                 defect_annotations=items,
             )
+        self.schedule_dxf_check()
 
     def regenerate_cad(self):
         if not self.data or not self.current:
@@ -72,11 +78,12 @@ class CadExportActionsMixin:
         path = workspace.save_cad(self.data, f'{self.current.sheet}/{self.current.label}',
                                   excel_values=merged_vals, defect_annotations=anns)
         self.log(f'已更新 {path}')
+        self.schedule_dxf_check()
         theme.show_toast(self, '✓ 已更新 cad.json', kind='info')
 
     def save_bridge_sheet_layout(self, plan):
         """即時將出圖排版配置寫入 01.brigdeFEdata\\sheet_layout.json。"""
-        if self.current is None or plan is None:
+        if self.current is None or plan is None or self._loading_bridge:
             return
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
@@ -84,6 +91,7 @@ class CadExportActionsMixin:
         workspace.save_bridge_sheet_layout(folder, plan)
         if self.data is not None:
             self.data.sheet_layout = plan
+        self.schedule_dxf_check()
 
     def save_bridge_diagram_state(self):
         """手動儲存本橋目前的製圖區按鈕狀態（橫向90°、圖層、跨號、護欄等）、標註、水流與排版設定。"""
@@ -97,6 +105,99 @@ class CadExportActionsMixin:
         self.log(f'{self.current.label}：已儲存目前製圖區狀態、標註與排版設定')
         theme.show_toast(self, f'✓ 已儲存「{self.current.name}」目前製圖區設定與標註', kind='success', ms=2500)
 
+    def restore_history_dialog(self):
+        """還原標註／出圖排版的先前版本（修改前自動備份，見 core/history.py）。"""
+        from ..core import history
+        from .history_dialog import HistoryDialog
+        panel = self.overview_panel
+        folder = self.data.folder if self.data is not None else self.folder_of(self.current) if self.current else None
+        if folder is None:
+            QMessageBox.information(self, '還原先前版本', '這座橋尚未建檔，沒有可還原的版本。')
+            return
+        dlg = HistoryDialog(folder, self.current.name, panel.section_diagram.window())
+        if not dlg.exec():
+            return
+        # 還原後會重新載入本橋：表單有未儲存的修改時先詢問
+        if not panel._confirm_discard_if_dirty():
+            return
+        version, parts = dlg.version(), dlg.parts()
+        try:
+            done = history.restore(folder, version, parts)
+        except OSError as err:
+            QMessageBox.warning(self, '還原先前版本', f'無法還原：{err}')
+            self.show_bridge()
+            return
+        self.show_bridge()
+        self.save_bridge_annotations(panel.section_diagram.annotations())      # 同步 cad.json 的標註
+        names = '、'.join({history.ANN: '標註', history.LAYOUT: '出圖排版'}[p] for p in done)
+        self.log(f'{self.current.label}：已還原 {version.saved_at:%Y-%m-%d %H:%M:%S} 的{names}')
+        theme.show_toast(self, f'✓ 已還原{names}（還原前的內容也已備份）', kind='success')
+
+    # ------------------------------------------------------------ DXF 需重新匯出提醒
+    def schedule_dxf_check(self, all_bridges: bool = False):
+        """稍後在背景檢查 DXF 是否需重新匯出（連續編輯只檢查一次；預設只查目前橋梁）。"""
+        self._dxf_check_all = self._dxf_check_all or all_bridges
+        self._dxf_timer.start()
+
+    def _start_dxf_check(self):
+        if self._dxf_checking:                  # 上一次還沒完成（網路磁碟較慢）：稍後再查
+            self._dxf_timer.start()
+            return
+        targets = list(self.bridges) if self._dxf_check_all else [self.current] if self.current else []
+        self._dxf_check_all = False
+        jobs = [(b.key, self.folder_of(b)) for b in targets]
+        if not jobs:
+            return
+        self._dxf_checking = True
+        threading.Thread(target=self._run_dxf_check, args=(jobs,), daemon=True).start()
+
+    def _run_dxf_check(self, jobs: list):
+        from ..core import dxf_status
+        out = {}
+        for key, folder in jobs:
+            try:
+                out[key] = dxf_status.check(folder)
+            except Exception:  # noqa: BLE001  單座橋資料異常不影響其他橋
+                out[key] = None
+        try:
+            self.dxf_status_ready.emit(out)
+        except RuntimeError:                    # 檢查途中視窗已關閉
+            pass
+
+    def _on_dxf_status(self, status: dict):
+        self._dxf_checking = False
+        self.overview_panel.set_dxf_status(status)
+        self._sync_dxf_button()
+
+    def _sync_dxf_button(self):
+        st = self.overview_panel.dxf_status_of(self.current)
+        self.dxf_btn.setVisible(st is not None)
+        if st is not None:
+            self.dxf_btn.setText('⚠ DXF 需重新匯出' if st.stale else 'DXF 待確認')
+            self.dxf_btn.setToolTip(f'{st.reason}\n點一下開啟匯出視窗')
+
+    def _clean_stale_images(self):
+        """CAD 占用而刪不掉的舊照片：每分鐘再試一次，關閉圖檔後自動清除。"""
+        from ..core.cad.package import remove_files
+        left = remove_files(self._stale_images)
+        if self._stale_images and not left:
+            self.log('cad_export 的舊照片已清除完成')
+        self._stale_images = left
+        if left:
+            self._stale_timer.start()
+
+    def _track_stale_images(self, paths: list):
+        if not hasattr(self, '_stale_timer'):
+            self._stale_images: list = []
+            self._stale_timer = QTimer(self)
+            self._stale_timer.setSingleShot(True)
+            self._stale_timer.setInterval(60_000)
+            self._stale_timer.timeout.connect(self._clean_stale_images)
+        self._stale_images = list(dict.fromkeys([*self._stale_images, *paths]))
+        if paths:
+            self.log(f'⚠ {len(paths)} 張舊照片被占用（圖檔可能在 CAD 開啟中），關閉後會自動清除')
+            self._stale_timer.start()
+
     def _run_zwcad_export(
         self,
         *,
@@ -107,19 +208,39 @@ class CadExportActionsMixin:
         layout_plan=None,
         sheet_no: int | None = None,
     ):
+        """匯出目前橋梁並顯示結果。"""
         if self.current is None:
             return
-        from ..core import cad_export
+        try:
+            res = self._export_current(scale=scale, include_location=include_location, include_photos=include_photos,
+                                       layout_plan=layout_plan, sheet_no=sheet_no)
+        except Exception as err:
+            QMessageBox.warning(self, '匯出 ZWCAD 失敗', str(err))
+            return
+        busy = f'\n{len(res.stale_images)} 張舊照片被 CAD 占用，關閉圖檔後自動清除' if res.stale_images else ''
+        theme.show_toast(
+            self,
+            f'✓ 已匯出 ZWCAD（1:{res.scale}・{res.page_count} 頁・標註 {res.annotation_count} 處・照片 {res.photo_count} 張）{busy}',
+            kind='success',
+            ms=6000 if busy else 3500,
+        )
+        if open_folder:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
+
+    def _export_current(self, *, scale: int, include_location: bool = True, include_photos: bool = True,
+                        layout_plan=None, sheet_no: int | None = None):
+        """匯出目前橋梁並記錄（單座與批次共用），失敗時拋出例外。"""
+        from ..core import cad_export, dxf_status
 
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
-            QMessageBox.warning(self, '匯出 ZWCAD', '無法建立本橋工作資料夾。')
-            return
+            raise OSError('無法建立本橋工作資料夾。')
         merged_vals = dict(self.current.values)
         for k, v in self.overview_panel.current_form_values().items():
             if v:
                 merged_vals[k] = v
         anns = self.overview_panel.section_diagram.annotations()
+        self.save_bridge_annotations(anns)      # 存檔內容與本次匯出一致，之後才能判斷圖面是否改過
         flow_dir = self.overview_panel.section_diagram.flow_direction()
         flow_dir_up = self.overview_panel.section_diagram.flow_direction_upper()
         flow_dir_lo = self.overview_panel.section_diagram.flow_direction_lower()
@@ -128,28 +249,36 @@ class CadExportActionsMixin:
         # 有設定維修資料夾時匯出到 {維修資料夾}\cad_export（DXF 圖片連結隨成果一起保存）
         export_dir = (self.data.cad_export_dir() if self.data is not None
                       else folder / folders.BASIC / cad_export.EXPORT_SUBDIR)
+        res = cad_export.export_zwcad_package(
+            self.data,
+            self.current.name,
+            merged_vals,
+            export_dir=export_dir,
+            scale=scale,
+            annotations=anns,
+            flow_direction=flow_dir,
+            flow_direction_upper=flow_dir_up,
+            flow_direction_lower=flow_dir_lo,
+            flow_offset_rel=flow_off,
+            flow_plans=self.overview_panel.section_diagram.plan_flows(),
+            extension_lines=ext_lines,
+            include_location=include_location,
+            include_photos=include_photos,
+            layout_plan=layout_plan,
+            sheet_no=sheet_no,
+        )
+        cur_plan = self.overview_panel.section_diagram.sheet_layout()
         try:
-            res = cad_export.export_zwcad_package(
-                self.data,
-                self.current.name,
-                merged_vals,
-                export_dir=export_dir,
-                scale=scale,
-                annotations=anns,
-                flow_direction=flow_dir,
-                flow_direction_upper=flow_dir_up,
-                flow_direction_lower=flow_dir_lo,
-                flow_offset_rel=flow_off,
-                flow_plans=self.overview_panel.section_diagram.plan_flows(),
-                extension_lines=ext_lines,
-                include_location=include_location,
-                include_photos=include_photos,
-                layout_plan=layout_plan,
-                sheet_no=sheet_no,
-            )
-        except Exception as err:
-            QMessageBox.warning(self, '匯出 ZWCAD 失敗', str(err))
-            return
+            dxf_status.record_export(folder, res.dxf_path, dxf_status.used_images(self.data, layout_plan), {
+                'scale': scale,
+                'layout_scale': cur_plan.scale if cur_plan is not None else None,
+                'include_location': include_location,
+                'include_photos': include_photos,
+                'sheet_no': sheet_no if sheet_no != cad_export.default_sheet_no(folder) else None,   # 只記手動改過的欄位
+            })
+        except OSError as err:
+            self.log(f'⚠ 無法記錄本次匯出內容，DXF 更新提醒可能不準：{err}')
+        self.schedule_dxf_check()
         for name, issues in (res.photo_issues or {}).items():
             self.log(f'⚠ 照片 {name}：{"、".join(issues)}（出圖副本已自動修正；可在 05.otherPic 按「📐 統一出圖格式」修正原檔）')
 
@@ -157,14 +286,99 @@ class CadExportActionsMixin:
             f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，圖框欄位 S-{res.sheet_no}，'
             f'標註 {res.annotation_count} 處、照片 {res.photo_count} 張）→ {res.export_dir}'
         )
-        theme.show_toast(
-            self,
-            f'✓ 已匯出 ZWCAD（1:{res.scale}・{res.page_count} 頁・標註 {res.annotation_count} 處・照片 {res.photo_count} 張）',
-            kind='success',
-            ms=3500,
+        self._track_stale_images(res.stale_images)
+        return res
+
+    # ------------------------------------------------------------ 批次重新匯出
+    def batch_export_dialog(self):
+        """挑選目前工作表的橋梁，依各橋存好的標註與排版一次重新匯出。"""
+        from ..core import dxf_status
+        panel = self.overview_panel
+        if self.busy:
+            QMessageBox.information(self, '批次匯出 DXF', '目前有作業進行中，完成後再匯出。')
+            return
+        entries = []
+        for b in panel.sheet_bridges():
+            folder = self.folder_of(b)
+            if folder is not None:
+                entries.append((b, panel.dxf_status_of(b), str(dxf_status.last_export(folder).get('exported_at') or '')))
+        if not entries:
+            QMessageBox.information(self, '批次匯出 DXF', '目前工作表沒有已建檔的橋梁。')
+            return
+        dlg = BatchExportDialog(entries, {b.key for b in panel.selected_bridges()}, panel.sheet_title(), self)
+        if dlg.exec() and dlg.chosen() and panel._confirm_discard_if_dirty():
+            rows = self.export_bridges(dlg.chosen())
+            BatchResultDialog(rows, self).exec()
+
+    def export_bridges(self, bridges: list) -> list[BatchRow]:
+        """逐座載入並匯出；與單座匯出走同一段程式，圖面內容相同。一座失敗不影響其他橋。"""
+        keys, back = [b.key for b in bridges], self.current.key if self.current else None
+        rows = []
+        bar = QProgressDialog('準備匯出…', '停止', 0, len(keys), self)
+        bar.setWindowTitle('批次匯出 DXF')
+        bar.setWindowModality(Qt.WindowModality.ApplicationModal)
+        bar.setMinimumDuration(0)
+        bar.setAutoClose(False)
+        bar.setAutoReset(False)
+        bar.setMinimumWidth(380)
+        self.set_busy(True)
+        try:
+            for n, key in enumerate(keys):
+                bridge = next((b for b in self.bridges if b.key == key), bridges[n])
+                row = BatchRow(bridge)
+                rows.append(row)
+                bar.setLabelText(f'{n + 1}／{len(keys)}　{bridge.label}')
+                bar.setValue(n)
+                QApplication.processEvents()
+                if bar.wasCanceled():
+                    row.notes.append('已停止')
+                    continue
+                try:
+                    self._export_one(bridge, row)
+                except PermissionError as err:
+                    row.state = FAIL
+                    row.notes = [f'檔案被占用或沒有寫入權限，請在 CAD 關閉後再匯出：{err.filename or err}']
+                except Exception as err:  # noqa: BLE001  單座失敗列入結果，繼續下一座
+                    row.state = FAIL
+                    row.notes = [str(err) or type(err).__name__]
+            bar.setValue(len(keys))
+        finally:
+            self.set_busy(False)
+            bar.close()
+            bar.deleteLater()
+            origin = next((b for b in self.bridges if b.key == back), None)
+            if origin is not None:
+                self.select_bridge(origin)
+            self.schedule_dxf_check(all_bridges=True)
+        self.log(batch_summary(rows) + ''.join(f'；{r.bridge.label}：{"、".join(r.notes)}' for r in rows if r.state == FAIL))
+        return rows
+
+    def _export_one(self, bridge, row: BatchRow):
+        from ..core import dxf_status
+        self.select_bridge(bridge)
+        QApplication.processEvents()            # 舊格式升級等載入後才寫回的存檔先完成
+        if self.current is None or self.current.key != bridge.key or self.data is None:
+            raise OSError('無法載入這座橋的資料。')
+        diagram = self.overview_panel.section_diagram
+        plan = diagram.sheet_layout()
+        opt = dxf_status.last_export(self.data.folder).get('options') or {}
+        scale = int(plan.scale or 100) if plan is not None else 100
+        if plan is not None:
+            self.save_bridge_sheet_layout(plan)
+            if opt.get('scale') and opt.get('layout_scale') == plan.scale and opt['scale'] != plan.scale:
+                scale = int(opt['scale'])       # 上次在匯出視窗另選比例，且排版比例之後沒有再改
+                plan = diagram.layout_composer.plan_at_scale(scale)
+        res = self._export_current(
+            scale=scale, layout_plan=plan, sheet_no=opt.get('sheet_no'),
+            include_location=opt.get('include_location', True), include_photos=opt.get('include_photos', True),
         )
-        if open_folder:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
+        row.export_dir = res.export_dir
+        row.notes.append(f'1:{res.scale}，{res.page_count} 頁，標註 {res.annotation_count} 處，照片 {res.photo_count} 張')
+        warnings = list(plan.check_issues()) if plan is not None else []
+        if res.stale_images:
+            warnings.append(f'{len(res.stale_images)} 張舊照片被 CAD 占用，關閉圖檔後自動清除')
+        row.notes += [f'⚠ {w}' for w in warnings]
+        row.state = WARN if warnings else OK
 
     def export_zwcad_with_layout(self, plan):
         """從「出圖排版預覽」一鍵依所見圖框與座標匯出 ZWCAD / AutoCAD .dxf 與 .scr。"""
@@ -234,6 +448,8 @@ class CadExportActionsMixin:
 
         chosen_scale = int(scale_box.currentData() or 100)
         use_plan = cur_plan if (cur_plan is not None and cur_plan.blocks) else None
+        if use_plan is not None:
+            self.save_bridge_sheet_layout(use_plan)
         if use_plan is not None and use_plan.scale != chosen_scale:      # 換比例也只出已勾選的圖面
             use_plan = self.overview_panel.section_diagram.layout_composer.plan_at_scale(chosen_scale)
         self._run_zwcad_export(

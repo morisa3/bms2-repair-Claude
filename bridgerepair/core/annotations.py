@@ -817,13 +817,16 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
         half_t = max(0.25, d.thickness_m / 2.0 + 0.15)
         if d.x0 <= cx <= d.x1 and abs(cy - d.y_center_m) <= half_t:
             return d.code
+    # 主梁左右各容許 0.10m；最外側改為不超過懸臂寬的 1/4，窄懸臂端才不會被判成主梁
+    left_g = min((g.x_left for g in plan_model.girders), default=0.0)
+    right_g = max((g.x_right for g in plan_model.girders), default=0.0)
+    tol_l = min(0.10, max(0.0, left_g) / 4.0)
+    tol_r = min(0.10, max(0.0, plan_model.full_width_m - right_g) / 4.0)
     for g in (() if part == PART_SLAB else plan_model.girders):
-        if g.x_left - 0.10 <= cx <= g.x_right + 0.10:
+        if max(g.x_left - 0.10, left_g - tol_l) <= cx <= min(g.x_right + 0.10, right_g + tol_r):
             return g.code
     # 橋面板懸臂端（最外側主梁之外）：預設 S{跨}-L／S{跨}-R
     if plan_model.girders:
-        left_g = min(g.x_left for g in plan_model.girders)
-        right_g = max(g.x_right for g in plan_model.girders)
         s_no = max(1, int(plan_model.span_index or 1))
         if cx < left_g:
             return f'S{s_no}-L'
@@ -1778,4 +1781,6 @@ def save_annotations(
         'extension_lines': [ln.to_dict() for ln in (extension_lines or [])],
         'items': [a.to_cad_dict(ref_width_m) for a in items],
     }
-    return atomic_write_json(path, payload)
+    from .history import ANN, versioned
+    with versioned(folder, ANN, payload):
+        return atomic_write_json(path, payload)

@@ -1155,11 +1155,18 @@ class AnnotationActionsMixin:
         self._cancel_side_pick()
         v = self._current_view_kind()
         from ..core.component_pick import apply_shape, shape_at
-        shp = shape_at(self._component_shapes_for(v), x, y)
+        reach = None
+        if v == VIEW_PLAN:                     # 平面圖：點在構件外 8px 內也算（窄懸臂端可點橋面板外緣）
+            ov = self._active_overlay()
+            tf = ov.transform() if ov is not None else None
+            if tf is not None:
+                reach = (8.0 / max(tf.sx, 1e-6), 8.0 / max(tf.sy, 1e-6))
+        shp = shape_at(self._component_shapes_for(v), x, y, reach)
         if shp is None:
             from PySide6.QtGui import QCursor
             from PySide6.QtWidgets import QToolTip
-            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁、橋面板或護欄上）')
+            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁、橋面板或護欄上；Esc／右鍵取消）')
+            self.start_component_pick()        # 點空時保留點選模式，不必重按按鈕
             return
         ann = self.add_rebar_annotation(view=v, repair_type=self.ann_type_box.currentData())
         apply_shape(ann, shp)

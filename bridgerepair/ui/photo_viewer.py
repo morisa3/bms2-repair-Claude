@@ -25,15 +25,17 @@ from PySide6.QtCore import QFile, QObject, QRunnable, QSize, Qt, QThreadPool, QT
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSlider, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QDialogButtonBox, QHBoxLayout, QLabel,
+    QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+    QSlider, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..core import cad_photos, photo_roots
 from ..core.folders import BASIC
 from ..core.lnk import LnkError, parse_lnk
+from ..core.photo_naming import validate_photo_stem
 from ..core.photos import IMAGE_EXT, list_images
+from .photo_rename_dialog import PhotoRenameDialog
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 _MAX_THUMB_CACHE = 400
@@ -121,31 +123,6 @@ def delete_other_pic_file(path: Path, allowed_root: Path, retries: int = 12, del
             time.sleep(delay)
 
 
-_INVALID_WIN_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
-_WIN_RESERVED = {
-    'CON', 'PRN', 'AUX', 'NUL',
-    *(f'COM{i}' for i in range(1, 10)),
-    *(f'LPT{i}' for i in range(1, 10)),
-}
-_QUICK_PHOTO_TAGS: tuple[str, ...] = (
-    '全橋全景', '橋面', 'A1', 'A2', 'P1', 'S1主梁', 'S1橋面板', 'S1橫隔梁', '護欄', '防落設施',
-)
-
-
-def validate_photo_stem(stem: str) -> str:
-    """檢查照片新主檔名（不含副檔名）是否符合 Windows 檔名規範。"""
-    cleaned = str(stem or '').strip()
-    if not cleaned:
-        raise ValueError('檔案名稱不可為空白。')
-    if _INVALID_WIN_CHARS.search(cleaned):
-        raise ValueError('檔案名稱不可包含 \\ / : * ? " < > | 等字元。')
-    if cleaned.endswith('.'):
-        raise ValueError('檔案名稱結尾不可為句點「.」。')
-    if cleaned.upper() in _WIN_RESERVED:
-        raise ValueError(f'「{cleaned}」為 Windows 系統保留名稱，請改用其他名稱。')
-    return cleaned
-
-
 def _safe_rename(src: Path, dest: Path, retries: int = 12, delay: float = 0.05) -> None:
     """Windows 上背景縮圖／預覽執行緒可能短暫占用檔案控制碼，重試等候釋放再更名。"""
     for attempt in range(retries):
@@ -181,25 +158,20 @@ def rename_photo_file(src: Path, new_stem: str) -> Path:
 
 
 def batch_rename_photo_files(
-    paths: list[Path], prefix: str, start: int = 1, pad: int = 2,
+    paths: list[Path], stems: list[str],
 ) -> list[tuple[Path, Path]]:
-    """安全批次修改多張照片檔名（先全數檢查衝突再兩階段執行，避免覆蓋與半套改名）。"""
+    """安全批次修改多張照片檔名（stems＝各張的新主檔名；先全數檢查衝突再兩階段執行，避免覆蓋與半套改名）。"""
     if not paths:
         return []
-    clean_prefix = validate_photo_stem(prefix)
-    start_i = max(0, int(start))
-    pad_w = max(1, min(6, int(pad)))
-
     src_list = [Path(p) for p in paths]
     src_ci_set = {(p.parent.resolve(), p.name.casefold()) for p in src_list}
     planned: list[tuple[Path, Path]] = []
     dest_ci_seen: set[tuple[Path, str]] = set()
 
-    for idx, src in enumerate(src_list):
+    for src, stem in zip(src_list, stems, strict=True):
         if not src.is_file():
             raise FileNotFoundError(f'找不到照片檔案：{src}')
-        num = f'{start_i + idx:0{pad_w}d}'
-        dest = src.with_name(f'{clean_prefix}_{num}{src.suffix}')
+        dest = src.with_name(f'{validate_photo_stem(stem)}{src.suffix}')
         key = (dest.parent.resolve(), dest.name.casefold())
         if key in dest_ci_seen:
             raise FileExistsError(f'批次命名產生重複檔名：{dest.name}')
@@ -221,163 +193,6 @@ def batch_rename_photo_files(
         _safe_rename(tmp, dest)
         _cache_move_path(str(src), str(dest))
     return planned
-
-
-class _RenamePhotoDialog(QDialog):
-    """自行拍攝照片重新命名對話框（單張改名＋多選批次編號改名，自動保留原副檔名）。"""
-
-    def __init__(self, paths: list[Path], parent=None):
-        super().__init__(parent)
-        self._paths = [Path(p) for p in paths]
-        self._is_batch = len(self._paths) > 1
-        self.setWindowTitle(
-            f'批次重新命名（{len(self._paths)} 張照片）' if self._is_batch else '重新命名照片'
-        )
-        self.setMinimumWidth(460 if self._is_batch else 420)
-
-        root = QVBoxLayout(self)
-        root.setSpacing(8)
-
-        if not self._is_batch:
-            src = self._paths[0]
-            cur_lbl = QLabel(f'目前檔名：{src.name}', self)
-            cur_lbl.setStyleSheet('color:#475569; font-size:9pt;')
-            root.addWidget(cur_lbl)
-
-            row = QHBoxLayout()
-            row.addWidget(QLabel('新名稱：', self))
-            self.name_edit = QLineEdit(src.stem, self)
-            self.name_edit.selectAll()
-            self.name_edit.textChanged.connect(self._update_preview)
-            ext_lbl = QLabel(src.suffix, self)
-            ext_lbl.setStyleSheet('color:#475569; font-weight:bold;')
-            row.addWidget(self.name_edit, 1)
-            row.addWidget(ext_lbl)
-            root.addLayout(row)
-        else:
-            info = QLabel(f'已選取 {len(self._paths)} 張照片，將依序以「前綴_編號」重新命名（保留各自原副檔名）：', self)
-            info.setWordWrap(True)
-            info.setStyleSheet('color:#334155;')
-            root.addWidget(info)
-
-            row1 = QHBoxLayout()
-            row1.addWidget(QLabel('共同前綴：', self))
-            self.name_edit = QLineEdit(self._paths[0].stem, self)
-            self.name_edit.selectAll()
-            self.name_edit.textChanged.connect(self._update_preview)
-            row1.addWidget(self.name_edit, 1)
-            root.addLayout(row1)
-
-            row2 = QHBoxLayout()
-            row2.addWidget(QLabel('起始編號：', self))
-            self.start_spin = QSpinBox(self)
-            self.start_spin.setRange(0, 9999)
-            self.start_spin.setValue(1)
-            self.start_spin.valueChanged.connect(self._update_preview)
-            row2.addWidget(self.start_spin)
-            row2.addWidget(QLabel('編號位數：', self))
-            self.pad_spin = QSpinBox(self)
-            self.pad_spin.setRange(1, 4)
-            self.pad_spin.setValue(2)
-            self.pad_spin.valueChanged.connect(self._update_preview)
-            row2.addWidget(self.pad_spin)
-            row2.addStretch(1)
-            root.addLayout(row2)
-
-        # 常用橋梁構件快捷標籤（一鍵帶入或插入）
-        tag_lbl = QLabel('快捷標籤（點選插入）：', self)
-        tag_lbl.setStyleSheet('color:#64748b; font-size:9pt;')
-        root.addWidget(tag_lbl)
-        tag_row1 = QHBoxLayout()
-        tag_row1.setSpacing(4)
-        tag_row2 = QHBoxLayout()
-        tag_row2.setSpacing(4)
-        for idx, tag in enumerate(_QUICK_PHOTO_TAGS):
-            btn = QPushButton(tag, self)
-            btn.setStyleSheet('QPushButton{padding:2px 6px; font-size:9pt;}')
-            btn.clicked.connect(lambda _c=False, t=tag: self._insert_tag(t))
-            (tag_row1 if idx < 5 else tag_row2).addWidget(btn)
-        tag_row1.addStretch(1)
-        tag_row2.addStretch(1)
-        root.addLayout(tag_row1)
-        root.addLayout(tag_row2)
-
-        self.preview_box: QPlainTextEdit | None = None
-        if self._is_batch:
-            self.preview_box = QPlainTextEdit(self)
-            self.preview_box.setReadOnly(True)
-            self.preview_box.setMaximumHeight(130)
-            self.preview_box.setStyleSheet('background:#f8fafc; color:#334155; font-size:9pt;')
-            root.addWidget(self.preview_box)
-
-        self.err_lbl = QLabel('', self)
-        self.err_lbl.setStyleSheet('color:#dc2626; font-size:9pt;')
-        self.err_lbl.hide()
-        root.addWidget(self.err_lbl)
-
-        self.buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
-            self,
-        )
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('確認更名')
-        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
-        self.buttons.accepted.connect(self._on_accept)
-        self.buttons.rejected.connect(self.reject)
-        root.addWidget(self.buttons)
-
-        install_wheel_guard(self)
-        self._update_preview()
-        self.name_edit.setFocus()
-
-    def _insert_tag(self, tag: str):
-        cur = self.name_edit.text().strip()
-        if self.name_edit.hasSelectedText() or not cur:
-            self.name_edit.setText(tag)
-        else:
-            sep = '' if cur.endswith(('_', '-', ' ')) else '_'
-            self.name_edit.setText(f'{cur}{sep}{tag}')
-        self.name_edit.setFocus()
-        self.name_edit.deselect()
-
-    def _update_preview(self):
-        raw = self.name_edit.text()
-        try:
-            stem = validate_photo_stem(raw)
-            self.err_lbl.hide()
-            self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
-        except ValueError as err:
-            self.err_lbl.setText(f'⚠ {err}')
-            self.err_lbl.show()
-            self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
-            stem = ''
-        if self._is_batch and self.preview_box is not None:
-            if not stem:
-                self.preview_box.setPlainText('')
-                return
-            start_i = self.start_spin.value()
-            pad_w = self.pad_spin.value()
-            lines = [
-                f'{p.name}  →  {stem}_{start_i + i:0{pad_w}d}{p.suffix}'
-                for i, p in enumerate(self._paths[:30])
-            ]
-            if len(self._paths) > 30:
-                lines.append(f'…（共 {len(self._paths)} 張）')
-            self.preview_box.setPlainText('\n'.join(lines))
-
-    def _on_accept(self):
-        try:
-            validate_photo_stem(self.name_edit.text())
-        except ValueError as err:
-            self.err_lbl.setText(f'⚠ {err}')
-            self.err_lbl.show()
-            return
-        self.accept()
-
-    def values(self) -> tuple[str, int, int]:
-        stem = self.name_edit.text().strip()
-        if self._is_batch:
-            return stem, self.start_spin.value(), self.pad_spin.value()
-        return stem, 1, 2
 
 
 # Qt 6 預設拒絕解碼超過 256MB 的影像（約 8000×8000 以上的 PNG／TIFF／BMP、超高畫素手機照片），
@@ -807,6 +622,7 @@ class ShortcutPhotoExplorer(QWidget):
 
     def __init__(self, parent=None, copy_label: str = '複製到 05.otherPic'):
         super().__init__(parent)
+        self.rename_positions = list             # 取得重新命名用的位置標籤（主視窗改為本橋標註的維修位置）
         self._init_state()
 
         # ── 上方導覽工具列 ──
@@ -1624,16 +1440,16 @@ class ShortcutPhotoExplorer(QWidget):
             QMessageBox.information(self, '重新命名照片', '請先點選要修改名稱的照片（可 Ctrl／Shift 多選批次更名）。')
             return
         paths = [self.entries[r].path for r in rows]
-        dlg = _RenamePhotoDialog(paths, self)
+        dlg = PhotoRenameDialog(paths, self, positions=self.rename_positions())
         if not dlg.exec():
             return
-        stem, start_i, pad_w = dlg.values()
+        stems = dlg.stems()
         try:
             if len(paths) == 1:
-                new_p = rename_photo_file(paths[0], stem)
+                new_p = rename_photo_file(paths[0], stems[0])
                 pairs = [(paths[0], new_p)]
             else:
-                pairs = batch_rename_photo_files(paths, stem, start=start_i, pad=pad_w)
+                pairs = batch_rename_photo_files(paths, stems)
         except (ValueError, FileExistsError, FileNotFoundError, OSError) as err:
             QMessageBox.warning(self, '無法重新命名', str(err))
             return

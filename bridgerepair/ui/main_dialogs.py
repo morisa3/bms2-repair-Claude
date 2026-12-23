@@ -200,26 +200,6 @@ class SettingsDialog(QDialog):
         s.photos_on_build, s.deck_on_build = self.photos_on_build.isChecked(), self.deck_on_build.isChecked()
 
 
-class DetachedCompareWindow(QWidget):
-    """拆出至副螢幕的「比對資料」獨立視窗（按關閉 × 自動收回主視窗，保留篩選與捲動位置）。"""
-
-    reattach_requested = Signal()
-
-    def __init__(self):
-        super().__init__(None, Qt.WindowType.Window)
-        self._closing_for_exit = False
-        self.setWindowTitle(f'📊 比對資料 — {APP_TITLE}')
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(0)
-        self.content_layout = lay
-
-    def closeEvent(self, event):
-        if not self._closing_for_exit:
-            self.reattach_requested.emit()
-        super().closeEvent(event)
-
-
 class _QuickJumpDialog(QDialog):
     """Ctrl+K 快速跳橋面板：即時模糊搜尋所有工作表的橋梁名稱、編號與系統ID。"""
 

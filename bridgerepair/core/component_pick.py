@@ -110,12 +110,25 @@ def side_component_shapes(plan_model, side: str, *, girder_code: str, girder_h: 
     return out
 
 
-def shape_at(shapes: list[ComponentShape], x: float, y: float) -> ComponentShape | None:
-    """點選位置所在構件；重疊時取面積最小者（例 隔梁優先於主梁）。"""
+def shape_at(shapes: list[ComponentShape], x: float, y: float,
+             reach: tuple[float, float] | None = None) -> ComponentShape | None:
+    """點選位置所在構件；重疊時取面積最小者（例 隔梁優先於主梁）。
+
+    reach：沒有直接點到時，外接框在此距離內（x、y 方向，m）的最近構件也算點到（窄懸臂端在畫面上只有幾個像素）。
+    """
     hits = [s for s in shapes or [] if s.contains(x, y)]
-    if not hits:
+    if hits:
+        return min(hits, key=lambda s: s.poly_area)
+    if not reach or min(reach) <= 0:
         return None
-    return min(hits, key=lambda s: s.poly_area)
+
+    def away(s: ComponentShape) -> float:
+        xs, ys = [p[0] for p in s.poly], [p[1] for p in s.poly]
+        return max(max(min(xs) - x, x - max(xs), 0.0) / reach[0], max(min(ys) - y, y - max(ys), 0.0) / reach[1])
+
+    near = [(away(s), s.poly_area, i) for i, s in enumerate(shapes or [])]
+    best = min(near, default=None)
+    return shapes[best[2]] if best is not None and best[0] <= 1.0 else None
 
 
 def detect_shape_code(shapes: list[ComponentShape], x: float, y: float, w: float, h: float) -> str:
@@ -204,7 +217,7 @@ def section_component_shapes(
 # ── 平面圖（下構）──────────────────────────────────────────────────
 
 def plan_component_shapes(plan_model, girder_h: float = 0.0) -> list[ComponentShape]:
-    """平面圖構件：主梁（底面扣除兩端 B2 支承範圍＋兩側面全長）、橫隔梁、橋面板。"""
+    """平面圖構件：主梁（底面扣除兩端 B2 支承範圍＋兩側面全長）、橫隔梁、橋面板（含左右懸臂端 S1-L／S1-R）。"""
     out: list[ComponentShape] = []
     if plan_model is None:
         return out
@@ -247,6 +260,21 @@ def plan_component_shapes(plan_model, girder_h: float = 0.0) -> list[ComponentSh
             code=sp.code, kind='slab_plan', poly=[(sp.x0, sp.y0_m), (sp.x1, sp.y0_m), (sp.x1, sp.y1_m), (sp.x0, sp.y1_m)],
             area=round(w * h, 4), formula=f'{fmt_m(w)}*{fmt_m(h)}', label=f'橋面板 {sp.code}',
         ))
+    # 懸臂端（最外側主梁之外）：橋面板分區只含梁間，另外補上；整片橋面板（bay_id＝ALL）已含懸臂
+    girders = getattr(plan_model, 'girders', None) or []
+    panels = getattr(plan_model, 'slab_panels', None) or []
+    if girders and not any(sp.bay_id == 'ALL' for sp in panels):
+        s_no = max(1, int(getattr(plan_model, 'span_index', 1) or 1))
+        full_w = float(getattr(plan_model, 'full_width_m', 0.0) or 0.0)
+        h = gy1 - gy0
+        for code, x0, x1 in ((f'S{s_no}-L', 0.0, min(g.x_left for g in girders)),
+                             (f'S{s_no}-R', max(g.x_right for g in girders), full_w)):
+            w = x1 - x0
+            if w > 0.02:
+                out.append(ComponentShape(
+                    code=code, kind='slab_plan', poly=[(x0, gy0), (x1, gy0), (x1, gy1), (x0, gy1)],
+                    area=round(w * h, 4), formula=f'{fmt_m(w)}*{fmt_m(h)}', label=f'橋面板懸臂端 {code}',
+                ))
     return out
 
 

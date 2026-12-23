@@ -879,7 +879,10 @@ def load_sheet_layout(folder: Path | str | None) -> SheetLayoutPlan | None:
 
 def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
     path = Path(folder) / BASIC / SHEET_LAYOUT_FILE
-    return atomic_write_json(path, plan.to_dict())
+    from .history import LAYOUT, versioned
+    payload = plan.to_dict()
+    with versioned(folder, LAYOUT, payload):
+        return atomic_write_json(path, payload)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

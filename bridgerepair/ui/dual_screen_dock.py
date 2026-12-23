@@ -8,15 +8,56 @@ from html import escape
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTextEdit, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from ..core.span_defects import group_by_span, render_html
 from ..core.wording import roc_year, uninspected_lines
 
 
+class SecondaryWindow(QWidget):
+    """副螢幕視窗：「比對資料」與「照片挑選」共用，兩項都拆出時以上方分頁切換，只有一項時不顯示分頁列。"""
+
+    closed = Signal()
+    ORDER = ('compare', 'photos')
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.Window)
+        self._closing_for_exit = False
+        self._pages: dict[str, QWidget] = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.tabs = QTabWidget()
+        self.tabs.setTabBarAutoHide(True)
+        self.tabs.setDocumentMode(True)
+        lay.addWidget(self.tabs)
+
+    def add_page(self, key: str, page: QWidget, title: str):
+        index = sum(k in self._pages for k in self.ORDER[:self.ORDER.index(key)])
+        self._pages[key] = page
+        self.tabs.insertTab(index, page, title)
+        self.show_page(key)
+
+    def show_page(self, key: str):
+        if key in self._pages:
+            self.tabs.setCurrentWidget(self._pages[key])
+
+    def take_page(self, key: str):
+        page = self._pages.pop(key, None)
+        if page is not None:
+            self.tabs.removeTab(self.tabs.indexOf(page))
+
+    def is_empty(self) -> bool:
+        return not self._pages
+
+    def closeEvent(self, event):
+        if not self._closing_for_exit:
+            self.closed.emit()
+        super().closeEvent(event)
+
+
 class DualScreenComparePhotosWindow(QWidget):
-    """副螢幕「比對資料＋照片」整合獨立視窗（關閉時自動將照片瀏覽器收回主視窗）。"""
+    """副螢幕「照片挑選」頁：檢測比對說明＋照片瀏覽器（放在 SecondaryWindow 內）。"""
 
     reattach_requested = Signal()
 

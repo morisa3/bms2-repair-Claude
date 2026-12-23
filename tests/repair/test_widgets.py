@@ -767,7 +767,7 @@ def test_shortcut_explorer_rename_single_and_batch(tmp_path):
     import time
     from PySide6.QtGui import QColor, QImage
     from bridgerepair.ui.photo_viewer import (
-        ShortcutPhotoExplorer, _RenamePhotoDialog, batch_rename_photo_files, rename_photo_file,
+        ShortcutPhotoExplorer, batch_rename_photo_files, rename_photo_file,
     )
 
     folder = tmp_path / '橋梁照片'
@@ -813,12 +813,7 @@ def test_shortcut_explorer_rename_single_and_batch(tmp_path):
 
     # 3. 批次編號改名（含保留各自副檔名 .JPG / .png）與對話框預覽
     p2, p3 = folder / 'DSCN0002.JPG', folder / 'DSCN0003.png'
-    dlg = _RenamePhotoDialog([p2, p3])
-    dlg._insert_tag('P1')
-    assert dlg.name_edit.text() == 'P1'
-    assert 'P1_01.JPG' in dlg.preview_box.toPlainText()
-    assert 'P1_02.png' in dlg.preview_box.toPlainText()
-    pairs = batch_rename_photo_files([p2, p3], 'P1', start=1, pad=2)
+    pairs = batch_rename_photo_files([p2, p3], ['P1_01', 'P1_02'])
     assert [d.name for _, d in pairs] == ['P1_01.JPG', 'P1_02.png']
     assert (folder / 'P1_01.JPG').is_file() and (folder / 'P1_02.png').is_file()
     explorer._apply_renamed_in_place(pairs)

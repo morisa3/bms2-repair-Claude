@@ -424,12 +424,14 @@ class OverviewPanel(QWidget):
     export_zwcad_requested = Signal()
     sheet_layout_changed = Signal(object)
     save_diagram_state_requested = Signal()
+    batch_export_requested = Signal()        # 批次重新匯出 DXF
     export_layout_requested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._bridges: list[BridgeRow] = []
         self._sheets: list[str] = []
+        self._dxf_status: dict = {}             # 橋梁 key → DxfStatus（core.dxf_status）
         self._visible_bridges: list[BridgeRow] = []
         self._active_sheet: str = ''
         self._status_filter: str = 'all'  # 'all' | 'done' | 'todo'
@@ -743,17 +745,33 @@ class OverviewPanel(QWidget):
             self._filter_pills[key] = pb
             pill_row.addWidget(pb, 1)
 
+        export_row = QVBoxLayout()               # 上下排列：清單欄較窄時文字不會被切掉
+        export_row.setSpacing(3)
+        stale_btn = QPushButton('需匯出')
+        stale_btn.setCheckable(True)
+        stale_btn.setToolTip('只列出 DXF 需重新匯出（⚠）與待確認（？）的橋；再按一次取消')
+        stale_btn.clicked.connect(lambda: self._set_status_filter('all' if self._status_filter == 'export' else 'export'))
+        self._filter_pills['export'] = stale_btn
+        self.batch_export_btn = QPushButton('批次匯出…')
+        self.batch_export_btn.setStyleSheet('QPushButton{padding:1px 6px; min-width:0px; font-size:9pt;}')
+        self.batch_export_btn.setToolTip('一次重新匯出多座橋的 DXF；可先在清單以 Ctrl／Shift 多選')
+        self.batch_export_btn.clicked.connect(self.batch_export_requested)
+        export_row.addWidget(stale_btn)
+        export_row.addWidget(self.batch_export_btn)
+
         self.bridge_list = QListWidget()
         self.bridge_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.bridge_list.setAlternatingRowColors(True)
         self.bridge_list.currentRowChanged.connect(self._on_list_row_changed)
         self.bridge_list.itemClicked.connect(self._on_list_item_clicked)
 
-        hint = QLabel('綠字＝已建檔；Ctrl/Shift 可多選')
+        hint = QLabel('綠字＝已建檔；⚠＝DXF 需重新匯出；？＝待確認')
+        hint.setWordWrap(True)
         hint.setStyleSheet('color:#64748b; font-size:9pt;')
 
         ll.addLayout(filter_row)
         ll.addLayout(pill_row)
+        ll.addLayout(export_row)
         ll.addWidget(self.bridge_list, 1)
         ll.addWidget(hint)
 
@@ -1080,7 +1098,7 @@ class OverviewPanel(QWidget):
         self.set_list_visible(not self._list_visible, emit=True)
 
     def _set_status_filter(self, mode: str):
-        self._status_filter = mode if mode in ('all', 'done', 'todo') else 'all'
+        self._status_filter = mode if mode in ('all', 'done', 'todo', 'export') else 'all'
         self._apply_filter_pill_styles()
         self._rebuild_bridge_list()
 
@@ -1162,7 +1180,7 @@ class OverviewPanel(QWidget):
 
     def _rebuild_bridge_list(self, *_):
         q = self.filter_edit.text().strip().casefold()
-        sheet_pool = self._bridges if self._active_sheet == '__ALL__' else [b for b in self._bridges if b.sheet == self._active_sheet]
+        sheet_pool = self.sheet_bridges()
         done_total = sum(1 for b in sheet_pool if b.done)
         todo_total = len(sheet_pool) - done_total
         if hasattr(self, '_filter_pills'):
@@ -1175,11 +1193,13 @@ class OverviewPanel(QWidget):
             pool = [b for b in pool if b.done]
         elif self._status_filter == 'todo':
             pool = [b for b in pool if not b.done]
+        elif self._status_filter == 'export':
+            pool = [b for b in pool if self._dxf_status.get(b.key) is not None]
         if q:
             pool = [b for b in pool if q in b.name.casefold() or q in b.inventory_id.casefold()]
         self._visible_bridges = pool
 
-        self.sheet_summary.setText(f'共 {len(sheet_pool)} 座（已建檔 {done_total} 座）')
+        self._update_sheet_summary()
         self.add_bridge_btn.setEnabled(bool(self._sheets))
 
         keep_key = self._current_bridge.key if self._current_bridge else None
@@ -1187,20 +1207,55 @@ class OverviewPanel(QWidget):
         self.bridge_list.clear()
         select_row = -1
         for idx, b in enumerate(self._visible_bridges):
-            item = QListWidgetItem(b.name)
+            item = QListWidgetItem()
             if b.done:
                 item.setForeground(QColor('#15803d'))
             tip = f'{b.sheet}｜序號 {b.serial}｜{b.name}'
             if b.inventory_id:
                 tip += f'\n系統ID：{b.inventory_id}'
             tip += '\n狀態：已建檔' if b.done else '\n狀態：尚未建檔'
-            item.setToolTip(tip)
+            item.setData(Qt.ItemDataRole.UserRole, tip)
+            self._apply_dxf_mark(item, b)
             self.bridge_list.addItem(item)
             if keep_key and b.key == keep_key:
                 select_row = idx
         if select_row >= 0:
             self.bridge_list.setCurrentRow(select_row)
         self.bridge_list.blockSignals(False)
+
+    def sheet_bridges(self) -> list[BridgeRow]:
+        """目前工作表（或全部工作表）的橋梁，不受篩選影響。"""
+        return [b for b in self._bridges if self._active_sheet in ('__ALL__', b.sheet)]
+
+    def sheet_title(self) -> str:
+        return '全部工作表' if self._active_sheet == '__ALL__' else self._active_sheet
+
+    def _update_sheet_summary(self):
+        pool = self.sheet_bridges()
+        self._filter_pills['export'].setText(f'需匯出({sum(1 for b in pool if self._dxf_status.get(b.key) is not None)})')
+        stale = sum(1 for b in pool if getattr(self._dxf_status.get(b.key), 'stale', False))
+        self.sheet_summary.setText(f'共 {len(pool)} 座（已建檔 {sum(1 for b in pool if b.done)} 座）'
+                                   + (f'・DXF 需重新匯出 {stale} 座' if stale else ''))
+
+    def _apply_dxf_mark(self, item: QListWidgetItem, bridge: BridgeRow):
+        st = self._dxf_status.get(bridge.key)
+        item.setText(('' if st is None else '⚠ ' if st.stale else '？ ') + bridge.name)   # 放前面：清單較窄時不會被切掉
+        item.setToolTip(str(item.data(Qt.ItemDataRole.UserRole)) + (f'\n{st.reason}' if st is not None else ''))
+
+    def dxf_status_of(self, bridge: BridgeRow | None):
+        return self._dxf_status.get(bridge.key) if bridge is not None else None
+
+    def set_dxf_status(self, status: dict):
+        """更新 DXF 狀態（{橋梁 key: DxfStatus 或 None}；只含有檢查的橋），就地改清單文字、不動選取。"""
+        self._dxf_status.update(status)
+        if self._status_filter == 'export':
+            self._rebuild_bridge_list()
+            return
+        for i, b in enumerate(self._visible_bridges):
+            item = self.bridge_list.item(i)
+            if item is not None and b.key in status:
+                self._apply_dxf_mark(item, b)
+        self._update_sheet_summary()
 
     def select_bridge_silently(self, bridge: BridgeRow | None):
         if bridge is None:
