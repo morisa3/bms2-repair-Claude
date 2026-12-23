@@ -40,6 +40,7 @@ from ..core.annotations import (
     plan_diaphragm_of,
     wrap_side_labels,
     callout_group_key,
+    number_peers,
     default_method,
     method_options,
     normalize_repair_type,
@@ -85,6 +86,7 @@ class AnnotationNoteDialog(QDialog):
         self.resize(560, 520)
         self._orig = ann
         self._siblings = [a for a in (siblings or []) if a.id != ann.id]
+        self._no_peers = number_peers([ann, *self._siblings], ann)      # 改編號時一起改的標註
         self._ref_w = float(ref_width_m or 8.5)
         self._plan_model = plan_model
         self._photos = list(photos or [])
@@ -343,8 +345,9 @@ class AnnotationNoteDialog(QDialog):
     def _build_preview_and_buttons(self, lay):
         """同引線群組同步選項、引線說明預覽與確定／取消鈕。"""
         # 同引線群組同步選項（避免修改第 2 筆時不同步或被第 1 筆舊文字蓋掉）
-        self.sync_group_cb = QCheckBox('同步「維修位置、劣化類型、維修工法、備註、輸出分組」至同引線群組的其他標註')
+        self.sync_group_cb = QCheckBox('同步「編號、維修位置、劣化類型、維修工法、備註、輸出分組」至同引線群組的其他標註')
         self.sync_group_cb.setChecked(True)
+        self.sync_group_cb.setToolTip('編號只同步給同一則引線中原本同編號的標註（含側視圖）；取消勾選則只改這一筆')
         lay.addWidget(self.sync_group_cb)
 
         lay.addWidget(QLabel('引線說明預覽（同編號／同群組合併）：'))
@@ -371,6 +374,7 @@ class AnnotationNoteDialog(QDialog):
         self.kind_box.currentIndexChanged.connect(self._on_kind_changed)
         self.unit_box.currentIndexChanged.connect(self._refresh_preview)
         self.group_box.currentTextChanged.connect(self._refresh_preview)
+        self.sync_group_cb.toggled.connect(self._refresh_preview)
         self._on_kind_changed(init=True)
 
     @staticmethod
@@ -478,6 +482,10 @@ class AnnotationNoteDialog(QDialog):
         """與 ann 併成同一則引線說明的標註（平面圖含側視圖的側面標註），ann 在最前。"""
         key = callout_group_key(ann)
         others = [a for a in self._siblings if a.id != self._orig.id]
+        no = ann.target_no.strip()
+        if no and no != self._orig.target_no.strip() and self.sync_group_cb.isChecked():      # 編號整組一起改
+            ids = {a.id for a in self._no_peers}
+            others = [replace(a, target_no=no) if a.id in ids else a for a in others]
         group = [ann] + [a for a in others if callout_group_key(a) == key and a.view == ann.view and a.span_index == ann.span_index]
         if ann.view == VIEW_PLAN and self._plan_model is not None:
             group += [a for a in side_notes_for_plan([ann, *others], ann.span_index, self._plan_model) if callout_group_key(a) == key]
@@ -563,11 +571,11 @@ class AnnotationNoteDialog(QDialog):
         ann = self.result_annotation()
         self._update_volume_label(ann)
         group = self._group_of(ann)
-        n = sum(1 for a in group if not a.from_side)
+        n = max(sum(1 for a in group if not a.from_side), len(self._no_peers))
         self.sync_group_cb.setVisible(n > 1)
         if n > 1:
             fields = '劣化類型' if side_note_on_plan(ann) else '維修位置、劣化類型'
-            self.sync_group_cb.setText(f'同步「{fields}、維修工法、備註、輸出分組」至同引線群組（共 {n} 筆）')
+            self.sync_group_cb.setText(f'同步「編號、{fields}、維修工法、備註、輸出分組」至同引線群組（共 {n} 筆）')
         self.preview.setPlainText(format_group_callout(group, self._ref_w))
 
 

@@ -167,8 +167,10 @@ def test_note_dialog_fills_merged_texts():
     # 沒改就按確定：仍為自動文字，不寫死
     r = dlg.result_annotation()
     assert (r.location_text, r.deterioration, r.method) == ('', '', '')
-    # 改編號離開群組後，未改過的欄位跟著更新
+    # 改編號：預設整組一起改，文字不變；取消同步則只改這一筆，未改過的欄位跟著更新
     dlg.no_edit.setText('No.9')
+    assert dlg.loc_edit.text() == '3G1-4~6、9~11、20L' and dlg.preview.toPlainText().startswith('No.9')
+    dlg.sync_group_cb.setChecked(False)
     assert dlg.loc_edit.text() == '3G1-4~6'
 
 
@@ -231,3 +233,70 @@ def test_side_views_face_the_bridge(sd):
         px = {s[6]: c.overlay.transform().rect_to_px(*s[1:5]).center().x() for s in c._wrap_strips}
         for pos in (px, dxf_x):
             assert (pos[f'No.2 3G1-4{suf}~6{suf}'] > pos[f'No.2 3G1-9{suf}~11{suf}']) is near_a1_is_right
+
+
+def _renumber_setup(sd):
+    anns = _bottoms(sd._plan_model)
+    other = DefectAnnotation(id='B1', view='plan', span_index=3, x=5.0, y=2.0, width=0.5, height=0.5, target_no='No.3')
+    far = DefectAnnotation(id='C1', view='plan', span_index=1, x=5.0, y=2.0, width=0.5, height=0.5, target_no='No.2')
+    sd.set_annotations([*anns, _side(), other, far])
+    return lambda: {a.id: a.target_no for a in sd.annotations()}
+
+
+def test_changing_no_applies_to_whole_group(sd, monkeypatch):
+    nos = _renumber_setup(sd)
+    sd._selected_ann_id, sd._selected_ann_ids = 'A1', ['A1']
+    sd._refresh_ann_inspector()
+    # 打字途中不改（No.3x 不會先併進 No.3），按 Enter 才整組改；側視圖同組一起改，別跨不動
+    sd.ann_no_edit.setText('No.3')
+    assert nos()['A1'] == 'No.2'
+    sd.ann_no_edit.setText('No.31')
+    sd.ann_no_edit.editingFinished.emit()
+    assert nos() == {'A1': 'No.31', 'A2': 'No.31', 'S1': 'No.31', 'B1': 'No.3', 'C1': 'No.2'}
+    sd.undo_annotations()
+    assert nos() == {'A1': 'No.2', 'A2': 'No.2', 'S1': 'No.2', 'B1': 'No.3', 'C1': 'No.2'}
+
+
+@pytest.mark.parametrize('how, moved, other', [('swap', 'No.3', 'No.2'), ('merge', 'No.3', 'No.3'), ('', 'No.2', 'No.3')])
+def test_changing_no_to_used_number_asks(sd, monkeypatch, how, moved, other):
+    nos = _renumber_setup(sd)
+    asked = []
+    monkeypatch.setattr(sd, '_ask_number_conflict', lambda *a: asked.append(a) or how)
+    sd._selected_ann_id, sd._selected_ann_ids = 'A2', ['A1', 'A2']                      # 多選整組
+    sd._refresh_ann_inspector()
+    assert not sd.ann_multi_wrap.isHidden() and sd.ann_multi_no_edit.text() == 'No.2'
+    sd.ann_multi_no_edit.setText('No.3')
+    sd.ann_multi_no_edit.editingFinished.emit()
+    assert asked == [('No.3', 1, 'No.2')]
+    assert nos() == {'A1': moved, 'A2': moved, 'S1': moved, 'B1': other, 'C1': 'No.2'}
+
+
+def test_note_dialog_changes_group_number(sd, monkeypatch):
+    from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
+    nos = _renumber_setup(sd)
+    sync = [True]
+
+    def run(dlg):
+        dlg.no_edit.setText('No.7')
+        dlg.sync_group_cb.setChecked(sync[0])
+        return 1
+    monkeypatch.setattr(AnnotationNoteDialog, 'exec', run)
+    sd.open_note_dialog('A1')
+    assert [nos()[k] for k in ('A1', 'A2', 'S1', 'C1')] == ['No.7', 'No.7', 'No.7', 'No.2']
+    sd.undo_annotations()
+    sync[0] = False
+    sd.open_note_dialog('A1')
+    assert [nos()[k] for k in ('A1', 'A2', 'S1')] == ['No.7', 'No.2', 'No.2']
+
+
+def test_renumber_keeps_other_numbers_in_shared_leader(sd):
+    """合併引線但保留各自編號：只改同編號者。"""
+    a, b = _bottoms(sd._plan_model)
+    c = DefectAnnotation(id='B1', view='plan', span_index=3, x=5.0, y=2.0, width=0.5, height=0.5, target_no='No.3', leader_group='G1')
+    a.leader_group = b.leader_group = 'G1'
+    sd.set_annotations([a, b, c])
+    sd._selected_ann_id, sd._selected_ann_ids = 'A1', ['A1']
+    sd._refresh_ann_inspector()
+    sd.ann_no_edit.setText('No.8')
+    sd.ann_no_edit.editingFinished.emit()
+    assert [x.target_no for x in sd.annotations()] == ['No.8', 'No.8', 'No.3']

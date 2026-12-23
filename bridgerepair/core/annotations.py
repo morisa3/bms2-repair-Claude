@@ -1140,6 +1140,37 @@ def callout_group_key(ann: DefectAnnotation) -> str:
     return ann.target_no.strip() or ann.id
 
 
+def _callout_sheet(ann: DefectAnnotation) -> tuple[str, int]:
+    """引線說明所在的圖面 (視圖, 跨／墩)；側視圖的側面標註算在下構平面圖。"""
+    return (VIEW_PLAN if side_note_on_plan(ann) else ann.view), ann.span_index
+
+
+def number_peers(items: list[DefectAnnotation], ann: DefectAnnotation) -> list[DefectAnnotation]:
+    """同一則引線中與 ann 同編號的標註（含側視圖的側面標註與 ann 自己）；沒有編號時只有自己。"""
+    if not ann.target_no.strip():
+        return [ann]
+    key, sheet = callout_group_key(ann), _callout_sheet(ann)
+    return [a for a in items if a.id == ann.id or (
+        a.target_no.strip() == ann.target_no.strip() and callout_group_key(a) == key and _callout_sheet(a) == sheet)]
+
+
+def number_targets(items: list[DefectAnnotation], ids) -> list[DefectAnnotation]:
+    """多選改編號時實際要改的標註：選到同編號群組在該圖的全部標註時，連同側視圖的側面標註一起改。"""
+    picked = [a for a in items if a.id in set(ids)]
+    out = {a.id for a in picked}
+    for a in picked:
+        peers = number_peers(items, a)
+        if all(p.id in ids for p in peers if p.view == a.view):
+            out |= {p.id for p in peers}
+    return [a for a in items if a.id in out]
+
+
+def number_conflicts(items: list[DefectAnnotation], targets: list[DefectAnnotation], new_no: str) -> list[DefectAnnotation]:
+    """同一圖面上已經使用 new_no 的其他標註。"""
+    ids, sheets = {a.id for a in targets}, {_callout_sheet(a) for a in targets}
+    return [a for a in items if a.id not in ids and a.target_no.strip() == new_no and _callout_sheet(a) in sheets]
+
+
 def same_defect_signature(ann: DefectAnnotation) -> tuple[str, str, str, str]:
     """判定「相同劣化」的特徵簽章：(修補種類, 劣化類型, 維修工法, 輸出分組)。"""
     det, meth = ann.texts()

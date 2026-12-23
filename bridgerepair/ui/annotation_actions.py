@@ -14,7 +14,7 @@ from ..core.annotations import (
     PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
-    next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, side_note_on_plan, summary_text, unit_of, unmerge_annotations_leader,
+    next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, side_note_on_plan, summary_text, unit_of, unmerge_annotations_leader,
 )
 from .annotation_note_dialog import AnnotationNoteDialog
 from .annotation_overlay import InteractiveAnnotationOverlay
@@ -184,7 +184,13 @@ class AnnotationActionsMixin:
         self.ann_multi_del_btn = QPushButton('🗑 刪除已選')
         self.ann_multi_del_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
         self.ann_multi_del_btn.clicked.connect(self.delete_selected_annotation)
+        self.ann_multi_no_edit = QLineEdit()
+        self.ann_multi_no_edit.setFixedWidth(60)
+        self.ann_multi_no_edit.setToolTip('已選標註的編號：輸入後按 Enter，全部一起修改')
+        self.ann_multi_no_edit.editingFinished.connect(self._on_multi_no_edited)
         mw_lay.addWidget(self.ann_multi_lbl)
+        mw_lay.addWidget(QLabel('編號:'))
+        mw_lay.addWidget(self.ann_multi_no_edit)
         mw_lay.addWidget(self.ann_multi_merge_btn)
         mw_lay.addWidget(self.ann_multi_mirror_btn)
         mw_lay.addWidget(self.ann_multi_del_btn)
@@ -202,8 +208,8 @@ class AnnotationActionsMixin:
         self.ann_no_edit = QLineEdit()
         self.ann_no_edit.setFixedWidth(52)
         self.ann_no_edit.setPlaceholderText('No.1')
-        self.ann_no_edit.setToolTip('標註編號（如 No.1）')
-        self.ann_no_edit.textChanged.connect(self._on_inspector_edited)
+        self.ann_no_edit.setToolTip('標註編號（如 No.1）：輸入後按 Enter，同一則引線的同編號標註一起修改')
+        self.ann_no_edit.editingFinished.connect(self._on_no_edited)
 
         self.ann_kind_box = WheelSafeCombo()
         for rtype, (_unit, short) in REPAIR_TYPES.items():
@@ -792,9 +798,18 @@ class AnnotationActionsMixin:
         )
         if not dlg.exec():
             return
-        self._push_undo()
         new = dlg.result_annotation()
         sync_peers = dlg.sync_to_group()
+        numbers: dict[str, str] = {}
+        if sync_peers and new.target_no.strip() != ann.target_no.strip():
+            # 同步勾選時編號也整組一起改；取消則維持原編號，其他修改照常套用
+            peers = number_peers(self._annotations, ann)
+            if len(peers) > 1:
+                numbers = self._plan_number_change([a.id for a in peers], new.target_no.strip()) or {}
+                if not numbers:
+                    new = replace(new, target_no=ann.target_no)
+        self._push_undo()
+        self._apply_numbers(numbers)
         new_key = callout_group_key(new)
         removed_refs = set(ann.photo_refs or ()) - set(new.photo_refs or ())
         updated: list[DefectAnnotation] = []
@@ -1255,7 +1270,11 @@ class AnnotationActionsMixin:
         if len(sel_ids) >= 2:
             self.ann_single_wrap.hide()
             self.ann_multi_wrap.show()
-            self.ann_multi_lbl.setText(f'已選 {len(sel_ids)} 筆（可一起移動／鏡像／合併引線）')
+            self.ann_multi_lbl.setText(f'已選 {len(sel_ids)} 筆（可一起移動／改編號／鏡像／合併引線）')
+            nos = {a.target_no.strip() for a in self._annotations if a.id in sel_ids}
+            if not self.ann_multi_no_edit.hasFocus():
+                self.ann_multi_no_edit.setText(nos.pop() if len(nos) == 1 else '')
+            self.ann_multi_no_edit.setPlaceholderText('多個編號' if nos else 'No.1')
             return
 
         self.ann_multi_wrap.hide()
@@ -1318,6 +1337,87 @@ class AnnotationActionsMixin:
         self._sync_overlays()
         self.annotations_changed.emit(list(self._annotations))
 
+    def _on_no_edited(self):
+        """單選改編號：同一則引線的同編號標註（含側視圖的側面標註）一起改。"""
+        ann = self._selected_annotation()
+        if self._syncing_ann_ui or ann is None:
+            return
+        no = self.ann_no_edit.text().strip()
+        if no == ann.target_no.strip():
+            return
+        if not self.change_number([a.id for a in number_peers(self._annotations, ann)], no):
+            self.ann_no_edit.setText(ann.target_no)
+
+    def _on_multi_no_edited(self):
+        """多選改編號：已選標註全部改成輸入的編號。"""
+        ids = self._active_selected_ids()
+        no = self.ann_multi_no_edit.text().strip()
+        if self._syncing_ann_ui or len(ids) < 2 or not no:
+            return
+        targets = number_targets(self._annotations, ids)
+        if any(a.target_no.strip() != no for a in targets) and not self.change_number([a.id for a in targets], no):
+            nos = {a.target_no.strip() for a in targets}
+            self.ann_multi_no_edit.setText(nos.pop() if len(nos) == 1 else '')
+
+    def change_number(self, ids: list[str], new_no: str) -> bool:
+        """把 ids 的編號一起改成 new_no（一次復原）；群組改成已使用的編號時先問對調或合併。沒有修改時回傳 False。"""
+        plan = self._plan_number_change(ids, new_no)
+        if plan is None:
+            return False
+        self._push_undo()
+        self._apply_numbers(plan)
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        self._refresh_wrap_strips()
+        self.annotations_changed.emit(list(self._annotations))
+        return True
+
+    def _plan_number_change(self, ids: list[str], new_no: str) -> dict[str, str] | None:
+        """{標註 id: 新編號}；取消或群組編號空白時回傳 None。"""
+        targets = [a for a in self._annotations if a.id in ids]
+        if not targets or (len(targets) > 1 and not new_no):
+            return None
+        out = {a.id: new_no for a in targets}
+        used = number_conflicts(self._annotations, targets, new_no) if new_no and len(targets) > 1 else []
+        if used:
+            olds = {a.target_no.strip() for a in targets}
+            old = olds.pop() if len(olds) == 1 else ''
+            # 只有整組一起改時才能對調，否則原編號還有其他標註在用
+            can_swap = bool(old) and not number_conflicts(self._annotations, targets, old)
+            how = self._ask_number_conflict(new_no, len(used), old if can_swap else '')
+            if not how:
+                return None
+            if how == 'swap':
+                out.update({a.id: old for a in used})
+        return out
+
+    def _apply_numbers(self, plan: dict[str, str]):
+        self._annotations = [replace(a, target_no=plan[a.id]) if a.id in plan else a for a in self._annotations]
+
+    def _ask_number_conflict(self, new_no: str, count: int, swap_no: str) -> str:
+        """編號已被同一圖面的其他標註使用：'swap' 對調、'merge' 合併成同一則、'' 取消。"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle('編號已使用')
+        box.setText(f'本圖已有 {count} 處標註使用 {new_no}。')
+        swap = None
+        if swap_no:
+            box.setInformativeText(f'對調：原本的 {new_no} 改為 {swap_no}。\n合併：兩組共用 {new_no} 與同一則引線說明。')
+            swap = box.addButton('對調編號', QMessageBox.ButtonRole.AcceptRole)
+        else:
+            box.setInformativeText(f'合併後共用 {new_no} 與同一則引線說明。')
+        merge = box.addButton(f'合併為 {new_no}', QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(swap or cancel)
+        self._syncing_ann_ui = True          # 詢問視窗搶走焦點時，編號欄會再觸發一次完成編輯
+        try:
+            box.exec()
+        finally:
+            self._syncing_ann_ui = False
+        hit = box.clickedButton()
+        return 'swap' if (swap is not None and hit is swap) else ('merge' if hit is merge else '')
+
     def _on_inspector_edited(self, *_):
         if self._syncing_ann_ui:
             return
@@ -1325,7 +1425,6 @@ class AnnotationActionsMixin:
         if ann is None:
             return
         ref_w = self._ref_width_for_view(ann.view)
-        ann.target_no = self.ann_no_edit.text().strip()
         ann.note = self.ann_note_edit.text().strip()
         ann.width = max(0.10, round(self.ann_w_spin.value(), 2))
         ann.height = max(0.10, round(self.ann_h_spin.value(), 2))
