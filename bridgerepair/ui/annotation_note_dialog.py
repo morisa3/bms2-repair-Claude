@@ -44,6 +44,9 @@ from ..core.annotations import (
     method_options,
     normalize_repair_type,
     parse_photo_caption,
+    side_note_on_plan,
+    side_notes_for_plan,
+    squash,
     unit_of,
 )
 
@@ -83,6 +86,7 @@ class AnnotationNoteDialog(QDialog):
         self._orig = ann
         self._siblings = [a for a in (siblings or []) if a.id != ann.id]
         self._ref_w = float(ref_width_m or 8.5)
+        self._plan_model = plan_model
         self._photos = list(photos or [])
         self._targets = list(targets or [])
         self._photo_refs: list[str] = list(getattr(ann, 'photo_refs', None) or ())
@@ -220,7 +224,11 @@ class AnnotationNoteDialog(QDialog):
 
     def _build_text_rows(self, ann, form):
         """維修位置、劣化類型、維修工法（含預設工法選單）文字框。"""
-        self.loc_edit = _BreakableTextEdit(ann.location_text, height=40)
+        self._auto_loc = ''                # 目前自動帶入的維修位置
+        self._auto_filled: set = set()     # 內容仍為自動帶入、使用者未改過的欄位
+        self.loc_edit = _BreakableTextEdit(ann.custom_location, height=56)
+        self.loc_edit.setToolTip('自動帶入目前標註（合併者含全部）的維修位置，可直接修改或斷句。\n'
+                                 '沒改文字（含只加斷句）時，標註移動後位置仍自動更新；清空則恢復自動')
         self.loc_edit.setPlaceholderText(ann.component_code or '例 S1、S2橋面板-中間（可按 Enter 斷句）')
         form.addRow('維修位置', self._with_break_btn(self.loc_edit))
         self.det_edit = _BreakableTextEdit(ann.deterioration, height=40)
@@ -352,6 +360,9 @@ class AnnotationNoteDialog(QDialog):
 
     def _connect_signals(self):
         """連接即時預覽與種類切換訊號，並以初始種類更新預設工法。"""
+        self._fill_auto_texts(init=True)
+        for w in (self.loc_edit, self.det_edit, self.meth_edit):
+            w.textChanged.connect(lambda *_a, _w=w: self._auto_filled.discard(_w))
         for w in (self.no_edit, self.loc_edit, self.det_edit, self.meth_edit):
             w.textChanged.connect(self._refresh_preview)
         self.note_edit.textChanged.connect(self._refresh_preview)
@@ -463,21 +474,77 @@ class AnnotationNoteDialog(QDialog):
             if rt:
                 self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(rt)))
 
+    def _group_of(self, ann: DefectAnnotation) -> list[DefectAnnotation]:
+        """與 ann 併成同一則引線說明的標註（平面圖含側視圖的側面標註），ann 在最前。"""
+        key = callout_group_key(ann)
+        others = [a for a in self._siblings if a.id != self._orig.id]
+        group = [ann] + [a for a in others if callout_group_key(a) == key and a.view == ann.view and a.span_index == ann.span_index]
+        if ann.view == VIEW_PLAN and self._plan_model is not None:
+            group += [a for a in side_notes_for_plan([ann, *others], ann.span_index, self._plan_model) if callout_group_key(a) == key]
+        return group
+
+    def _fill_auto_texts(self, *, init: bool = False):
+        """維修位置、劣化類型、維修工法直接帶入文字框；使用者改過的欄位不動，編號或種類變更時更新未改過的欄位。"""
+        from ..core.cad.callouts import auto_location_text
+        ann = self.result_annotation()
+        group = self._group_of(ann)
+        side = side_note_on_plan(ann)
+        loc = auto_location_text([ann] if side else group, self._ref_w)
+        rtype = normalize_repair_type(self.kind_box.currentData())
+        det, meth = DEFAULT_TEXTS.get(rtype, ('', ''))[0], default_method(rtype)
+        peers = group[1:]
+        orig_loc = self._orig.location_text.strip()
+        shown = {
+            # 首次開啟：已存的斷句仍符合目前位置者沿用；同群組其他標註有自訂文字者帶入該文字（與引線說明一致）
+            'loc': (orig_loc if orig_loc and squash(orig_loc) == squash(loc) else '')
+                   or ('' if side else next((a.custom_location for a in peers if a.custom_location and not a.from_side), '')),
+            'det': next((a.deterioration.strip() for a in peers if a.deterioration.strip()), ''),
+            'meth': next((a.method.strip() for a in peers if a.method.strip()), ''),
+        }
+        self._auto_loc = loc
+        for name, edit, auto in (('loc', self.loc_edit, loc), ('det', self.det_edit, det), ('meth', self.meth_edit, meth)):
+            cur = new = edit.text().strip()
+            if init and not cur:
+                new = shown[name] or auto
+                if not shown[name]:
+                    self._auto_filled.add(edit)
+            elif edit in self._auto_filled:
+                new = auto
+            if new != cur:
+                edit.blockSignals(True)
+                edit.setText(new)
+                edit.blockSignals(False)
+
+    def _location_fields(self) -> tuple[str, str]:
+        """(location_text, location_auto)：與自動文字相同者不存（位置持續自動更新），只加斷句者另記自動文字。"""
+        txt = self.loc_edit.text().strip()
+        if not self._auto_loc or squash(txt) != squash(self._auto_loc):
+            return txt, ''
+        if txt == self._auto_loc or side_note_on_plan(self._orig):
+            return '', ''
+        return txt, squash(self._auto_loc)
+
+    def _own_text(self, edit) -> str:
+        """劣化類型／維修工法：仍是自動帶入的預設文字時不存，之後改種類或預設工法會跟著更新。"""
+        return '' if edit in self._auto_filled else edit.text().strip()
+
     def sync_to_group(self) -> bool:
         return self.sync_group_cb.isChecked() and not self.sync_group_cb.isHidden()
 
     def result_annotation(self) -> DefectAnnotation:
         rtype = normalize_repair_type(self.kind_box.currentData())
         is_plan = self._orig.view == VIEW_PLAN
+        loc_text, loc_auto = self._location_fields()
         return replace(
             self._orig,
             target_no=self.no_edit.text().strip(),
             repair_type=rtype,
             unit=str(self.unit_box.currentData() or unit_of(rtype)),
             output_group=self.group_box.currentText().strip(),
-            location_text=self.loc_edit.text().strip(),
-            deterioration=self.det_edit.text().strip(),
-            method=self.meth_edit.text().strip(),
+            location_text=loc_text,
+            location_auto=loc_auto,
+            deterioration=self._own_text(self.det_edit),
+            method=self._own_text(self.meth_edit),
             wrap_left_m=round(self.wrap_l.value() / 100.0, 2) if (is_plan and self.wrap_l.isEnabled()) else 0.0,
             wrap_right_m=round(self.wrap_r.value() / 100.0, 2) if (is_plan and self.wrap_r.isEnabled()) else 0.0,
             dim_h_pos=str(self.dim_h_box.currentData() or 'below'),
@@ -492,17 +559,15 @@ class AnnotationNoteDialog(QDialog):
 
     def _refresh_preview(self, *_):
         from ..core.cad_export import format_group_callout
+        self._fill_auto_texts()
         ann = self.result_annotation()
         self._update_volume_label(ann)
-        key = callout_group_key(ann)
-        peers = [
-            a for a in self._siblings
-            if callout_group_key(a) == key and a.view == ann.view and a.span_index == ann.span_index
-        ]
-        self.sync_group_cb.setVisible(bool(peers))
-        if peers:
-            self.sync_group_cb.setText(f'同步「維修位置、劣化類型、維修工法、備註、輸出分組」至同引線群組（共 {len(peers) + 1} 筆）')
-        group = [ann] + peers
+        group = self._group_of(ann)
+        n = sum(1 for a in group if not a.from_side)
+        self.sync_group_cb.setVisible(n > 1)
+        if n > 1:
+            fields = '劣化類型' if side_note_on_plan(ann) else '維修位置、劣化類型'
+            self.sync_group_cb.setText(f'同步「{fields}、維修工法、備註、輸出分組」至同引線群組（共 {n} 筆）')
         self.preview.setPlainText(format_group_callout(group, self._ref_w))
 
 

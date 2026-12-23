@@ -89,7 +89,7 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
         no = (a.target_no or '').strip()
         if no and no not in b['nos']:
             b['nos'].append(no)
-        loc = (a.location_text or a.component_code or '').strip().replace('\n', ' ')
+        loc = (a.custom_location or a.component_code or '').strip().replace('\n', ' ')
         if loc and loc not in b['locs']:
             b['locs'].append(loc)
 

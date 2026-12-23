@@ -298,6 +298,7 @@ class DefectAnnotation:
     unit: str = ''
     note: str = ''
     # 引線說明（空白＝依種類預設）：維修位置／劣化類型／維修工法
+    location_auto: str = ''               # 維修位置只是自動文字加斷句時，記下當時的自動文字（去空白）；位置變動後改用新的自動文字
     location_text: str = ''
     deterioration: str = ''
     method: str = ''
@@ -404,6 +405,12 @@ class DefectAnnotation:
         unit = self.unit if self.unit in VALID_UNITS else unit_of(self.repair_type)
         return unit not in COUNT_UNITS
 
+    @property
+    def custom_location(self) -> str:
+        """使用者自訂的維修位置；只是自動文字加斷句者不算自訂（回傳空字串）。"""
+        txt = self.location_text.strip()
+        return '' if self.location_auto and squash(txt) == self.location_auto else txt
+
     def texts(self) -> tuple[str, str]:
         """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
         rtype = normalize_repair_type(self.repair_type)
@@ -500,6 +507,7 @@ class DefectAnnotation:
             'quantity_unit': self.unit,
             'note': self.note,
             'location_text': self.location_text,
+            'location_auto': self.location_auto,
             'deterioration': self.deterioration,
             'method': self.method,
             'output_group': self.output_group,
@@ -543,6 +551,7 @@ class DefectAnnotation:
             ),
             note=str(raw.get('note') or ''),
             location_text=str(raw.get('location_text') or ''),
+            location_auto=str(raw.get('location_auto') or ''),
             deterioration=str(raw.get('deterioration') or ''),
             method=str(raw.get('method') or ''),
             output_group=_load_output_group(view, raw.get('output_group')),
@@ -562,6 +571,11 @@ class DefectAnnotation:
             shape_poly=[[_float(pt[0]), _float(pt[1])] for pt in (raw.get('shape_poly') or [])
                         if isinstance(pt, (list, tuple)) and len(pt) >= 2],
         )
+
+
+def squash(text: str) -> str:
+    """去除所有空白與換行（比對文字內容是否相同，不計斷句）。"""
+    return re.sub(r'\s+', '', str(text or ''))
 
 
 _GIRDER_CODE_RE = re.compile(r'^\d+G\d+$')
@@ -1156,7 +1170,7 @@ def merge_annotations_leader(
     if len(picked) < 2:
         return 0
     lead = picked[0]
-    lead_loc = next((a.location_text.strip() for a in picked if a.location_text.strip()), '')
+    lead_loc = next((a.custom_location for a in picked if a.custom_location), '')
     lead_det = next((a.deterioration.strip() for a in picked if a.deterioration.strip()), '')
     lead_meth = next((a.method.strip() for a in picked if a.method.strip()), '')
     lead_note = next((a.note.strip() for a in picked if a.note.strip()), '')
@@ -1323,7 +1337,8 @@ def mirror_annotation(
         side=side,
         target_no=ann.target_no if new_target_no is None else new_target_no,
         component_code=comp,
-        location_text=_flip_location_text(ann.location_text, axis),
+        location_text=_flip_location_text(ann.custom_location, axis),
+        location_auto='',
         wrap_left_m=wl,
         wrap_right_m=wr,
         dim_h_pos=dh,

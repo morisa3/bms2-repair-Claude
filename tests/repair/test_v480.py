@@ -151,3 +151,60 @@ def test_drawing_only_fields_are_not_saved(tmp_path):
     f.mkdir()
     save_annotations(f, [_side()])
     assert load_annotations(f)[0].from_side is False
+
+
+def _dialog(anns, i=0):
+    from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
+    QApplication.instance() or QApplication([])
+    return AnnotationNoteDialog(anns[i], siblings=anns, ref_width_m=9.0, plan_model=_plan())
+
+
+def test_note_dialog_fills_merged_texts():
+    anns = [*_bottoms(_plan()), _side()]
+    dlg = _dialog(anns)
+    assert dlg.loc_edit.text() == '3G1-4~6、9~11、20L' and dlg.det_edit.text() and dlg.meth_edit.text()
+    assert '維修位置:3G1-4~6、9~11、20L' in dlg.preview.toPlainText()
+    # 沒改就按確定：仍為自動文字，不寫死
+    r = dlg.result_annotation()
+    assert (r.location_text, r.deterioration, r.method) == ('', '', '')
+    # 改編號離開群組後，未改過的欄位跟著更新
+    dlg.no_edit.setText('No.9')
+    assert dlg.loc_edit.text() == '3G1-4~6'
+
+
+def test_line_breaks_kept_until_position_changes(tmp_path):
+    anns = [*_bottoms(_plan()), _side()]
+    dlg = _dialog(anns)
+    dlg.loc_edit.setText('3G1-4~6、\n9~11、20L')
+    dlg.det_edit.setText('混凝土剝落\n鋼筋外露')
+    anns[0] = dlg.result_annotation()
+    f = tmp_path / '橋'
+    f.mkdir()
+    save_annotations(f, anns)
+    anns = load_annotations(f)
+
+    def text():
+        return format_group_callout([*anns[:2], *side_notes_for_plan(anns, 3, _plan())], 9.0)
+    assert '維修位置:3G1-4~6、\n9~11、20L\n劣化類型:混凝土剝落\n鋼筋外露' in text()
+    assert _dialog(anns).loc_edit.text() == '3G1-4~6、\n9~11、20L'
+    anns[1].y = 12.0
+    assert '維修位置:3G1-4~6、12~14、20L\n' in text()
+    assert _dialog(anns).loc_edit.text() == '3G1-4~6、12~14、20L'
+    # 真正改過文字者維持使用者的內容，並補上還沒寫到的側面位置
+    dlg = _dialog(anns)
+    dlg.loc_edit.setText('3G1底面')
+    anns[0] = dlg.result_annotation()
+    assert '維修位置:3G1底面、3G1-20L\n' in text()
+
+
+def test_sync_does_not_overwrite_side_positions(sd, monkeypatch):
+    from bridgerepair.ui import annotation_actions as aa
+    sd.set_annotations([_side('S1', x=2.0, width=2.0), _side('S2', x=8.0, width=2.0)])
+
+    def fake_exec(dlg):
+        assert dlg.loc_edit.text() == '3G1-2L~4L'
+        dlg.loc_edit.setText('3L')
+        return True
+    monkeypatch.setattr(aa.AnnotationNoteDialog, 'exec', fake_exec)
+    sd.open_note_dialog('S1')
+    assert [a.location_text for a in sd._annotations] == ['3L', '']

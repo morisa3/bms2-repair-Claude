@@ -29,6 +29,7 @@ from ..annotations import (
     callout_group_key,
     normalize_repair_type,
     side_note_on_plan,
+    squash,
 )
 from ..diaphragm import DeckPlanModel
 from ..sheet_layout import (
@@ -250,6 +251,12 @@ def _merge_girder_locations(locs: list[str]) -> list[str]:
     return merged
 
 
+def auto_location_text(group: list[DefectAnnotation], ref_width_m: float) -> str:
+    """依標註位置自動產生的維修位置；主梁寫成 1G1-3~5（單側面 1G1-3L~5L），同主梁多段合併（2G1-8.5~11.5、15~15.5）。"""
+    return '、'.join(_merge_girder_locations(
+        list(dict.fromkeys((a.location_code(ref_width_m) or a.component_code) for a in group if a.component_code))))
+
+
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:
     """引線說明文字：No.x／維修位置／劣化類型／維修工法／數量算式（同引線群組或同編號合併一則）。
 
@@ -259,19 +266,20 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     # 各欄逐一組成（維修位置等自訂文字可含「斷句」換行，不能用固定行號取代，否則多出的行會重複殘留）
     # 合併引線保留各自編號時，標題顯示「No.1、No.2」；同編號則顯示「No.1」
     nos = list(dict.fromkeys(a.target_no.strip() or a.id for a in group))
-    custom = list(dict.fromkeys(a.location_text.strip() for a in group if a.location_text.strip()))
-    # 主梁依沿跨長位置寫成 1G1-3~5（側視單側 1G1-3L~5L），同主梁多段自動合併（2G1-8.5~11.5、15~15.5）
-    locs = _merge_girder_locations(
-        list(dict.fromkeys((a.location_code(ref_width_m) or a.component_code) for a in group if a.component_code))
-    )
-    if custom and any(a.from_side for a in group):       # 併入側視圖標註：平面圖自訂位置與側面位置並列
-        locs = _merge_girder_locations(list(dict.fromkeys(
-            a.location_text.strip() or a.location_code(ref_width_m) or a.component_code for a in group)))
-        custom = []
+    custom = list(dict.fromkeys(a.custom_location for a in group if a.custom_location))
+    auto = auto_location_text(group, ref_width_m)
+    if custom and any(a.from_side for a in group):       # 併入側視圖標註：自訂文字尚未提到的側面位置補在後面
+        for a in group:
+            loc = a.location_code() if a.from_side else ''
+            if loc and squash(loc.split('-', 1)[-1]) not in squash(''.join(custom)):
+                custom.append(loc)
+    # 自動文字加斷句：內容仍符合目前位置才沿用，否則改用新的自動文字
+    broken = next((a.location_text.strip() for a in group if a.location_auto and a.location_auto == squash(auto)
+                   and not a.custom_location), '')
     if custom:
         loc_line = f'維修位置:{"、".join(custom)}'
-    elif locs:
-        loc_line = f'維修位置:{"、".join(locs)}'
+    elif auto:
+        loc_line = f'維修位置:{broken or auto}'
     else:
         pos = '、'.join(dict.fromkeys(a.position_tag(ref_width_m) for a in group))
         loc_line = f'維修位置:{_VIEW_FALLBACK.get(first.view, "主梁／上構")}（{pos}）'

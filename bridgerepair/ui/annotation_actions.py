@@ -14,7 +14,7 @@ from ..core.annotations import (
     PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
-    next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, summary_text, unit_of, unmerge_annotations_leader,
+    next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, side_note_on_plan, summary_text, unit_of, unmerge_annotations_leader,
 )
 from .annotation_note_dialog import AnnotationNoteDialog
 from .annotation_overlay import InteractiveAnnotationOverlay
@@ -804,7 +804,9 @@ class AnnotationActionsMixin:
             elif sync_peers and a.view == new.view and a.span_index == new.span_index and callout_group_key(a) == new_key:
                 updated.append(replace(
                     a,
-                    location_text=new.location_text,
+                    # 側視圖的側面標註各自標示位置，不能互相覆蓋
+                    location_text=a.location_text if side_note_on_plan(a) else new.location_text,
+                    location_auto=a.location_auto if side_note_on_plan(a) else new.location_auto,
                     deterioration=new.deterioration,
                     method=new.method,
                     note=new.note,
@@ -1065,7 +1067,7 @@ class AnnotationActionsMixin:
             repair_type=src.repair_type,
             unit=src.unit,
             note=src.note,
-            location_text=src.location_text,
+            location_text=src.custom_location,
             deterioration=src.deterioration,
             method=src.method,
             output_group=src.output_group,

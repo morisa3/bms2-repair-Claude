@@ -226,7 +226,7 @@ def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation], fil
     best_score = 0
     for no in nos_order:
         score = 0
-        locs = list(dict.fromkeys((a.location_text or '').strip().replace('版', '板') for a in by_no[no] if (a.location_text or '').strip()))
+        locs = list(dict.fromkeys(a.custom_location.replace('版', '板') for a in by_no[no] if a.custom_location.strip()))
         comps = list(dict.fromkeys((a.component_code or '').strip().replace('版', '板') for a in by_no[no] if (a.component_code or '').strip()))
         pool_parts = list(locs) + list(comps)
         for a in by_no[no]:
