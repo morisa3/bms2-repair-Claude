@@ -2782,3 +2782,24 @@ def test_v390_multi_position_remark_goes_to_each_span():
     from bridgerepair.core.span_defects import group_by_span
     scan = _span_scan([('橋梁排水設施', {}, 'P1~P3 阻塞', 2)])
     assert [g.span for g in group_by_span(None, scan)[2]] == [1, 2, 3]
+
+
+def test_v440002_span_distribution_formats():
+    """v4.40.002：跨數分配多種寫法 → 各跨實際跨長；製圖區與 DXF 一致，無法判讀時以總長平均。"""
+    from bridgerepair.core.cad.sheet import _resolve_span_lengths
+    from bridgerepair.core.section import max_span_from_text, parse_span_distribution
+    from bridgerepair.ui.overview_panel import _parse_span_lengths
+
+    want = [15.0, 15.0, 18.0]
+    for text in ('2@15M+1@18M', '2@15+18', '15+15+18', '15M + 15M + 18M', '2＠15＋18', '2*15+1*18', '2x15+18', '2×15、18', '15、15、18',
+                 '15,15,18', '15 15 18', '15公尺+15公尺+18公尺', 'S1=15\nS2=15\nS3=18', '第1跨：15、第2跨：15、第3跨：18'):
+        assert parse_span_distribution(text, 3) == want, text
+        assert _parse_span_lengths(text, '48', '3') == (3, want), text
+        assert _resolve_span_lengths(None, {'distribution': text, 'length': '48', 'spans': '3'}) == (3, 15.0, want), text
+        assert max_span_from_text(text, '48', '3') == 18.0, text
+    assert parse_span_distribution('25+1@42.5+2@40+30') == [25.0, 42.5, 40.0, 40.0, 30.0]
+    assert parse_span_distribution('原設計 2@15M（1@18M 為後期擴建）', 3) == want       # 夾雜文字只取明確寫法
+    # 單一數字、個數與跨數不符、文字：不猜，維持總長平均
+    for text in ('12', '3', '15+18', '詳竣工圖', ''):
+        assert parse_span_distribution(text, 3) == [], text
+        assert _parse_span_lengths(text, '48', '3') == (3, [16.0] * 3), text

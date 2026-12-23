@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 # 主梁編號起算模式
@@ -399,11 +400,36 @@ def classify_section_kind(girder_type: str, girder_material: str = '', bridge_co
     return KIND_OTHER
 
 
+_SPAN_LABEL_RE = re.compile(r'(?:[sS]\s*\d+|第\s*\d+\s*[跨孔])\s*[=:]?\s*')          # S1=、第1跨：
+_SPAN_TOKEN = r'(?:(\d+)\s*[@*×xX]\s*)?(\d+(?:\.\d+)?)\s*(?:公尺|米|[mM])?'
+_SPAN_LIST_RE = re.compile(rf'\s*{_SPAN_TOKEN}(?:(?:\s*[+,、;/]\s*|\s+){_SPAN_TOKEN})*\s*')
+
+
+def parse_span_distribution(text, spans=None) -> list[float]:
+    """跨數分配 → 各跨跨長（m）；製圖區、DXF 與 cad.json 共用。無法判讀時回傳空清單（由呼叫端以總長平均）。
+
+    支援 2@15M+1@18M、2@15+18、15+15+18、1*35+1*35.5、15、15、18、S1=15 S2=18 等寫法（全形亦可）。
+    只列數字而沒有「跨數@跨長」時，數字個數須與跨數相符，避免把單一數字或其他備註誤當跨長。
+    """
+    raw = unicodedata.normalize('NFKC', str(text or '')).strip()
+    clean = _SPAN_LABEL_RE.sub(' ', raw).strip()
+    if _SPAN_LIST_RE.fullmatch(clean):
+        tokens = [(c, float(v)) for c, v in re.findall(_SPAN_TOKEN, clean)]
+    else:                      # 夾雜其他文字：只取明確的「跨數@跨長」
+        tokens = [(c, float(v)) for c, v in re.findall(r'(\d+)\s*[@*×xX]\s*(\d+(?:\.\d+)?)', raw)]
+    out = [v for c, v in tokens for _ in range(max(1, int(c or 1))) if v > 0]
+    if not any(c for c, _v in tokens):
+        n = to_float(spans)
+        if len(out) < 2 or (n and n >= 1 and len(out) != int(round(n))):
+            return []
+    return out
+
+
 def max_span_from_text(distribution: str = '', length=None, spans=None) -> float | None:
     """從跨數分配（例：'1@35M+1@35.5M'、'2@40M'）或「橋長÷跨數」推算代表跨徑（公尺）。"""
     text = str(distribution or '').strip()
-    found: list[float] = []
-    if text:
+    found: list[float] = parse_span_distribution(text, spans)
+    if text and not found:
         for m in re.finditer(r'(?:\d+\s*[@×xX*]\s*)?(\d+(?:\.\d+)?)\s*[mM]?', text):
             # 避免把 "2@40M" 前面的跨數 2 當成跨徑
             token = m.group(0)

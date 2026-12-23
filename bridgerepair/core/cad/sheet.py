@@ -36,6 +36,7 @@ from ..pier import PierModel, compute_pier_model, max_anti_fall_height, resolve_
 from ..section import (
     compute_section_model,
     layout_girder_height,
+    parse_span_distribution,
 )
 from ..sheet_layout import (
     BASE_LOC_H_M,
@@ -261,7 +262,7 @@ def _embed_image(doc, msp, src: Path, dest: Path, box: tuple[float, float, float
 
 def _resolve_span_lengths(data: BridgeData | None, excel_values: dict) -> tuple[int, float, list[float]]:
     """各跨實際跨長 → (跨數, 第一跨跨長, 各跨跨長)；依基本資料 distribution 或總表「跨距配置」解析
-    （支援 @ / * / × / x，與製圖區一致不平均化），無資料時以總長平均分配。"""
+    （寫法見 parse_span_distribution，與製圖區一致不平均化），無資料時以總長平均分配。"""
     _parsed_lens: list[float] = []
     _dist_str = str(excel_values.get('distribution') or '').strip()
     if data is not None and isinstance(getattr(data, 'basic', None), dict):
@@ -281,13 +282,7 @@ def _resolve_span_lengths(data: BridgeData | None, excel_values: dict) -> tuple[
             if isinstance(_bv, dict) and _bv.get('distribution'):
                 _dist_str = str(_bv.get('distribution')).strip()
     if not _parsed_lens and _dist_str:
-        for _c, _l in re.findall(r'(\d+)\s*[@*×xX]\s*(\d+(?:\.\d+)?)', _dist_str):
-            try:
-                _lv = float(_l)
-                if _lv > 0:
-                    _parsed_lens.extend([_lv] * max(1, int(_c)))
-            except (TypeError, ValueError):
-                pass
+        _parsed_lens = parse_span_distribution(_dist_str, excel_values.get('spans'))
     try:
         span_count = max(1, int(float(excel_values.get('spans') or len(_parsed_lens) or 1)))
     except (TypeError, ValueError):

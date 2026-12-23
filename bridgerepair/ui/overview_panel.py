@@ -38,7 +38,7 @@ from ..core.section import (
     auto_distribute_widths, build_default_widened_spec,
     build_pci_spec, classify_section_kind, compute_section_model, fmt_num, format_pci_dimensions,
     format_widened_spec, hidden_section_fields, is_box_culvert, is_solid_slab, layout_girder_height, max_span_from_text,
-    normalize_railing_type, parse_section_group, parse_widened_spec, spacing_from_cantilever, to_float,
+    normalize_railing_type, parse_section_group, parse_span_distribution, parse_widened_spec, spacing_from_cantilever, to_float,
 )
 from ..core.summary import detect_widened_hints, site_cad
 from .diaphragm_editor import DiaphragmEditor
@@ -49,8 +49,6 @@ from .section_diagram import TAB_ABUT, TAB_PIER, TAB_PLAN, TAB_SECTION, SectionD
 from .basic_preview import BasicPreviewWidget
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .widened_editor import WidenedSectionEditor
-
-_SPAN_DIST_RE = re.compile(r'(\d+)\s*[@×xX]\s*(\d+(?:\.\d+)?)')
 
 
 def _parse_span_lengths(dist_text: str, total_len: str, spans_text: str, data=None) -> tuple[int, list[float]]:
@@ -63,11 +61,7 @@ def _parse_span_lengths(dist_text: str, total_len: str, spans_text: str, data=No
             if v and v > 0:
                 lengths.append(v)
     if not lengths and dist_text:
-        for cnt_s, len_s in _SPAN_DIST_RE.findall(str(dist_text)):
-            cnt = max(1, int(cnt_s))
-            lv = to_float(len_s)
-            if lv and lv > 0:
-                lengths.extend([lv] * cnt)
+        lengths = parse_span_distribution(dist_text, spans_text)
     sc_val = to_float(spans_text)
     sc = max(1, int(round(sc_val))) if (sc_val and sc_val >= 1) else max(1, len(lengths))
     if not lengths:

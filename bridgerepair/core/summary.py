@@ -24,7 +24,7 @@ from .diaphragm import compute_deck_plan_model
 from .abutment import compute_abutment_model, plan_support_kwargs
 from .pier import compute_pier_model, parse_clearance_m
 from .section import (RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_box_culvert, is_solid_slab,
-                      railing_spec_dict)
+                      parse_span_distribution, railing_spec_dict)
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
                       heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
                       roc_year, uninspected_lines, with_uninspected)
@@ -397,6 +397,9 @@ def _cad_span_counts(basic, dims):
     """跨長清單（文字與數值）與跨數。"""
     span_lengths = [str(x) for x in basic.get('distribution') or []]
     span_lengths_f = [float(x) for x in basic.get('distribution') or [] if _num(x) is not None]
+    if not span_lengths_f:        # 網站沒有各跨資料：改讀總表「跨數分配」文字
+        span_lengths_f = parse_span_distribution(dims.get('distribution'), dims.get('spans'))
+        span_lengths = [str(x) for x in span_lengths_f]
     try:
         span_count_int = max(1, int(float(dims.get('spans') or len(span_lengths_f) or 1)))
     except Exception:
