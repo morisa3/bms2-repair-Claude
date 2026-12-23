@@ -327,6 +327,7 @@ def cad_data(inventory_id, basic, latest, prior=None, repairs=None, triggers=Non
     }
     if ann_objs:
         out['defect_annotations'] = [a.to_cad_dict(ref_w) for a in ann_objs]
+        out['section_a1_from_a2'] = True      # A1 橋台立面圖標註座標：由 A2 往 A1 看（v4.50 起）
         out['defect_annotation_summary'] = summarize_annotations(ann_objs)
     if selected_photos:
         out['selected_photos'] = list(selected_photos)

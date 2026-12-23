@@ -1217,7 +1217,7 @@ def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
     cat = {i.key: i for i in sl.drawing_catalog(3, [])}
     assert {'plan_upper_s2', 'plan_lower_s3', 'pier', 'pier_p2', 'side_left_s3'} <= set(cat)
     assert 'pier_p3' not in cat
-    assert cat['pier_p2'].title == 'P2 橋墩立面' and cat['plan_lower_s2'].title == 'S2 下構平面'
+    assert cat['pier_p2'].title == 'P2 橋墩立面（正面）' and cat['plan_lower_s2'].title == 'S2 下構平面'
 
     # ① 新增一頁 S-1a；② 只放 S2 下構與 P2 立面
     for b in plan.blocks:

@@ -180,12 +180,14 @@ def format_quantity(qty: float, unit: str) -> str:
 VIEW_PLAN = 'plan'
 VIEW_PLAN_UPPER = 'plan_upper'
 VIEW_SECTION = 'section'
-VIEW_PIER = 'pier'
+VIEW_PIER = 'pier'                 # 橋墩立面圖正面（由前一座支承看向本墩；舊資料皆屬正面）
+VIEW_PIER_BACK = 'pier_back'       # 橋墩立面圖背面（由後一座支承看向本墩，左右相反）
+PIER_VIEWS = (VIEW_PIER, VIEW_PIER_BACK)
 VIEW_SIDE_LEFT = 'side_left'
 VIEW_SIDE_RIGHT = 'side_right'
 PLAN_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER)
-ELEVATION_VIEWS = (VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
-VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_PIER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
+ELEVATION_VIEWS = (VIEW_SECTION, VIEW_PIER, VIEW_PIER_BACK, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
+VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_PIER, VIEW_PIER_BACK, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
 
 _REBAR_KEYWORDS = ('鋼筋外露', '保護層剝落', '鋼筋銹蝕', '鋼筋鏽蝕', '鋼筋裸露', '混凝土剝落')
 _CRACK_KEYWORDS = ('裂縫', '龜裂', '裂紋')
@@ -459,7 +461,7 @@ class DefectAnnotation:
             'unit': self.unit,
             'view': self.view,
             'span_index': int(self.span_index),
-            'span_or_pier': f'P{self.span_index}' if self.view == VIEW_PIER else f'S{self.span_index}',
+            'span_or_pier': f'P{self.span_index}' if self.view in PIER_VIEWS else f'S{self.span_index}',
             'component_code': self.component_code,
             'origin': 'bottom_left',
             'coord_mode': 'xLR_z' if is_elev else 'xy',
@@ -989,7 +991,7 @@ def auto_merge_same_defects(
 
     回傳 (合併的群組數, 受影響的標註筆數)。
     """
-    is_span_view = view in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
+    is_span_view = view != VIEW_SECTION          # 橋墩圖的 span_index 為墩號
     cand = [a for a in items if a.view == view and (not is_span_view or a.span_index == span_index)]
     buckets: dict[tuple[str, str, str, str], list[DefectAnnotation]] = {}
     for a in cand:
@@ -1114,6 +1116,18 @@ def mirror_annotation(
     )
 
 
+def flip_annotation_x(ann: DefectAnnotation, ref_width_m: float) -> None:
+    """圖面改為左右對調時，將標註（含點選構件的外形）移到同一構件的新位置；編號、面積、文字與引線不變。"""
+    fw = float(ref_width_m)
+    valid = ann.shape_valid
+    ann.side = 'R' if ann.resolved_side(fw) == 'L' else 'L'
+    ann.x = _round2(fw - ann.x - ann.width)
+    ann.dim_v_pos = 'right' if ann.dim_v_pos == 'left' else 'left'
+    ann.shape_poly = [[round(fw - px, 3), py] for px, py in ann.shape_poly]
+    if valid:
+        ann.shape_box = ann.current_shape_signature()
+
+
 # ── 延伸線段與水流方向（上下游側） ─────────────────────────────────────────
 
 FLOW_NONE = ''
@@ -1130,6 +1144,17 @@ FLOW_CHOICES: tuple[tuple[str, str], ...] = (
     (FLOW_B2T, '水流：下 → 上（下上游／上下游）'),
 )
 _VALID_FLOWS = {k for k, _ in FLOW_CHOICES}
+
+
+def mirror_flow_direction(fd: str) -> str:
+    """由背面看時左右相反：左→右 ↔ 右→左，其餘不變。"""
+    return {FLOW_L2R: FLOW_R2L, FLOW_R2L: FLOW_L2R}.get(fd, fd)
+
+
+def on_pier(item, pier_no: int, pier_count: int) -> bool:
+    """橋墩圖標註／延伸線是否屬於第 pier_no 墩；墩號超出現有墩數者（舊版沿用跨號 S3…）歸到最後一墩。"""
+    n = max(1, int(getattr(item, 'span_index', 1) or 1))
+    return (min(n, pier_count) if pier_count > 0 else n) == pier_no
 
 
 def normalize_flow_direction(raw) -> str:

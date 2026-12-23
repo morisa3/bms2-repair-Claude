@@ -37,6 +37,8 @@ from ..core.sheet_layout import (
     BLOCK_PHOTO,
     BLOCK_PHOTOS,
     BLOCK_PIER,
+    BLOCK_PIER_BACK,
+    PIER_KINDS,
     BLOCK_PLAN_LOWER,
     BLOCK_PLAN_LOWER_ALL,
     BLOCK_PLAN_UPPER,
@@ -91,6 +93,7 @@ _KIND_STYLES: dict[str, tuple[str, str]] = {
     BLOCK_PLAN_UPPER: ('#0284c7', '#e0f2fe'),
     BLOCK_PLAN_LOWER: ('#4338ca', '#e0e7ff'),
     BLOCK_PIER: ('#6d28d9', '#ede9fe'),
+    BLOCK_PIER_BACK: ('#6d28d9', '#ede9fe'),
     BLOCK_SIDE_LEFT: ('#be185d', '#fce7f3'),
     BLOCK_SIDE_RIGHT: ('#c2410c', '#ffedd5'),
     BLOCK_NOTES: ('#475569', '#f1f5f9'),
@@ -1042,7 +1045,7 @@ class SheetLayoutComposer(QWidget):
             # 跨數減少時移除不存在的跨／墩圖面（單跨無橋墩立面）
             plan.blocks = [
                 b for b in plan.blocks
-                if not (b.kind == BLOCK_PIER and (sc < 2 or b.ref_no >= sc))
+                if not (b.kind in PIER_KINDS and (sc < 2 or b.ref_no >= sc))
                 and not (b.kind in SPAN_KINDS and b.ref_no > sc)
             ]
             # 修正舊版排版檔未帶入完整預留高度／跨數的平面圖區塊尺寸，確保預覽虛線框與 CAD 實圖 1:1 密合

@@ -14,7 +14,7 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 # 主梁編號起算模式
 ORIGIN_LEFT = 'left'       # 由左而右連續編號（G1, G2, ...）
@@ -1131,6 +1131,25 @@ class SectionModel:
                     entry['right_haunch'] = idx < n - 1
                 items.append(entry)
         return items
+
+    def end_view(self, span_no: int, mirrored: bool = False) -> 'SectionModel':
+        """指定橋跨與觀看方向的橫斷面：主梁編號加跨號（1G1）；mirrored＝左右對調（由 A2 往 A1 看的 A1 端）。"""
+        fw = self.full_width
+
+        def view(m, **kw):
+            pre = str(max(1, int(span_no or 1)))
+            labels = [f'{pre}{t}' if t and not t[0].isdigit() else t for t in m.girder_labels]
+            if not mirrored:
+                return replace(m, girder_labels=labels, **kw)
+            return replace(m, girder_labels=labels[::-1], girder_centers_x=[fw - x for x in reversed(m.girder_centers_x)], **kw)
+
+        if not mirrored:
+            return view(self, segments=[view(sg) for sg in self.segments])
+        segs = [view(sg, x_offset=fw - sg.x_offset - sg.width, left_cantilever=sg.right_cantilever,
+                     right_cantilever=sg.left_cantilever) for sg in reversed(self.segments)]
+        origin = {ORIGIN_LEFT: ORIGIN_RIGHT, ORIGIN_RIGHT: ORIGIN_LEFT}.get(self.girder_origin, self.girder_origin)
+        n_joint = max(0, len(self.segments) - 1)
+        return view(self, segments=segs, joints=self.joints[:n_joint][::-1], girder_origin=origin)
 
     def joint_positions_cad(self) -> list[dict]:
         out: list[dict] = []

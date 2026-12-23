@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .section import KIND_PCI, SectionModel, fmt_num, to_float
 
@@ -165,6 +165,24 @@ class PierModel:
     def max_cap_short_m(self) -> float:
         return max(self.cap_short_m, self.lower_cap_short_m) if self.cap_split else self.cap_short_m
 
+    def mirrored(self) -> 'PierModel':
+        """背面立面：以橋寬中線左右對調墩柱、支承與防落（帽梁置中不變；垂直截斷仍保留圖面左側）。"""
+        fw = self.full_width_m
+
+        def flip(it, **kw):
+            return replace(it, center_x=fw - it.center_x, **kw)
+
+        def flip_box(it, **kw):
+            return flip(it, x_left=fw - it.x_right, x_right=fw - it.x_left, **kw)
+
+        return replace(
+            self,
+            cap_x_left=fw - self.cap_x_left - self.cap_width_m,
+            shafts=[flip_box(s) for s in reversed(self.shafts)],
+            bearings=[flip(b) for b in reversed(self.bearings)],
+            anti_fall_blocks=mirror_blocks_x(self.anti_fall_blocks, fw),
+        )
+
     def side_caps(self, top_half: float | None = None) -> list[tuple[float, float]]:
         """側視圖（順橋向）帽梁由上而下的 [(半寬, 高)]；未設帽梁回傳空清單。"""
         if not self.has_cap_beam:
@@ -259,6 +277,25 @@ class PierModel:
                 ],
             },
         }
+
+
+def mirror_blocks_x(blocks, full_width_m: float) -> list:
+    """防落設施以橋寬中線左右對調（由左至右重新排列，左右懸臂端互換）。"""
+    fw = float(full_width_m)
+    swap = {'left_cant': 'right_cant', 'right_cant': 'left_cant'}
+    return [replace(b, x_left=fw - b.x_right, x_right=fw - b.x_left, center_x=fw - b.center_x,
+                    position=swap.get(b.position, b.position)) for b in reversed(list(blocks or []))]
+
+
+def pier_face_info(pier_no: int, back: bool, span_count: int) -> tuple[int, str, str]:
+    """橋墩立面圖正／背面 → (對應橋跨, 觀看位置, 墩號)。
+
+    正面由前一座支承看向本墩（P2：P1→P2，S2 側）；背面由後一座支承看回本墩（P2：P3→P2，S3 側）。
+    """
+    n = max(1, int(pier_no or 1))
+    if back:
+        return n + 1, ('A2' if n + 1 >= span_count else f'P{n + 1}'), f'P{n}'
+    return n, ('A1' if n == 1 else f'P{n - 1}'), f'P{n}'
 
 
 def pier_side_half(pier: PierModel | None) -> float:

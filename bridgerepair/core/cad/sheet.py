@@ -53,7 +53,8 @@ from ..sheet_layout import (
     BLOCK_LOCATION,
     BLOCK_NOTES,
     BLOCK_PHOTO,
-    BLOCK_PIER,
+    BLOCK_PIER_BACK,
+    PIER_KINDS,
     BLOCK_PLAN_LOWER,
     BLOCK_PLAN_LOWER_ALL,
     BLOCK_PLAN_UPPER,
@@ -1040,7 +1041,7 @@ class _SheetBuilder:
                                     diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
                                     af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
                                     if af_src is not None else None,
-                                    flow_direction=flow_dir)
+                                    flow_direction=flow_dir, span_no=1 if a_no == 1 else span_count)
 
     def draw_abutment_elevations(self):
         """Zone 4b-2：A1／A2 橋台立面圖（縱向剖面；上方橋座＋背牆合併為單一尺寸，側面尺寸在構件外側）。"""
@@ -1074,22 +1075,22 @@ class _SheetBuilder:
                                      title=self._title_for(blk_a))
 
     def draw_piers(self):
-        """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2…）。"""
+        """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2… 的正面與背面）。"""
         active_plan, anns, block_name, ext_lines = self.active_plan, self.anns, self.block_name, self.ext_lines
         flow_dir, k, msp, pier = self.flow_dir, self.k, self.msp, self.pier
         scale, span_count = self.scale, self.span_count
         if pier is not None:
-            pier_blocks = [b for b in active_plan.blocks_of(BLOCK_PIER) if b.visible and b.ref_no < span_count]
-            if not active_plan.blocks_of(BLOCK_PIER):
+            pier_blocks = [b for kd in PIER_KINDS for b in active_plan.blocks_of(kd) if b.visible and b.ref_no < span_count]
+            if not any(active_plan.blocks_of(kd) for kd in PIER_KINDS):
                 _draw_pier_elevation(msp, pier, 36.0 * k + 1.2 * k, active_plan.title_bar_h_m + 3.6 * k, anns,
                                      scale=scale, k=k, flow_direction=flow_dir, ext_lines=ext_lines)
             for blk_pier in pier_blocks:
                 bx, by = active_plan.block_model_origin(blk_pier)
                 self._place_scaled(
-                    f'{block_name}-PIER_P{blk_pier.ref_no}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
+                    f'{block_name}-PIER_P{blk_pier.ref_no}{"B" if blk_pier.kind == BLOCK_PIER_BACK else ""}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
                     lambda target, ox, oy, kk, _b=blk_pier: _draw_pier_elevation(
                         target, pier, ox, oy, self._anns_for(_b), scale=scale, k=kk,
-                        pier_no=_b.ref_no, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
+                        pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                     ),
                 )
 

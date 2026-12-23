@@ -1563,7 +1563,7 @@ class OverviewPanel(QWidget):
 
     def apply_cad_json_dict(self, cad_obj: dict) -> int:
         """將 cad.json 物件內的擴建分段、橫隔梁、橋墩、護欄與缺失標註套用到目前畫面。"""
-        from ..core.annotations import DefectAnnotation
+        from ..core.annotations import VIEW_SECTION, DefectAnnotation, flip_annotation_x
         dims = cad_obj.get('dimensions') if isinstance(cad_obj.get('dimensions'), dict) else {}
         count = 0
         self._syncing_fields = True
@@ -1585,6 +1585,11 @@ class OverviewPanel(QWidget):
         if isinstance(cad_obj.get('defect_annotations'), list) and cad_obj['defect_annotations']:
             anns = [DefectAnnotation.from_dict(x) for x in cad_obj['defect_annotations'] if isinstance(x, dict)]
             if anns:
+                fw = float(self._section_model.full_width or 0.0)
+                if not cad_obj.get('section_a1_from_a2') and fw > 0 and not self._section_model.is_culvert:
+                    for a in anns:       # v4.50 前的 cad.json：A1 標註左右對調
+                        if a.view == VIEW_SECTION and a.output_group == 'A1':
+                            flip_annotation_x(a, fw)
                 self.section_diagram.set_annotations(anns, latest_scan=self._current_data.latest if self._current_data else None)
                 self.annotations_changed.emit(anns)
                 count += len(anns)
@@ -2519,15 +2524,19 @@ class OverviewPanel(QWidget):
             self.basic_preview.set_plan_model(plan_model)
         # A1／A2 端橫斷面：頭尾橫隔梁編號取第 1 跨頭端／末跨尾端
         end_plans = {si: plan_model}
-        for s_no in {1, max(1, span_count)} - {si}:
-            end_plans[s_no] = compute_deck_plan_model(
-                model, dd_raw, span_index=s_no, span_count=span_count, span_lengths=span_lengths,
-                **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
-            )
-        self.section_diagram.set_abut_end_plans(end_plans[1], end_plans[max(1, span_count)])
+
+        def plan_of(s_no: int):
+            if s_no not in end_plans:
+                end_plans[s_no] = compute_deck_plan_model(
+                    model, dd_raw, span_index=s_no, span_count=span_count, span_lengths=span_lengths,
+                    **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
+                )
+            return end_plans[s_no]
+
+        self.section_diagram.set_abut_end_plans(plan_of(1), plan_of(max(1, span_count)))
 
         if pier_model is not None:
-            self.section_diagram.set_pier_model(model, pier_model)
+            self.section_diagram.set_pier_model(model, pier_model, plan_of=plan_of)
             if hasattr(self, 'basic_preview'):
                 self.basic_preview.set_pier_model(model, pier_model)
             p_box = self._group_boxes.get('橋墩與防落設施設計（下構立面圖）')

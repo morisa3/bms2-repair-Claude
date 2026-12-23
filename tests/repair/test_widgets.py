@@ -701,7 +701,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
     reloaded = repair_list.read_list(lst)[0]
     assert reloaded.values['diaphragm_data'] and reloaded.values['pier_data']
 
-    # 5. 單跨橋梁自動隱藏橋墩設計表單與右側「橋墩立面圖(防落)」分頁；改回多跨立即顯示
+    # 5. 單跨橋梁自動隱藏橋墩設計表單與右側「橋墩立面圖」分頁；改回多跨立即顯示
     from bridgerepair.ui.section_diagram import TAB_PIER, TAB_PLAN
     assert not panel._pier_group_box.isHidden()
     assert panel.section_diagram.diagram_tabs.isTabVisible(TAB_PIER)
@@ -2044,7 +2044,7 @@ def test_v320_four_track_ui_local_detail_filter_collapsible_and_flow_drag(tmp_pa
     assert (TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT) == (0, 1, 2, 3, 4, 5, 6)
     assert sd.diagram_tabs.tabText(TAB_GIRDER_SIDE).endswith('主梁兩側視圖')
     assert sd.diagram_tabs.tabText(TAB_SECTION).endswith('橋台立面圖')
-    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面圖(防落)')
+    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面圖')
     assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('局部斷面圖')
     assert sd.diagram_tabs.tabText(TAB_LAYOUT).endswith('出圖排版預覽')
 
@@ -3431,3 +3431,200 @@ def test_v440005_side_views_sync_and_span_box(tmp_path):
     assert ids(sd.girder_left_canvas) == ['a1', 'b1', 'c1'] and sd.girder_left_canvas.visible_girder_label() == 'G1-L'
     sd.grab()
     panel.deleteLater()
+
+
+def test_v450_pier_elevation_switch_pier_and_face(tmp_path):
+    """v4.50：橋墩立面圖切換橋墩與正／背面；左右對調、主梁跨號、各圖面獨立標註、出圖與狀態還原。"""
+    import json
+
+    import ezdxf
+    from bridgerepair.core import repair_list, sheet_layout as sl
+    from bridgerepair.core.annotations import FLOW_L2R, VIEW_PIER, VIEW_PIER_BACK, DefectAnnotation, ExtensionLine
+    from bridgerepair.core.cad.views import _draw_pier_elevation
+    from bridgerepair.core.pier import pier_face_info
+    from bridgerepair.core.workspace import BridgeData
+    from bridgerepair.ui.section_diagram import TAB_PIER
+
+    QApplication.instance() or QApplication([])
+    assert pier_face_info(2, False, 4) == (2, 'P1', 'P2') and pier_face_info(2, True, 4) == (3, 'P3', 'P2')
+    assert pier_face_info(1, False, 2) == (1, 'A1', 'P1') and pier_face_info(1, True, 2) == (2, 'A2', 'P1')
+
+    pier_spec = {'pier_type': '多柱式', 'has_anti_fall': True, 'left_cant_af_enabled': True, 'left_cant_af_width_m': 0.2}
+    vals = {'name': '測試橋', 'spans': '4', 'length': '60', 'distribution': '4@15', 'full_width': '9', 'net_width': '8',
+            'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25', 'pier_data': json.dumps(pier_spec)}
+    heads = [(i + 1, k, repair_list.COLUMNS[k][0]) for i, k in enumerate(vals) if k in repair_list.COLUMNS]
+    row = repair_list.BridgeRow('b', 's', 2, '1', '測試橋', '1', '', vals, True, heads, {i: vals[k] for i, k, _t in heads})
+    panel = OverviewPanel()
+    panel.resize(1500, 900)
+    panel.show_bridge_detail(row, BridgeData(tmp_path))
+    panel.set_workspace_mode('draw')
+    sd = panel.section_diagram
+    sd.show_tab(TAB_PIER)
+    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面圖')
+    assert [sd.pier_no_box.itemText(i) for i in range(sd.pier_no_box.count())] == ['P1', 'P2', 'P3']
+
+    def ann(i, view, n):
+        return DefectAnnotation(id=i, view=view, span_index=n, x=1.0, y=1.0, width=1.0, height=0.5, target_no=i)
+
+    anns = [ann('f1', VIEW_PIER, 1), ann('f2', VIEW_PIER, 2), ann('b2', VIEW_PIER_BACK, 2), ann('old4', VIEW_PIER, 4)]
+    sd.set_annotations(anns)
+    pc = sd.pier_canvas
+
+    def shown():
+        return [a.id for a in pc.overlay.visible_items()]
+
+    # 正面 P2：S2 橋跨，G1 在左
+    sd.pier_no_box.setCurrentIndex(1)
+    assert sd.pier_face_box.itemText(0) == '正面 P1→P2（S2）' and sd.pier_face_box.itemText(1) == '背面 P3→P2（S3）'
+    front = pc.drawn_girders()
+    assert [g['label'] for g in front] == ['2G1', '2G2', '2G3', '2G4'] and shown() == ['f2']
+    f_pier = pc.drawn_pier()
+    assert next(b for b in f_pier.anti_fall_blocks if b.position == 'left_cant').center_x < 4.5
+    # 背面 P2：S3 橋跨，G1 在右；懸臂端防落跟著 G1 側
+    sd.pier_face_box.setCurrentIndex(1)
+    back = pc.drawn_girders()
+    assert [g['label'] for g in back] == ['3G4', '3G3', '3G2', '3G1'] and shown() == ['b2']
+    assert abs(back[-1]['center_x_m'] - (9.0 - front[0]['center_x_m'])) < 1e-6
+    b_pier = pc.drawn_pier()
+    assert next(b for b in b_pier.anti_fall_blocks if b.position == 'right_cant').x_right > 7.5
+    assert sorted(s.x_left for s in b_pier.shafts) == [s.x_left for s in b_pier.shafts]
+    sd.grab()
+    # 新增標註、延伸線落在目前圖面
+    new = sd.add_rebar_annotation()
+    assert (new.view, new.span_index) == (VIEW_PIER_BACK, 2)
+    assert [a.id for a in sd._current_view_items()] == ['b2', new.id]
+    ln = sd.add_extension_line(0, 0, 1, 1)
+    assert (ln.view, ln.span_index) == (VIEW_PIER_BACK, 2) and pc.overlay.visible_extension_lines() == [ln]
+    # 舊標註墩號超出墩數 → 顯示在最後一墩正面
+    sd.pier_face_box.setCurrentIndex(0)
+    assert pc.overlay.visible_extension_lines() == []
+    sd.pier_no_box.setCurrentIndex(2)
+    assert shown() == ['old4'] and anns[3].span_index == 4
+    # 狀態保存與還原（含切到沒有紀錄的橋回到 P1 正面）；編輯橋墩後仍停留在同一圖面
+    sd.pier_face_box.setCurrentIndex(1)
+    st = sd.diagram_state()
+    assert (st['pier_no'], st['pier_face']) == (3, 'back')
+    panel._refresh_plan_and_pier_views()
+    assert sd.current_pier_no() == 3 and sd.pier_is_back()
+    sd.apply_diagram_state({})
+    assert sd.current_pier_no() == 1 and not sd.pier_is_back() and pc.drawn_girders()[0]['label'] == '1G1'
+    sd.apply_diagram_state(st)
+    assert sd.current_pier_no() == 3 and pc.drawn_girders()[-1]['label'] == '4G1'
+
+    # 出圖清單與 DXF
+    cat = {it.key: it for it in sl.drawing_catalog(4)}
+    assert cat['pier_p2'].title == 'P2 橋墩立面（正面）' and cat['pier_back_p2'].title == 'P2 橋墩立面（背面）'
+    assert 'pier_back_p4' not in cat
+    assert ('pier_back', 2, '帽梁') in sl.output_groups_of([DefectAnnotation(id='g', view=VIEW_PIER_BACK, span_index=2, output_group='帽梁')])
+    exts = [ExtensionLine(id='x', view=VIEW_PIER_BACK, span_index=2, x1=0, y1=0, x2=1, y2=1)]
+    for is_back, want, other in ((False, 'f2', 'b2'), (True, 'b2', 'f2')):
+        msp = ezdxf.new().modelspace()
+        _draw_pier_elevation(msp, sd._pier_model, 0.0, 0.0, anns, scale=100, k=1.0, pier_no=2, back=is_back,
+                             flow_direction=FLOW_L2R, ext_lines=exts)
+        txt = ' '.join(e.dxf.text if e.dxftype() == 'TEXT' else e.text for e in msp.query('TEXT MTEXT'))
+        assert want in txt and other not in txt and ('背面' if is_back else '正面') in txt
+        xs = sorted(round(min(p[0] for p in e.get_points()), 3) for e in msp.query('LWPOLYLINE') if e.dxf.layer == '3')
+        pm = sd._pier_model.mirrored() if is_back else sd._pier_model
+        assert set(round(b.x_left, 3) for b in pm.anti_fall_blocks) <= set(xs)
+    panel.deleteLater()
+
+
+def test_v450_abutment_a1_seen_from_a2_and_span_labels(tmp_path):
+    """v4.50：A1 橋台立面圖由 A2 往 A1 看（G1 在右）、主梁編號加跨號；舊 A1 標註只移一次；DXF 一致。"""
+    import json
+
+    import ezdxf
+    import pytest
+    from bridgerepair.core import repair_list
+    from bridgerepair.core.abutment import compute_abutment_model
+    from bridgerepair.core.annotations import FLOW_L2R, FLOW_R2L, VIEW_SECTION, DefectAnnotation
+    from bridgerepair.core.cad.views import _draw_cross_section
+    from bridgerepair.core.diaphragm import end_diaphragm_tags
+    from bridgerepair.core.section import build_default_widened_spec, compute_section_model
+    from bridgerepair.core.workspace import BridgeData
+    from bridgerepair.ui.section_diagram import TAB_SECTION
+
+    QApplication.instance() or QApplication([])
+    vals = {'name': '測試橋', 'spans': '3', 'length': '45', 'full_width': '9', 'girder_type': 'T型梁', 'girder_count': '4',
+            'girder_height': '1.0', 'girder_width': '0.4', 'girder_spacing': '2.4', 'deck': '0.25', 'height_now': '4'}
+    heads = [(i + 1, k, repair_list.COLUMNS[k][0]) for i, k in enumerate(vals)]
+    row = repair_list.BridgeRow('b', 's', 2, '1', '測試橋', '1', '', vals, True, heads, {i + 1: v for i, v in enumerate(vals.values())})
+
+    def opened(anns, state):
+        data = BridgeData(tmp_path)
+        data.annotations, data.diagram_state = anns, state
+        panel = OverviewPanel()
+        panel.resize(1500, 900)
+        panel.show_bridge_detail(row, data)
+        panel.set_workspace_mode('draw')
+        panel.section_diagram.show_tab(TAB_SECTION)
+        panel.section_diagram.grab()
+        return panel, panel.section_diagram
+
+    old = {'show_abutment': True, 'section_groups_v222': True}
+    a1 = DefectAnnotation(id='a1', view=VIEW_SECTION, output_group='A1', component_code='1G1', x=0.8, y=0.2, width=0.4, height=0.5, side='L')
+    a2 = DefectAnnotation(id='a2', view=VIEW_SECTION, output_group='A2', component_code='3G1', x=0.8, y=0.2, width=0.4, height=0.5, side='L')
+    panel, sd = opened([a1, a2], old)
+    bc = sd.bridge_canvas
+    # A1：G1 在右、編號 1Gx、水流左右對調；舊標註移到右側同一主梁，A2 標註不動
+    assert [g[2] for g in bc._girders_world] == ['1G4', '1G3', '1G2', '1G1'] and bc.is_mirrored
+    assert abs(a1.x - 7.8) < 1e-6 and a1.side == 'R' and a2.x == 0.8 and a2.side == 'L'
+    g1 = bc._girders_world[-1]
+    assert bc.detect_component(g1[0], 0.1, g1[1] - g1[0], 0.2) == '1G1'
+    sd.set_flow_direction(FLOW_L2R)
+    assert bc._view_flow() == FLOW_R2L
+    # 端橫隔梁編號跟著對調，仍落在同一梁間
+    raw = end_diaphragm_tags(sd._abut_end_plans[0], at_start=True)
+    assert [t[2] for t in bc._view_tags()] == [t[2] for t in raw][::-1]
+    # A2：維持 G1 在左，編號 3Gx
+    sd.sec_abut_end_box.setCurrentIndex(1)
+    sd.grab()
+    assert [g[2] for g in bc._girders_world] == ['3G1', '3G2', '3G3', '3G4'] and bc._view_flow() == FLOW_L2R
+    # 已轉換過的橋再開啟不會再移動
+    st = sd.diagram_state()
+    assert st['section_a1_from_a2'] is True
+    panel.deleteLater()
+    panel, sd = opened([a1, a2], st)
+    assert abs(a1.x - 7.8) < 1e-6
+    # 未顯示橋台：一般橫斷面方向不變，編號為目前橋跨
+    sd.show_abut_cb.setChecked(False)
+    sd.span_box.setCurrentIndex(sd.span_box.findData(2))
+    sd.grab()
+    assert [g[2] for g in sd.bridge_canvas._girders_world] == ['2G1', '2G2', '2G3', '2G4']
+
+    # DXF 與畫布一致
+    sec = sd._model
+    abut = compute_abutment_model(sec, None, clearance_m=4.0)
+    for lbl, span, want in (('A1', 1, ['1G4', '1G3', '1G2', '1G1']), ('A2', 3, ['3G1', '3G2', '3G3', '3G4'])):
+        msp = ezdxf.new().modelspace()
+        _draw_cross_section(msp, sec, 0.0, 0.0, [], scale=100, k=1.0, abut=abut, abut_label=lbl, diaphragm_h=0.8, span_no=span,
+                            diaphragm_tags=raw)
+        ts = sorted((e.get_placement()[1].x, e.dxf.text) for e in msp.query('TEXT') if e.dxf.text in want)
+        assert [t for _x, t in ts] == want
+        dx = {e.dxf.text: e.get_placement()[1].x for e in msp.query('TEXT')}
+        first = raw[1][2]           # G1～G2 間的端橫隔梁
+        assert (dx[first] > 4.5) == (lbl == 'A1')
+    panel.deleteLater()
+
+    # v4.50 前的 cad.json 還原標註時轉換一次；新 cad.json 不再轉換
+    panel, sd = opened([], {})
+    raw_ann = dict(a2.to_cad_dict(9.0), id='c1', output_group='A1')
+    for flag, x in ((None, 7.8), (True, 0.8)):
+        obj = {'defect_annotations': [dict(raw_ann)]}
+        if flag:
+            obj['section_a1_from_a2'] = True
+        panel.apply_cad_json_dict(obj)
+        assert abs(sd.annotations()[0].x - x) < 1e-6
+    panel.deleteLater()
+
+    # 擴建斷面：段落、懸臂、接縫與編號一起對調；對調兩次回到原位
+    spec = build_default_widened_spec([3, 2], 12.0, {'girder_type': 'T型梁', 'girder_height': '1.0', 'deck': '0.25'}, joint_width=0.05)
+    spec['segments'][0].update({'left_cantilever': '1.0', 'right_cantilever': '0.3'})
+    wide = compute_section_model({'full_width': '12', 'deck': '0.25', 'widened_section': json.dumps(spec)})
+    assert wide.is_widened
+    m = wide.end_view(1, mirrored=True)
+    assert [s.label for s in m.segments] == [s.label for s in wide.segments][::-1] and m.segments[0].x_offset == pytest.approx(0.0, abs=0.01)
+    assert m.segments[0].left_cantilever == wide.segments[1].right_cantilever
+    assert [g['label'] for g in m.flat_girders_cad()][-1] == '1G1'
+    back = m.end_view(1, mirrored=True)
+    assert [g['center_x_m'] for g in back.flat_girders_cad()] == pytest.approx([g['center_x_m'] for g in wide.flat_girders_cad()])

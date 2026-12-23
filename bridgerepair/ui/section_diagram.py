@@ -15,13 +15,13 @@ from PySide6.QtWidgets import (
 
 from ..core.annotations import (
     FLOW_CHOICES, FLOW_NONE,
-    PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    PIER_VIEWS, PLAN_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction,
-    SECTION_ABUT_GROUPS, is_plan_page_group, side_wrap_strips,
+    SECTION_ABUT_GROUPS, flip_annotation_x, is_plan_page_group, side_wrap_strips,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
-from ..core.pier import PierModel, max_anti_fall_height
+from ..core.pier import PierModel, max_anti_fall_height, pier_face_info
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
 )
@@ -46,7 +46,7 @@ TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT
 
 
 class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
-    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋出圖排版預覽＋即時缺失標註＋PNG 匯出的製圖區。"""
+    """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖＋出圖排版預覽＋即時缺失標註＋PNG 匯出的製圖區。"""
 
     span_index_changed = Signal(int)
     plan_pci_flange_changed = Signal(str)
@@ -63,6 +63,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._model = SectionModel()
         self._plan_model = DeckPlanModel()
         self._pier_model = PierModel()
+        self._pier_sec = SectionModel()
+        self._pier_plan_of = None
         self._bridge_name = ''
         self._annotations: list[DefectAnnotation] = []
         self._extension_lines: list[ExtensionLine] = []
@@ -86,7 +88,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
         self._build_top_bar(root)
 
-        # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖(防落) ──
+        # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖 ──
         self.diagram_tabs = QTabWidget()
         self._build_plan_tab()
         self._build_side_tab()
@@ -291,13 +293,23 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.pier_status_lbl = QLabel('請選擇橋梁檢視橋墩與防落立面圖')
         self.pier_status_lbl.setWordWrap(True)
         self.pier_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
+        self.pier_no_box = WheelSafeCombo()
+        self.pier_no_box.setToolTip('切換橋墩（各墩正面、背面分別標註、出圖）')
+        self.pier_face_box = WheelSafeCombo()
+        self.pier_face_box.setToolTip('正面：由前一座支承看向本墩（P2：P1→P2，對應 S2 橋跨）\n'
+                                      '背面：由後一座支承看回本墩（P2：P3→P2，對應 S3 橋跨），左右與正面相反')
+        self._refresh_pier_boxes(1)
+        self.pier_no_box.currentIndexChanged.connect(self._on_pier_page_changed)
+        self.pier_face_box.currentIndexChanged.connect(self._on_pier_page_changed)
         pr_lay.addWidget(self.pier_status_lbl, 1)
+        pr_lay.addWidget(self.pier_no_box)
+        pr_lay.addWidget(self.pier_face_box)
         pr_lay.addWidget(self._make_save_btn())
         pier_lay.addWidget(self.pier_status_frame)
         self.pier_canvas = PierElevationCanvas()
         self.pier_zoom = ZoomArea(self.pier_canvas)
         pier_lay.addWidget(self.pier_zoom, 1)
-        self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖(防落)')
+        self.diagram_tabs.addTab(pier_page, '🏛 橋墩立面圖')
 
     def _build_side_tab(self):
         """Tab 3：左側視圖／右側視圖（上構護欄＋橋面板側面、下構主梁＋支承）。"""
@@ -647,7 +659,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.diagram_tabs.setCurrentIndex(index)
 
     def set_pier_tab_visible(self, visible: bool):
-        """單跨橋梁隱藏「橋墩立面圖(防落)」分頁；多跨橋梁自動顯示。"""
+        """單跨橋梁隱藏「橋墩立面圖」分頁；多跨橋梁自動顯示。"""
         if self.diagram_tabs.count() <= 2:
             return
         if not visible and self.diagram_tabs.currentIndex() == TAB_PIER:
@@ -664,12 +676,22 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         data = self.span_box.currentData()
         return int(data) if data else 1
 
+    def current_pier_no(self) -> int:
+        return int(self.pier_no_box.currentData() or 1)
+
+    def pier_is_back(self) -> bool:
+        return self.pier_face_box.currentData() == 'back'
+
+    def _view_index(self, view: str) -> int:
+        """標註所屬的跨號；橋墩圖為墩號。"""
+        return self.current_pier_no() if view in PIER_VIEWS else self.current_span_index()
+
     def _current_view_kind(self) -> str:
         idx = self.diagram_tabs.currentIndex()
         if idx == TAB_PLAN:
             return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
         if idx == TAB_PIER:
-            return VIEW_PIER
+            return VIEW_PIER_BACK if self.pier_is_back() else VIEW_PIER
         if idx == TAB_SIDE:
             mode = str(self.side_view_box.currentData() or 'left')
             if mode == 'both':
@@ -915,12 +937,53 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._refresh_abut_canvas()
         self._refresh_wrap_strips()
 
-    def set_pier_model(self, sec: SectionModel, pier: PierModel):
-        self._pier_model = pier
-        ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
-        cants = end_cantilever_diaphragms(self._plan_model, at_start=True)
-        self.pier_canvas.set_models(sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0,
+    def _refresh_pier_boxes(self, pier_count: int, *, pier_no: int | None = None, back: bool | None = None):
+        """橋墩／正背面選單：依墩數重建，正背面文字隨墩號改寫（保留目前選擇）。"""
+        n = max(1, int(pier_count or 1))
+        no = min(n, max(1, pier_no if pier_no is not None else self.current_pier_no()))
+        bk = self.pier_is_back() if back is None else bool(back)
+        faces = []
+        for key, name in (('front', '正面'), ('back', '背面')):
+            span, eye, me = pier_face_info(no, key == 'back', n + 1)
+            faces.append((f'{name} {eye}→{me}（S{span}）', key))
+        for box, items, cur in ((self.pier_no_box, [(f'P{i}', i) for i in range(1, n + 1)], no),
+                                (self.pier_face_box, faces, 'back' if bk else 'front')):
+            box.blockSignals(True)
+            if items != [(box.itemText(k), box.itemData(k)) for k in range(box.count())]:
+                box.clear()
+                for lbl, val in items:
+                    box.addItem(lbl, val)
+            box.setCurrentIndex(max(0, box.findData(cur)))
+            box.blockSignals(False)
+
+    def _on_pier_page_changed(self, *_):
+        self._selected_ann_id = ''
+        self._selected_ann_ids = []
+        self._refresh_pier_canvas()
+        self._sync_overlays()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))      # 記住本橋選擇的墩號與正背面
+
+    def _refresh_pier_canvas(self):
+        """依墩號與正背面重畫：橫隔梁取對應橋跨靠本墩的那一端。"""
+        pier = self._pier_model
+        self._refresh_pier_boxes(pier.pier_count)
+        no, back = self.current_pier_no(), self.pier_is_back()
+        plan_of = self._pier_plan_of
+        plan = plan_of(pier_face_info(no, back, pier.span_count)[0]) if plan_of else self._plan_model
+        ends = [d for d in plan.diaphragms if d.is_end and (d.y_ratio <= 0.5) == back] if plan else []
+        cants = end_cantilever_diaphragms(plan, at_start=back)
+        self.pier_canvas.set_face(no, back, max(2, pier.span_count))
+        self.pier_canvas.set_models(self._pier_sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0,
                                     cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
+
+    def set_pier_model(self, sec: SectionModel, pier: PierModel, *, plan_of=None):
+        """plan_of(跨號)：取得該跨平面模型（橋墩正／背面分屬前後兩跨）。"""
+        self._pier_model = pier
+        self._pier_sec = sec
+        self._pier_plan_of = plan_of
+        self._refresh_pier_canvas()
+        self._sync_overlays()
         self.side_canvas.set_pier(pier)
         self.side_canvas_right.set_pier(pier)
         self.plan_side_canvas.set_pier(pier)
@@ -1454,6 +1517,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if diagram_state is not None:
             self.apply_diagram_state(diagram_state)
         self._migrate_section_abut_groups(diagram_state)
+        self._migrate_a1_view_direction(diagram_state)
         self._latest_scan = latest_scan
         self._rebar_targets = extract_rebar_targets(latest_scan, min_u=2 if self._u_filter else 0)
         self.layout_composer.set_output_groups(output_groups_of(self._annotations))
@@ -1513,6 +1577,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'side_view_mode': str(self.side_view_box.currentData() or 'left'),
             'abut_end': str(self.abut_end_box.currentData() or 'A1'),
             'section_abut_end': str(self.sec_abut_end_box.currentData() or 'A1'),
+            'pier_no': self.current_pier_no(),
+            'pier_face': 'back' if self.pier_is_back() else 'front',
+            'section_a1_from_a2': bool(getattr(self, '_a1_direction_migrated', True)),
             'section_groups_v222': bool(getattr(self, '_section_groups_migrated', True)),
         }
 
@@ -1535,6 +1602,23 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             # 載入完成後再寫回（annotations.json＋製圖狀態旗標），避免載入途中觸發存檔
             QTimer.singleShot(0, lambda: self.annotations_changed.emit(list(self._annotations)))
         return n
+
+    def _migrate_a1_view_direction(self, state: dict | None) -> int:
+        """v4.50 起 A1 橋台立面圖改由 A2 往 A1 看（左右對調）：舊的 A1 標註一次性移到同一構件的新位置。"""
+        self._a1_direction_migrated = True
+        fw = float(self._model.full_width or 0.0)
+        if not state or state.get('section_a1_from_a2') or self._model.is_culvert:
+            return 0
+        olds = [a for a in self._annotations if a.view == VIEW_SECTION and a.output_group == 'A1']
+        if olds and fw <= 0:
+            self._a1_direction_migrated = False      # 全寬未填，留待下次開啟
+            return 0
+        for a in olds:
+            flip_annotation_x(a, fw)
+        if olds:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, lambda: self.annotations_changed.emit(list(self._annotations)))
+        return len(olds)
 
     def apply_diagram_state(self, state: dict | None):
         """套用本橋已儲存的製圖區按鈕狀態（無紀錄時一律恢復乾淨預設值，避免上一座橋的橫向90°等狀態殘留）。"""
@@ -1613,6 +1697,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_view_box.setCurrentIndex(sv_idx if sv_idx >= 0 else 0)
         self.side_view_box.blockSignals(False)
         self._on_side_view_changed(self.side_view_box.currentIndex())
+
+        self._refresh_pier_boxes(self._pier_model.pier_count, pier_no=int(st.get('pier_no') or 1), back=st.get('pier_face') == 'back')
+        self._refresh_pier_canvas()
 
         ab_end = str(st.get('abut_end') or 'A1')
         ab_idx = self.abut_end_box.findData(ab_end)
@@ -1701,7 +1788,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             return max(2.0, float(self._plan_model.full_width_m or self._model.full_width or 8.5))
         if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             return max(3.0, float(self._plan_model.span_length_m or 15.0))
-        if view == VIEW_PIER:
+        if view in PIER_VIEWS:
             return max(2.0, float(self._pier_model.full_width_m or self._model.full_width or 8.5))
         return max(2.0, float(self._model.full_width or 8.5))
 
@@ -1713,7 +1800,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             return max(3.0, float(self._plan_model.span_length_m or 15.0))
         if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             return max(1.5, self._effective_girder_height() + (self._model.deck_thickness or 0.25) + (self._model.railing_height or 0.85))
-        if view == VIEW_PIER:
+        if view in PIER_VIEWS:
             return max(2.0, float(self._pier_model.pier_height_m or 3.5) + float(self._pier_model.cap_height_m or 0.8))
         return max(1.5, self._effective_girder_height() + (self._model.deck_thickness or 0.25) + (self._model.railing_height or 0.85))
 
@@ -1732,6 +1819,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         si = self.current_span_index()
         if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             out = [a for a in self._annotations if a.view == v and a.span_index == si]
+        elif v in PIER_VIEWS:
+            out = self.pier_canvas.overlay.visible_items()
         else:
             out = [a for a in self._annotations if a.view == v]
         # 「本圖」清單與畫布一致：平面圖分頁／橫斷面 A1、A2 圖面只列出目前圖面的標註
@@ -1773,7 +1862,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             plan_model=self._plan_model, extension_lines=exts, **self._plan_page_filter(),
         )
         self.pier_canvas.overlay.set_context(
-            self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
+            self._annotations, span_index=self.current_pier_no(), selected_id=self._selected_ann_id, selected_ids=sel_ids,
             extension_lines=exts,
         )
         side_gf = str(self.side_girder_box.currentData() or '') if hasattr(self, 'side_girder_box') else ''
@@ -1827,7 +1916,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         InteractiveAnnotationOverlay.snap_to_edges = bool(on)
 
     def _section_snap_edges(self) -> tuple[list[float], list[float]]:
-        m = self._model
+        m = self.bridge_canvas.view_model()
         fw = float(m.full_width or m.allocated_width or 8.5)
         xs = [0.0, fw]
         if 0.01 < float(m.railing_width or 0.0) < fw / 2.0:
@@ -1868,7 +1957,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         return xs, ys
 
     def _pier_snap_edges(self) -> tuple[list[float], list[float]]:
-        pm = getattr(self, '_pier_model', None)
+        pm = self.pier_canvas.drawn_pier()
         fw = float(self._model.full_width or 8.5)
         xs = [0.0, fw]
         ys = [0.0]
@@ -1876,9 +1965,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             xs.extend([float(pm.cap_x_left), float(pm.cap_x_left + pm.cap_width_m)])
             for sh in (getattr(pm, 'shafts', None) or ()):
                 xs.extend([float(sh.x_left), float(sh.x_right)])
-            ph = float(getattr(pm, 'pier_height_m', 0.0) or 0.0)
-            ch = float(getattr(pm, 'cap_height_m', 0.0) or 0.0)
-            ys.extend([max(0.0, ph - ch), ph])
+            # 圖面 y＝0 在基礎底：基礎頂、帽梁底、帽梁頂
+            foot = 0.55 if (pm.has_footing and not pm.break_h_on) else 0.0
+            cap_bot = foot + (min(pm.pier_height_m, pm.break_h_m) if pm.break_h_on else pm.pier_height_m)
+            ys.extend([foot, cap_bot, cap_bot + (pm.cap_height_m if pm.has_cap_beam else 0.0)])
         return xs, ys
 
     def _on_annotations_changed_internal(self, items):

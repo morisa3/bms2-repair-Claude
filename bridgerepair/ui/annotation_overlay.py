@@ -27,7 +27,9 @@ from ..core.annotations import (
     dimension_chains,
     mirror_annotation,
     normalize_repair_type,
+    PIER_VIEWS,
     VIEW_PLAN,
+    on_pier,
     DefectAnnotation,
     detect_plan_component,
     snap_val,
@@ -181,6 +183,7 @@ class InteractiveAnnotationOverlay(QObject):
         self._view_kind = view_kind
         self._enabled = False
         self._span_index = 1
+        self.pier_count = 0                     # 橋墩圖：現有墩數（span_index 為墩號）
         self._items: list[DefectAnnotation] = []
         self._ext_lines: list[ExtensionLine] = []
         self._selected_id: str = ''
@@ -509,6 +512,8 @@ class InteractiveAnnotationOverlay(QObject):
             out = [a for a in self._items if a.view == self._view_kind]
         elif self._view_kind in (VIEW_PLAN, 'plan_upper', 'side_left', 'side_right'):
             out = [a for a in self._items if a.view == self._view_kind and a.span_index == self._span_index]
+        elif self._view_kind in PIER_VIEWS:
+            out = [a for a in self._items if a.view == self._view_kind and on_pier(a, self._span_index, self.pier_count)]
         else:
             out = [a for a in self._items if a.view == self._view_kind]
         if self._group_filter is not None:
@@ -521,6 +526,8 @@ class InteractiveAnnotationOverlay(QObject):
     def visible_extension_lines(self) -> list[ExtensionLine]:
         if self._view_kind in (VIEW_PLAN, 'plan_upper', 'side_left', 'side_right'):
             return [ln for ln in self._ext_lines if ln.view == self._view_kind and ln.span_index == self._span_index]
+        if self._view_kind in PIER_VIEWS:
+            return [ln for ln in self._ext_lines if ln.view == self._view_kind and on_pier(ln, self._span_index, self.pier_count)]
         return [ln for ln in self._ext_lines if ln.view == self._view_kind]
 
     # ------------------------------------------------------------ 繪製

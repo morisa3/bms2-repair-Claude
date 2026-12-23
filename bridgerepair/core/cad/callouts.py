@@ -10,6 +10,7 @@ from ezdxf.enums import TextEntityAlignment
 from ..annotations import (
     PLAN_VIEWS,
     VIEW_PIER,
+    VIEW_PIER_BACK,
     VIEW_PLAN,
     VIEW_PLAN_UPPER,
     VIEW_SIDE_LEFT,
@@ -46,6 +47,7 @@ _VIEW_FALLBACK = {
     VIEW_PLAN: '橋面板／主梁(下構)',
     VIEW_PLAN_UPPER: '橋面／護欄(上構)',
     VIEW_PIER: '橋墩',
+    VIEW_PIER_BACK: '橋墩',
     VIEW_SIDE_LEFT: '左側立面(上／下構)',
     VIEW_SIDE_RIGHT: '右側立面(上／下構)',
 }

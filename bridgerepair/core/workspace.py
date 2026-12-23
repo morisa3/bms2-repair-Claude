@@ -263,7 +263,8 @@ def load(folder) -> BridgeData:
     if isinstance(cad_obj, dict):
         data.cad = cad_obj
     anns = load_annotations(folder)
-    if not anns and isinstance(data.cad.get('defect_annotations'), list):
+    from_cad = not anns and isinstance(data.cad.get('defect_annotations'), list)
+    if from_cad:
         anns = [DefectAnnotation.from_dict(x) for x in data.cad['defect_annotations'] if isinstance(x, dict)]
     data.annotations = anns
     extras = load_annotations_extras(folder)
@@ -272,6 +273,8 @@ def load(folder) -> BridgeData:
     data.flow_direction_lower = extras.get('flow_direction_lower', data.flow_direction)
     data.flow_offset_rel = extras.get('flow_offset_rel', (0.0, 0.0))
     data.diagram_state = dict(extras.get('diagram_state') or {})
+    if from_cad and 'section_a1_from_a2' not in data.diagram_state:
+        data.diagram_state['section_a1_from_a2'] = bool(data.cad.get('section_a1_from_a2'))
     data.extension_lines = extras['extension_lines']
     data.sheet_layout = load_sheet_layout(folder)
     root = repair_root_for(data.meta.get('book'), data.meta.get('sheet'))

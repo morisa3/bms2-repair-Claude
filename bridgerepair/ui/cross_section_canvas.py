@@ -19,9 +19,10 @@ from PySide6.QtWidgets import (
 
 from ..core.annotations import (
     FLOW_NONE,
-    VIEW_SECTION, normalize_flow_direction,
+    VIEW_SECTION, mirror_flow_direction, normalize_flow_direction,
 )
 from ..core.abutment import AbutmentModel
+from ..core.pier import mirror_blocks_x
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_BOX_CULVERT, KIND_CONCRETE_BOX, KIND_PCI, KIND_SOLID_SLAB,
     KIND_STEEL_BOX, KIND_STEEL_I, KIND_T_GIRDER,
@@ -605,6 +606,33 @@ class _BridgeCrossSectionCanvas(QWidget):
     def set_component_span(self, span_no: int):
         """主梁編號前綴跨號（A1＝1、A2＝末跨；未顯示橋台＝目前跨）。"""
         self._comp_span = max(1, int(span_no or 1))
+        self.update()
+
+    @property
+    def is_mirrored(self) -> bool:
+        """顯示 A1 橋台時由 A2 往 A1 看，左右與一般橫斷面（A1 往 A2 看）相反；箱涵無橋台，不對調。"""
+        return self.abutment_shown() and getattr(self, '_abut_label', '') == 'A1' and not self._model.is_culvert
+
+    def view_model(self) -> SectionModel:
+        """目前圖面實際繪製的斷面（主梁編號加跨號；A1 左右對調）；未指定跨號時為原斷面。"""
+        span = getattr(self, '_comp_span', 0)
+        return self._model.end_view(span, self.is_mirrored) if span else self._model
+
+    def _view_cants(self) -> list[tuple[float, float, bool, float]]:
+        cants = list(getattr(self, '_cant_diaphs', []) or [])
+        fw = self._model.full_width
+        return [(fw - x1, fw - x0, not left, tip) for x0, x1, left, tip in cants] if self.is_mirrored else cants
+
+    def _view_tags(self) -> list[tuple[float, float, str]]:
+        tags = list(getattr(self, '_diaph_tags', []) or [])
+        fw = self._model.full_width
+        return [(fw - x1, fw - x0, code) for x0, x1, code in reversed(tags)] if self.is_mirrored else tags
+
+    def _view_af_blocks(self) -> list:
+        return mirror_blocks_x(self._af_blocks, self._model.full_width) if self.is_mirrored else self._af_blocks
+
+    def _view_flow(self) -> str:
+        return mirror_flow_direction(self._flow_dir) if self.is_mirrored else self._flow_dir
 
     def component_shapes(self):
         """目前橫斷面可點選的構件外形（主梁；顯示橋台時另含頭尾橫隔梁與梯形懸臂隔梁）。"""
@@ -616,8 +644,8 @@ class _BridgeCrossSectionCanvas(QWidget):
         return section_component_shapes(
             girders=girders, girder_h=float(getattr(self, '_girder_h_world', 0.0) or 0.0),
             diaphragm_h=(float(getattr(self, '_diaph_h', 0.0)) if shown else -1.0),
-            tags=list(getattr(self, '_diaph_tags', []) or []) if shown else [],
-            cants=list(getattr(self, '_cant_diaphs', []) or []) if shown else [],
+            tags=self._view_tags() if shown else [],
+            cants=self._view_cants() if shown else [],
             span_no=int(getattr(self, '_comp_span', 1) or 1),
         )
 
@@ -627,7 +655,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
     def _cant_px(self, origin_x: float, scale: float) -> list[tuple[float, float, float]]:
         out = []
-        for x0, x1, tip_left, tip_m in getattr(self, '_cant_diaphs', []):
+        for x0, x1, tip_left, tip_m in self._view_cants():
             xg, xt = (x1, x0) if tip_left else (x0, x1)
             out.append((origin_x + xg * scale, origin_x + xt * scale, float(tip_m)))
         return out
@@ -651,7 +679,7 @@ class _BridgeCrossSectionCanvas(QWidget):
 
     def _tags_px(self, origin_x: float, scale: float) -> list[tuple[float, float, str]]:
         return [(origin_x + x0 * scale, origin_x + x1 * scale, code)
-                for x0, x1, code in getattr(self, '_diaph_tags', [])]
+                for x0, x1, code in self._view_tags()]
 
     def _abut_text(self) -> str:
         lbl = getattr(self, '_abut_label', '')
@@ -671,7 +699,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect):
-        m = self._model
+        m = self.view_model()
         self._girders_world = []
         p.fillRect(rect, _BG)
         p.setPen(QPen(_BORDER, 1.0))
@@ -682,7 +710,10 @@ class _BridgeCrossSectionCanvas(QWidget):
         p.setPen(_TITLE_COLOR)
         p.setFont(QFont('Microsoft JhengHei', 8.6, QFont.Weight.Bold))
         rail_note = _railing_title_note(m)
-        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f'橫斷面（{m.kind_label}｜{rail_note}）')
+        head = '橫斷面'
+        if self.abutment_shown() and not m.is_culvert:
+            head = {'A1': 'A1 橋台立面圖・A2 看向 A1', 'A2': 'A2 橋台立面圖・A1 看向 A2'}.get(getattr(self, '_abut_label', ''), head)
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 18), f'{head}（{m.kind_label}｜{rail_note}）')
 
         if m.full_width <= 0:
             self.overlay.set_transform(None)
@@ -694,14 +725,14 @@ class _BridgeCrossSectionCanvas(QWidget):
         if m.kind == KIND_BOX_CULVERT:
             self._render_box_culvert(p, rect, m)
             f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
-            self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+            self._flow_rect = draw_flow_direction(p, self._view_flow(), rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
             self.overlay.paint(p)
             return
 
         if m.is_widened:
             self._render_widened(p, rect, m)
             f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
-            self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+            self._flow_rect = draw_flow_direction(p, self._view_flow(), rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
             self.overlay.paint(p)
             return
         st = SimpleNamespace(m=m)
@@ -712,7 +743,7 @@ class _BridgeCrossSectionCanvas(QWidget):
         self._xs_draw_top_side_dims(p, rect, st)
         self._xs_draw_bottom_dims(p, rect, st)
         f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
-        self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+        self._flow_rect = draw_flow_direction(p, self._view_flow(), rect.left() + 10.0, rect.right() - 10.0, rect.top() + 24.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
         self.overlay.paint(p)
 
     def _xs_layout(self, p, rect, st):
@@ -880,7 +911,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                 p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=deck_bot_y + g_h * scale,
                 deck_bot_y=deck_bot_y, scale=scale,
                 girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
-                af_blocks=self._af_blocks, stage='front', diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
+                af_blocks=self._view_af_blocks(), stage='front', diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
                 girder_labels=list(m.girder_labels[:len(girder_centers_x)]),
                 bottom_spans_px=bot_spans, diaphragm_tags_px=self._tags_px(origin_x, scale),
             )
@@ -1269,7 +1300,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             draw_abutment_in_section(
                 p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=max_bot_y,
                 deck_bot_y=deck_top_y + max_deck * scale, scale=scale, girder_spans_px=all_spans,
-                girder_bottoms_px=all_bots, af_blocks=self._af_blocks, stage='front',
+                girder_bottoms_px=all_bots, af_blocks=self._view_af_blocks(), stage='front',
                 diaphragm_h_m=getattr(self, '_diaph_h', 0.0), girder_labels=all_labels,
                 bottom_spans_px=all_bot_spans if all_pci else None,
                 diaphragm_tags_px=self._tags_px(origin_x, scale),

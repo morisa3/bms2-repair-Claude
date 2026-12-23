@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
-    PLAN_VIEWS, VIEW_PIER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
     detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, summary_text, unit_of, unmerge_annotations_leader,
@@ -287,6 +287,8 @@ class AnnotationActionsMixin:
 
     def _current_view_extension_lines(self) -> list[ExtensionLine]:
         v = self._current_view_kind()
+        if v in PIER_VIEWS:
+            return self.pier_canvas.overlay.visible_extension_lines()
         si = self.current_span_index()
         if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             return [ln for ln in self._extension_lines if ln.view == v and ln.span_index == si]
@@ -333,7 +335,7 @@ class AnnotationActionsMixin:
     ) -> ExtensionLine:
         self._push_undo()
         view = self._current_view_kind()
-        si = self.current_span_index()
+        si = self._view_index(view)
         ln = ExtensionLine(
             id=next_extension_line_id(self._extension_lines),
             view=view,
@@ -354,7 +356,7 @@ class AnnotationActionsMixin:
         """在目前圖面底邊（橋台線 y=0）左右兩側各延伸一條參考線（預設 1.5m），方便標註橋頭／翼牆外側缺失。"""
         self._push_undo()
         view = self._current_view_kind()
-        si = self.current_span_index()
+        si = self._view_index(view)
         ref_w = self._ref_width_for_view(view)
         ext = max(0.3, round(float(length_m), 2))
         added: list[ExtensionLine] = []
@@ -622,7 +624,7 @@ class AnnotationActionsMixin:
     def auto_merge_current_view(self, *, unify_no: bool = False) -> tuple[int, int]:
         """自動合併目前圖面內「相同劣化（同種類＋同劣化類型＋同工法＋同分組）」的引線。"""
         v = self._current_view_kind()
-        si = self.current_span_index()
+        si = self._view_index(v)
         snap = self._snapshot_annotations()
         groups_cnt, affected = auto_merge_same_defects(self._annotations, view=v, span_index=si, unify_no=unify_no)
         if groups_cnt == 0:
@@ -832,7 +834,7 @@ class AnnotationActionsMixin:
         v = view or self._current_view_kind()
         # 單跨橋梁絕不建立於橋墩圖
         from .section_diagram import TAB_PIER
-        if v == VIEW_PIER and not self.diagram_tabs.isTabVisible(TAB_PIER):
+        if v in PIER_VIEWS and not self.diagram_tabs.isTabVisible(TAB_PIER):
             v = VIEW_SECTION
         ref_w = self._ref_width_for_view(v)
         default_wh = {
@@ -880,7 +882,7 @@ class AnnotationActionsMixin:
         ann = DefectAnnotation(
             id=next_annotation_id(self._annotations),
             view=v,
-            span_index=self.current_span_index(),
+            span_index=self._view_index(v),
             x=x,
             y=y,
             width=w,

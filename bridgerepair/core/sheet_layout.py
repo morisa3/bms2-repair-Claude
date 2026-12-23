@@ -62,7 +62,9 @@ BLOCK_PLAN_LOWER = 'plan_lower'   # 橋面板平面圖（下構：主梁＋橫�
 BLOCK_PLAN_UPPER_ALL = 'plan_upper_all'  # 多跨全橋上構平面圖（S1～Sn 串接）
 BLOCK_PLAN_LOWER_ALL = 'plan_lower_all'  # 多跨全橋下構平面圖（S1～Sn 串接）
 BLOCK_PLAN = BLOCK_PLAN_LOWER     # 向後相容別名
-BLOCK_PIER = 'pier'
+BLOCK_PIER = 'pier'               # 橋墩立面圖正面
+BLOCK_PIER_BACK = 'pier_back'     # 橋墩立面圖背面
+PIER_KINDS = (BLOCK_PIER, BLOCK_PIER_BACK)
 BLOCK_SIDE_LEFT = 'side_left'     # 左側視圖（上／下構）
 BLOCK_SIDE_RIGHT = 'side_right'   # 右側視圖（上／下構）
 BLOCK_NOTES = 'notes'
@@ -101,6 +103,7 @@ ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLO
 CALLOUT_RESERVE_W_M = 13.0   # 圖面有缺失引線說明時，右側預留的文字寬度（1:100）
 _VIEW_TO_BLOCK = {
     'section': BLOCK_SECTION, 'plan': BLOCK_PLAN_LOWER, 'plan_upper': BLOCK_PLAN_UPPER, 'pier': BLOCK_PIER,
+    'pier_back': BLOCK_PIER_BACK,
     'side_left': BLOCK_SIDE_LEFT, 'side_right': BLOCK_SIDE_RIGHT,
 }
 
@@ -755,7 +758,7 @@ def _layout_pier_and_side_blocks(blocks, g, page_count, pier_h, pier_w, side_h, 
             page_count = max(page_count, 2)
             pier_page = 1
         blocks.append(LayoutBlock(
-            id='pier', kind=BLOCK_PIER, label='🏛 橋墩立面圖(防落)',
+            id='pier', kind=BLOCK_PIER, label='🏛 橋墩立面圖',
             page=pier_page, x=pier_x, y=pier_y, width=pier_w, height=pier_h, visible=True,
         ))
 
@@ -782,7 +785,7 @@ def _label_multi_span_refs(plan, span_count):
                 b.label = b.label.replace(' ', ' S1 ', 1)
             elif b.kind == BLOCK_PIER:
                 b.ref = 1
-                b.label = '🏛 P1 橋墩立面圖(防落)'
+                b.label = '🏛 P1 橋墩立面圖（正面）'
 
 def _keep_section_clear_of_notes(plan, g, notes_blk):
     """說明框依通則調整高度後，確保與 Zone A2 橫斷面不重疊（重疊時移到第 2 頁）。"""
@@ -818,7 +821,7 @@ def save_sheet_layout(folder: Path | str, plan: SheetLayoutPlan) -> Path:
 # 圖面清單與逐頁配置（① 出圖數量 → ② 選擇插入圖面 → ③ 圖面排版 → ④ 確認配置）
 # ─────────────────────────────────────────────────────────────────────────────
 SPAN_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
-REF_KINDS = SPAN_KINDS + (BLOCK_PIER, BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV, BLOCK_LOCAL_DETAIL)
+REF_KINDS = SPAN_KINDS + PIER_KINDS + (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV, BLOCK_LOCAL_DETAIL)
 SINGLE_KINDS = (BLOCK_LOCATION, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL, BLOCK_SECTION, BLOCK_SECTION_DETAIL, BLOCK_NOTES, BLOCK_QTY_TABLE)
 
 _KIND_TITLES = {
@@ -833,7 +836,8 @@ _KIND_TITLES = {
     BLOCK_SECTION_DETAIL: '主梁、橋面板修復示意圖（橫斷面局部）',
     BLOCK_LOCAL_DETAIL: '局部斷面圖',
     BLOCK_QTY_TABLE: '維修數量統計表',
-    BLOCK_PIER: '橋墩立面',
+    BLOCK_PIER: '橋墩立面（正面）',
+    BLOCK_PIER_BACK: '橋墩立面（背面）',
     BLOCK_SIDE_LEFT: '左側視',
     BLOCK_SIDE_RIGHT: '右側視',
     BLOCK_NOTES: '說明',
@@ -853,7 +857,7 @@ class DrawingItem:
     out_group: str = ''   # 輸出分組（重複出圖）
 
 
-GROUP_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SECTION, BLOCK_PIER, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
+GROUP_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SECTION, BLOCK_PIER, BLOCK_PIER_BACK, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
 
 
 def block_id_for(kind: str, ref: int = 0, group: str = '') -> str:
@@ -866,7 +870,7 @@ def _base_block_id(kind: str, ref: int = 0) -> str:
     r = max(1, int(ref or 1))
     if kind in SPAN_KINDS:
         return kind if r == 1 else f'{kind}_s{r}'
-    if kind == BLOCK_PIER:
+    if kind in PIER_KINDS:
         return kind if r == 1 else f'{kind}_p{r}'
     if kind in (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV):
         return f'{kind}_a{r}'
@@ -880,7 +884,7 @@ def drawing_title(kind: str, ref: int = 0, span_count: int = 1) -> str:
     r = max(1, int(ref or 1))
     if kind in SPAN_KINDS:
         return f'S{r} {base}' if span_count >= 2 else base
-    if kind == BLOCK_PIER:
+    if kind in PIER_KINDS:
         return f'P{r} {base}'
     if kind in (BLOCK_SECTION_ABUT, BLOCK_ABUT_ELEV):
         return f'A{r} {base}'
@@ -925,8 +929,8 @@ def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) ->
         return f'{s}{group}修復平面示意圖(上構)'
     if kind == BLOCK_SECTION:
         return f'{group}修復示意圖(橫斷面)'
-    if kind == BLOCK_PIER:
-        return f'P{max(1, ref)}{group}修復立面示意圖'
+    if kind in PIER_KINDS:
+        return f'P{max(1, ref)}{group}修復立面示意圖' + ('(背面)' if kind == BLOCK_PIER_BACK else '')
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
         side = '左' if kind == BLOCK_SIDE_LEFT else '右'
         return f'{s}{group}修復{side}側視示意圖'
@@ -962,13 +966,13 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
         items.append(DrawingItem(block_id_for(BLOCK_ABUT_ELEV, a_no), BLOCK_ABUT_ELEV, a_no, '斷面與立面',
                                  drawing_title(BLOCK_ABUT_ELEV, a_no, sc)))
     for p_no in range(1, sc):
-        items.append(DrawingItem(block_id_for(BLOCK_PIER, p_no), BLOCK_PIER, p_no, '斷面與立面',
-                                 drawing_title(BLOCK_PIER, p_no, sc)))
+        for kind in PIER_KINDS:
+            items.append(DrawingItem(block_id_for(kind, p_no), kind, p_no, '斷面與立面', drawing_title(kind, p_no, sc)))
     for s_no in range(1, sc + 1):
         for kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
             items.append(DrawingItem(block_id_for(kind, s_no), kind, s_no, '側視圖', drawing_title(kind, s_no, sc)))
     for kind, ref, g in groups or []:
-        if kind not in GROUP_KINDS or (kind in SPAN_KINDS and ref > sc) or (kind == BLOCK_PIER and ref >= sc):
+        if kind not in GROUP_KINDS or (kind in SPAN_KINDS and ref > sc) or (kind in PIER_KINDS and ref >= sc):
             continue
         items.append(DrawingItem(block_id_for(kind, ref, g), kind, ref, '依輸出分組重複出圖',
                                  f'🔁 {group_drawing_title(kind, ref, g, sc)}', out_group=g))
@@ -1012,7 +1016,7 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
         clr = float(clearance_m or pier_height_m or 3.0)
         return (round((max(1.4, 0.35 * clr + 0.6) + 2.6) * DETAIL_MAG + 6.5 * k, 2),
                 round((clr + 0.6 + gh + 0.4) * DETAIL_MAG + 4.6 * k, 2))
-    if kind == BLOCK_PIER:
+    if kind in PIER_KINDS:
         return round(fw + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + 3.6 * k, 2)
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
         return round(sl + 3.4 * k, 2), round(max(3.2, total_elev_h + 1.2) + 3.8 * k, 2)
@@ -1037,7 +1041,7 @@ def _block_label(item: DrawingItem, w: float, h: float) -> str:
              BLOCK_PLAN_UPPER_ALL: '🛣', BLOCK_PLAN_LOWER_ALL: '🗺', BLOCK_SECTION: '📐',
              BLOCK_SECTION_ABUT: '🏗', BLOCK_ABUT_ELEV: '🧱', BLOCK_SECTION_DETAIL: '🔍',
              BLOCK_LOCAL_DETAIL: '🔍', BLOCK_QTY_TABLE: '📊',
-             BLOCK_PIER: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
+             BLOCK_PIER: '🏛', BLOCK_PIER_BACK: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
     if item.kind == BLOCK_PHOTO:
         return item.title
     return f'{icons.get(item.kind, "")} {item.title}'.strip()

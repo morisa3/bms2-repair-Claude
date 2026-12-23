@@ -12,6 +12,7 @@ from ..annotations import (
     FLOW_NONE,
     FLOW_R2L,
     VIEW_PIER,
+    VIEW_PIER_BACK,
     VIEW_PLAN,
     VIEW_PLAN_UPPER,
     VIEW_SECTION,
@@ -19,7 +20,9 @@ from ..annotations import (
     VIEW_SIDE_RIGHT,
     DefectAnnotation,
     ExtensionLine,
+    mirror_flow_direction,
     normalize_flow_direction,
+    on_pier,
     side_flow_tag,
     side_wrap_strips,
 )
@@ -31,7 +34,7 @@ from ..abutment import (
     profile_x_extent,
 )
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, pier_side_half
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_side_half
 from ..section import (
     pci_outline_points,
     KIND_CONCRETE_BOX,
@@ -305,6 +308,7 @@ def _draw_cross_section(
     ext_lines: list[ExtensionLine] | None = None,
     show_railing: bool = True,
     diaphragm_tags=None,
+    span_no: int = 0,
 ) -> tuple[float, float]:
     """繪製橫斷面圖（ox＝左緣、oy＝主梁底；回傳佔用寬高）。
 
@@ -316,6 +320,16 @@ def _draw_cross_section(
     if sec.is_culvert and abut is None:
         return _draw_box_culvert_section(msp, sec, ox, oy, anns, scale=scale, k=k, title=title,
                                          flow_direction=flow_direction, ext_lines=ext_lines)
+    # 橋台端主梁編號加跨號（一般橫斷面不分跨，維持 G1）；A1 橋台由 A2 往 A1 看，左右對調（呼叫端傳入的橫隔梁、防落仍為一般方向）
+    if abut is not None and abut_label == 'A1' and not sec.is_culvert:
+        fw = float(sec.full_width)
+        cant_diaphs = [replace(d, x0=fw - d.x1, x1=fw - d.x0, tip_at_left=not d.tip_at_left) for d in (cant_diaphs or [])]
+        diaphragm_tags = [(fw - x1, fw - x0, code) for x0, x1, code in reversed(list(diaphragm_tags or []))]
+        af_blocks = mirror_blocks_x(af_blocks, fw)
+        flow_direction = mirror_flow_direction(normalize_flow_direction(flow_direction))
+        sec = sec.end_view(span_no, mirrored=True)
+    elif span_no:
+        sec = sec.end_view(span_no)
     full_w = max(2.0, float(sec.full_width or 8.5))
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
     rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if show_railing else 0.0
@@ -348,7 +362,7 @@ def _draw_cross_section(
                     cx = sx + seg.left_cantilever + sgw / 2.0 + gi * (sgw + seg.inner_slab_width)
                     _draw_one_girder_dxf(msp, seg.kind, cx, deck_top_y - st, sgw, sgh, seg.t_haunch_height, seg.pci_spec)
         for j in sec.joint_positions_cad():
-            jx = ox + float(j.get('x_m', 0.0))
+            jx = ox + float(j['x_start_m']) + float(j['width_m']) / 2.0
             msp.add_line((jx, oy - 0.3), (jx, top_y + 0.3), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
     else:
         _rect(msp, ox, deck_bot_y, full_w, deck_t, layer=STRUCT_LAYER)
@@ -840,11 +854,16 @@ def _draw_pier_elevation(
     scale: int,
     k: float,
     pier_no: int = 1,
+    back: bool = False,
     title: str = '',
     flow_direction: str = FLOW_NONE,
     ext_lines: list[ExtensionLine] | None = None,
 ) -> tuple[float, float]:
-    """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號）。"""
+    """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號；back＝背面，左右對調）。"""
+    if back:
+        pier = pier.mirrored()
+        flow_direction = mirror_flow_direction(normalize_flow_direction(flow_direction))
+    view = VIEW_PIER_BACK if back else VIEW_PIER
     full_w = max(2.0, float(pier.full_width_m or pier.cap_width_m or 8.5))
     foot_h = 0.55 if pier.has_footing else 0.0
     pier_h = max(1.0, pier.pier_height_m)
@@ -905,13 +924,13 @@ def _draw_pier_elevation(
     _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, y_cap_top - oy, k=k, mode='elevation')
 
     # 鋼筋外露標註與延伸線段
-    pier_exts = [ln for ln in (ext_lines or []) if ln.view == VIEW_PIER]
+    pier_exts = [ln for ln in (ext_lines or []) if ln.view == view and on_pier(ln, pier_no, pier.pier_count)]
     _draw_annotations_in_view(
-        msp, [a for a in anns if a.view == VIEW_PIER and a.span_index == pier_no], ox, oy, full_w,
+        msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy, full_w,
         k=k, ref_height_m=y_cap_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
     )
 
-    _draw_drawing_title(msp, title or f'P{pier_no} 橋墩立面圖 ({pier.pier_type})', f'1:{scale}',
+    _draw_drawing_title(msp, title or f'P{pier_no} 橋墩立面圖({"背面" if back else "正面"}) ({pier.pier_type})', f'1:{scale}',
                         ox + full_w / 2.0, oy - 1.2 * k, k)
     return full_w, (y_cap_top - oy)
 

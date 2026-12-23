@@ -8,10 +8,10 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, Q
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..core.annotations import (
-    FLOW_NONE, VIEW_PIER, normalize_flow_direction,
+    FLOW_NONE, VIEW_PIER, VIEW_PIER_BACK, mirror_flow_direction, normalize_flow_direction,
 )
 from ..core.pier import (
-    max_anti_fall_height,
+    max_anti_fall_height, pier_face_info,
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
 from ..core.section import KIND_PCI, SectionModel, fmt_num, pci_outline_points
@@ -57,6 +57,7 @@ class PierElevationCanvas(QWidget):
         super().__init__(parent)
         self._sec = SectionModel()
         self._pier = PierModel()
+        self._face: tuple[int, bool, int] | None = None   # (墩號, 背面, 跨數)；None＝不分墩（基本資料預覽）
         self._flow_dir = FLOW_NONE
         self._flow_rel = [0.0, 0.0]
         self._flow_rect: QRectF | None = None
@@ -64,6 +65,7 @@ class PierElevationCanvas(QWidget):
         self._flow_drag_start = QPointF()
         self._flow_drag_orig = (0.0, 0.0)
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_PIER, self)
+        self.overlay.callout_gap_px = 80.0   # 右側有防落高／帽梁高尺寸，引線說明再往外避開
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -104,11 +106,41 @@ class PierElevationCanvas(QWidget):
             return
         super().mouseReleaseEvent(event)
 
+    def set_face(self, pier_no: int, back: bool, span_count: int):
+        """指定墩號與正／背面：背面左右對調，主梁編號加上對應橋跨（P2 正面 2G1…、背面 3G1…）。"""
+        self._face = (int(pier_no), bool(back), int(span_count))
+        self.overlay.view_kind = VIEW_PIER_BACK if back else VIEW_PIER
+        self.overlay.pier_count = max(0, int(span_count) - 1)
+
+    @property
+    def is_back(self) -> bool:
+        return bool(self._face and self._face[1])
+
+    def drawn_pier(self) -> PierModel:
+        """目前圖面上的橋墩幾何（背面＝左右對調）。"""
+        return self._pier
+
+    def drawn_girders(self) -> list[dict]:
+        """目前圖面由左至右的主梁（背面左右對調；指定墩號時編號加跨號）。"""
+        fw = self._pier.full_width_m
+        out = []
+        for g in self._sec.flat_girders_cad():
+            g = dict(g)
+            if self.is_back:
+                g['center_x_m'] = fw - float(g.get('center_x_m') or 0.0)
+            if self._face and g.get('label'):
+                g['label'] = f'{pier_face_info(*self._face)[0]}{g["label"]}'
+            out.append(g)
+        return sorted(out, key=lambda g: float(g.get('center_x_m') or 0.0))
+
     def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0, cant_diaphs=None):
         self._sec = sec
-        self._pier = pier
+        self._pier = pier.mirrored() if self.is_back else pier
         self._diaph_h = float(diaphragm_h_m)        # <0＝無頭尾橫隔梁
         self._cant_diaphs = list(cant_diaphs or [])  # 懸臂隔梁 [(x0, x1, tip_at_left, tip_m)]（梯形）
+        if self.is_back:
+            fw = pier.full_width_m
+            self._cant_diaphs = [(fw - x1, fw - x0, not left, tip) for x0, x1, left, tip in self._cant_diaphs]
         self.update()
 
     def paintEvent(self, _event):
@@ -129,7 +161,7 @@ class PierElevationCanvas(QWidget):
         self._pier_draw_cut_line(p, rect, st)
         self._pier_draw_dims(p, rect, st)
         f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
-        self._flow_rect = draw_flow_direction(p, self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
+        self._flow_rect = draw_flow_direction(p, mirror_flow_direction(self._flow_dir) if self.is_back else self._flow_dir, rect.left() + 10.0, rect.right() - 10.0, rect.top() + 25.0, rect.bottom(), mode='elevation', offset=f_off, bounds=rect)
         self.overlay.paint(p)
 
     def _pier_draw_frame(self, p, rect, st):
@@ -147,7 +179,11 @@ class PierElevationCanvas(QWidget):
         af_title = '＋防落設施' if pm.has_anti_fall else ''
         row_kind = '樁' if pm.pier_type == PIER_PILE_BENT else '柱'
         row_title = f'・雙排{row_kind} 2×{pm.col_count}支 (縱距{fmt_num(pm.row_spacing_m, 2)}m)' if pm.col_rows >= 2 else ''
-        p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'橋墩立面圖（{pm.pier_type}{row_title}{af_title}）')
+        head = '橋墩立面圖'
+        if self._face:
+            span, eye, me = pier_face_info(*self._face)
+            head = f'{me} 橋墩立面圖・{"背面" if self.is_back else "正面"}（{eye} 看向 {me}，S{span} 橋跨）'
+        p.drawText(QPointF(rect.left() + 10, rect.top() + 19), f'{head}（{pm.pier_type}{row_title}{af_title}）')
         self._draw_legend(p, rect, pm.has_anti_fall)
         st.pm, st.sec = pm, sec
 
@@ -226,7 +262,7 @@ class PierElevationCanvas(QWidget):
         p.setPen(QPen(_UPPER_GHOST_EDGE, 1.0, Qt.PenStyle.DashLine))
         p.drawRect(QRectF(px(0.0), y_deck_top, full_w * scale, max(4.0, deck_h * scale)))
 
-        girders = sorted(sec.flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
+        girders = self.drawn_girders()
         # 頭尾橫隔梁：自相鄰主梁中心到中心先畫，主梁蓋上後即佔滿梁間（位於帽梁短邊投影內）
         d_h = getattr(self, '_diaph_h', -1.0)
         d_used = 0.0
