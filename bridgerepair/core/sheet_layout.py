@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -544,7 +545,7 @@ def _default_photo_slot(
 
 
 def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
-    """當 05.otherPic 照片新增、刪除或更名時，即時同步排版中的獨立照片區塊（保留已拖曳位置）。"""
+    """當 05.otherPic 照片新增、刪除或更名時，即時同步排版中的獨立照片區塊（保留已拖曳位置）；新照片不自動插入。"""
     k = plan.k
     sh = plan.sheet_height_m
     existing_by_fn = {
@@ -576,8 +577,7 @@ def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
                 page = 0
             else:
                 sub_idx = idx - 6
-                page = 1 + sub_idx // 4
-                plan.page_count = max(plan.page_count, page + 1)
+                page = 0
                 px, py, pw, ph_h = _default_photo_slot(sub_idx % 4, k, sh, continuation=True)
             new_photo_blocks.append(LayoutBlock(
                 id=f'photo_{idx + 1}',
@@ -588,7 +588,7 @@ def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
                 y=py,
                 width=pw,
                 height=ph_h,
-                visible=True,
+                visible=False,
                 photo_filename=fn,
             ))
 
@@ -711,6 +711,26 @@ def build_default_layout(
     # 說明框依通則調整高度後，確保與 Zone A2 橫斷面不重疊
     _keep_section_clear_of_notes(plan, g, notes_blk)
     return plan
+
+
+def build_initial_layout(**context) -> SheetLayoutPlan:
+    """新橋（或恢復預設）的排版：只放位置圖，其餘圖面與照片留在清單由使用者自行勾選插入。"""
+    plan = build_default_layout(**context)
+    for b in plan.blocks:
+        if b.kind != BLOCK_LOCATION:
+            b.visible, b.page = False, 0
+    plan.page_count = 1
+    return plan
+
+
+def layout_at_scale(plan: SheetLayoutPlan, scale: int, context: dict) -> SheetLayoutPlan:
+    """同一份排版改用另一個比例：勾選的圖面與位置保留；還只有位置圖時依新比例重新產生圖框內的預設尺寸。"""
+    out = copy.deepcopy(plan)
+    out.scale = scale
+    if [b.kind for b in plan.blocks if b.visible] == [BLOCK_LOCATION] and plan.page_count == 1:
+        out.blocks = build_initial_layout(**context, scale=scale).blocks
+    return out
+
 
 def _layout_photo_blocks(blocks, g, loc_y, photo_count, photos):
     """Zone B：獨立照片區塊（首頁右上固定 2×3 上限 6 張；第 7 張起進續頁頂部單列 4 張，嚴禁排成 L 形）。"""
@@ -1316,7 +1336,6 @@ def apply_leader_standard_layout(plan: 'SheetLayoutPlan', annotation_count: int 
     notes = plan.block_of(BLOCK_NOTES)
     if notes is not None:
         notes.page = 0
-        notes.visible = True
         notes.width = round(BASE_LOC_W_M * k, 2)
         notes.x = loc_x
         notes.y = round(max(y0 + 0.5 * k, loc_y - 1.0 * k - notes.height), 2)

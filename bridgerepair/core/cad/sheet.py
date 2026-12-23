@@ -86,7 +86,6 @@ from ..sheet_layout import (
     callout_block_kinds,
     group_drawing_title,
     fit_notes_block,
-    sync_photo_blocks,
 )
 from ..workspace import BridgeData, collect_other_photos
 
@@ -410,8 +409,6 @@ class _SheetBuilder:
             scale=scale,
             callout_kinds=callout_block_kinds(anns),
         )
-        if include_photos and photos and not active_plan.blocks_of(BLOCK_PHOTO):
-            sync_photo_blocks(active_plan, photos)
         fit_notes_block(active_plan, len(anns))   # 說明框高度依文字長度調整，文字不超出框
 
 

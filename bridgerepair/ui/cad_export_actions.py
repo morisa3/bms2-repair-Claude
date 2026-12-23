@@ -233,7 +233,9 @@ class CadExportActionsMixin:
             return
 
         chosen_scale = int(scale_box.currentData() or 100)
-        use_plan = cur_plan if (cur_plan is not None and cur_plan.blocks and cur_plan.scale == chosen_scale) else None
+        use_plan = cur_plan if (cur_plan is not None and cur_plan.blocks) else None
+        if use_plan is not None and use_plan.scale != chosen_scale:      # 換比例也只出已勾選的圖面
+            use_plan = self.overview_panel.section_diagram.layout_composer.plan_at_scale(chosen_scale)
         self._run_zwcad_export(
             scale=chosen_scale,
             include_location=chk_loc.isChecked(),

@@ -1648,7 +1648,7 @@ def test_v217_live_cad_preview_rendering_and_overflow_ui():
     # 故意把橫斷面拖進技師執業圖記 → 立即出現 CAD 實測紅框警示與狀態列提示
     sec = comp.plan().block_of(sheet_layout.BLOCK_SECTION)
     assert sec is not None
-    sec.page, sec.x, sec.y = 0, 68.0, 4.8
+    sec.visible, sec.page, sec.x, sec.y = True, 0, 68.0, 4.8
     ovs = comp.refresh_cad_preview()
     assert ovs and any('技師執業圖記' in o['reason'] for o in ovs)
     assert 'CAD實測' in comp.status_lbl.text()

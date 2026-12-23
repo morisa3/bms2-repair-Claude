@@ -65,10 +65,11 @@ from ..core.sheet_layout import (
     rearrange_page_photos,
     swap_adjacent_photo,
     block_size_for,
-    build_default_layout,
+    build_initial_layout,
     confirm_page,
     drawing_catalog,
     item_placement,
+    layout_at_scale,
     page_issues,
     place_drawing,
     remove_drawing,
@@ -609,7 +610,7 @@ class SheetLayoutComposer(QWidget):
 
         self.reflow_btn = QPushButton('↺ 恢復預設排版')
         self.reflow_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
-        self.reflow_btn.setToolTip('捨棄目前配置，依 乾淨圖框.dxf 標準紅框重新產生全部圖頁')
+        self.reflow_btn.setToolTip('捨棄目前配置，回到只有位置圖的一張圖頁，其他圖面再自行勾選插入')
         self.reflow_btn.clicked.connect(self.auto_reflow)
         top.addWidget(self.reflow_btn)
 
@@ -1073,7 +1074,7 @@ class SheetLayoutComposer(QWidget):
                             b.width, b.height = exp_w, exp_h
             # 確保舊版 sheet_layout.json 自動升級補齊新區塊（上構平面、左/右側視、獨立照片框）
             sync_photo_blocks(plan, photo_list)
-            defaults = build_default_layout(**self._context, scale=plan.scale)
+            defaults = build_initial_layout(**self._context, scale=plan.scale)
             existing_kinds = {b.kind for b in plan.blocks}
             for db in defaults.blocks:
                 if db.kind != BLOCK_PHOTO and db.kind not in existing_kinds:
@@ -1081,7 +1082,7 @@ class SheetLayoutComposer(QWidget):
                         continue
                     plan.blocks.append(db)
         else:
-            plan = build_default_layout(
+            plan = build_initial_layout(
                 **self._context,
                 scale=self._plan.scale if self._plan.scale in VALID_SCALES else 100,
             )
@@ -1409,21 +1410,20 @@ class SheetLayoutComposer(QWidget):
         new_scale = int(self.scale_box.currentData() or 100)
         if new_scale not in VALID_SCALES or new_scale == self._plan.scale:
             return
-        self._plan.scale = new_scale
-        fit_notes_block(self._plan, int(self._context.get('annotation_count', 0) or 0))
-        self.canvas.set_plan(self._plan, page=self._page, bridge_name=self._bridge_name, selected_id=self._selected_id)
-        self._refresh_status()
-        self._schedule_cad_preview()
-        self.layout_changed.emit(self._plan)
+        self.set_plan(self.plan_at_scale(new_scale), emit=True)
 
     def add_page(self):
         self._page = add_sheet_page(self._plan)
         self._after_page_content_changed()
 
+    def plan_at_scale(self, scale: int) -> SheetLayoutPlan:
+        """目前勾選的圖面改用另一個比例（不改動目前排版）。"""
+        return layout_at_scale(self._plan, scale, self._context)
+
     def auto_reflow(self):
         sc = int(self.scale_box.currentData() or self._plan.scale or 100)
         notes_text = self._plan.notes_text
-        plan = build_default_layout(**self._context, scale=sc)
+        plan = build_initial_layout(**self._context, scale=sc)
         plan.notes_text = notes_text
         plan.copy_detail_settings(self._plan)
         self._page = 0
