@@ -1,4 +1,4 @@
-"""v5.10：平面圖水流標註各圖獨立（圖層×跨別），畫布、存檔與 DXF 一致。"""
+"""v5.10：平面圖水流標註與轉向各圖獨立（圖層×跨別），畫布、存檔與 DXF 一致。"""
 from __future__ import annotations
 
 import os
@@ -117,3 +117,30 @@ def test_dxf_flow_per_plan(rot):
     for args in ((sl.BLOCK_PLAN_LOWER_ALL,), (sl.BLOCK_PLAN_UPPER, 1), (sl.BLOCK_PLAN_LOWER, 1, an.PART_GIRDER),
                  (sl.BLOCK_PLAN_LOWER, 2, an.PART_SLAB), (sl.BLOCK_PLAN_LOWER, 2)):
         assert count(*args) == 0, args
+
+
+def _rots(sd):
+    out = {}
+    for s, l in ALL:
+        _show(sd, s, l)
+        assert sd.plan_rot_box.currentData() == sd.plan_canvas.rotation()
+        out[(s, l)] = sd.plan_canvas.rotation()
+    return out
+
+
+def test_each_plan_keeps_its_own_rotation(sd):
+    _show(sd, 0, 'upper')
+    sd.plan_rot_box.setCurrentIndex(sd.plan_rot_box.findData(90))
+    _show(sd, 2, 'lower:主梁')
+    sd.plan_rot_box.setCurrentIndex(sd.plan_rot_box.findData(270))
+    want = {k: {(0, 'upper'): 90, (2, 'lower:主梁'): 270}.get(k, 0) for k in ALL}
+    assert _rots(sd) == want
+    state = sd.diagram_state()
+    sd.apply_diagram_state({})
+    assert set(_rots(sd).values()) == {0}                        # 換橋不殘留
+    sd.apply_diagram_state(state)
+    assert _rots(sd) == want
+    sd.apply_diagram_state({'plan_rotation': 90})                 # 舊檔：全部沿用，改一張只動一張
+    _show(sd, 1, 'lower')
+    sd.plan_rot_box.setCurrentIndex(sd.plan_rot_box.findData(0))
+    assert [k for k, v in _rots(sd).items() if v != 90] == [(1, 'lower')]

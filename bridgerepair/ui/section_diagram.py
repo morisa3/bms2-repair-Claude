@@ -74,6 +74,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._flow_direction_upper: str = FLOW_NONE
         self._flow_direction_lower: str = FLOW_NONE
         self._flow_offset: tuple[float, float] = (0.0, 0.0)
+        self._plan_rotation = 0                     # 未個別設定轉向的平面圖沿用（舊檔全部共用一個）
+        self._plan_rots: dict[str, int] = {}        # 各平面圖獨立的轉向（plan_flow_key）
         self._plan_flows: dict[str, dict] = {}      # 各平面圖獨立的水流設定（plan_flow_key）
         self._rebar_targets: list[dict] = []
         self._latest_scan: dict | None = None
@@ -253,7 +255,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_rot_box.addItem('↕ 直向 0° (A1在下)', 0)
         self.plan_rot_box.addItem('↔ 橫向 90° (A1在右)', 90)
         self.plan_rot_box.addItem('↔ 橫向 270° (A1在左)', 270)
-        self.plan_rot_box.setToolTip('切換平面圖方向：直向 0°、橫向 90°（A1在右）、橫向 270°（A1在左），皆可於旋轉後直接標註')
+        self.plan_rot_box.setToolTip('切換目前這張平面圖的方向（每張圖各自獨立）：直向 0°、橫向 90°（A1在右）、橫向 270°（A1在左），皆可於旋轉後直接標註')
         self.plan_rot_box.currentIndexChanged.connect(self._on_plan_rot_changed)
         pl_lay.addWidget(self.plan_status_lbl, 1)
         pl_lay.addWidget(self.plan_rot_box)
@@ -866,8 +868,18 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.plan_pci_flange_changed.emit(self.plan_pci_flange())
 
     def _on_plan_rot_changed(self, _idx: int):
+        self._plan_rots[self._plan_flow_key()] = int(self.plan_rot_box.currentData() or 0)
+        self._sync_plan_rotation()
+
+    def _sync_plan_rotation(self):
+        """轉向選單與畫布改為目前這張平面圖（圖層×跨別）自己的轉向。"""
+        idx = max(0, self.plan_rot_box.findData(self._plan_rots.get(self._plan_flow_key(), self._plan_rotation)))
+        self.plan_rot_box.blockSignals(True)
+        self.plan_rot_box.setCurrentIndex(idx)
+        self.plan_rot_box.blockSignals(False)
         deg = int(self.plan_rot_box.currentData() or 0)
-        self.plan_canvas.set_rotation(deg)
+        if self.plan_canvas.rotation() != deg:
+            self.plan_canvas.set_rotation(deg)
 
     def _on_side_view_changed(self, _idx: int):
         mode = str(self.side_view_box.currentData() or 'left')
@@ -1634,11 +1646,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def diagram_state(self) -> dict:
         """擷取目前本橋製圖區所有檢視／切換按鈕狀態（供各橋獨立保存，切換橋梁互不干擾）。"""
         sp_data = self.span_box.currentData()
-        rot_deg = int(self.plan_rot_box.currentData() or 0)
         return {
-            'plan_rotation': rot_deg,
+            'plan_rotation': self._plan_rotation,
+            'plan_rotations': dict(self._plan_rots),
             'flow_plans': self.plan_flows(),
-            'plan_rotated_90': rot_deg == 90,
+            'plan_rotated_90': self._plan_rotation == 90,
             'plan_layer': str(self.plan_layer_box.currentData() or 'lower'),
             'span_selection': int(sp_data) if sp_data is not None else 1,
             'show_abutment': bool(self.show_abut_cb.isChecked()),
@@ -1697,11 +1709,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             rot_deg = int(st.get('plan_rotation') or 0)
         else:
             rot_deg = 90 if bool(st.get('plan_rotated_90', False)) else 0
-        r_idx = self.plan_rot_box.findData(rot_deg)
-        self.plan_rot_box.blockSignals(True)
-        self.plan_rot_box.setCurrentIndex(r_idx if r_idx >= 0 else 0)
-        self.plan_rot_box.blockSignals(False)
-        self.plan_canvas.set_rotation(int(self.plan_rot_box.currentData() or 0))
+        self._plan_rotation = rot_deg
+        raw = st.get('plan_rotations')
+        self._plan_rots = {str(k): v for k, v in (raw.items() if isinstance(raw, dict) else ()) if v in (0, 90, 270)}
 
         self._fill_plan_layer_box(plan_parts_for(self._model, self._plan_model))
         l_idx = self.plan_layer_box.findData(str(st.get('plan_layer') or 'lower'))
@@ -1781,10 +1791,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._sync_overlays()
 
     def _sync_flow_widgets(self):
-        """依目前分頁與平面圖（圖層×跨別）同步水流下拉選單與各畫布的水流顯示。"""
+        """依目前分頁與平面圖（圖層×跨別）同步轉向、水流下拉選單與各畫布的水流顯示。"""
         if not all(hasattr(self, k) for k in ('plan_layer_box', 'plan_canvas', 'bridge_canvas', 'pier_canvas', 'side_canvas')):
             return
         in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
+        self._sync_plan_rotation()
         plan_fd, plan_off = self._current_plan_flow()
         elev_fd = self._flow_direction
         box_fd = plan_fd if in_plan else elev_fd
