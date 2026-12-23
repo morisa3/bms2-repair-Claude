@@ -208,6 +208,44 @@ def _volume_formula(group: list[DefectAnnotation], fm) -> str:
     return f'V={terms}={round_volume(total):.2f}m³'
 
 
+def _merge_girder_locations(locs: list[str]) -> list[str]:
+    """將同主梁（如 2G1、2G2…）的多段里程位置合併，依梁號與起始里程排序並以「、」分隔數字。
+
+    例：['2G1-8.5~11.5', '2G2-9.5~10.5', '2G1-15~15.5', '2G2-4.8~5.3']
+      → ['2G1-8.5~11.5、15~15.5', '2G2-4.8~5.3、9.5~10.5']
+    """
+    girder_groups: dict[str, list[str]] = {}
+    others: list[str] = []
+    for raw in locs:
+        s = str(raw or '').strip()
+        if not s:
+            continue
+        m = re.match(r'^(\d+)[Gg](\d+)-(.+)$', s)
+        if m:
+            prefix = f'{int(m.group(1))}G{int(m.group(2))}'
+            rng = m.group(3).strip()
+            lst = girder_groups.setdefault(prefix, [])
+            if rng and rng not in lst:
+                lst.append(rng)
+        elif s not in others:
+            others.append(s)
+
+    def _girder_key(prefix: str) -> tuple[int, int]:
+        m = re.match(r'^(\d+)G(\d+)$', prefix)
+        return (int(m.group(1)), int(m.group(2))) if m else (999, 999)
+
+    def _range_key(rng: str) -> tuple[float, str]:
+        m = re.search(r'-?\d+(?:\.\d+)?', rng)
+        return (float(m.group(0)) if m else 1e9, rng)
+
+    merged: list[str] = []
+    for prefix in sorted(girder_groups, key=_girder_key):
+        ranges = sorted(girder_groups[prefix], key=_range_key)
+        merged.append(f'{prefix}-{"、".join(ranges)}')
+    merged.extend(others)
+    return merged
+
+
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:
     """引線說明文字：No.x／維修位置／劣化類型／維修工法／數量算式（同引線群組或同編號合併一則）。
 
@@ -218,8 +256,10 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     # 合併引線保留各自編號時，標題顯示「No.1、No.2」；同編號則顯示「No.1」
     nos = list(dict.fromkeys(a.target_no.strip() or a.id for a in group))
     custom = list(dict.fromkeys(a.location_text.strip() for a in group if a.location_text.strip()))
-    # 主梁依沿跨長位置寫成 1G1-3~5（側視單側 1G1-3L~5L），其餘寫構件編號
-    locs = list(dict.fromkeys((a.location_code() or a.component_code) for a in group if a.component_code))
+    # 主梁依沿跨長位置寫成 1G1-3~5（側視單側 1G1-3L~5L），同主梁多段自動合併（2G1-8.5~11.5、15~15.5）
+    locs = _merge_girder_locations(
+        list(dict.fromkeys((a.location_code() or a.component_code) for a in group if a.component_code))
+    )
     if custom:
         loc_line = f'維修位置:{"、".join(custom)}'
     elif locs:

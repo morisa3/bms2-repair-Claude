@@ -151,6 +151,7 @@ class DeckPlanModel:
     diaphragms: list[PlanDiaphragm] = field(default_factory=list)
     slab_panels: list[PlanSlabPanel] = field(default_factory=list)
     joints_x: list[tuple[float, float]] = field(default_factory=list)  # (x_start, width)
+    pci_flange_mode: str = ''                 # 預力 I 梁仰視基準：'gbf'（梁底寬，主梁用）｜'gtf'（板底寬，橋面板用）｜''（非 PCI）
     note: str = ''
 
     def to_cad_dict(self) -> dict:
@@ -275,7 +276,65 @@ def default_row_count_for_span(span_length_m: float | None) -> int:
     return 8
 
 
-def _extract_plan_girders(sec: SectionModel, span_index: int) -> list[PlanGirder]:
+PCI_FLANGE_GBF = 'gbf'   # 預力 I 梁仰視：下翼緣寬 GBF（看主梁底／預設仰視）
+PCI_FLANGE_GTF = 'gtf'   # 預力 I 梁仰視：上翼緣寬 GTF（看橋面板底／橋面板分組）
+
+
+def _section_has_pci(sec: SectionModel) -> bool:
+    if sec.kind == KIND_PCI:
+        return True
+    return bool(sec.is_widened and any(sg.kind == KIND_PCI for sg in (sec.segments or ())))
+
+
+def _pci_girder_width_m(sec: SectionModel, g: dict, pci_flange: str = PCI_FLANGE_GBF) -> float:
+    """預力 I 梁於仰視平面圖的顯示寬度：主梁／預設採下翼緣寬 GBF、橋面板分組採上翼緣寬 GTF。"""
+    base_w = max(0.15, float(g.get('width_m') or 0.35))
+    g_kind = str(g.get('kind') or sec.kind)
+    if g_kind != KIND_PCI:
+        return base_w
+    spec = None
+    if sec.is_widened and sec.segments:
+        seg_idx = int(g.get('segment') or 1)
+        seg = next((sg for sg in sec.segments if sg.index == seg_idx), None)
+        if seg is not None:
+            spec = seg.pci_spec
+    else:
+        spec = sec.pci_spec
+    if spec:
+        key = 'GTF' if str(pci_flange or '').lower() == PCI_FLANGE_GTF else 'GBF'
+        val_cm = float(spec.get(key) or 0.0)
+        if val_cm > 0:
+            return round(val_cm / 100.0, 3)
+    return base_w
+
+
+def infer_pci_flange_mode(group: str = '', anns: list | None = None) -> str:
+    """依輸出分組名稱或本圖缺失構件，自動決定預力 I 梁平面圖採 GBF（主梁）或 GTF（橋面板）。"""
+    g = str(group or '').strip()
+    has_slab_kw = any(k in g for k in ('橋面板', '面板', '板', '版'))
+    has_girder_kw = any(k in g for k in ('主梁', '大梁', '橫隔梁', '隔梁', '梁'))
+    if has_slab_kw and not has_girder_kw:
+        return PCI_FLANGE_GTF
+    if has_girder_kw:
+        return PCI_FLANGE_GBF
+    if anns:
+        plan_anns = [a for a in anns if getattr(a, 'view', '') == 'plan']
+        if plan_anns:
+            slab_hits = 0
+            girder_hits = 0
+            for a in plan_anns:
+                code = str(getattr(a, 'component_code', '') or '').upper()
+                loc = str(getattr(a, 'location_text', '') or '')
+                if re.search(r'\d+[GD]\d+', code) or any(k in loc for k in ('主梁', '大梁', '隔梁')):
+                    girder_hits += 1
+                elif re.search(r'\d+S\d+', code) or any(k in loc for k in ('橋面板', '面板', '版', '板')):
+                    slab_hits += 1
+            if slab_hits > 0 and girder_hits == 0:
+                return PCI_FLANGE_GTF
+    return PCI_FLANGE_GBF
+
+
+def _extract_plan_girders(sec: SectionModel, span_index: int, *, pci_flange: str = PCI_FLANGE_GBF) -> list[PlanGirder]:
     raw = sec.flat_girders_cad()
     if not raw:
         return []
@@ -283,7 +342,7 @@ def _extract_plan_girders(sec: SectionModel, span_index: int) -> list[PlanGirder
     out: list[PlanGirder] = []
     for g in raw_sorted:
         cx = float(g.get('center_x_m') or 0.0)
-        w = max(0.15, float(g.get('width_m') or 0.35))
+        w = _pci_girder_width_m(sec, g, pci_flange=pci_flange)
         lbl = str(g.get('label') or '').strip() or f'G{len(out) + 1}'
         out.append(PlanGirder(
             code=f'{span_index}{lbl}',
@@ -298,7 +357,12 @@ def _extract_plan_girders(sec: SectionModel, span_index: int) -> list[PlanGirder
     return out
 
 
-def bay_descriptors_from_section(sec: SectionModel, span_index: int = 1) -> list[BayDescriptor]:
+def bay_descriptors_from_section(
+    sec: SectionModel,
+    span_index: int = 1,
+    *,
+    pci_flange: str = PCI_FLANGE_GBF,
+) -> list[BayDescriptor]:
     """依目前橫斷面模型自動切出橫向格位。
 
     - 一般單一斷面：左懸臂 (L)、各主梁間格 (1..N-1)、右懸臂 (R)。
@@ -306,7 +370,7 @@ def bay_descriptors_from_section(sec: SectionModel, span_index: int = 1) -> list
       （例 3+2 擴建在 G3~G4 縫處拆為「G3右懸(縫)」與「G4左懸(縫)」），
       絕不跨過分離縫相連，讓兩段橋各自獨立勾選是否有隔梁。
     """
-    girders = _extract_plan_girders(sec, span_index)
+    girders = _extract_plan_girders(sec, span_index, pci_flange=pci_flange)
     full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
     if not girders:
         return []
@@ -673,23 +737,27 @@ def compute_deck_plan_model(
     abut_backwall_m: float = 0.0,
     abut_seat_m: float = 0.0,
     pier_cap_short_m: float = 0.0,
+    pci_flange: str = PCI_FLANGE_GBF,
 ) -> DeckPlanModel:
     """整合橫斷面模型與橫隔梁配置，產出橋面板平面圖繪製與 CAD 用完整幾何＋編碼模型。
 
     跨長含背牆：橋台端主梁自背牆前緣起算（扣背牆寬）；橋墩端主梁伸至墩中心（短邊投影長一半計入跨長）。
     頭尾橫隔梁切齊主梁端，因此落在橋台橋座或橋墩帽梁投影內。
+    預力 I 梁仰視平面圖預設採下翼緣寬 GBF（主梁）；橋面板分組出圖時改採上翼緣寬 GTF。
     """
     sc = max(1, int(span_count or 1))
     si = max(1, min(sc, int(span_index or 1)))
     span_len = _deck_plan_span_length(sec, si, span_lengths)
+    has_pci = _section_has_pci(sec)
+    flange_mode = (PCI_FLANGE_GTF if str(pci_flange or '').lower() == PCI_FLANGE_GTF else PCI_FLANGE_GBF) if has_pci else ''
 
     full_w = sec.full_width if sec.full_width > 0 else (sec.allocated_width if sec.allocated_width > 0 else 8.5)
     net_w = sec.net_width if sec.net_width > 0 else max(0.0, full_w - 2.0 * sec.railing_width)
     start_sup = '橋台 A1' if si == 1 else f'橋墩 P{si - 1}'
     end_sup = '橋台 A2' if si >= sc else f'橋墩 P{si}'
 
-    girders = _extract_plan_girders(sec, si)
-    bays = bay_descriptors_from_section(sec, si)
+    girders = _extract_plan_girders(sec, si, pci_flange=flange_mode or PCI_FLANGE_GBF)
+    bays = bay_descriptors_from_section(sec, si, pci_flange=flange_mode or PCI_FLANGE_GBF)
     bay_map = {b.bay_id: b for b in bays}
     spec = resolve_diaphragm_spec(sec, raw_spec, span_len)
 
@@ -728,6 +796,10 @@ def compute_deck_plan_model(
 
     note = _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab_panels, span_len,
                            start_sup)
+    if flange_mode == PCI_FLANGE_GTF:
+        note = f'{note} ｜ 預力I梁仰視：板底寬 GTF（橋面板）'
+    elif flange_mode == PCI_FLANGE_GBF:
+        note = f'{note} ｜ 預力I梁仰視：梁底寬 GBF（主梁）'
 
     return DeckPlanModel(
         span_index=si,
@@ -757,6 +829,7 @@ def compute_deck_plan_model(
         diaphragms=diaphragms,
         slab_panels=slab_panels,
         joints_x=joints_x,
+        pci_flange_mode=flange_mode,
         note=note,
     )
 

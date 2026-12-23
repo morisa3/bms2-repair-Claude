@@ -1212,10 +1212,10 @@ def _draw_side_elevation(
         msp, side_anns, ox, y_gbot, span_l, k=k, ref_height_m=g_h + deck_t + rail_h,
         ext_lines=side_exts, text_x=ox + span_l + 1.8 * k,
     )
-    # 平面圖缺失的 90° 轉折側面（主梁側面 H／懸臂端面 h）：同步畫在側視圖，標高度
+    # 平面圖缺失的 90° 轉折側面（主梁側面 H／懸臂端面 h）：同步畫在側視圖，標高度（全橋外側僅顯示最外側 G1／Gn）
     for ann_w, sx, sz, sw, sh in side_wrap_strips(anns if wrap_anns is None else wrap_anns, side, plan.span_index, full_width_m=sec.full_width,
                                                   girder_height_m=g_h, cantilever_m=sec.cantilever_width,
-                                                  span_length_m=span_l, girder_code=girder_code):
+                                                  span_length_m=span_l, girder_code=girder_code, plan_model=plan):
         rx = ox + ((span_l - sx - sw) if a1_on_right else sx)
         ry = y_gbot + sz
         _rect(msp, rx, ry, sw, sh, layer='2')

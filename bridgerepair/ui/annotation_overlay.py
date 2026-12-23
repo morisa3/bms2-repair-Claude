@@ -173,6 +173,7 @@ class InteractiveAnnotationOverlay(QObject):
 
     callout_gap_px = 46.0               # 引線說明文字距圖形右緣（需避開右側尺寸線）
     show_callouts = True                # 顯示位置／尺寸連續標註與引線說明（全部畫布共用）
+    snap_to_edges = True                # 拖曳／縮放缺失標註時自動吸附構件邊緣（按住 Alt 暫停吸附精調）
 
     def __init__(self, canvas, view_kind: str, parent=None):
         super().__init__(parent or canvas)
@@ -190,6 +191,8 @@ class InteractiveAnnotationOverlay(QObject):
         self._group_filter: str | None = None   # None=全部, ''=未分組, '1G2'=僅顯示該主梁/分組
         self._group_exclude: frozenset[str] = frozenset()   # 不顯示的分組（例 橫斷面未顯示橋台時排除 A1／A2）
         self.component_detector = None          # 非平面圖的構件自動判讀 callable(x, y, w, h) -> code
+        self.snap_edges_provider = None         # 非平面圖的構件邊緣線提供者 callable() -> (x_edges, y_edges)
+        self._active_snap_guides: tuple[float | None, float | None] = (None, None)  # 拖曳／縮放當下吸附到的 (x, y) 導引線
         self._pick_active: bool = False         # 點選構件帶入範圍模式
         self._full_bridge_spans: list[float] = []  # 全橋簡單版各跨長（len>=2 時顯示全橋所有跨劣化）
 
@@ -534,6 +537,9 @@ class InteractiveAnnotationOverlay(QObject):
         p.save()
         # 1. 自動邊界延伸參考線（標註超出橋梁邊界時）＋ 手動延伸線段
         self._paint_extension_lines(p, tf, vis, ext_lines)
+        # 1b. 構件邊緣磁吸即時導引線（青色虛線）
+        if self._drag_mode and any(v is not None for v in self._active_snap_guides):
+            self._paint_snap_guides(p, tf)
         if vis and self.show_callouts:
             self._paint_callouts(p, tf, vis)
         sel_set = set(self._selected_ids)
@@ -1381,6 +1387,7 @@ class InteractiveAnnotationOverlay(QObject):
             was_moved = self._drag_moved
             self._drag_ann = None
             self._drag_mode = ''
+            self._active_snap_guides = (None, None)
             self._drag_multi_orig.clear()
             self._drag_moved = False
             if was_moved:
@@ -1494,6 +1501,78 @@ class InteractiveAnnotationOverlay(QObject):
         self._canvas.update()
         return True
 
+    def _collect_snap_edges(self, tf: WorldTransform, exclude_ids: set[str]) -> tuple[list[float], list[float]]:
+        """收集目前圖面可供磁吸的構件邊緣（世界座標 m）：主梁／橫隔梁／護欄／橋緣／橋墩／相鄰標註。"""
+        xs: list[float] = [0.0, float(tf.max_x_m)]
+        ys: list[float] = [0.0, float(tf.max_y_m)]
+        pm = self._plan_model
+        if pm is not None and self._view_kind in (VIEW_PLAN, 'plan_upper'):
+            fw = float(getattr(pm, 'full_width_m', 0.0) or tf.max_x_m)
+            sl = float(getattr(pm, 'span_length_m', 0.0) or tf.max_y_m)
+            xs.extend([0.0, fw])
+            ys.extend([0.0, sl])
+            rw = float(getattr(pm, 'railing_width_m', 0.0) or 0.0)
+            if 0.01 < rw < fw / 2.0:
+                xs.extend([rw, fw - rw])
+            if self._view_kind == VIEW_PLAN:
+                gy0 = float(getattr(pm, 'girder_y0_m', 0.0) or 0.0)
+                gy1 = float(getattr(pm, 'girder_y1_m', sl) or sl)
+                ys.extend([gy0, gy1])
+                sc = float(getattr(pm, 'start_cap_m', 0.0) or 0.0)
+                ec = float(getattr(pm, 'end_cap_m', 0.0) or 0.0)
+                if sc > 0.01:
+                    ys.append(gy0 + sc)
+                if ec > 0.01:
+                    ys.append(gy1 - ec)
+                for g in (getattr(pm, 'girders', None) or ()):
+                    xs.extend([float(g.x_left), float(g.x_right)])
+                for jx, jw in (getattr(pm, 'joints_x', None) or ()):
+                    xs.extend([float(jx), float(jx) + float(jw)])
+                for d in (getattr(pm, 'diaphragms', None) or ()):
+                    ht = max(0.05, float(d.thickness_m or 0.2) / 2.0)
+                    ys.extend([max(gy0, float(d.y_center_m) - ht), min(gy1, float(d.y_center_m) + ht)])
+        elif self.snap_edges_provider is not None:
+            try:
+                pxs, pys = self.snap_edges_provider()
+                xs.extend(float(v) for v in (pxs or ()))
+                ys.extend(float(v) for v in (pys or ()))
+            except Exception:
+                pass
+        # 同圖面其他既有標註的四邊亦可對齊吸附
+        for a in self.visible_items():
+            if a.id not in exclude_ids:
+                xs.extend([float(a.x), float(a.x + a.width)])
+                ys.extend([float(a.y), float(a.y + a.height)])
+        return sorted({round(v, 3) for v in xs}), sorted({round(v, 3) for v in ys})
+
+    @staticmethod
+    def _nearest_edge(val: float, edges: list[float], tol: float) -> float | None:
+        best: float | None = None
+        best_d = tol
+        for e in edges:
+            d = abs(val - e)
+            if d <= best_d + 1e-9:
+                best_d = d
+                best = e
+        return best
+
+    def _paint_snap_guides(self, p: QPainter, tf: WorldTransform):
+        """繪製磁吸觸發時的青綠色虛線對齊導引線。"""
+        sx_w, sy_w = self._active_snap_guides
+        p.save()
+        pen = QPen(QColor('#06b6d4'), 1.3, Qt.PenStyle.DashLine)
+        pen.setDashPattern([5, 3])
+        p.setPen(pen)
+        if sx_w is not None:
+            p1 = tf.to_px(sx_w, 0.0)
+            p2 = tf.to_px(sx_w, tf.max_y_m)
+            p.drawLine(p1, p2)
+        if sy_w is not None:
+            p1 = tf.to_px(0.0, sy_w)
+            p2 = tf.to_px(tf.max_x_m, sy_w)
+            p.drawLine(p1, p2)
+        p.restore()
+
     def _apply_drag(self, pos: QPointF, step: float):
         tf = self._transform
         ann = self._drag_ann
@@ -1506,11 +1585,53 @@ class InteractiveAnnotationOverlay(QObject):
         min_sz = 0.10
         mx, my = self._outer_margin(tf)
 
+        # 構件邊緣吸附（預設開啟；按住 Alt 精調 step <= 0.015 時暫停磁吸）
+        use_snap = bool(self.snap_to_edges) and step > 0.015
+        snap_xs: list[float] = []
+        snap_ys: list[float] = []
+        tol_x = 0.0
+        tol_y = 0.0
+        if use_snap:
+            excl = set(self._drag_multi_orig.keys()) | {ann.id}
+            snap_xs, snap_ys = self._collect_snap_edges(tf, excl)
+            px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
+            px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
+            tol_x = min(0.35, 10.0 / max(px_per_x, 1e-6))
+            tol_y = min(0.35, 10.0 / max(px_per_y, 1e-6))
+        guide_x: float | None = None
+        guide_y: float | None = None
+
         nx, ny, nw, nh = ox, oy, ow, oh
         mode = self._drag_mode
         if mode == 'move':
-            nx = max(-mx, min(tf.max_x_m + mx - ow, snap_val(ox + dx, step)))
-            ny = max(-my, min(tf.max_y_m + my - oh, snap_val(oy + dy, step)))
+            raw_x = ox + dx
+            raw_y = oy + dy
+            if use_snap:
+                el = self._nearest_edge(raw_x, snap_xs, tol_x)
+                er = self._nearest_edge(raw_x + ow, snap_xs, tol_x)
+                if el is not None and (er is None or abs(raw_x - el) <= abs(raw_x + ow - er)):
+                    nx = el
+                    guide_x = el
+                elif er is not None:
+                    nx = er - ow
+                    guide_x = er
+                else:
+                    nx = snap_val(raw_x, step)
+                eb = self._nearest_edge(raw_y, snap_ys, tol_y)
+                et = self._nearest_edge(raw_y + oh, snap_ys, tol_y)
+                if eb is not None and (et is None or abs(raw_y - eb) <= abs(raw_y + oh - et)):
+                    ny = eb
+                    guide_y = eb
+                elif et is not None:
+                    ny = et - oh
+                    guide_y = et
+                else:
+                    ny = snap_val(raw_y, step)
+            else:
+                nx = snap_val(raw_x, step)
+                ny = snap_val(raw_y, step)
+            nx = max(-mx, min(tf.max_x_m + mx - ow, nx))
+            ny = max(-my, min(tf.max_y_m + my - oh, ny))
             applied_dx = nx - ox
             applied_dy = ny - oy
             if len(self._drag_multi_orig) > 1:
@@ -1531,17 +1652,46 @@ class InteractiveAnnotationOverlay(QObject):
                 wmode = mode
             if 'l' in wmode:
                 right = ox + ow
-                nx = max(-mx, min(right - min_sz, snap_val(ox + dx, step)))
+                raw_l = ox + dx
+                el = self._nearest_edge(raw_l, snap_xs, tol_x) if use_snap else None
+                if el is not None and el <= right - min_sz:
+                    nx = el
+                    guide_x = el
+                else:
+                    nx = snap_val(raw_l, step)
+                nx = max(-mx, min(right - min_sz, nx))
                 nw = max(min_sz, round(right - nx, 2))
             if 'r' in wmode:
-                nw = max(min_sz, min(max(min_sz, tf.max_x_m + mx - ox), snap_val(ow + dx, step)))
+                raw_r = ox + ow + dx
+                er = self._nearest_edge(raw_r, snap_xs, tol_x) if use_snap else None
+                if er is not None and er >= ox + min_sz:
+                    nw = er - ox
+                    guide_x = er
+                else:
+                    nw = snap_val(ow + dx, step)
+                nw = max(min_sz, min(max(min_sz, tf.max_x_m + mx - ox), nw))
             if 'b' in wmode:
                 top = oy + oh
-                ny = max(-my, min(top - min_sz, snap_val(oy + dy, step)))
+                raw_b = oy + dy
+                eb = self._nearest_edge(raw_b, snap_ys, tol_y) if use_snap else None
+                if eb is not None and eb <= top - min_sz:
+                    ny = eb
+                    guide_y = eb
+                else:
+                    ny = snap_val(raw_b, step)
+                ny = max(-my, min(top - min_sz, ny))
                 nh = max(min_sz, round(top - ny, 2))
             if 't' in wmode:
-                nh = max(min_sz, min(max(min_sz, tf.max_y_m + my - oy), snap_val(oh + dy, step)))
+                raw_t = oy + oh + dy
+                et = self._nearest_edge(raw_t, snap_ys, tol_y) if use_snap else None
+                if et is not None and et >= oy + min_sz:
+                    nh = et - oy
+                    guide_y = et
+                else:
+                    nh = snap_val(oh + dy, step)
+                nh = max(min_sz, min(max(min_sz, tf.max_y_m + my - oy), nh))
 
+        self._active_snap_guides = (guide_x, guide_y)
         ann.x = round(nx, 2)
         ann.y = round(ny, 2)
         ann.width = round(nw, 2)

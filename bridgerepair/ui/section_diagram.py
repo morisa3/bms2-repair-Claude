@@ -42,13 +42,14 @@ from .cross_section_canvas import (
 )
 from .annotation_actions import AnnotationActionsMixin
 
-TAB_SECTION, TAB_PLAN, TAB_PIER, TAB_SIDE, TAB_GIRDER_SIDE, TAB_ABUT, TAB_LAYOUT = range(7)
+TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT = range(7)
 
 
 class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     """整合橫斷面圖＋橋面板平面圖(橫隔梁)＋橋墩立面圖(防落)＋出圖排版預覽＋即時缺失標註＋PNG 匯出的製圖區。"""
 
     span_index_changed = Signal(int)
+    plan_pci_flange_changed = Signal(str)
     maximize_toggled = Signal()
     detach_toggled = Signal()
     annotations_changed = Signal(list)       # list[DefectAnnotation]
@@ -87,14 +88,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
         # ── 三分頁製圖區：橫斷面圖 ／ 橋面板平面圖(橫隔梁) ／ 橋墩立面圖(防落) ──
         self.diagram_tabs = QTabWidget()
-        self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
-        self._build_section_tab()
         self._build_plan_tab()
-        self._build_pier_tab()
         self._build_side_tab()
         self._build_girder_side_tab()
+        self._build_section_tab()
+        self._build_pier_tab()
         self._build_abut_tab()
         self._build_layout_tab()
+        self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.diagram_tabs, 1)
 
         self._build_annotation_panel(root)
@@ -241,22 +242,22 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_layer_box.addItem('上構：路面＋橋護欄', 'upper')
         self.plan_layer_box.setToolTip('切換橋面板平面圖顯示下構（主梁／橫隔梁）或上構（路面／護欄），各自獨立標註劣化位置')
         self.plan_layer_box.currentIndexChanged.connect(self._on_plan_layer_changed)
+        self.plan_pci_flange_box = WheelSafeCombo()
+        self.plan_pci_flange_box.addItem('梁底寬 GBF（主梁）', 'gbf')
+        self.plan_pci_flange_box.addItem('板底寬 GTF（橋面板）', 'gtf')
+        self.plan_pci_flange_box.setToolTip('預力 I 梁仰視基準：標註主梁時用下翼緣寬 GBF；標註橋面板時用上翼緣寬 GTF（依構件分組出圖時自動切換）')
+        self.plan_pci_flange_box.currentIndexChanged.connect(self._on_plan_pci_flange_changed)
+        self.plan_pci_flange_box.setVisible(False)
         self.plan_rot_box = WheelSafeCombo()
         self.plan_rot_box.addItem('↕ 直向 0° (A1在下)', 0)
         self.plan_rot_box.addItem('↔ 橫向 90° (A1在右)', 90)
         self.plan_rot_box.addItem('↔ 橫向 270° (A1在左)', 270)
         self.plan_rot_box.setToolTip('切換平面圖方向：直向 0°、橫向 90°（A1在右）、橫向 270°（A1在左），皆可於旋轉後直接標註')
         self.plan_rot_box.currentIndexChanged.connect(self._on_plan_rot_changed)
-        self.plan_side_toggle_btn = QPushButton('👁 同步側視')
-        self.plan_side_toggle_btn.setCheckable(True)
-        self.plan_side_toggle_btn.setChecked(False)
-        self.plan_side_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:8.5pt;}')
-        self.plan_side_toggle_btn.setToolTip('手動開啟／關閉下方 90° 轉折同步側視預覽（改為固定開關，點選轉角劣化時不再突然彈出造成失焦）')
-        self.plan_side_toggle_btn.toggled.connect(self._on_plan_side_toggled)
         pl_lay.addWidget(self.plan_status_lbl, 1)
-        pl_lay.addWidget(self.plan_side_toggle_btn)
         pl_lay.addWidget(self.plan_rot_box)
         pl_lay.addWidget(self.plan_layer_box)
+        pl_lay.addWidget(self.plan_pci_flange_box)
         # 平面圖分頁：可新開圖面分開標註（避免單一圖面資訊太多），各圖面獨立出圖
         self._plan_pages_extra: set[str] = set()
         self.plan_page_box = WheelSafeCombo()
@@ -270,52 +271,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         plan_lay.addWidget(self.plan_status_frame)
         self.plan_canvas = DeckPlanCanvas()
         self.plan_zoom = ZoomArea(self.plan_canvas)
-        # 點選主梁／懸臂端的缺失時，下方同步顯示對應的左／右側視圖（90° 轉折的側面範圍）
-        self.plan_side_wrap = QWidget()
-        psw_lay = QVBoxLayout(self.plan_side_wrap)
-        psw_lay.setContentsMargins(0, 0, 0, 0)
-        psw_lay.setSpacing(2)
-        self.plan_side_bar = QFrame()
-        self.plan_side_bar.setStyleSheet('QFrame{background:#f1f5f9; border:1px solid #cbd5e1; border-radius:3px;}')
-        psb_lay = QHBoxLayout(self.plan_side_bar)
-        psb_lay.setContentsMargins(6, 2, 6, 2)
-        psb_lay.setSpacing(4)
-        self.plan_side_title = QLabel('📏 同步側視圖（90° 轉折預覽）')
-        self.plan_side_title.setStyleSheet('color:#334155; font-size:8.5pt; font-weight:bold; border:none;')
-        self.plan_side_l_btn = QPushButton('左側視圖')
-        self.plan_side_r_btn = QPushButton('右側視圖')
-        for b_, sd_ in ((self.plan_side_l_btn, 'left'), (self.plan_side_r_btn, 'right')):
-            b_.setCheckable(True)
-            b_.setStyleSheet('QPushButton{padding:1px 7px; min-width:0px; font-size:8.5pt;}')
-            b_.clicked.connect(lambda _c=False, s=sd_: self._set_plan_side_manual(s))
-        self.plan_side_open_btn = QPushButton('📐 開啟主梁左/右側標註')
-        self.plan_side_open_btn.setStyleSheet('QPushButton{padding:1px 7px; min-width:0px; font-size:8.5pt; color:#1d4ed8;}')
-        self.plan_side_open_btn.setToolTip('切換至側視圖分頁，同時開啟此主梁的左側與右側視圖進行劣化標註，並可於出圖排版同時出圖')
-        self.plan_side_open_btn.clicked.connect(self._open_selected_girder_side_views)
-        self.plan_side_open_btn.hide()
-        self.plan_side_close_btn = QPushButton('×')
-        self.plan_side_close_btn.setFixedWidth(22)
-        self.plan_side_close_btn.setToolTip('關閉下方同步側視圖（可隨時由上方「👁 同步側視」按鈕重新開啟）')
-        self.plan_side_close_btn.setStyleSheet('QPushButton{padding:0px; min-width:0px; font-size:9pt;}')
-        self.plan_side_close_btn.clicked.connect(lambda: self._set_plan_side_manual('hidden'))
-        psb_lay.addWidget(self.plan_side_title)
-        psb_lay.addStretch(1)
-        psb_lay.addWidget(self.plan_side_open_btn)
-        psb_lay.addWidget(self.plan_side_l_btn)
-        psb_lay.addWidget(self.plan_side_r_btn)
-        psb_lay.addWidget(self.plan_side_close_btn)
+        # v4.40.003：移除平面圖下方同步側視預覽以最大化平面圖版面（保留隱藏 stub 維持既有屬性相容）
         self.plan_side_canvas = SideElevationCanvas()
-        self.plan_side_canvas.setMinimumHeight(150)
         self.plan_side_canvas.overlay.set_enabled(False)
-        psw_lay.addWidget(self.plan_side_bar)
-        psw_lay.addWidget(self.plan_side_canvas, 1)
-        self.plan_split = QSplitter(Qt.Orientation.Vertical)
-        self.plan_split.addWidget(self.plan_zoom)
-        self.plan_split.addWidget(self.plan_side_wrap)
-        self.plan_split.setSizes([500, 210])
-        self.plan_side_wrap.hide()
         self.plan_side_canvas.hide()
-        plan_lay.addWidget(self.plan_split, 1)
+        plan_lay.addWidget(self.plan_zoom, 1)
         self.diagram_tabs.addTab(plan_page, '🗺 橋跨平面圖')
 
     def _build_pier_tab(self):
@@ -691,14 +651,14 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         """單跨橋梁隱藏「橋墩立面圖(防落)」分頁；多跨橋梁自動顯示。"""
         if self.diagram_tabs.count() <= 2:
             return
-        if not visible and self.diagram_tabs.currentIndex() == 2:
-            self.diagram_tabs.setCurrentIndex(0)
-        self.diagram_tabs.setTabVisible(2, bool(visible))
+        if not visible and self.diagram_tabs.currentIndex() == TAB_PIER:
+            self.diagram_tabs.setCurrentIndex(TAB_PLAN)
+        self.diagram_tabs.setTabVisible(TAB_PIER, bool(visible))
 
     def set_abut_tab_visible(self, visible: bool):
         """箱涵沒有橋台：隱藏橋台立面圖（縱向剖面）分頁。"""
         if not visible and self.diagram_tabs.currentIndex() == TAB_ABUT:
-            self.diagram_tabs.setCurrentIndex(TAB_SECTION)
+            self.diagram_tabs.setCurrentIndex(TAB_PLAN)
         self.diagram_tabs.setTabVisible(TAB_ABUT, bool(visible))
 
     def current_span_index(self) -> int:
@@ -707,11 +667,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _current_view_kind(self) -> str:
         idx = self.diagram_tabs.currentIndex()
-        if idx == 1:
+        if idx == TAB_PLAN:
             return VIEW_PLAN_UPPER if self.plan_canvas.layer_mode() == 'upper' else VIEW_PLAN
-        if idx == 2:
+        if idx == TAB_PIER:
             return VIEW_PIER
-        if idx == 3:
+        if idx == TAB_SIDE:
             mode = str(self.side_view_box.currentData() or 'left')
             if mode == 'both':
                 return VIEW_SIDE_RIGHT if self._active_side_pane == 'right' else VIEW_SIDE_LEFT
@@ -721,10 +681,18 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _on_plan_layer_changed(self, _idx: int):
         mode = str(self.plan_layer_box.currentData() or 'lower')
         self.plan_canvas.set_layer_mode(mode)
+        if hasattr(self, 'plan_pci_flange_box'):
+            self.plan_pci_flange_box.setVisible(bool(getattr(self._plan_model, 'pci_flange_mode', '')) and mode == 'lower')
         self._refresh_plan_pages(select='')
         self._sync_flow_widgets()
         self._sync_overlays()
         self._refresh_ann_inspector()
+
+    def plan_pci_flange(self) -> str:
+        return str(self.plan_pci_flange_box.currentData() or 'gbf') if hasattr(self, 'plan_pci_flange_box') else 'gbf'
+
+    def _on_plan_pci_flange_changed(self, _idx: int):
+        self.plan_pci_flange_changed.emit(self.plan_pci_flange())
 
     def _on_plan_rot_changed(self, _idx: int):
         deg = int(self.plan_rot_box.currentData() or 0)
@@ -811,8 +779,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 self.side_view_box.setCurrentIndex(idx_both)
 
     def _on_tab_changed(self, idx: int):
-        is_sec = idx == 0
-        is_plan = idx == 1
+        is_sec = idx == TAB_SECTION
+        is_plan = idx == TAB_PLAN
         is_side = idx == TAB_SIDE
         is_layout = idx in (TAB_LAYOUT, TAB_ABUT)
         self.view_box.setVisible(is_sec)
@@ -866,6 +834,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None):
         self._plan_model = plan
+        if hasattr(self, 'plan_pci_flange_box'):
+            has_pci = bool(getattr(plan, 'pci_flange_mode', ''))
+            self.plan_pci_flange_box.setVisible(has_pci and self.plan_canvas.layer_mode() == 'lower')
         self.plan_canvas.set_model(plan)
         self.side_canvas.set_models(self._model, plan)
         self.side_canvas_right.set_models(self._model, plan)
@@ -1008,7 +979,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _on_show_abut_toggled(self, on: bool):
         self.bridge_canvas.set_show_abutment(bool(on))
-        self.sec_abut_end_box.setVisible(bool(on) and self.diagram_tabs.currentIndex() == 0)
+        self.sec_abut_end_box.setVisible(bool(on) and self.diagram_tabs.currentIndex() == TAB_SECTION)
         self._on_section_page_changed()
         self.annotations_changed.emit(list(self._annotations))
 
@@ -1094,6 +1065,15 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._refresh_plan_pages(select=name)
         self._selected_ann_id = ''
         self._selected_ann_ids = []
+        # 預力 I 梁依圖面分組名稱自動切換仰視寬度（橋面板→GTF、主梁→GBF）
+        if hasattr(self, 'plan_pci_flange_box') and self.plan_pci_flange_box.isVisible():
+            pg = str(self.plan_page_box.currentData() or '').strip()
+            if pg and pg != '__new__':
+                from ..core.diaphragm import infer_pci_flange_mode
+                want = infer_pci_flange_mode(pg)
+                f_idx = self.plan_pci_flange_box.findData(want)
+                if f_idx >= 0 and self.plan_pci_flange_box.currentIndex() != f_idx:
+                    self.plan_pci_flange_box.setCurrentIndex(f_idx)
         self._sync_overlays()
         self.plan_canvas.update()
         self._refresh_ann_inspector()
@@ -1150,7 +1130,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 self.detail_seg_box.blockSignals(False)
             else:
                 sel = max(0, min(self.detail_seg_box.currentIndex(), len(new_items) - 1))
-            if self.diagram_tabs.currentIndex() == 0 and self.detail_seg_box.isHidden():
+            if self.diagram_tabs.currentIndex() == TAB_SECTION and self.detail_seg_box.isHidden():
                 self.detail_seg_box.show()
             self.detail_canvas.set_model(model, sel)
         else:
@@ -1239,26 +1219,34 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def export_png(self):
         tab_idx = self.diagram_tabs.currentIndex()
-        suffix = ('斷面圖', '橋面板平面圖', '橋墩立面圖', '側視圖', '橋台立面圖', '出圖排版預覽')[tab_idx] if 0 <= tab_idx < 6 else '工程圖'
+        suffix = {
+            TAB_SECTION: '斷面圖',
+            TAB_PLAN: '橋面板平面圖',
+            TAB_PIER: '橋墩立面圖',
+            TAB_SIDE: '側視圖',
+            TAB_GIRDER_SIDE: '主梁兩側視圖',
+            TAB_ABUT: '局部斷面圖',
+            TAB_LAYOUT: '出圖排版預覽',
+        }.get(tab_idx, '工程圖')
         default_name = f'{self._bridge_name or "橋梁"}_{suffix}.png'
         target, _ = QFileDialog.getSaveFileName(self, f'匯出{suffix}', default_name, 'PNG 圖片 (*.png)')
         if not target:
             return
-        if tab_idx == 1:
+        if tab_idx == TAB_PLAN:
             pix = QPixmap(1100, 760)
             pix.fill(_BG)
             p = QPainter(pix)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             self.plan_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
             p.end()
-        elif tab_idx == 2:
+        elif tab_idx == TAB_PIER:
             pix = QPixmap(1100, 760)
             pix.fill(_BG)
             p = QPainter(pix)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             self.pier_canvas.render_to(p, QRectF(0, 0, 1100, 760).toRect())
             p.end()
-        elif tab_idx == 3:
+        elif tab_idx == TAB_SIDE:
             pix = QPixmap(1200, 720)
             pix.fill(_BG)
             p = QPainter(pix)
@@ -1508,6 +1496,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'plan_rotation': rot_deg,
             'plan_rotated_90': rot_deg == 90,
             'plan_layer': str(self.plan_layer_box.currentData() or 'lower'),
+            'plan_pci_flange': self.plan_pci_flange(),
             'span_selection': int(sp_data) if sp_data is not None else 1,
             'show_abutment': bool(self.show_abut_cb.isChecked()),
             'side_show_railing': bool(self.side_railing_chk.isChecked()),
@@ -1557,6 +1546,13 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_layer_box.setCurrentIndex(l_idx if l_idx >= 0 else 0)
         self.plan_layer_box.blockSignals(False)
         self.plan_canvas.set_layer_mode(str(self.plan_layer_box.currentData() or 'lower'))
+
+        if hasattr(self, 'plan_pci_flange_box'):
+            pf = str(st.get('plan_pci_flange') or 'gbf')
+            pf_idx = self.plan_pci_flange_box.findData(pf)
+            self.plan_pci_flange_box.blockSignals(True)
+            self.plan_pci_flange_box.setCurrentIndex(pf_idx if pf_idx >= 0 else 0)
+            self.plan_pci_flange_box.blockSignals(False)
 
         want_span = int(st.get('span_selection', 1))
         s_idx = self.span_box.findData(want_span)
@@ -1619,7 +1615,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.sec_abut_end_box.blockSignals(True)
         self.sec_abut_end_box.setCurrentIndex(se_idx if se_idx >= 0 else 0)
         self.sec_abut_end_box.blockSignals(False)
-        self.sec_abut_end_box.setVisible(show_ab and self.diagram_tabs.currentIndex() == 0)
+        self.sec_abut_end_box.setVisible(show_ab and self.diagram_tabs.currentIndex() == TAB_SECTION)
         self._refresh_section_abutment()
         # 切換橋梁時一律恢復各畫布縮放至 100%，避免前一座橋的放大倍率殘留造成比例失真
         for _za in (self.bridge_zoom, self.plan_zoom, self.pier_zoom, self.side_zoom, self.side_zoom_right):
@@ -1631,7 +1627,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _sync_flow_widgets(self):
         """依目前分頁與上/下構圖層同步水流下拉選單與各畫布的水流顯示。"""
-        if not hasattr(self, 'plan_layer_box') or not hasattr(self, 'plan_canvas'):
+        if not all(hasattr(self, k) for k in ('plan_layer_box', 'plan_canvas', 'bridge_canvas', 'pier_canvas', 'side_canvas')):
             return
         in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
         layer = str(self.plan_layer_box.currentData() or 'lower')
@@ -1752,9 +1748,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         sec_grp = self._section_group()
         self.bridge_canvas.set_component_span(self._section_component_span())
         self.bridge_canvas.overlay.component_detector = self.bridge_canvas.detect_component
+        self.bridge_canvas.overlay.snap_edges_provider = self._section_snap_edges
+        self.pier_canvas.overlay.snap_edges_provider = self._pier_snap_edges
         for sc in (self.side_canvas, self.side_canvas_right):
             sc.overlay.component_detector = (
                 lambda x, y, w, h, _c=sc: _c.detect_component(x, y, w, h, str(self.side_girder_box.currentData() or '').strip()))
+            sc.overlay.snap_edges_provider = self._side_snap_edges
         self.bridge_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
             extension_lines=exts, group_filter=sec_grp,
@@ -1815,6 +1814,64 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         for c in (self.bridge_canvas, self.plan_canvas, self.pier_canvas, self.side_canvas, self.plan_side_canvas):
             c.update()
 
+    def _on_snap_toggled(self, on: bool):
+        InteractiveAnnotationOverlay.snap_to_edges = bool(on)
+
+    def _section_snap_edges(self) -> tuple[list[float], list[float]]:
+        m = self._model
+        fw = float(m.full_width or m.allocated_width or 8.5)
+        xs = [0.0, fw]
+        if 0.01 < float(m.railing_width or 0.0) < fw / 2.0:
+            xs.extend([float(m.railing_width), fw - float(m.railing_width)])
+        for g in (m.flat_girders_cad() or ()):
+            cx = float(g.get('center_x_m') or 0.0)
+            w = float(g.get('width_m') or 0.35)
+            xs.extend([cx - w / 2.0, cx + w / 2.0])
+            spec = m.pci_spec
+            if m.is_widened and m.segments:
+                sg = next((s for s in m.segments if s.index == int(g.get('segment') or 1)), None)
+                spec = sg.pci_spec if sg is not None else None
+            if spec:
+                for k_f in ('GBF', 'GTF'):
+                    fv = float(spec.get(k_f) or 0.0) / 100.0
+                    if fv > 0.05:
+                        xs.extend([cx - fv / 2.0, cx + fv / 2.0])
+        gh = float(m.girder_height or 0.0)
+        dt = float(m.deck_thickness or 0.25)
+        rh = float(m.railing_height or 0.0)
+        ys = [0.0, gh, gh + dt, gh + dt + rh]
+        return xs, ys
+
+    def _side_snap_edges(self) -> tuple[list[float], list[float]]:
+        pm = self._plan_model
+        m = self._model
+        sl = float(getattr(pm, 'span_length_m', 0.0) or 15.0)
+        gy0 = float(getattr(pm, 'girder_y0_m', 0.0) or 0.0)
+        gy1 = float(getattr(pm, 'girder_y1_m', sl) or sl)
+        xs = [0.0, sl, gy0, gy1]
+        for d in (getattr(pm, 'diaphragms', None) or ()):
+            ht = max(0.05, float(d.thickness_m or 0.2) / 2.0)
+            xs.extend([max(gy0, float(d.y_center_m) - ht), min(gy1, float(d.y_center_m) + ht)])
+        gh = float(m.girder_height or 0.0)
+        dt = float(m.deck_thickness or 0.25)
+        rh = float(m.railing_height or 0.0)
+        ys = [0.0, gh, gh + dt, gh + dt + rh]
+        return xs, ys
+
+    def _pier_snap_edges(self) -> tuple[list[float], list[float]]:
+        pm = getattr(self, '_pier_model', None)
+        fw = float(self._model.full_width or 8.5)
+        xs = [0.0, fw]
+        ys = [0.0]
+        if pm is not None:
+            xs.extend([float(pm.cap_x_left), float(pm.cap_x_left + pm.cap_width_m)])
+            for sh in (getattr(pm, 'shafts', None) or ()):
+                xs.extend([float(sh.x_left), float(sh.x_right)])
+            ph = float(getattr(pm, 'pier_height_m', 0.0) or 0.0)
+            ch = float(getattr(pm, 'cap_height_m', 0.0) or 0.0)
+            ys.extend([max(0.0, ph - ch), ph])
+        return xs, ys
+
     def _on_annotations_changed_internal(self, items):
         self._refresh_plan_pages()
         self.layout_composer.set_output_groups(output_groups_of(items))
@@ -1842,6 +1899,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             cantilever_m=float(sec.cantilever_width or 0.0),
             span_length_m=span_l,
             girder_code=girder_code,
+            plan_model=self._plan_model,
         )
         return [(a.target_no or a.id, x, z, w, h, a.id) for a, x, z, w, h in strips]
 
@@ -1849,53 +1907,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         gc = str(self.side_girder_box.currentData() or '') if hasattr(self, 'side_girder_box') else ''
         self.side_canvas.set_wrap_strips(self._wrap_strips_for(self.side_canvas.side(), gc))
         self.side_canvas_right.set_wrap_strips(self._wrap_strips_for('right', gc))
-        self._sync_plan_side_preview()
-
-    def _on_plan_side_toggled(self, checked: bool):
-        if checked and self._plan_side_manual == 'hidden':
-            self._plan_side_manual = ''
-        elif not checked:
-            self._plan_side_manual = 'hidden'
-        self._sync_plan_side_preview()
-
-    def _set_plan_side_manual(self, mode: str):
-        self._plan_side_manual = mode
-        if hasattr(self, 'plan_side_toggle_btn'):
-            self.plan_side_toggle_btn.blockSignals(True)
-            self.plan_side_toggle_btn.setChecked(mode != 'hidden')
-            self.plan_side_toggle_btn.blockSignals(False)
-        self._sync_plan_side_preview()
 
     def _sync_plan_side_preview(self):
-        """固定由「👁 同步側視」開關控制下方側視預覽顯示，點選轉角劣化僅更新內容與高亮，絕不突然撐開畫布導致失焦。"""
-        ann = self._selected_annotation()
-        pinned_on = bool(hasattr(self, 'plan_side_toggle_btn') and self.plan_side_toggle_btn.isChecked())
-        show = pinned_on and self._plan_side_manual != 'hidden' and self.diagram_tabs.currentIndex() == TAB_PLAN
-        side = 'left'
-        if show:
-            fw = float(self._plan_model.full_width_m or self._model.full_width or 8.5)
-            code = str(ann.component_code or '') if ann is not None else ''
-            girder_codes = {g.code for g in (self._plan_model.girders or [])}
-            on_any_girder = bool(code) and code in girder_codes
-            if hasattr(self, 'plan_side_open_btn'):
-                self.plan_side_open_btn.setVisible(on_any_girder)
-                if on_any_girder:
-                    self.plan_side_open_btn.setText(f'📐 標註 {code} 左/右側視圖')
-            if self._plan_side_manual in ('left', 'right'):
-                side = self._plan_side_manual
-            elif ann is not None and ann.view == VIEW_PLAN:
-                cx = ann.x + ann.width / 2.0
-                side = 'left' if cx <= fw / 2.0 else 'right'
-                if side == 'left' and ann.wrap_left_m <= 0 and ann.wrap_right_m > 0 and abs(cx - fw / 2.0) < 0.5:
-                    side = 'right'
-                elif side == 'right' and ann.wrap_right_m <= 0 and ann.wrap_left_m > 0 and abs(cx - fw / 2.0) < 0.5:
-                    side = 'left'
-            self.plan_side_canvas.set_side(side)
-            self.plan_side_canvas.set_wrap_strips(
-                self._wrap_strips_for(side),
-                highlight=(ann.id if ann is not None else ''),
-            )
-            self.plan_side_l_btn.setChecked(side == 'left')
-            self.plan_side_r_btn.setChecked(side == 'right')
-        self.plan_side_wrap.setVisible(show)
-        self.plan_side_canvas.setVisible(show)
+        """v4.40.003：已移除平面圖下方同步側視預覽，保留空方法相容既有呼叫。"""
+        return

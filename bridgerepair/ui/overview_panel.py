@@ -880,6 +880,7 @@ class OverviewPanel(QWidget):
         """右欄：即時工程製圖區及其訊號連接、Ctrl+Shift+D 放大快捷鍵。"""
         self.section_diagram = SectionDiagramWidget()
         self.section_diagram.span_index_changed.connect(lambda _si: self._refresh_plan_and_pier_views())
+        self.section_diagram.plan_pci_flange_changed.connect(lambda _f: self._refresh_plan_and_pier_views())
         self.section_diagram.maximize_toggled.connect(self.toggle_diagram_maximized)
         self.section_diagram.detach_toggled.connect(self.toggle_diagram_detached)
         self.section_diagram.annotations_changed.connect(self.annotations_changed)
@@ -2517,6 +2518,7 @@ class OverviewPanel(QWidget):
             span_index=si,
             span_count=span_count,
             span_lengths=span_lengths,
+            pci_flange=self.section_diagram.plan_pci_flange(),
             **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
         )
         self.section_diagram.set_plan_model(plan_model, span_lengths)

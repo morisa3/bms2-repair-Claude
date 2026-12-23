@@ -31,7 +31,14 @@ from ..annotations import (
 )
 from .. import cad_photos
 from ..abutment import abutment_anti_fall_blocks, compute_abutment_model, plan_support_kwargs
-from ..diaphragm import DeckPlanModel, compute_deck_plan_model, end_cantilever_diaphragms, end_diaphragm_tags
+from ..diaphragm import (
+    PCI_FLANGE_GBF,
+    DeckPlanModel,
+    compute_deck_plan_model,
+    end_cantilever_diaphragms,
+    end_diaphragm_tags,
+    infer_pci_flange_mode,
+)
 from ..pier import PierModel, compute_pier_model, max_anti_fall_height, resolve_pier_spec, parse_clearance_m
 from ..section import (
     compute_section_model,
@@ -415,8 +422,8 @@ class _SheetBuilder:
         cross_skip_plan: dict[tuple[int, int, str], set[str]] = {}
         cross_skip_side: dict[tuple[int, int, str], set[str]] = {}
 
-        # 各跨平面模型（出圖排版可分別插入 S1、S2… 的上構／下構平面與側視圖）
-        _plans: dict[int, DeckPlanModel] = {1: plan}
+        # 各跨平面模型（出圖排版可分別插入 S1、S2… 的上構／下構平面與側視圖；預力 I 梁依構件分組快取 GBF／GTF）
+        _plans: dict[tuple[int, str], DeckPlanModel] = {(1, PCI_FLANGE_GBF): plan}
         support_kw = plan_support_kwargs(abut, pier.cap_short_m if pier is not None else None)
         crossover_txt = str(excel_values.get('crossover') or '').strip()
 
@@ -646,16 +653,17 @@ class _SheetBuilder:
         finally:
             self._clear_page_ctx()
 
-    def _plan_of(self, ref: int) -> DeckPlanModel:
+    def _plan_of(self, ref: int, *, pci_flange: str = PCI_FLANGE_GBF) -> DeckPlanModel:
         _plans, excel_values, sec, span_count = self._plans, self.excel_values, self.sec, self.span_count
         span_lengths, support_kw = self.span_lengths, self.support_kw
         r = max(1, min(span_count, int(ref or 1)))
-        if r not in _plans:
-            _plans[r] = compute_deck_plan_model(
+        key = (r, pci_flange or PCI_FLANGE_GBF)
+        if key not in _plans:
+            _plans[key] = compute_deck_plan_model(
                 sec, excel_values.get('diaphragm_data'), span_index=r, span_count=span_count,
-                span_lengths=span_lengths, **support_kw,
+                span_lengths=span_lengths, pci_flange=key[1], **support_kw,
             )
-        return _plans[r]
+        return _plans[key]
 
     def _visible_blocks(self, kind: str):
         active_plan, span_count = self.active_plan, self.span_count
@@ -777,13 +785,15 @@ class _SheetBuilder:
                 view_anns=up_anns_b, title_text=t_up, pm=pm_up, view_kind=VIEW_PLAN_UPPER,
             )
 
-        # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉與非等比縮放）──
+        # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉與非等比縮放；預力 I 梁依構件分組切換 GBF／GTF）──
         if not active_plan.blocks_of(BLOCK_PLAN_LOWER):
-            _draw_deck_plan(msp, plan, 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k,
+            fb_flange = infer_pci_flange_mode('', [a for a in anns if a.view == VIEW_PLAN and a.span_index == 1])
+            _draw_deck_plan(msp, self._plan_of(1, pci_flange=fb_flange), 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k,
                             flow_direction=flow_dir_lo, flow_offset_rel=flow_off, crossover=crossover_txt, ext_lines=ext_lines)
         for blk_lo in self._visible_blocks(BLOCK_PLAN_LOWER):
-            pm_lo = self._plan_of(blk_lo.ref_no)
-            lo_anns_b = [a for a in self._anns_for(blk_lo) if a.view == VIEW_PLAN and a.span_index == pm_lo.span_index]
+            lo_anns_b = [a for a in self._anns_for(blk_lo) if a.view == VIEW_PLAN and a.span_index == max(1, min(self.span_count, int(blk_lo.ref_no or 1)))]
+            flange_lo = infer_pci_flange_mode(blk_lo.group, lo_anns_b)
+            pm_lo = self._plan_of(blk_lo.ref_no, pci_flange=flange_lo)
             t_lo = self._title_for(blk_lo) or f'橋面板平面圖 (第{pm_lo.span_index}跨)'
             self._place_rotatable_plan(
                 f'{block_name}-PLAN_LOWER_S{blk_lo.ref_no}{self._gid(blk_lo)}',
@@ -884,8 +894,9 @@ class _SheetBuilder:
         else:
             cur_y = oy
             tot_sl = 0.0
+            full_flange = infer_pci_flange_mode(blk_ref.group if blk_ref is not None else '', [a for a in all_anns if a.view == VIEW_PLAN])
             for s_i in range(1, span_count + 1):
-                pm_i = self._plan_of(s_i)
+                pm_i = self._plan_of(s_i, pci_flange=full_flange)
                 sl_i = max(3.0, float(pm_i.span_length_m or span_len))
                 _draw_deck_plan(
                     target, pm_i, ox, cur_y, all_anns, scale=scale, k=k,
