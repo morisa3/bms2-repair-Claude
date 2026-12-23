@@ -39,6 +39,7 @@ def _clean_copied_text(text: str) -> str:
 class CompareView(QWidget):
     download_requested = Signal()
     photo_copied = Signal(str)
+    detach_toggled = Signal()         # 切換「拆到副螢幕（獨立視窗）」／「收回主視窗」
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -80,7 +81,11 @@ class CompareView(QWidget):
         self.export_btn.setToolTip('存成獨立 HTML 檔，可用瀏覽器開啟或列印成 PDF')
         self.export_btn.clicked.connect(self.export_html)
 
-        for btn in (self.copy_sel_btn, self.download_button, self.folder_button, self.export_btn):
+        self.detach_btn = QPushButton()
+        self.detach_btn.clicked.connect(self.detach_toggled)
+        self.set_detached_state(False)
+
+        for btn in (self.copy_sel_btn, self.download_button, self.folder_button, self.export_btn, self.detach_btn):
             top_lay.addWidget(btn)
         root.addWidget(top_card)
 
@@ -159,6 +164,15 @@ class CompareView(QWidget):
 
         self._sync_header_and_combo()
         self.render()
+
+    def set_detached_state(self, detached: bool):
+        """更新「拆到副螢幕／收回主視窗」按鈕文字與提示。"""
+        if detached:
+            self.detach_btn.setText('↩ 收回主視窗')
+            self.detach_btn.setToolTip('關閉獨立視窗，將比對資料收回主視窗')
+        else:
+            self.detach_btn.setText('🗗 拆到副螢幕')
+            self.detach_btn.setToolTip('將前後期並排比對表拆出為獨立視窗並自動移至副螢幕（主視窗可同時製圖標註，切換橋梁時同步更新）')
 
     def set_data(self, data, title: str = ''):
         self.data, self.title = data, title
@@ -436,4 +450,5 @@ class CompareView(QWidget):
     def release(self):
         if self._popup is not None:
             self._popup.close()
+            self._popup.deleteLater()
             self._popup = None

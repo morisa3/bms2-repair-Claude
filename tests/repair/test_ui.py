@@ -117,6 +117,31 @@ def test_main_window_offline(tmp_path, profile):
         assert window.overview_panel.bridge_list.item(1).text() == '四湖N40'
         assert '本機照片 3 張' in window.compare.info_label.text()
 
+        # v4.70 比對資料拆到副螢幕：主視窗切到繪圖工作，切橋同步、篩選保留；關閉視窗收回，可與照片視窗並用
+        cv = window.compare
+        window.switch_workspace_track('compare')
+        cv.search_edit.setText('主梁')
+        cv.detach_btn.click()
+        win = window._detached_compare_win
+        assert win.isVisible() and cv.isVisible() and cv.window() is win and '收回' in cv.detach_btn.text()
+        assert window._active_track == 'draw' and window.tabs.currentWidget() is window.overview_panel
+        assert '四湖N40' in win.windowTitle()
+        window.detach_own_photos()
+        assert window.is_compare_detached() and window.is_own_photos_detached()
+        window.reattach_own_photos()
+        window.select_bridge(window.bridges[0])
+        assert window.bridges[0].name in win.windowTitle() and '尚未建檔' in cv.info_label.text()
+        window.select_bridge(target)
+        pump(100)
+        assert '本機照片 3 張' in cv.info_label.text()
+        window.switch_workspace_track('compare')
+        assert not cv.window() is window and window._compare_detached_page.isVisible()
+        win.close()
+        assert not window.is_compare_detached() and cv.window() is window and cv.isVisible()
+        assert cv.search_edit.text() == '主梁' and '拆到副螢幕' in cv.detach_btn.text()
+        cv.search_edit.clear()
+        window.switch_workspace_track('basic')
+
         # 檔案總管模式：初始停留在捷徑根資料夾（顯示「北港」資料夾，不直接進最底層照片）
         assert any(e.name == '北港' and e.kind == 'folder' for e in window.own_explorer.entries)
         window.jump_to_current_shortcut()

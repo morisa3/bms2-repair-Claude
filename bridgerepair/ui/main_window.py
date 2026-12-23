@@ -46,7 +46,7 @@ from .main_dialogs import (
     APP_TITLE,
     ChooseBridgeDialog,
     SettingsDialog,
-    _DetachedPhotoWindow,
+    DetachedCompareWindow,
     _QuickJumpDialog,
 )
 from .site_build_actions import SiteBuildMixin
@@ -84,8 +84,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.stop_requested = False
         self._demolished = []
         self._shown_once = False
-        self._detached_photo_win: _DetachedPhotoWindow | None = None
+        self._detached_photo_win: DualScreenComparePhotosWindow | None = None
         self._detached_photo_geom = None
+        self._detached_compare_win: DetachedCompareWindow | None = None
+        self._detached_compare_geom = None
         self.build_ui()
         self.reload_links()
         self.reload_list(quiet=True, prefer_last=True)
@@ -440,7 +442,21 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.compare = CompareView()
         self.compare.download_requested.connect(lambda: self.download_photos_for([self.current] if self.current else []))
         self.compare.photo_copied.connect(self._on_compare_photo_copied)
-        self.tabs.addTab(self.compare, '📊 比對模式（離線）')
+        self.compare.detach_toggled.connect(self.toggle_compare_detached)
+
+        # 分頁容器：page 0 嵌於主視窗、page 1 拆出至副螢幕時的提示頁
+        self._compare_dock_page = QWidget()
+        self._compare_dock_lay = QVBoxLayout(self._compare_dock_page)
+        self._compare_dock_lay.setContentsMargins(0, 0, 0, 0)
+        self._compare_dock_lay.addWidget(self.compare)
+        self._compare_detached_page = self._make_detached_page(
+            '📊 「比對資料」已拆出至獨立視窗（副螢幕）',
+            '主視窗可繼續編輯與製圖標註，切換橋梁時副螢幕的比對表會同步更新；關閉獨立視窗或按下方按鈕即可收回。',
+            self._focus_detached_compare, self.reattach_compare)
+        self._compare_tab_stack = CurrentPageStack()
+        self._compare_tab_stack.addWidget(self._compare_dock_page)
+        self._compare_tab_stack.addWidget(self._compare_detached_page)
+        self.tabs.addTab(self._compare_tab_stack, '📊 比對模式（離線）')
 
     def _build_own_photos_tab(self):
         """「📷 自行拍攝照片」分頁：照片檔案總管，以及拆出至副螢幕時顯示的提示頁（兩頁以 QStackedWidget 切換）。"""
@@ -459,7 +475,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._own_dock_lay.setContentsMargins(0, 0, 0, 0)
         self._own_dock_lay.addWidget(self.own_explorer)
 
-        self._build_own_photos_detached_page()
+        self._own_detached_page = self._make_detached_page(
+            '📷 「自行拍攝照片」已拆出至獨立視窗（副螢幕）',
+            '您可於主螢幕編輯斷面尺寸與檢視比對模式，同時於副螢幕對照現場拍攝照片；關閉獨立視窗或按下方按鈕即可收回。',
+            self._focus_detached_own_photos, self.reattach_own_photos)
 
         self._own_tab_stack = CurrentPageStack()
         self._own_tab_stack.addWidget(self._own_dock_page)
@@ -500,15 +519,16 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.tabs.setCurrentWidget(self.overview_panel)
             self.overview_panel.set_workspace_mode(track)
         elif track == 'compare':
-            self.tabs.setCurrentWidget(self.compare)
+            self.tabs.setCurrentWidget(self._compare_tab_stack)
         elif track == 'photos':
             self.tabs.setCurrentWidget(self._own_tab_stack)
         self._apply_rail_styles()
 
-    def _build_own_photos_detached_page(self):
-        """照片拆出至獨立視窗時，主視窗分頁內顯示的提示卡（帶到最前／收回主視窗）。"""
-        self._own_detached_page = QWidget()
-        dp_lay = QVBoxLayout(self._own_detached_page)
+    @staticmethod
+    def _make_detached_page(title: str, hint: str, on_focus, on_reattach) -> QWidget:
+        """分頁內容拆出至獨立視窗時，主視窗分頁內顯示的提示卡（帶到最前／收回主視窗）。"""
+        page = QWidget()
+        dp_lay = QVBoxLayout(page)
         dp_lay.addStretch(1)
         dp_card = QFrame()
         dp_card.setObjectName('WelcomeCard')
@@ -516,17 +536,17 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         dcl = QVBoxLayout(dp_card)
         dcl.setContentsMargins(22, 18, 22, 18)
         dcl.setSpacing(10)
-        dp_title = QLabel('📷 「自行拍攝照片」已拆出至獨立視窗（副螢幕）')
+        dp_title = QLabel(title)
         dp_title.setStyleSheet('font-size:11pt; font-weight:bold; color:#0f2c4c; border:none;')
-        dp_hint = QLabel('您可於主螢幕編輯斷面尺寸與檢視比對模式，同時於副螢幕對照現場拍攝照片；關閉獨立視窗或按下方按鈕即可收回。')
+        dp_hint = QLabel(hint)
         dp_hint.setWordWrap(True)
         dp_hint.setStyleSheet('color:#475569; border:none;')
         dp_btns = QHBoxLayout()
         focus_btn = QPushButton('🗖 帶到最前')
-        focus_btn.clicked.connect(self._focus_detached_own_photos)
+        focus_btn.clicked.connect(on_focus)
         reattach_btn = QPushButton('↩ 收回主視窗')
         theme.primary(reattach_btn)
-        reattach_btn.clicked.connect(self.reattach_own_photos)
+        reattach_btn.clicked.connect(on_reattach)
         dp_btns.addWidget(focus_btn)
         dp_btns.addWidget(reattach_btn)
         dp_btns.addStretch()
@@ -539,6 +559,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         dp_center.addStretch()
         dp_lay.addLayout(dp_center)
         dp_lay.addStretch(2)
+        return page
 
     def _apply_site_splitter_sizes(self):
         if not self.site.isVisible():
@@ -891,6 +912,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             b.name if b else '', b.code if b else '', inventory, b.sheet if b else '',
         )
         self._update_detached_photo_title()
+        self._update_detached_compare_title()
 
     # ------------------------------------------------------------ 自行拍攝照片拆出至副螢幕
     def is_own_photos_detached(self) -> bool:
@@ -920,13 +942,13 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.dual_screen_btn.setChecked(True)
             self.dual_screen_btn.blockSignals(False)
         self._update_detached_photo_title()
-        self._place_on_secondary_screen(win)
+        self._place_on_secondary_screen(win, self._detached_photo_geom)
         win.show()
         win.raise_()
         win.activateWindow()
-        # 拆出後若原本停在「自行拍攝照片」分頁，自動切回「總覽」方便雙螢幕並用
+        # 拆出後若原本停在「自行拍攝照片」分頁，自動切到「繪圖工作」方便雙螢幕並用
         if self.tabs.currentWidget() is self._own_tab_stack:
-            self.tabs.setCurrentWidget(self.overview_panel)
+            self.switch_workspace_track('draw')
 
     def reattach_own_photos(self):
         win = self._detached_photo_win
@@ -953,11 +975,68 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.reattach_own_photos()
 
     def _focus_detached_own_photos(self):
-        if self._detached_photo_win is not None:
-            if self._detached_photo_win.isMinimized():
-                self._detached_photo_win.showNormal()
-            self._detached_photo_win.raise_()
-            self._detached_photo_win.activateWindow()
+        self._bring_to_front(self._detached_photo_win)
+
+    @staticmethod
+    def _bring_to_front(win: QWidget | None):
+        if win is not None:
+            if win.isMinimized():
+                win.showNormal()
+            win.raise_()
+            win.activateWindow()
+
+    # ------------------------------------------------------------ 比對資料拆出至副螢幕
+    def is_compare_detached(self) -> bool:
+        return self._detached_compare_win is not None
+
+    def toggle_compare_detached(self):
+        if self.is_compare_detached():
+            self.reattach_compare()
+        else:
+            self.detach_compare()
+
+    def detach_compare(self):
+        if self._detached_compare_win is not None:
+            self._focus_detached_compare()
+            return
+        win = DetachedCompareWindow()
+        win.reattach_requested.connect(self.reattach_compare)
+        self.compare.release()                 # 照片小窗改隨新視窗開啟
+        win.content_layout.addWidget(self.compare)
+        self.compare.set_detached_state(True)
+        icons.iconize_tree(win)
+        self._compare_tab_stack.setCurrentWidget(self._compare_detached_page)
+        self._detached_compare_win = win
+        self._update_detached_compare_title()
+        self._place_on_secondary_screen(win, self._detached_compare_geom)
+        win.show()
+        self._bring_to_front(win)
+        if self.tabs.currentWidget() is self._compare_tab_stack:
+            self.switch_workspace_track('draw')
+
+    def reattach_compare(self):
+        win = self._detached_compare_win
+        if win is None:
+            return
+        self._detached_compare_geom = win.geometry()
+        self._detached_compare_win = None
+        win._closing_for_exit = True
+        self.compare.release()
+        self._compare_dock_lay.addWidget(self.compare)
+        self.compare.set_detached_state(False)
+        icons.iconize_tree(self.compare)
+        self._compare_tab_stack.setCurrentWidget(self._compare_dock_page)
+        win.close()
+        win.deleteLater()
+
+    def _focus_detached_compare(self):
+        self._bring_to_front(self._detached_compare_win)
+
+    def _update_detached_compare_title(self):
+        if self._detached_compare_win is not None:
+            b = self.current
+            self._detached_compare_win.setWindowTitle(
+                f'📊 比對資料 — {b.name}（{b.sheet}）' if b is not None else f'📊 比對資料 — {APP_TITLE}')
 
     def _update_detached_photo_title(self):
         if self._detached_photo_win is None:
@@ -973,12 +1052,12 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             if hasattr(self._detached_photo_win, 'set_bridge_summary'):
                 self._detached_photo_win.set_bridge_summary('', '', {})
 
-    def _place_on_secondary_screen(self, win: QWidget):
+    def _place_on_secondary_screen(self, win: QWidget, last_geom=None):
         """若偵測到多個螢幕，自動將獨立視窗擺放至副螢幕中央（保留上次拖移位置）。"""
-        if self._detached_photo_geom is not None:
-            win.setGeometry(self._detached_photo_geom)
-            return
         screens = QGuiApplication.screens()
+        if last_geom is not None and any(s.availableGeometry().contains(last_geom.center()) for s in screens):
+            win.setGeometry(last_geom)         # 該螢幕已拔除時改重新擺放
+            return
         cur_screen = self.screen() or QGuiApplication.primaryScreen()
         secondary = next((s for s in screens if s is not cur_screen), None)
         if secondary is not None:
@@ -1210,6 +1289,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.stop_requested = True
         if self._detached_photo_win is not None:
             self.reattach_own_photos()
+        self.reattach_compare()
         if self.overview_panel.is_diagram_detached():
             self.overview_panel.reattach_diagram()
         if self.site.isVisible():

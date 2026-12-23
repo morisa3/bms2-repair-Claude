@@ -1,4 +1,4 @@
-"""主視窗使用的對話框：選擇系統橋梁、設定、照片獨立視窗、快速跳至橋梁（由 main_window.py 拆出）。"""
+"""主視窗使用的對話框：選擇系統橋梁、設定、比對資料獨立視窗、快速跳至橋梁（由 main_window.py 拆出）。"""
 from __future__ import annotations
 
 
@@ -189,15 +189,15 @@ class SettingsDialog(QDialog):
         s.photos_on_build, s.deck_on_build = self.photos_on_build.isChecked(), self.deck_on_build.isChecked()
 
 
-class _DetachedPhotoWindow(QWidget):
-    """拆出至副螢幕的「自行拍攝照片」獨立視窗（按關閉 × 自動收回主視窗分頁，不遺失瀏覽狀態）。"""
+class DetachedCompareWindow(QWidget):
+    """拆出至副螢幕的「比對資料」獨立視窗（按關閉 × 自動收回主視窗，保留篩選與捲動位置）。"""
 
     reattach_requested = Signal()
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.Window)
         self._closing_for_exit = False
-        self.setWindowTitle(f'📷 自行拍攝照片 — {APP_TITLE}')
+        self.setWindowTitle(f'📊 比對資料 — {APP_TITLE}')
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(0)
