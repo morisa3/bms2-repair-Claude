@@ -3,15 +3,16 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..core.pier import (
     DOUBLE_ROW_TYPES, PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_TYPES, PIER_WALL,
-    default_lower_cap_short_m, default_inner_anti_fall_width, default_pier_spec, normalize_pier_type, resolve_pier_spec,
+    ANTI_FALL_KEYS, default_lower_cap_short_m, default_pier_spec, normalize_pier_type, resolve_pier_spec,
 )
 from ..core.section import SectionModel, fmt_num, to_float
+from .anti_fall_form import AntiFallForm
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 
@@ -181,75 +182,12 @@ class PierEditor(QWidget):
 
     def _build_af_section(self, root):
         """防落設施區：總開關、梁間防落與左右懸臂端防落的寬高。"""
-        self.af_frame = QFrame()
-        self.af_frame.setStyleSheet(
-            'QFrame{background:#fffbeb; border:1px solid #f59e0b; border-radius:4px;}'
-            'QLabel{border:none;}'
-            'QCheckBox{border:none;}'
-        )
-        afl = QVBoxLayout(self.af_frame)
-        afl.setContentsMargins(7, 5, 7, 5)
-        afl.setSpacing(4)
-
-        af_top = QHBoxLayout()
-        self.af_cb = QCheckBox('設有防落設施（剪力榫／止震塊）')
-        self.af_cb.setStyleSheet('font-weight:bold; color:#92400e;')
-        self.af_cb.toggled.connect(self._on_af_toggled)
-        af_top.addWidget(self.af_cb)
-        af_top.addStretch(1)
-        afl.addLayout(af_top)
-
-        self.af_body = QWidget()
-        afg = QGridLayout(self.af_body)
-        afg.setContentsMargins(2, 2, 2, 2)
-        afg.setHorizontalSpacing(6)
-        afg.setVerticalSpacing(4)
-
-        # Row 0: 梁間防落（寬度預設為梁與梁間板寬）
-        self.inner_af_cb = QCheckBox('梁間防落')
-        self.inner_af_cb.setToolTip('於各相鄰主梁之間的帽梁頂面繪製防落塊，寬度預設＝梁與梁間板寬')
-        self.inner_af_cb.toggled.connect(self._on_any_changed)
-        self.inner_af_w_edit = self._num_edit('', '留空＝自動套用「梁與梁間板寬(m)」，亦可手動覆寫')
-        self.inner_af_w_edit.setPlaceholderText('預設=板寬')
-        self.inner_af_w_edit.setMaximumWidth(86)
-        self.inner_af_h_edit = self._num_edit('0.40', '梁間防落高度（m）')
-        self.inner_af_note = QLabel('')
-        self.inner_af_note.setStyleSheet('color:#78350f; font-size:9pt;')
-
-        afg.addWidget(self.inner_af_cb, 0, 0)
-        afg.addWidget(QLabel('寬(m)'), 0, 1)
-        afg.addWidget(self.inner_af_w_edit, 0, 2)
-        afg.addWidget(QLabel('高(m)'), 0, 3)
-        afg.addWidget(self.inner_af_h_edit, 0, 4)
-        afg.addWidget(self.inner_af_note, 0, 5)
-
-        # Row 1: 左懸臂端防落（手動輸入寬高）
-        self.lc_af_cb = QCheckBox('左懸臂端有防落')
-        self.lc_af_cb.setToolTip('勾選後於最左主梁接懸臂板側繪製防落塊，手動輸入寬與高')
-        self.lc_af_cb.toggled.connect(self._on_any_changed)
-        self.lc_af_w_edit = self._num_edit('0.30', '左懸臂端防落寬度（m）')
-        self.lc_af_h_edit = self._num_edit('0.40', '左懸臂端防落高度（m）')
-        afg.addWidget(self.lc_af_cb, 1, 0)
-        afg.addWidget(QLabel('寬(m)'), 1, 1)
-        afg.addWidget(self.lc_af_w_edit, 1, 2)
-        afg.addWidget(QLabel('高(m)'), 1, 3)
-        afg.addWidget(self.lc_af_h_edit, 1, 4)
-
-        # Row 2: 右懸臂端防落（手動輸入寬高）
-        self.rc_af_cb = QCheckBox('右懸臂端有防落')
-        self.rc_af_cb.setToolTip('勾選後於最右主梁接懸臂板側繪製防落塊，手動輸入寬與高')
-        self.rc_af_cb.toggled.connect(self._on_any_changed)
-        self.rc_af_w_edit = self._num_edit('0.30', '右懸臂端防落寬度（m）')
-        self.rc_af_h_edit = self._num_edit('0.40', '右懸臂端防落高度（m）')
-        afg.addWidget(self.rc_af_cb, 2, 0)
-        afg.addWidget(QLabel('寬(m)'), 2, 1)
-        afg.addWidget(self.rc_af_w_edit, 2, 2)
-        afg.addWidget(QLabel('高(m)'), 2, 3)
-        afg.addWidget(self.rc_af_h_edit, 2, 4)
-        afg.setColumnStretch(5, 1)
-
-        afl.addWidget(self.af_body)
-        root.addWidget(self.af_frame)
+        self.af_form = AntiFallForm('帽梁', parent=self)
+        self.af_form.changed.connect(self._on_any_changed)
+        for name in ('af_cb', 'af_body', 'inner_af_cb', 'inner_af_w_edit', 'inner_af_h_edit',
+                     'lc_af_cb', 'lc_af_w_edit', 'lc_af_h_edit', 'rc_af_cb', 'rc_af_w_edit', 'rc_af_h_edit'):
+            setattr(self, name, getattr(self.af_form, name))
+        root.addWidget(self.af_form)
 
     def _num_edit(self, default: str, tip: str) -> QLineEdit:
         ed = QLineEdit(default, self)
@@ -412,38 +350,7 @@ class PierEditor(QWidget):
         self.brk_v_edit.setText(fmt_num(bv, 2) if (bv and bv > 0) else '')
         self.brk_v_edit.setEnabled(self.brk_v_cb.isChecked())
 
-        has_af = bool(self._spec.get('has_anti_fall', False))
-        self.af_cb.setChecked(has_af)
-        self.af_body.setVisible(has_af)
-
-        self.inner_af_cb.setChecked(bool(self._spec.get('inner_af_enabled', True)))
-        raw_iw = to_float(self._spec.get('inner_af_width_m'))
-        self.inner_af_w_edit.setText(fmt_num(raw_iw, 2) if (raw_iw and raw_iw > 0) else '')
-        self.inner_af_h_edit.setText(fmt_num(self._spec.get('inner_af_height_m') or 0.40, 2))
-        def_w = default_inner_anti_fall_width(self._sec)
-        if def_w > 0:
-            self.inner_af_w_edit.setPlaceholderText(f'板寬 {fmt_num(def_w, 2)}')
-            self.inner_af_note.setText(f'（留空＝板寬 {fmt_num(def_w, 2)} m）')
-        else:
-            self.inner_af_w_edit.setPlaceholderText('預設=板寬')
-            self.inner_af_note.setText('（留空＝預設梁間板寬）')
-
-        lc_on = bool(self._spec.get('left_cant_af_enabled', False))
-        self.lc_af_cb.setChecked(lc_on)
-        self.lc_af_w_edit.setText(fmt_num(self._spec.get('left_cant_af_width_m') or 0.30, 2))
-        self.lc_af_h_edit.setText(fmt_num(self._spec.get('left_cant_af_height_m') or 0.40, 2))
-        self.lc_af_w_edit.setEnabled(lc_on)
-        self.lc_af_h_edit.setEnabled(lc_on)
-
-        rc_on = bool(self._spec.get('right_cant_af_enabled', False))
-        self.rc_af_cb.setChecked(rc_on)
-        self.rc_af_w_edit.setText(fmt_num(self._spec.get('right_cant_af_width_m') or 0.30, 2))
-        self.rc_af_h_edit.setText(fmt_num(self._spec.get('right_cant_af_height_m') or 0.40, 2))
-        self.rc_af_w_edit.setEnabled(rc_on)
-        self.rc_af_h_edit.setEnabled(rc_on)
-
-        self.inner_af_w_edit.setEnabled(self.inner_af_cb.isChecked())
-        self.inner_af_h_edit.setEnabled(self.inner_af_cb.isChecked())
+        self.af_form.load(self._spec, self._sec)
 
         pier_cnt = max(0, self._span_count - 1)
         if pier_cnt == 0:
@@ -456,7 +363,6 @@ class PierEditor(QWidget):
 
     def _collect_and_emit(self):
         ptype = normalize_pier_type(self.type_box.currentText())
-        raw_iw = to_float(self.inner_af_w_edit.text())
         self._spec = {
             'v': 1,
             'pier_type': ptype,
@@ -477,16 +383,7 @@ class PierEditor(QWidget):
             'col_spacing_m': to_float(self.col_sp_edit.text()) or 0.0,
             'has_footing': bool(self.footing_cb.isChecked()),
             'has_tie_beam': bool(self.tie_cb.isChecked()),
-            'has_anti_fall': bool(self.af_cb.isChecked()),
-            'inner_af_enabled': bool(self.inner_af_cb.isChecked()),
-            'inner_af_width_m': fmt_num(raw_iw, 3) if (raw_iw and raw_iw > 0) else '',
-            'inner_af_height_m': to_float(self.inner_af_h_edit.text()) or 0.40,
-            'left_cant_af_enabled': bool(self.lc_af_cb.isChecked()),
-            'left_cant_af_width_m': to_float(self.lc_af_w_edit.text()) or 0.30,
-            'left_cant_af_height_m': to_float(self.lc_af_h_edit.text()) or 0.40,
-            'right_cant_af_enabled': bool(self.rc_af_cb.isChecked()),
-            'right_cant_af_width_m': to_float(self.rc_af_w_edit.text()) or 0.30,
-            'right_cant_af_height_m': to_float(self.rc_af_h_edit.text()) or 0.40,
+            **self.af_form.collect(),
             'break_h_on': bool(self.brk_h_cb.isChecked()),
             'break_h_m': fmt_num(to_float(self.brk_h_edit.text()), 3) if (to_float(self.brk_h_edit.text()) or 0) > 0 else '',
             'break_v_on': bool(self.brk_v_cb.isChecked()),
@@ -513,9 +410,7 @@ class PierEditor(QWidget):
             has_anti_fall_hint=self.af_cb.isChecked(),
         )
         for keep_k in (
-            'has_anti_fall', 'inner_af_enabled', 'inner_af_width_m', 'inner_af_height_m',
-            'left_cant_af_enabled', 'left_cant_af_width_m', 'left_cant_af_height_m',
-            'right_cant_af_enabled', 'right_cant_af_width_m', 'right_cant_af_height_m',
+            'has_anti_fall', *ANTI_FALL_KEYS,
             'bearing_height_m', 'cap_short_m', 'cap_split', 'lower_cap_short_m', 'lower_cap_height_m', 'break_h_on', 'break_h_m', 'break_v_on', 'break_v_m',
         ):
             fresh[keep_k] = self._spec.get(keep_k, fresh[keep_k])
@@ -527,21 +422,9 @@ class PierEditor(QWidget):
             self._loading = False
         self.spec_changed.emit(dict(self._spec))
 
-    def _on_af_toggled(self, checked: bool):
-        if self._loading:
-            return
-        self.af_body.setVisible(checked)
-        self._collect_and_emit()
-
     def _on_any_changed(self, *_args):
         if self._loading:
             return
-        self.inner_af_w_edit.setEnabled(self.inner_af_cb.isChecked())
-        self.inner_af_h_edit.setEnabled(self.inner_af_cb.isChecked())
-        self.lc_af_w_edit.setEnabled(self.lc_af_cb.isChecked())
-        self.lc_af_h_edit.setEnabled(self.lc_af_cb.isChecked())
-        self.rc_af_w_edit.setEnabled(self.rc_af_cb.isChecked())
-        self.rc_af_h_edit.setEnabled(self.rc_af_cb.isChecked())
         self.brk_h_edit.setEnabled(self.brk_h_cb.isChecked())
         self.brk_v_edit.setEnabled(self.brk_v_cb.isChecked())
         self._collect_and_emit()

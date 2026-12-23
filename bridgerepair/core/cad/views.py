@@ -523,7 +523,7 @@ def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: 
             if g.get('kind') != KIND_PCI:
                 bw *= 0.7
             _rect(msp, ox + float(g['center_x_m']) - bw / 2.0, seat_y, bw, abut.bearing_h, layer='4')
-    # 防落設施（位置沿用橋墩防落設定；防落＋橫隔梁總高不超過梁高＋支承高）
+    # 防落設施（防落＋橫隔梁總高不超過梁高＋支承高）
     if abut.has_anti_fall and af_blocks:
         cap = max_anti_fall_height(g_h, abut.bearing_h, d_h)
         for b in af_blocks:

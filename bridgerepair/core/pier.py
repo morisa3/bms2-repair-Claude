@@ -363,6 +363,14 @@ def default_lower_cap_short_m(upper_short_m: float, col_rows: int, row_spacing_m
     return round(w, 2)
 
 
+# 防落位置與寬高的設計參數（橋墩、橋台共用同一組欄位）
+ANTI_FALL_KEYS = (
+    'inner_af_enabled', 'inner_af_width_m', 'inner_af_height_m',
+    'left_cant_af_enabled', 'left_cant_af_width_m', 'left_cant_af_height_m',
+    'right_cant_af_enabled', 'right_cant_af_width_m', 'right_cant_af_height_m',
+)
+
+
 def default_pier_spec(
     sec: SectionModel,
     *,

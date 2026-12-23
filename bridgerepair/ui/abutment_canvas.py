@@ -1,4 +1,4 @@
-"""橋台立面圖（縱向剖面）與橫斷面／平面／側視圖共用的橋台繪製工具（純 QPainter）。
+"""橋台側視圖（縱向剖面）與橫斷面／平面／側視圖共用的橋台繪製工具（純 QPainter）。
 
 立面圖方向：左側為跨徑側（主梁、橋面板），右側為背填土；橋座寬（B2／B2+B3）在左、背牆（30／B4）在右。
 地面以下基礎不全畫，畫到地面下約 0.6m 以折斷線收尾。
@@ -212,7 +212,7 @@ def draw_profile_mapped(p: QPainter, abut: AbutmentModel, map_xy, *, fill: QColo
 
 
 class AbutmentElevationCanvas(QWidget):
-    """橋台立面圖（縱向剖面）：橋台型式外形、橋座／背牆／外緣突出尺寸、主梁與支承、頭尾橫隔梁、防落設施。"""
+    """橋台側視圖（縱向剖面）：橋台型式外形、橋座／背牆／外緣突出尺寸、主梁與支承、頭尾橫隔梁、防落設施。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -231,7 +231,7 @@ class AbutmentElevationCanvas(QWidget):
         self._abut = abut
         self._diaph_thk = max(0.15, float(diaphragm_thickness_m or 0.30))
         self._diaph_h = float(diaphragm_height_m) if diaphragm_height_m is not None else 0.0   # <0＝無端橫隔梁
-        self._af_h = max(0.15, float(af_height_m or 0.40))
+        self._af_h = max(0.15, float(af_height_m)) if af_height_m > 0 else 0.0      # 0＝未選防落位置，不畫
         self._support_label = support_label or '橋台 A1'
         self.update()
 
@@ -265,7 +265,7 @@ class AbutmentElevationCanvas(QWidget):
         p.setPen(OUTLINE)
         af_t = '＋防落設施' if a.has_anti_fall else ''
         p.drawText(QPointF(rect.left() + 10, rect.top() + 19),
-                   f'橋台立面圖（{self._support_label}・{a.abut_type}{af_t}）')
+                   f'橋台側視圖（{self._support_label}・{a.abut_type}{af_t}）')
         self._draw_legend(p, rect)
         st.a = a
 
@@ -387,7 +387,7 @@ class AbutmentElevationCanvas(QWidget):
             p.restore()
 
         # 防落設施（梁間剪力榫，位於橋座頂、端橫隔梁前方）
-        if a.has_anti_fall:
+        if a.has_anti_fall and self._af_h > 0:
             d_used = (self._diaph_h if self._diaph_h > 0 else a.girder_depth) if (not a.is_slab and self._diaph_h >= 0) else 0.0
             af_h = min(self._af_h, max_anti_fall_height(a.girder_depth, a.bearing_h, d_used))
             lp = a.ledge_proj if a.ledge_on else 0.0

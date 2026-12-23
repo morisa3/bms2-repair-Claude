@@ -1,11 +1,12 @@
 """基本資料頁專用的精簡幾何預覽區（BasicPreviewWidget）。
 
-與「📐 繪圖工作」的完整 SectionDiagramWidget 分離，僅提供純檢視用途的 5 個分頁：
+與「📐 繪圖工作」的完整 SectionDiagramWidget 分離，僅提供純檢視用途的 6 個分頁：
 - 0: 📐 橫斷面圖（不含橋台，即時檢核全寬／淨寬／護欄／主梁／懸臂配置）
 - 1: 🗺 橋跨平面圖（即時檢核跨徑與橫隔梁配置）
-- 2: 🏗 橋台立面圖（v2.26 獨立橋台縱向剖面檢視，支援「看橋台圖」按鈕直達與 A1/A2 切換）
-- 3: 🏛 橋墩立面圖（多跨才顯示，支援「看橋墩圖」按鈕直達）
-- 4: 🏛 橋墩側視圖（順橋向：上／下帽梁短邊投影、單／雙排樁柱；多跨才顯示）
+- 2: 🏗 橋台立面圖（橫橋向正面：主梁、頭尾橫隔梁、支承與防落位置；支援「看橋台圖」按鈕直達與 A1/A2 切換）
+- 3: 🏗 橋台側視圖（縱向剖面：橋座、背牆與梁下淨高尺寸）
+- 4: 🏛 橋墩立面圖（多跨才顯示，支援「看橋墩圖」按鈕直達）
+- 5: 🏛 橋墩側視圖（順橋向：上／下帽梁短邊投影、單／雙排樁柱；多跨才顯示）
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.abutment import AbutmentModel
-from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms
+from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
 from ..core.pier import PierModel
 from ..core.section import SectionModel
 from .abutment_canvas import AbutmentElevationCanvas
@@ -30,7 +31,7 @@ from .zoom_area import ZoomArea
 class BasicPreviewWidget(QWidget):
     """基本資料右側精簡即時幾何預覽（無標註／排版工具干擾）。"""
 
-    TAB_SECTION, TAB_PLAN, TAB_ABUT, TAB_PIER, TAB_PIER_SIDE = range(5)
+    TAB_SECTION, TAB_PLAN, TAB_ABUT, TAB_ABUT_SIDE, TAB_PIER, TAB_PIER_SIDE = range(6)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -40,6 +41,8 @@ class BasicPreviewWidget(QWidget):
         self._diaph_h = 0.0
         self._af_h = 0.40
         self._plan: DeckPlanModel | None = None
+        self._af_blocks: list = []
+        self._end_plans: tuple[DeckPlanModel | None, DeckPlanModel | None] = (None, None)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -108,17 +111,23 @@ class BasicPreviewWidget(QWidget):
         self.plan_zoom = ZoomArea(self.plan_canvas, self)
         self.tabs.addTab(self.plan_zoom, '🗺 橋跨平面圖')
 
-        # 2. 橋台立面圖（縱向剖面）
+        # 2. 橋台立面圖（橫橋向正面，與繪圖工作的橋台立面圖同一種畫布）
+        self.abut_elev_canvas = _BridgeCrossSectionCanvas()
+        self.abut_elev_canvas.set_show_abutment(True)
+        self.abut_elev_zoom = ZoomArea(self.abut_elev_canvas, self)
+        self.tabs.addTab(self.abut_elev_zoom, '🏗 橋台立面圖')
+
+        # 3. 橋台側視圖（縱向剖面）
         self.abut_canvas = AbutmentElevationCanvas()
         self.abut_zoom = ZoomArea(self.abut_canvas, self)
-        self.tabs.addTab(self.abut_zoom, '🏗 橋台立面圖')
+        self.tabs.addTab(self.abut_zoom, '🏗 橋台側視圖')
 
-        # 3. 橋墩立面圖（含防落；單跨隱藏）
+        # 4. 橋墩立面圖（含防落；單跨隱藏）
         self.pier_canvas = PierElevationCanvas()
         self.pier_zoom = ZoomArea(self.pier_canvas, self)
         self.tabs.addTab(self.pier_zoom, '🏛 橋墩立面圖')
 
-        # 4. 橋墩側視圖（順橋向）
+        # 5. 橋墩側視圖（順橋向）
         self.pier_side_canvas = PierSideCanvas()
         self.pier_side_zoom = ZoomArea(self.pier_side_canvas, self)
         self.tabs.addTab(self.pier_side_zoom, '🏛 橋墩側視圖')
@@ -129,7 +138,7 @@ class BasicPreviewWidget(QWidget):
 
     def _active_zoom(self) -> ZoomArea:
         idx = self.tabs.currentIndex()
-        return (self.sec_zoom, self.plan_zoom, self.abut_zoom, self.pier_zoom, self.pier_side_zoom)[max(0, min(4, idx))]
+        return (self.sec_zoom, self.plan_zoom, self.abut_elev_zoom, self.abut_zoom, self.pier_zoom, self.pier_side_zoom)[max(0, min(5, idx))]
 
     def _step_zoom(self, delta: float):
         za = self._active_zoom()
@@ -139,15 +148,16 @@ class BasicPreviewWidget(QWidget):
         self._active_zoom().set_zoom(1.0)
 
     def _on_tab_changed(self, idx: int):
-        self.abut_end_box.setVisible(idx == self.TAB_ABUT)
+        self.abut_end_box.setVisible(idx in (self.TAB_ABUT, self.TAB_ABUT_SIDE))
         self.show_diaph_cb.setVisible(idx == self.TAB_SECTION)
         self.show_detail_cb.setVisible(idx == self.TAB_SECTION)
 
     def set_abut_tab_visible(self, visible: bool):
-        """箱涵沒有橋台：隱藏橋台立面圖分頁。"""
-        if not visible and self.tabs.currentIndex() == self.TAB_ABUT:
+        """箱涵沒有橋台：隱藏橋台立面圖與側視圖分頁。"""
+        if not visible and self.tabs.currentIndex() in (self.TAB_ABUT, self.TAB_ABUT_SIDE):
             self.tabs.setCurrentIndex(self.TAB_SECTION)
         self.tabs.setTabVisible(self.TAB_ABUT, bool(visible))
+        self.tabs.setTabVisible(self.TAB_ABUT_SIDE, bool(visible))
 
     def set_pier_tab_visible(self, visible: bool):
         """單跨沒有橋墩：隱藏橋墩立面圖與側視圖分頁。"""
@@ -165,6 +175,7 @@ class BasicPreviewWidget(QWidget):
         self.sec_canvas.set_model(model)
         self.sec_canvas.set_show_abutment(False)
         self.girder_detail.set_model(model)
+        self.abut_elev_canvas.set_model(model)
         self._refresh_abut()
 
     def set_plan_model(self, plan_model: DeckPlanModel):
@@ -172,8 +183,8 @@ class BasicPreviewWidget(QWidget):
         self.plan_canvas.set_model(plan_model)
         end_d = [d for d in (plan_model.diaphragms or []) if getattr(d, 'is_end', False)]
         if end_d:
-            self._diaph_thk = float(getattr(end_d[0], 'thickness', 0.30) or 0.30)
-            self._diaph_h = float(getattr(end_d[0], 'height', 0.0) or 0.0)
+            self._diaph_thk = float(end_d[0].thickness_m or 0.30)
+            self._diaph_h = float(end_d[0].height_m or 0.0)
         else:
             self._diaph_h = -1.0
         self.sec_canvas._diaph_h = max(0.0, self._diaph_h)
@@ -188,11 +199,28 @@ class BasicPreviewWidget(QWidget):
                                     cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
         self.pier_side_canvas.set_models(sec, pier)
 
-    def set_abutment_model(self, sec: SectionModel, abut: AbutmentModel, *, af_height_m: float = 0.40):
+    def set_abutment_model(self, sec: SectionModel, abut: AbutmentModel, *, af_blocks=None, af_height_m: float = 0.40):
         self._sec = sec
         self._abut = abut
-        self._af_h = max(0.15, float(af_height_m or 0.40))
+        self._af_blocks = list(af_blocks or [])
+        self._af_h = float(af_height_m)
         self._refresh_abut()
+
+    def set_abut_end_plans(self, first: DeckPlanModel | None, last: DeckPlanModel | None):
+        """A1（第 1 跨頭端）／A2（末跨尾端）的橋面板平面模型：頭尾橫隔梁編號與懸臂隔梁。"""
+        self._end_plans = (first, last)
+        self._refresh_abut()
+
+    def _refresh_abut_elevation(self):
+        at_start = self.abut_end_box.currentIndex() != 1
+        pm = self._end_plans[0 if at_start else 1] or self._plan
+        ends = [d for d in pm.diaphragms if d.is_end] if pm else []
+        cants = end_cantilever_diaphragms(pm, at_start=at_start)
+        self.abut_elev_canvas.set_component_span(1 if at_start else int(getattr(pm, 'span_count', 1) or 1))
+        self.abut_elev_canvas.set_abutment(
+            self._abut, self._af_blocks, float(ends[0].height_m) if ends else -1.0,
+            [(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants],
+            diaphragm_tags=end_diaphragm_tags(pm, at_start=at_start), abut_label='A1' if at_start else 'A2')
 
     def _sync_abut_label(self):
         self._refresh_abut()
@@ -206,3 +234,4 @@ class BasicPreviewWidget(QWidget):
             af_height_m=self._af_h,
             support_label=lbl,
         )
+        self._refresh_abut_elevation()

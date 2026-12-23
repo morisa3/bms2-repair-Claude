@@ -27,8 +27,8 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 
 from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
-from ..core.abutment import abutment_anti_fall_blocks, compute_abutment_model, format_abutment_spec, plan_support_kwargs
-from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m, resolve_pier_spec
+from ..core.abutment import abutment_anti_fall, compute_abutment_model, format_abutment_spec, plan_support_kwargs
+from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m
 from ..core.repair_list import BridgeRow
 from ..core.sheet_layout import callout_block_kinds
 from ..core.section import (
@@ -694,7 +694,7 @@ class OverviewPanel(QWidget):
         if is_draw:
             dtabs = self.section_diagram.diagram_tabs
             for i in range(dtabs.count()):
-                if i == 2:
+                if i == TAB_PIER:
                     sc = int(getattr(self.section_diagram._plan_model, 'span_count', 1) or 1)
                     dtabs.setTabVisible(i, sc >= 2)
                 elif i == TAB_ABUT:
@@ -2534,6 +2534,8 @@ class OverviewPanel(QWidget):
             return end_plans[s_no]
 
         self.section_diagram.set_abut_end_plans(plan_of(1), plan_of(max(1, span_count)))
+        if hasattr(self, 'basic_preview'):
+            self.basic_preview.set_abut_end_plans(plan_of(1), plan_of(max(1, span_count)))
 
         if pier_model is not None:
             self.section_diagram.set_pier_model(model, pier_model, plan_of=plan_of)
@@ -2544,19 +2546,13 @@ class OverviewPanel(QWidget):
                 af_txt = '含防落' if pier_model.has_anti_fall else '無防落'
                 p_box.set_summary(f'{pier_model.pier_type}　｜　{af_txt}　｜　墩高 {fmt_num(pier_model.pier_height_m, 2)}m')
 
-        # 4. 橋台圖：防落位置沿用橋墩防落設定（梁間／懸臂端）
-        af_blocks, af_h = [], 0.40
-        if abut_model.has_anti_fall:
-            pspec = resolve_pier_spec(model, pd_raw, site_pier_type=site_pier, clearance_m=clr_m)
-            pspec['has_anti_fall'] = True
-            pspec['bearing_height_m'] = abut_model.bearing_h
-            af_pm = compute_pier_model(model, pspec, site_pier_type=site_pier, clearance_m=clr_m,
-                                       span_count=span_count)
-            af_blocks = abutment_anti_fall_blocks(abut_model, af_pm.anti_fall_blocks)
-            af_h = max((b.height for b in af_blocks), default=0.40)
+        # 4. 橋台圖：防落位置用橋台自己的設定；尚未自訂者沿用橋墩（梁間／懸臂端）
+        if self._abut_editor is not None:
+            self._abut_editor.set_pier_af(pd_raw, has_pier)
+        af_blocks, af_h = abutment_anti_fall(model, abut_model, pd_raw, clearance_m=clr_m, span_count=span_count)
         self.section_diagram.set_abutment_model(model, abut_model, af_blocks=af_blocks, af_height_m=af_h)
         if hasattr(self, 'basic_preview'):
-            self.basic_preview.set_abutment_model(model, abut_model, af_height_m=af_h)
+            self.basic_preview.set_abutment_model(model, abut_model, af_blocks=af_blocks, af_height_m=af_h)
         a_box = self._group_boxes.get(_ABUT_GROUP)
         if a_box is not None:
             af_txt = '含防落' if abut_model.has_anti_fall else '無防落'
@@ -2593,7 +2589,9 @@ class OverviewPanel(QWidget):
         self._set_text_of_key('abutment_data', format_abutment_spec(spec))
         self._refresh_plan_and_pier_views(sync_editors=False)
         if self._diagram_visible:
-            self._show_diagram_tab(TAB_ABUT)
+            bp = getattr(self, 'basic_preview', None)
+            if not (self._workspace_mode == 'basic' and bp is not None and bp.tabs.currentIndex() == bp.TAB_ABUT_SIDE):
+                self._show_diagram_tab(TAB_ABUT)       # 正在看橋台側視圖時留在原分頁，直接看尺寸變化
         self._set_dirty(bool(self._collect_edits()))
 
     def _open_abut_diagram_tab(self):

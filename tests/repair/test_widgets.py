@@ -2621,10 +2621,10 @@ def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path
     assert icons.split_emoji('↻ 重新載入總表')[0] == 'refresh-cw'
     assert icons.split_emoji('📌 設定本橋維修資料夾…')[0] == 'map-pin'
 
-    # 2. 基本資料獨立精簡預覽（4 分頁：橫斷面／橋跨平面／橋台立面／橋墩立面）與「看橋台圖」直達
+    # 2. 基本資料獨立精簡預覽（6 分頁：橫斷面／橋跨平面／橋台立面、側視／橋墩立面、側視）與「看橋台圖」直達
     panel = OverviewPanel()
     assert isinstance(panel.basic_preview, BasicPreviewWidget)
-    assert panel.basic_preview.tabs.count() == 5
+    assert panel.basic_preview.tabs.count() == 6
     assert panel.form_toggle_btn.isHidden() and panel.folder_btn.isHidden() and panel.more_btn.isHidden()
     panel.set_workspace_mode('basic')
     assert panel._diagram_stack.currentWidget() is panel.basic_preview
@@ -2999,7 +2999,7 @@ def test_v420_culvert_hides_girder_fields_and_manual_haunch(tmp_path):
         tabs = panel.section_diagram.diagram_tabs
         return ([not panel._by_key[k].isHidden() for k in ('girder_type', 'girder_material')]
                 + [not panel._group_boxes[t].isHidden() for t in (_DIAPHRAGM_GROUP, _ABUT_GROUP)]
-                + [tabs.isTabVisible(TAB_ABUT), panel.basic_preview.tabs.isTabVisible(2)])
+                + [tabs.isTabVisible(TAB_ABUT), panel.basic_preview.tabs.isTabVisible(2) or panel.basic_preview.tabs.isTabVisible(3)])
 
     assert state() == [False] * 6 and all(not panel._by_key[k].isHidden() for k in (*haunch, *(k.replace('haunch_', 'haunch_bottom_') for k in haunch)))
     panel.set_workspace_mode('draw')

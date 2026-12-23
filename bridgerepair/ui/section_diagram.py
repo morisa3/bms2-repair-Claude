@@ -1182,6 +1182,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         warns = list(abut.warnings)
         ends = [d for d in self._plan_model.diaphragms if d.is_end] if self._plan_model else []
         d_h = float(ends[0].height_m) if ends else -1.0
+        if abut.has_anti_fall and not af_blocks and abut.af_spec:
+            warns.append('已勾選防落設施，但沒有可畫的位置，請勾選梁間或懸臂端')
         if abut.has_anti_fall and af_blocks:
             cap = max_anti_fall_height(abut.girder_depth, abut.bearing_h, max(0.0, d_h))
             if af_height_m > cap + 1e-6:

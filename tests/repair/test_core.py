@@ -1427,8 +1427,8 @@ def test_abutment_anti_fall_height_editable():
     a1 = ab.compute_abutment_model(sec, {'has_anti_fall': True, 'af_height_cm': 55}, clearance_m=3.0)
     assert a1.af_height == 0.55
     pm = pr.compute_pier_model(sec, {'has_anti_fall': True}, clearance_m=3.0, span_count=2)
-    assert all(b.height == 0.55 for b in ab.abutment_anti_fall_blocks(a1, pm.anti_fall_blocks))
-    assert [b.height for b in ab.abutment_anti_fall_blocks(a0, pm.anti_fall_blocks)] == \
+    assert all(b.height == 0.55 for b in ab.abutment_anti_fall(sec, a1, None)[0])
+    assert [b.height for b in ab.abutment_anti_fall(sec, a0, None)[0]] == \
         [b.height for b in pm.anti_fall_blocks]
 
     # DXF：橋墩未勾防落，橋台勾防落＋指定 55cm → A1 橫斷面仍畫出 55cm 防落

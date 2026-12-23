@@ -38,7 +38,7 @@ from ..annotations import (
     sync_detail_wrap_heights_cm,
 )
 from .. import cad_photos
-from ..abutment import abutment_anti_fall_blocks, compute_abutment_model, plan_support_kwargs
+from ..abutment import abutment_anti_fall, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout
 from ..diaphragm import (
     PCI_FLANGE_GBF,
@@ -48,7 +48,7 @@ from ..diaphragm import (
     end_diaphragm_tags,
     infer_pci_flange_mode,
 )
-from ..pier import PierModel, compute_pier_model, max_anti_fall_height, resolve_pier_spec, parse_clearance_m
+from ..pier import PierModel, compute_pier_model, max_anti_fall_height, parse_clearance_m
 from ..section import (
     compute_section_model,
     layout_girder_height,
@@ -1077,11 +1077,7 @@ class _SheetBuilder:
         scale, sec, span_count = self.scale, self.sec, self.span_count
         abut_sec_blocks = [b for b in active_plan.blocks_of(BLOCK_SECTION_ABUT) if b.visible]
         if abut_sec_blocks:
-            # 橋台防落：位置沿用橋墩防落設定（橋墩本身未設防落時仍依其梁間／懸臂端配置計算），高度可另外指定
-            af_spec = resolve_pier_spec(sec, excel_values.get('pier_data'), clearance_m=clr)
-            af_spec['has_anti_fall'] = True
-            af_spec['bearing_height_m'] = abut.bearing_h
-            af_src = compute_pier_model(sec, af_spec, clearance_m=clr, span_count=span_count, abut_seat_m=abut.seat_w)
+            af_blocks, _af_h = abutment_anti_fall(sec, abut, excel_values.get('pier_data'), clearance_m=clr, span_count=span_count)
             for blk_a in abut_sec_blocks:
                 a_no = blk_a.ref_no
                 pm_a = self._plan_of(1 if a_no == 1 else span_count)
@@ -1096,8 +1092,7 @@ class _SheetBuilder:
                                     title=self._title_for(blk_a),
                                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                                     diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
-                                    af_blocks=abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks)
-                                    if af_src is not None else None,
+                                    af_blocks=af_blocks,
                                     flow_direction=flow_dir, span_no=1 if a_no == 1 else span_count,
                                     wrap_anns=anns, wrap_plan=pm_a)
 
@@ -1107,15 +1102,7 @@ class _SheetBuilder:
         blocks = [b for b in active_plan.blocks_of(BLOCK_ABUT_ELEV) if b.visible]
         if not blocks or abut is None:
             return
-        af_h = 0.0
-        if abut.has_anti_fall:
-            af_spec = resolve_pier_spec(self.sec, self.excel_values.get('pier_data'), clearance_m=self.clr)
-            af_spec['has_anti_fall'] = True
-            af_spec['bearing_height_m'] = abut.bearing_h
-            af_src = compute_pier_model(self.sec, af_spec, clearance_m=self.clr, span_count=self.span_count,
-                                        abut_seat_m=abut.seat_w)
-            af_blocks = abutment_anti_fall_blocks(abut, af_src.anti_fall_blocks) if af_src is not None else []
-            af_h = max((b.height for b in af_blocks), default=0.40)
+        _blocks, af_h = abutment_anti_fall(self.sec, abut, self.excel_values.get('pier_data'), clearance_m=self.clr, span_count=self.span_count)
         for blk_a in blocks:
             a_no = blk_a.ref_no
             pm_a = self._plan_of(1 if a_no == 1 else self.span_count)
