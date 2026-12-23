@@ -221,18 +221,25 @@ class GisCaptureDialog(QDialog):
         if self.save_button.isEnabled():
             self.js(RECENTER_JS % {'zoom': self.zoom})
 
+    def _physical_crop(self, pixmap) -> QRect:
+        ratio = pixmap.devicePixelRatio() or 1.0
+        rect = self.crop_rect()
+        return QRect(round(rect.left() * ratio), round(rect.top() * ratio),
+                     round(rect.width() * ratio), round(rect.height() * ratio))
+
     def grab_image(self):
         self.js(CROP_BOX_JS % 'none')
         self.pause(250)
         try:
-            pixmap = self.view.grab()
+            for _retry in range(10):                    # 慢速電腦畫面還沒畫出來時會截到整片單色，等一下再截
+                pixmap = self.view.grab()
+                small = pixmap.copy(self._physical_crop(pixmap)).toImage().scaled(40, 30)
+                if len({small.pixel(x, y) for x in range(40) for y in range(30)}) > 1:
+                    break
+                self.pause(500)
         finally:
             self.js(CROP_BOX_JS % 'block')
-        ratio = pixmap.devicePixelRatio() or 1.0
-        rect = self.crop_rect()
-        physical = QRect(round(rect.left() * ratio), round(rect.top() * ratio),
-                         round(rect.width() * ratio), round(rect.height() * ratio))
-        image = pixmap.copy(physical).toImage()
+        image = pixmap.copy(self._physical_crop(pixmap)).toImage()
         if image.width() != self.width_px or image.height() != self.height_px:
             image = image.scaled(self.width_px, self.height_px, Qt.AspectRatioMode.IgnoreAspectRatio,
                                  Qt.TransformationMode.SmoothTransformation)

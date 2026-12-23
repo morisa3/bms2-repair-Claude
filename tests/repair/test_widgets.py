@@ -23,6 +23,13 @@ def pump(ms: int):
     loop.exec()
 
 
+def wait_for(check, timeout_ms: int = 10000):
+    """等背景載入完成（慢速主機不受固定等待時間影響）；逾時由後面的 assert 指出問題。"""
+    end = time.perf_counter() + timeout_ms / 1000.0
+    while not check() and time.perf_counter() < end:
+        pump(30)
+
+
 def test_overview_panel_sheets_names_and_inline_edit(tmp_path):
     """總覽表：依 Excel sheet 切換、清單只顯示橋名、點選橋名顯示總表欄位並可編輯回存。"""
     lst = tmp_path / '待維修總表.xlsx'
@@ -162,7 +169,7 @@ def test_shortcut_explorer_folder_mode_and_async_many_photos(tmp_path):
     explorer = ShortcutPhotoExplorer()
     explorer.resize(900, 600)
     explorer.set_root(links_root)
-    pump(250)
+    wait_for(lambda: [e.name for e in explorer.entries] == ['北港'])
 
     # 1. 根目錄應顯示「北港」資料夾，而不是直接顯示照片
     assert [e.name for e in explorer.entries] == ['北港']
@@ -170,25 +177,25 @@ def test_shortcut_explorer_folder_mode_and_async_many_photos(tmp_path):
 
     # 2. 雙擊進入「北港」→ 顯示捷徑資料夾
     explorer._on_item_double_clicked(explorer.list.item(0))
-    pump(250)
+    wait_for(lambda: len(explorer.entries) == 1 and explorer.entries[0].kind == 'shortcut')
     assert len(explorer.entries) == 1 and explorer.entries[0].kind == 'shortcut'
 
     # 3. 雙擊進入捷徑 → 顯示「A1橋台」子資料夾（不扁平化遞迴）
     explorer._on_item_double_clicked(explorer.list.item(0))
-    pump(250)
+    wait_for(lambda: [e.name for e in explorer.entries] == ['A1橋台'])
     assert [e.name for e in explorer.entries] == ['A1橋台']
 
     # 4. 雙擊進入「A1橋台」（64 張照片）→ 主執行緒瞬間完成、背景非同步載入縮圖與預覽
     t0 = time.perf_counter()
     explorer._on_item_double_clicked(explorer.list.item(0))
     assert (time.perf_counter() - t0) < 0.5  # 絕不阻塞 UI
-    pump(400)
+    wait_for(lambda: len(explorer.files) == 64)
     assert len(explorer.files) == 64
     explorer.list.setCurrentRow(0)
-    pump(250)
+    wait_for(lambda: explorer.preview._image is not None)
     assert explorer.preview._image is not None and not explorer.preview._image.isNull()
     explorer.go_up()
-    pump(200)
+    wait_for(lambda: [e.name for e in explorer.entries] == ['A1橋台'])
     assert [e.name for e in explorer.entries] == ['A1橋台']
 
     # 5. 「拆到副螢幕」按鈕訊號與狀態文字切換
