@@ -378,6 +378,8 @@ def test_overview_section_rules_live_diagram_and_width_guard(tmp_path):
     assert panel._section_model.is_widened and len(panel._section_model.segments) == 2
     assert not panel._widened_editor.isHidden()
     assert panel._by_key['girder_height'].isHidden()  # 單一斷面細部欄位應自動隱藏
+    from bridgerepair.ui.section_diagram import TAB_SECTION
+    panel.section_diagram.show_tab(TAB_SECTION)
     assert not panel.section_diagram.detail_seg_box.isHidden()
 
     # 進度表：初始建置已自動帶入段寬與預設懸臂，段寬配平且進度條 > 0；預設採「鎖定梁間距 → 自動調段寬」
@@ -700,15 +702,16 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
     assert reloaded.values['diaphragm_data'] and reloaded.values['pier_data']
 
     # 5. 單跨橋梁自動隱藏橋墩設計表單與右側「橋墩立面圖(防落)」分頁；改回多跨立即顯示
+    from bridgerepair.ui.section_diagram import TAB_PIER, TAB_PLAN
     assert not panel._pier_group_box.isHidden()
-    assert panel.section_diagram.diagram_tabs.isTabVisible(2)
+    assert panel.section_diagram.diagram_tabs.isTabVisible(TAB_PIER)
     panel._by_key['spans'].setText('1')
     assert panel._pier_group_box.isHidden()
-    assert not panel.section_diagram.diagram_tabs.isTabVisible(2)
-    assert panel.section_diagram.diagram_tabs.currentIndex() == 0
+    assert not panel.section_diagram.diagram_tabs.isTabVisible(TAB_PIER)
+    assert panel.section_diagram.diagram_tabs.currentIndex() == TAB_PLAN
     panel._by_key['spans'].setText('2')
     assert not panel._pier_group_box.isHidden()
-    assert panel.section_diagram.diagram_tabs.isTabVisible(2)
+    assert panel.section_diagram.diagram_tabs.isTabVisible(TAB_PIER)
 
 
 def test_no_stray_toplevel_windows_on_bridge_switch(tmp_path):
@@ -981,12 +984,13 @@ def test_interactive_rebar_annotations_and_cad_import(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
 
     # 單跨橋梁：橋墩表單與橋墩圖分頁完全隱藏
+    from bridgerepair.ui.section_diagram import TAB_PIER, TAB_PLAN, TAB_SECTION
     assert panel._pier_group_box.isHidden()
-    assert not panel.section_diagram.diagram_tabs.isTabVisible(2)
+    assert not panel.section_diagram.diagram_tabs.isTabVisible(TAB_PIER)
 
     # 2. 在平面圖新增鋼筋外露標註（左下角 X/Y）並透過微調條修改尺寸
     sd = panel.section_diagram
-    sd.show_tab(1)
+    sd.show_tab(TAB_PLAN)
     ann_plan = sd.add_rebar_annotation(view=VIEW_PLAN)
     assert sd.is_annotate_mode()
     assert ann_plan.view == VIEW_PLAN and ann_plan.area_m2 == 0.60
@@ -998,7 +1002,7 @@ def test_interactive_rebar_annotations_and_cad_import(tmp_path):
     assert '1.20 m²' in sd.ann_summary_lbl.text()
 
     # 3. 在橫斷面立面圖新增標註（區分左側 xL / 右側 xR）並模擬即時拖動至右側
-    sd.show_tab(0)
+    sd.show_tab(TAB_SECTION)
     img = QImage(720, 420, QImage.Format.Format_ARGB32)
     p = QPainter(img)
     sd.bridge_canvas.render_to(p, img.rect())
@@ -1067,8 +1071,9 @@ def test_sheet_layout_composer_v112(tmp_path):
     sd = panel.section_diagram
     assert sd.diagram_tabs.count() == 7
 
-    # 測試 Tab 1 平面圖上構/下構切換與繪製
-    sd.show_tab(1)
+    # 測試平面圖上構/下構切換與繪製
+    from bridgerepair.ui.section_diagram import TAB_LAYOUT, TAB_PLAN, TAB_SIDE
+    sd.show_tab(TAB_PLAN)
     sd.plan_layer_box.setCurrentIndex(1)  # 上構
     assert sd.plan_canvas.layer_mode() == 'upper'
     img_up = QImage(720, 480, QImage.Format.Format_ARGB32)
@@ -1076,8 +1081,8 @@ def test_sheet_layout_composer_v112(tmp_path):
     sd.plan_canvas.render_to(p_up, img_up.rect())
     p_up.end()
 
-    # 測試 Tab 3 左側視圖／右側視圖與標註
-    sd.show_tab(3)
+    # 測試左側視圖／右側視圖與標註
+    sd.show_tab(TAB_SIDE)
     sd.side_view_box.setCurrentIndex(0)
     ann_l = sd.add_rebar_annotation()
     assert ann_l.view == 'side_left'
@@ -1087,8 +1092,8 @@ def test_sheet_layout_composer_v112(tmp_path):
     sd.side_canvas.render_to(p_side, img_side.rect())
     p_side.end()
 
-    # 測試 Tab 5 出圖排版預覽（比例切換、新增附頁、旋轉 90°、圖面勾選、匯出訊號）
-    sd.show_tab(5)
+    # 測試出圖排版預覽（比例切換、新增附頁、旋轉 90°、圖面勾選、匯出訊號）
+    sd.show_tab(TAB_LAYOUT)
     comp = sd.layout_composer
     assert comp.plan().block_of(sheet_layout.BLOCK_PIER) is None
 
@@ -1295,12 +1300,10 @@ def test_annotation_note_dialog_zoom_keys_groups_and_side_sync(tmp_path, monkeyp
     titles = [it.title for it in sd.layout_composer._catalog()]
     assert any('橋面板修復平面示意圖' in t for t in titles)
 
-    # v2.19：預設不因點選轉角劣化而自動彈出側視造成失焦；手動開啟「👁 同步側視」後同步顯示左側視圖與轉折側面
+    # v4.40.003：已移除平面圖下方同步側視預覽以最大化平面圖版面；轉折側面於「橋跨側視圖」同步顯示
     sd._on_overlay_selection_changed(new.id)
-    assert sd.plan_side_canvas.isHidden()
-    sd.plan_side_toggle_btn.setChecked(True)
-    assert not sd.plan_side_canvas.isHidden() and sd.plan_side_canvas.side() == 'left'
-    assert sd.plan_side_canvas._wrap_strips and abs(sd.plan_side_canvas._wrap_strips[0][4] - 0.15) < 1e-9
+    assert sd.plan_side_canvas.isHidden() and not hasattr(sd, 'plan_side_toggle_btn')
+    assert sd.side_canvas._wrap_strips and abs(sd.side_canvas._wrap_strips[0][4] - 0.15) < 1e-9
 
     # 金屬護欄損傷（m）可新增
     rail = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_RAIL)
@@ -1328,10 +1331,11 @@ def test_v28_cad_mirror_leader_merge_undo_and_side_sync_ui(tmp_path, monkeypatch
     panel.resize(1360, 840)
     panel.set_workbook(bridges, sheets, has_file=True)
     panel.show_bridge_detail(bridges[0], None)
+    from bridgerepair.ui.section_diagram import TAB_PLAN
     sd = panel.section_diagram
-    sd.show_tab(1)
+    sd.show_tab(TAB_PLAN)
 
-    # 1. 建立左側邊緣 S1-L（90° 左側面 20cm），測試同步側視圖與鏡像到 S1-R
+    # 1. 建立左側邊緣 S1-L（90° 左側面 20cm），測試橋跨側視圖同步與鏡像到 S1-R
     a1 = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_REBAR)
     a1.x, a1.y, a1.width, a1.height = 0.0, 0.70, 0.30, 5.00
     a1.location_text = 'S1-L'
@@ -1339,29 +1343,14 @@ def test_v28_cad_mirror_leader_merge_undo_and_side_sync_ui(tmp_path, monkeypatch
     sd._sync_overlays()
     sd._refresh_wrap_strips()
     assert sd.plan_side_canvas.isHidden()
-    sd.plan_side_toggle_btn.setChecked(True)
-    assert not sd.plan_side_canvas.isHidden() and sd.plan_side_canvas.side() == 'left'
-    assert abs(sd.plan_side_canvas._wrap_strips[0][1] - 0.70) < 1e-6
+    assert sd.side_canvas._wrap_strips and abs(sd.side_canvas._wrap_strips[0][1] - 0.70) < 1e-6
 
-    # 渲染精簡高度同步側視圖（150px）確認不會出錯
-    img_side = QImage(820, 150, QImage.Format.Format_ARGB32)
-    ps = QPainter(img_side)
-    sd.plan_side_canvas.render_to(ps, img_side.rect())
-    ps.end()
-
-    # 一鍵左右鏡像（沿橋中心線）：產生 S1-R、自動換成右側面 20cm，並切換同步側視圖到右側（X＝0.60m）
+    # 一鍵左右鏡像（沿橋中心線）：產生 S1-R、自動換成右側面 20cm，右側視圖同步更新（X＝0.60m）
     mirrored = sd.mirror_selected('vertical', keep_source=True)
     assert len(mirrored) == 1
     m1 = mirrored[0]
     assert abs(m1.x - 9.80) < 1e-6 and m1.location_text == 'S1-R' and abs(m1.wrap_right_m - 0.20) < 1e-6
-    assert sd.plan_side_canvas.side() == 'right'
-    assert sd.plan_side_canvas._wrap_strips and abs(sd.plan_side_canvas._wrap_strips[0][1] - 0.60) < 1e-6
-
-    # 手動切換同步側視圖與關閉按鈕
-    sd._set_plan_side_manual('left')
-    assert sd.plan_side_canvas.side() == 'left'
-    sd._set_plan_side_manual('hidden')
-    assert sd.plan_side_canvas.isHidden()
+    assert sd.side_canvas_right._wrap_strips and abs(sd.side_canvas_right._wrap_strips[0][1] - 0.60) < 1e-6
 
     # 2. CAD 兩點指定鏡像軸互動模式
     img_plan = QImage(900, 620, QImage.Format.Format_ARGB32)
@@ -1442,8 +1431,9 @@ def test_v28_out_of_bounds_extension_lines_and_flow_ui(tmp_path):
     panel.resize(1360, 840)
     panel.set_workbook(bridges, sheets, has_file=True)
     panel.show_bridge_detail(bridges[0], None)
+    from bridgerepair.ui.section_diagram import TAB_PLAN
     sd = panel.section_diagram
-    sd.show_tab(1)
+    sd.show_tab(TAB_PLAN)
 
     # 1. 新增木本植生並透過微調條移動至 (0,0) 外側 (-0.30, -0.30)，不再被邊界卡回 0.0
     veg = sd.add_rebar_annotation(view=VIEW_PLAN, repair_type=REPAIR_TYPE_VEG)
@@ -1893,8 +1883,9 @@ def test_v227_phase1_backup_photo_match_notes_and_flipped_drag(tmp_path):
                                  'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '1.0', 'deck': '0.25'})
     pm = compute_deck_plan_model(sec, None, span_index=1, span_count=2, span_lengths=[16.0, 16.0])
     sd.set_model(sec)
+    from bridgerepair.ui.section_diagram import TAB_SIDE
     sd.set_plan_model(pm, span_lengths=[16.0, 16.0])
-    sd.show_tab(3)
+    sd.show_tab(TAB_SIDE)
     assert sd.span_box.itemText(0).startswith('全橋側視圖')
     sd.span_box.setCurrentIndex(0)   # 切到全橋側視圖並渲染驗證不報錯
     img_full = QImage(900, 420, QImage.Format.Format_ARGB32)
@@ -2042,16 +2033,18 @@ def test_v320_four_track_ui_local_detail_filter_collapsible_and_flow_drag(tmp_pa
     """v3.20：四軌工作區切換、分頁順序、板橋自動隱藏主梁局部斷面、基本識別收合展開修復與水流箭頭拖曳。"""
     from bridgerepair.core.annotations import FLOW_L2R
     from bridgerepair.core.section import compute_section_model
-    from bridgerepair.ui.section_diagram import TAB_ABUT, TAB_GIRDER_SIDE, TAB_LAYOUT
+    from bridgerepair.ui.section_diagram import TAB_ABUT, TAB_GIRDER_SIDE, TAB_LAYOUT, TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
 
     QApplication.instance() or QApplication([])
 
-    # 1. 分頁順序：主梁兩側視圖(4) → 局部斷面圖(5) → 出圖排版預覽(6，最後)
+    # 1. 分頁順序（v4.40.003）：橋跨平面圖(0) → 橋跨側視圖(1) → 主梁兩側視圖(2) → 橋台立面圖(3) → 橋墩立面圖(4) → 局部斷面圖(5) → 出圖排版預覽(6)
     panel = OverviewPanel()
     panel.resize(1360, 820)
     sd = panel.section_diagram
-    assert TAB_GIRDER_SIDE == 4 and TAB_ABUT == 5 and TAB_LAYOUT == 6
+    assert (TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT) == (0, 1, 2, 3, 4, 5, 6)
     assert sd.diagram_tabs.tabText(TAB_GIRDER_SIDE).endswith('主梁兩側視圖')
+    assert sd.diagram_tabs.tabText(TAB_SECTION).endswith('橋台立面圖')
+    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面圖(防落)')
     assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('局部斷面圖')
     assert sd.diagram_tabs.tabText(TAB_LAYOUT).endswith('出圖排版預覽')
 
@@ -2115,7 +2108,8 @@ def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_pat
     sd = panel.section_diagram
 
     # 1. 放大：焦點下的世界座標不變（首次放大時捲軸範圍尚未更新也不可跳到左上角）
-    sd.show_tab(0)
+    from bridgerepair.ui.section_diagram import TAB_SECTION
+    sd.show_tab(TAB_SECTION)
     sd.show_abut_cb.setChecked(False)
     pump(30)
     za, c = sd.bridge_zoom, sd.bridge_canvas
@@ -2146,11 +2140,12 @@ def test_v221002_zoom_keeps_anchor_and_section_side_reserve_callout_room(tmp_pat
         DefectAnnotation(id='l1', view=VIEW_SIDE_LEFT, span_index=1, x=3.0, y=0.2, width=2.0, height=0.6, target_no='No.4'),
     ])
     assert ov_sec.callout_pad_r(900.0, 98.0) >= 260.0
-    sd.show_tab(2)
+    from bridgerepair.ui.section_diagram import TAB_SIDE
+    sd.show_tab(TAB_SIDE)
     pump(30)
     assert ov_side.callout_pad_r(900.0, 64.0) >= 220.0
     # 說明文字區塊不超出畫布、多組不重疊
-    sd.show_tab(0)
+    sd.show_tab(TAB_SECTION)
     pump(30)
     c.repaint()
     rects = [r for r, _g in ov_sec._callout_rects]
@@ -2209,8 +2204,9 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
     panel.set_workspace_mode('draw')
     panel.show()
+    from bridgerepair.ui.section_diagram import TAB_SECTION
     sd = panel.section_diagram
-    sd.show_tab(0)
+    sd.show_tab(TAB_SECTION)
     sd.show_abut_cb.setChecked(True)
     pump(30)
     c = sd.bridge_canvas
@@ -2248,7 +2244,8 @@ def test_v222_section_a1_a2_pages_plan_pages_and_component_pick(tmp_path):
     assert a0.output_group == '' and [a.id for a in c.overlay.visible_items()] == [a0.id]
 
     # 4. 平面圖：點選主梁＝底面扣 B2＋兩側面；位置代碼 1G1-…~…；新增圖面 2 獨立標註
-    sd.show_tab(1)
+    from bridgerepair.ui.section_diagram import TAB_PLAN
+    sd.show_tab(TAB_PLAN)
     pump(30)
     g1 = sd._plan_model.girders[0]
     pa = sd._on_component_picked(g1.center_x, 5.0)
@@ -2332,8 +2329,9 @@ def test_v223000_click_callout_text_opens_note_and_uhpc_st9b(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
     panel.set_workspace_mode('draw')
     panel.show()
+    from bridgerepair.ui.section_diagram import TAB_SECTION
     sd = panel.section_diagram
-    sd.show_tab(0)
+    sd.show_tab(TAB_SECTION)
     sd.show_abut_cb.setChecked(False)
     sd.set_annotations([
         DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=2.0, y=0.0, width=1.5, height=0.5, target_no='No.2'),
@@ -2402,8 +2400,9 @@ def test_v223001_left_callout_dragged_right_flips_side_and_rail_connects(tmp_pat
     panel.show_bridge_detail(bridges[0], None)
     panel.set_workspace_mode('draw')
     panel.show()
+    from bridgerepair.ui.section_diagram import TAB_SECTION
     sd = panel.section_diagram
-    sd.show_tab(0)
+    sd.show_tab(TAB_SECTION)
     sd.show_abut_cb.setChecked(False)
     sd.set_annotations([DefectAnnotation(id='s1', view=VIEW_SECTION, span_index=1, x=1.0, y=0.0, width=0.6,
                                          height=0.4, target_no='No.4', leader_side='left')])
@@ -3263,12 +3262,106 @@ def test_v440_pile_bent_double_row_and_split_cap(tmp_path):
     assert sorted({round(e.dxf.start.x, 2) for e in msp.query('LINE')}) == [-1.05, -0.45, 0.45, 1.05]
 
 
-def test_v440001_side_views_sync_and_span_box(tmp_path):
-    """v4.40.001：開啟即還原跨別並同步彎折；主梁兩側視圖即時同步、跨別選單不消失；側視圖標示可視主梁編號。"""
+def test_v440002_annotation_edge_magnetic_snap_and_alt_bypass():
+    """v4.40.002：拖曳／縮放缺失標註自動吸附主梁與橫隔梁邊緣，按住 Alt（step=0.01）暫停吸附。"""
+    from PySide6.QtCore import QPointF
+    from bridgerepair.core import annotations as A, diaphragm as D, section as S
+    from bridgerepair.ui.annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+    from bridgerepair.ui.deck_plan_canvas import DeckPlanCanvas
+
+    QApplication.instance() or QApplication([])
+    ev = {
+        'spans': '1', 'length': '15', 'full_width': '8.5', 'net_width': '7.5',
+        'girder_type': 'T型梁', 'girder_count': '3', 'girder_height': '0.9',
+        'girder_width': '0.4', 'cantilever_width': '1.0', 'inner_slab_width': '2.65',
+        'deck': '0.3', 'railing': '1.0',
+    }
+    sec = S.compute_section_model(ev)
+    pm = D.compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[15.0])
+    g1 = pm.girders[0]
+    mid_d = next(d for d in pm.diaphragms if not d.is_end)
+
+    c = DeckPlanCanvas()
+    c.set_model(pm)
+    ov = c.overlay
+    ov.set_enabled(True)
+    tf = WorldTransform(50.0, 650.0, 40.0, 40.0, 8.5, 15.0)
+    ov.set_transform(tf)
+    ann = A.DefectAnnotation(id='a1', view=A.VIEW_PLAN, span_index=1, x=2.0, y=5.0, width=0.5, height=0.4)
+    ov.set_context([ann], span_index=1, selected_id='a1', plan_model=pm)
+
+    # 1. 移動靠近 1G1 左緣（偏差 0.08m ≈ 3.2px < 10px）→ 自動吸附到 g1.x_left 與中隔梁下緣
+    ov._drag_ann = ann
+    ov._drag_mode = 'move'
+    ov._drag_orig_box = (ann.x, ann.y, ann.width, ann.height)
+    ov._drag_start_world = (2.0, 5.0)
+    d_bot = round(mid_d.y_center_m - mid_d.thickness_m / 2.0, 3)
+    target_px = tf.to_px(g1.x_left + 0.08, d_bot - 0.07)
+    ov._apply_drag(target_px, step=0.05)
+    assert abs(ann.x - round(g1.x_left, 2)) < 1e-6
+    assert abs(ann.y - round(d_bot, 2)) < 1e-6
+    assert ov._active_snap_guides[0] is not None and ov._active_snap_guides[1] is not None
+
+    # 2. 縮放右緣靠近 1G1 右緣 → 自動卡死梁寬 g1.width
+    ov._drag_mode = 'r'
+    ov._drag_orig_box = (ann.x, ann.y, ann.width, ann.height)
+    ov._drag_start_world = (ann.x + ann.width, ann.y)
+    ov._apply_drag(tf.to_px(g1.x_right + 0.06, ann.y), step=0.05)
+    assert abs(ann.width - round(g1.width, 2)) < 1e-6
+
+    # 3. 按住 Alt（step=0.01）暫停磁吸，可自由精調至非邊緣位置
+    ov._drag_mode = 'move'
+    ov._drag_orig_box = (ann.x, ann.y, ann.width, ann.height)
+    ov._drag_start_world = (ann.x, ann.y)
+    ov._apply_drag(tf.to_px(g1.x_left + 0.07, ann.y), step=0.01)
+    assert abs(ann.x - round(g1.x_left + 0.07, 2)) < 1e-6
+    assert ov._active_snap_guides == (None, None)
+
+
+def test_v440003_outer_side_view_only_shows_g1_and_gn():
+    """v4.40.003：梁橋全橋外側側視圖（左＝G1、右＝Gn）不顯示中間主梁（G2、G3…）的 90° 轉折；指定單根主梁時照常顯示。"""
+    from bridgerepair.core import annotations as A, diaphragm as D, section as S
+
+    ev = {
+        'spans': '1', 'length': '20', 'full_width': '9.0', 'net_width': '8.0',
+        'girder_type': 'I型梁', 'girder_material': '預力混凝土',
+        'girder_count': '5', 'girder_height': '1.15', 'deck': '0.15', 'railing': '0.8',
+    }
+    sec = S.compute_section_model(ev)
+    pm = D.compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[20.0])
+    g1, g2, g5 = pm.girders[0], pm.girders[1], pm.girders[-1]
+
+    a_g1 = A.DefectAnnotation(id='a1', view=A.VIEW_PLAN, span_index=1, component_code=g1.code,
+                              x=g1.x_left, y=9.5, width=g1.width, height=1.5, wrap_left_m=0.18, wrap_right_m=0.18)
+    a_g2 = A.DefectAnnotation(id='a2', view=A.VIEW_PLAN, span_index=1, component_code=g2.code,
+                              x=g2.x_left, y=9.5, width=g2.width, height=1.0, wrap_left_m=0.18, wrap_right_m=0.18)
+    a_g5 = A.DefectAnnotation(id='a5', view=A.VIEW_PLAN, span_index=1, component_code=g5.code,
+                              x=g5.x_left, y=12.0, width=g5.width, height=1.0, wrap_left_m=0.18, wrap_right_m=0.18)
+
+    # 全橋外側左側視圖：只看 1G1，不混入 1G2 與 1G5
+    l_outer = A.side_wrap_strips([a_g1, a_g2, a_g5], 'left', 1, full_width_m=9.0, girder_height_m=1.15,
+                                 cantilever_m=sec.cantilever_width, span_length_m=20.0, plan_model=pm)
+    assert [s[0].id for s in l_outer] == ['a1']
+
+    # 全橋外側右側視圖：只看 1G5，不混入 1G2 與 1G1
+    r_outer = A.side_wrap_strips([a_g1, a_g2, a_g5], 'right', 1, full_width_m=9.0, girder_height_m=1.15,
+                                 cantilever_m=sec.cantilever_width, span_length_m=20.0, plan_model=pm)
+    assert [s[0].id for s in r_outer] == ['a5']
+
+    # 指定主梁 1G2（主梁兩側視圖）：左／右側皆正確顯示 1G2
+    g2_l = A.side_wrap_strips([a_g1, a_g2, a_g5], 'left', 1, full_width_m=9.0, girder_height_m=1.15,
+                              cantilever_m=sec.cantilever_width, span_length_m=20.0, girder_code=g2.code, plan_model=pm)
+    g2_r = A.side_wrap_strips([a_g1, a_g2, a_g5], 'right', 1, full_width_m=9.0, girder_height_m=1.15,
+                              cantilever_m=sec.cantilever_width, span_length_m=20.0, girder_code=g2.code, plan_model=pm)
+    assert [s[0].id for s in g2_l] == ['a2'] and [s[0].id for s in g2_r] == ['a2']
+
+
+def test_v440005_side_views_sync_and_span_box(tmp_path):
+    """v4.40.005：開啟即還原跨別並同步彎折；主梁兩側視圖即時同步、跨別選單不消失；側視圖標示可視主梁編號。"""
     from bridgerepair.core import repair_list
     from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation
     from bridgerepair.core.workspace import BridgeData
-    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE, TAB_PLAN, TAB_SIDE
+    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE, TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
 
     QApplication.instance() or QApplication([])
     vals = {'name': '測試橋', 'spans': '3', 'length': '48', 'distribution': '2@15M+1@18M', 'full_width': '9.7', 'girder_type': 'T型梁',
@@ -3286,7 +3379,8 @@ def test_v440001_side_views_sync_and_span_box(tmp_path):
 
     def opened(span):
         data = BridgeData(tmp_path)
-        data.annotations = [ann('a1', 1, 'G1'), ann('b1', 2, 'G1'), ann('b2', 2, 'G2'), ann('c1', 3, 'G1')]
+        data.annotations = [ann('a1', 1, 'G1'), ann('b1', 2, 'G1'), ann('b2', 2, 'G2'), ann('c1', 3, 'G1'),
+                            ann('a4', 1, 'G4'), ann('b4', 2, 'G4')]
         data.diagram_state = {'span_selection': span}
         panel = OverviewPanel()
         panel.show_bridge_detail(row, data)
@@ -3297,7 +3391,7 @@ def test_v440001_side_views_sync_and_span_box(tmp_path):
     sd.show_tab(TAB_PLAN)
     sd.show_tab(TAB_SIDE)
     assert sd.current_span_index() == 2 and sd.side_canvas._plan.span_index == 2
-    assert ids(sd.side_canvas) == ['b1', 'b2']
+    assert ids(sd.side_canvas) == ['b1'] and ids(sd.side_canvas_right) == ['b4']      # 全橋外側只顯示最外側主梁
     assert sd.side_canvas.visible_girder_label() == '2G1-L' and sd.side_canvas_right.visible_girder_label() == '2G4-R'
     # 2. 主梁兩側視圖：同步跨別、標註變更即時更新、換跨保留同一支主梁且選單不消失
     sd.show_tab(TAB_GIRDER_SIDE)
@@ -3319,14 +3413,20 @@ def test_v440001_side_views_sync_and_span_box(tmp_path):
     sd.side_girder_box.setCurrentIndex(sd.side_girder_box.findData('2G1'))
     assert ids(sd.side_canvas) == ids(sd.side_canvas_right) == ['b1']
     sd.grab()
+    # 基本資料欄展開群組：跳到對應圖面（分頁重排後不可沿用舊編號）
+    panel.set_workspace_mode('draw')
+    for title, tab in (('橫隔梁', TAB_PLAN), ('橋墩與防落', TAB_PIER), ('斷面尺寸', TAB_SECTION)):
+        full = next(t for t in panel._group_boxes if title in t)
+        panel._group_boxes[full].toggled_collapse.emit(False)
+        assert sd.diagram_tabs.currentIndex() == tab, title
     panel.deleteLater()
 
     # 4. 還原全橋：各跨彎折依累計里程顯示（左側自 A1、右側自 A2 起算）
     panel, sd = opened(0)
     sd.show_tab(TAB_SIDE)
-    assert sd.span_box.currentData() == 0 and ids(sd.side_canvas) == ['a1', 'b1', 'b2', 'c1']
-    assert [s[1] for s in sd.side_canvas._wrap_strips] == [2.0, 17.0, 17.0, 32.0]
-    assert [s[1] for s in sd.side_canvas_right._wrap_strips] == [43.0, 28.0, 28.0, 13.0]
+    assert sd.span_box.currentData() == 0 and ids(sd.side_canvas) == ['a1', 'b1', 'c1'] and ids(sd.side_canvas_right) == ['a4', 'b4']
+    assert [s[1] for s in sd.side_canvas._wrap_strips] == [2.0, 17.0, 32.0]
+    assert [s[1] for s in sd.side_canvas_right._wrap_strips] == [43.0, 28.0]
     sd.show_tab(TAB_GIRDER_SIDE)
     assert ids(sd.girder_left_canvas) == ['a1', 'b1', 'c1'] and sd.girder_left_canvas.visible_girder_label() == 'G1-L'
     sd.grab()

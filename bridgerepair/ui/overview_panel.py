@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import math
-import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -874,6 +873,7 @@ class OverviewPanel(QWidget):
         """右欄：即時工程製圖區及其訊號連接、Ctrl+Shift+D 放大快捷鍵。"""
         self.section_diagram = SectionDiagramWidget()
         self.section_diagram.span_index_changed.connect(lambda _si: self._refresh_plan_and_pier_views())
+        self.section_diagram.plan_pci_flange_changed.connect(lambda _f: self._refresh_plan_and_pier_views())
         self.section_diagram.maximize_toggled.connect(self.toggle_diagram_maximized)
         self.section_diagram.detach_toggled.connect(self.toggle_diagram_detached)
         self.section_diagram.annotations_changed.connect(self.annotations_changed)
@@ -1649,7 +1649,7 @@ class OverviewPanel(QWidget):
         start_collapsed = title in self._collapsed_groups
         box = _CollapsibleGroupBox(title, self.form_host, collapsed=start_collapsed, summary=summary)
         self._group_boxes[title] = box
-        tab_hint = 0 if is_section_group else None
+        tab_hint = TAB_SECTION if is_section_group else None
         box.toggled_collapse.connect(
             lambda c, t=title, dt=tab_hint: self._on_group_collapse_toggled(t, c, diagram_tab=dt)
         )
@@ -2358,7 +2358,7 @@ class OverviewPanel(QWidget):
         d_box = _CollapsibleGroupBox(d_title, self.form_host, collapsed=d_title in self._collapsed_groups)
         self._group_boxes[d_title] = d_box
         d_box.toggled_collapse.connect(
-            lambda c, t=d_title: self._on_group_collapse_toggled(t, c, diagram_tab=1)
+            lambda c, t=d_title: self._on_group_collapse_toggled(t, c, diagram_tab=TAB_PLAN)
         )
         d_lay = d_box.body_layout()
         d_lay.addWidget(self._diaphragm_store_edit)
@@ -2388,7 +2388,7 @@ class OverviewPanel(QWidget):
         p_box = _CollapsibleGroupBox(p_title, self.form_host, collapsed=p_title in self._collapsed_groups)
         self._group_boxes[p_title] = p_box
         p_box.toggled_collapse.connect(
-            lambda c, t=p_title: self._on_group_collapse_toggled(t, c, diagram_tab=2)
+            lambda c, t=p_title: self._on_group_collapse_toggled(t, c, diagram_tab=TAB_PIER)
         )
         p_lay = p_box.body_layout()
         p_lay.addWidget(self._pier_store_edit)
@@ -2511,6 +2511,7 @@ class OverviewPanel(QWidget):
             span_index=si,
             span_count=span_count,
             span_lengths=span_lengths,
+            pci_flange=self.section_diagram.plan_pci_flange(),
             **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
         )
         self.section_diagram.set_plan_model(plan_model, span_lengths)

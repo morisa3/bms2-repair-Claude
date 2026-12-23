@@ -2784,8 +2784,73 @@ def test_v390_multi_position_remark_goes_to_each_span():
     assert [g.span for g in group_by_span(None, scan)[2]] == [1, 2, 3]
 
 
-def test_v440002_span_distribution_formats():
-    """v4.40.002：跨數分配多種寫法 → 各跨實際跨長；製圖區與 DXF 一致，無法判讀時以總長平均。"""
+def test_v440001_pci_plan_gbf_default_and_gtf_for_slab_group():
+    """v4.40.001：預力 I 梁仰視平面圖預設／主梁採 GBF（下翼緣寬），橋面板分組出圖自動改採 GTF（上翼緣寬）。"""
+    from bridgerepair.core import annotations as A, cad_export, diaphragm as D, section as S, sheet_layout as SL
+
+    ev = {
+        'spans': '1', 'length': '25', 'full_width': '9.0', 'net_width': '8.0',
+        'girder_type': 'I型梁', 'girder_material': '預力混凝土',
+        'girder_count': '4', 'girder_height': '1.5', 'deck': '0.2', 'railing': '0.5',
+    }
+    sec = S.compute_section_model(ev)
+    assert sec.kind == S.KIND_PCI and sec.pci_spec is not None
+    # Type II: GTF = 100 cm, GBF = 50 cm
+    gbf_m = round(float(sec.pci_spec['GBF']) / 100.0, 3)
+    gtf_m = round(float(sec.pci_spec['GTF']) / 100.0, 3)
+    assert abs(gbf_m - 0.50) < 1e-6 and abs(gtf_m - 1.00) < 1e-6
+
+    pm_gbf = D.compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[25.0])
+    assert pm_gbf.pci_flange_mode == D.PCI_FLANGE_GBF
+    assert all(abs(g.width - gbf_m) < 1e-6 for g in pm_gbf.girders)
+
+    pm_gtf = D.compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[25.0], pci_flange=D.PCI_FLANGE_GTF)
+    assert pm_gtf.pci_flange_mode == D.PCI_FLANGE_GTF
+    assert all(abs(g.width - gtf_m) < 1e-6 for g in pm_gtf.girders)
+    # 中心距不變，梁間格位淨寬差值精準等於 GTF - GBF
+    assert abs(pm_gbf.girders[0].center_x - pm_gtf.girders[0].center_x) < 1e-6
+    mid_bay_gbf = next(b for b in pm_gbf.bays if not b.is_cantilever)
+    mid_bay_gtf = next(b for b in pm_gtf.bays if not b.is_cantilever)
+    assert abs((mid_bay_gbf.width - mid_bay_gtf.width) - (gtf_m - gbf_m)) < 1e-4
+
+    # 依分組名稱與缺失自動判斷 GBF / GTF
+    a_girder = A.DefectAnnotation(id='a1', view=A.VIEW_PLAN, component_code='1G1', target_no='No.1', output_group='主梁')
+    a_slab = A.DefectAnnotation(id='a2', view=A.VIEW_PLAN, component_code='1S1-1', target_no='No.2', output_group='橋面板')
+    assert D.infer_pci_flange_mode('主梁', [a_girder]) == D.PCI_FLANGE_GBF
+    assert D.infer_pci_flange_mode('橋面板', [a_slab]) == D.PCI_FLANGE_GTF
+    assert D.infer_pci_flange_mode('', [a_slab]) == D.PCI_FLANGE_GTF
+    assert D.infer_pci_flange_mode('', [a_girder, a_slab]) == D.PCI_FLANGE_GBF
+
+    # CAD 依構件分別出圖：主梁圖顯示 GBF=50cm、橋面板圖顯示 GTF=100cm
+    lp = SL.build_default_layout(full_width_m=9.0, span_length_m=25.0, span_count=1)
+    cat = {i.key: i for i in SL.drawing_catalog(1, [], groups=SL.output_groups_of([a_girder, a_slab]))}
+    for k_item, item in cat.items():
+        if item.kind == SL.BLOCK_PLAN_LOWER and item.group in ('主梁', '橋面板'):
+            SL.place_drawing(lp, item, 0, context={'full_width_m': 9.0, 'span_length_m': 25.0})
+    doc, _ = cad_export.build_preview_dxf_doc(None, '預力測試橋', ev, scale=100, annotations=[a_girder, a_slab], layout_plan=lp)
+    dim_txts = [e.dxf.text for e in doc.modelspace().query('TEXT') if e.dxf.layer == 'DIM']
+    assert '50' in dim_txts and '100' in dim_txts
+
+
+def test_v440004_merge_girder_locations_in_callout():
+    """v4.40.004：同引線群組內同主梁（2G1、2G2…）多段里程依梁號與起始里程排序並以「、」合併。"""
+    from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation
+    from bridgerepair.core.cad.callouts import format_group_callout
+
+    grp = [
+        DefectAnnotation(id='1', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G1', y=8.5, height=3.0),
+        DefectAnnotation(id='2', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G2', y=9.5, height=1.0),
+        DefectAnnotation(id='3', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G1', y=15.0, height=0.5),
+        DefectAnnotation(id='4', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G2', y=15.0, height=0.5),
+        DefectAnnotation(id='5', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G2', y=19.0, height=1.0),
+        DefectAnnotation(id='6', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G2', y=4.8, height=0.5),
+    ]
+    txt = format_group_callout(grp, 9.0)
+    assert '維修位置:2G1-8.5~11.5、15~15.5、2G2-4.8~5.3、9.5~10.5、15~15.5、19~20' in txt
+
+
+def test_v440006_span_distribution_formats():
+    """v4.40.006：跨數分配多種寫法 → 各跨實際跨長；製圖區與 DXF 一致，無法判讀時以總長平均。"""
     from bridgerepair.core.cad.sheet import _resolve_span_lengths
     from bridgerepair.core.section import max_span_from_text, parse_span_distribution
     from bridgerepair.ui.overview_panel import _parse_span_lengths

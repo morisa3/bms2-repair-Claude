@@ -132,6 +132,11 @@ class AnnotationActionsMixin:
         self.ann_callout_cb.setToolTip('在圖面顯示與 DXF 相同的位置／尺寸連續標註（cm）與引線說明排版')
         self.ann_callout_cb.toggled.connect(self._on_callout_toggled)
 
+        self.ann_snap_cb = QCheckBox('🧲 吸附')
+        self.ann_snap_cb.setChecked(InteractiveAnnotationOverlay.snap_to_edges)
+        self.ann_snap_cb.setToolTip('拖曳或縮放標註時自動吸附主梁、橫隔梁、橋面板、護欄與橋緣（按住 Alt 暫停吸附精調）')
+        self.ann_snap_cb.toggled.connect(self._on_snap_toggled)
+
         self.ann_summary_lbl = QLabel('缺失標註：0 處')
         self.ann_summary_lbl.setStyleSheet('color:#991b1b; font-weight:bold; font-size:9pt; border:none;')
         self.ann_summary_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -154,7 +159,7 @@ class AnnotationActionsMixin:
             self.ann_type_box, self.ann_add_btn, self.ann_pick_btn, self.ann_import_btn,
             self.ann_mirror_btn, self.ann_merge_btn, self.ann_ext_btn,
             self.ann_undo_btn, self.ann_redo_btn,
-            self.ann_callout_cb,
+            self.ann_callout_cb, self.ann_snap_cb,
         ):
             ap_row1.addWidget(w)
         ap_row1.addWidget(self.ann_summary_lbl, 1)
@@ -826,7 +831,8 @@ class AnnotationActionsMixin:
             self.set_annotate_mode(True)
         v = view or self._current_view_kind()
         # 單跨橋梁絕不建立於橋墩圖
-        if v == VIEW_PIER and not self.diagram_tabs.isTabVisible(2):
+        from .section_diagram import TAB_PIER
+        if v == VIEW_PIER and not self.diagram_tabs.isTabVisible(TAB_PIER):
             v = VIEW_SECTION
         ref_w = self._ref_width_for_view(v)
         default_wh = {

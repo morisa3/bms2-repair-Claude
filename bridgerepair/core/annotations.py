@@ -864,16 +864,21 @@ def allowed_wrap_sides(ann: 'DefectAnnotation', plan_model: DeckPlanModel | None
 
 def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int, *, full_width_m: float,
                      girder_height_m: float, cantilever_m: float = 0.0,
-                     span_length_m: float = 0.0, girder_code: str = '') -> list[tuple['DefectAnnotation', float, float, float, float]]:
+                     span_length_m: float = 0.0, girder_code: str = '',
+                     plan_model=None) -> list[tuple['DefectAnnotation', float, float, float, float]]:
     """平面圖缺失的 90° 轉折側面，在左／右側視圖上的範圍 [(ann, x, z, w, h)]（x 沿側視圖由左至右；z 自主梁底起算）。
 
-    主梁雙側彎折時，左／右側視圖皆可顯示該主梁對應側面（不因主梁位於橋左半或右半而被濾掉）；
-    懸臂端則僅在緊貼該側橋緣時顯示於對應側視圖。
+    - 指定單根主梁（girder_code 非空，如「主梁兩側視圖」）：顯示該主梁左／右側面彎折。
+    - 全橋外側（girder_code 空白，如「橋跨側視圖」）：若為梁橋（plan_model.girders >= 2），
+      左側視圖僅顯示最左側主梁（G1）與左懸臂端、右側視圖僅顯示最右側主梁（Gn）與右懸臂端，
+      不把中間主梁（G2、G3…）的修補位置混入全橋外側視圖。
     """
     out = []
     fw = float(full_width_m or 0.0)
     sl = float(span_length_m or 0.0)
     gc = str(girder_code or '').strip()
+    girders = (getattr(plan_model, 'girders', None) or []) if plan_model is not None else []
+    outer_g = (girders[0] if side == 'left' else girders[-1]) if (not gc and len(girders) >= 2) else None
     for a in anns:
         if a.view != VIEW_PLAN or a.span_index != span_index:
             continue
@@ -886,6 +891,11 @@ def side_wrap_strips(anns: list['DefectAnnotation'], side: str, span_index: int,
         on_cant = cantilever_m > 0 and (cx < cantilever_m or cx > fw - cantilever_m)
         if not gc and on_cant:
             if (side == 'left' and cx > fw / 2.0) or (side == 'right' and cx < fw / 2.0):
+                continue
+        if outer_g is not None and not on_cant:
+            ac = a.component_code.strip()
+            on_outer = (ac.lstrip('0123456789') == outer_g.code.lstrip('0123456789')) if ac else (outer_g.x_left - 0.15 <= cx <= outer_g.x_right + 0.15)
+            if not on_outer:
                 continue
         z0 = float(girder_height_m) if on_cant else 0.0
         sx = max(0.0, _round2(sl - (a.y + a.height))) if (side == 'right' and sl > 0) else a.y
