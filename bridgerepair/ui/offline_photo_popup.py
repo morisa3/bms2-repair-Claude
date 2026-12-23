@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import shutil
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -474,12 +474,12 @@ class OfflinePhotoPopupDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.setWindowTitle('缺失文字敘述與照片（離線）')
 
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            self.resize(min(1180, max(820, int(avail.width() * 0.68))), min(800, max(580, int(avail.height() * 0.76))))
-        else:
-            self.resize(1040, 720)
+        self._mode_width: dict[str, int] = {}      # 單期／並排各自的視窗寬度
+        self._fitted_key = ''                      # 目前寬度對應的模式（相同時不更動使用者調整的大小）
+        self._saved_geom: QRect | None = None      # 關閉前的一般（非最大化）位置大小
+        self._saved_max = False
+        self._restore_geom: QRect | None = None    # 重開即最大化時，之後還原要用的一般位置大小
+        self.resize(self._default_size())
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -536,6 +536,94 @@ class OfflinePhotoPopupDialog(QDialog):
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self._step_active(-1))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self._step_active(1))
 
+    def _default_size(self) -> QSize:
+        owner = self.parentWidget()
+        screen = (owner.screen() if owner is not None else None) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return QSize(1040, 720)
+        avail = screen.availableGeometry()
+        return QSize(min(1180, max(820, int(avail.width() * 0.68))), min(800, max(580, int(avail.height() * 0.76))))
+
+    def done(self, result: int):
+        """關閉（×、Esc）前記住位置大小；系統重新建立視窗時不一定會還原，最大化／最小化後關閉尤其如此。"""
+        if self.isVisible():
+            special = self.isMaximized() or self.isMinimized()
+            self._saved_geom = QRect((self._restore_geom or self.normalGeometry()) if special else self.geometry())
+            self._remember_width()
+            self._saved_max = bool(self.windowState() & Qt.WindowState.WindowMaximized)
+        super().done(result)
+
+    # ---- 單期／並排各自的寬度
+    def _width_key(self) -> str:
+        both = self.prior_pane.isVisibleTo(self) and self.current_pane.isVisibleTo(self)
+        return 'both' if both else 'single'
+
+    def _remember_width(self):
+        if self.isVisible() and not (self.isMaximized() or self.isMinimized()):
+            self._mode_width[self._width_key()] = self.width()
+
+    def _fit_width(self):
+        """並排時加寬、切回單期時縮回原寬（最大化中不動，還原後再套用）。"""
+        if not self.isVisible() or self.isMaximized() or self.isMinimized():
+            return
+        if self._restore_geom is not None:
+            self.setGeometry(self._restore_geom)
+            self._restore_geom = None
+        key, area = self._width_key(), self.screen().availableGeometry()
+        if key == self._fitted_key:
+            return
+        self._fitted_key = key
+        want = self._mode_width.get(key)
+        if want is None:
+            if key == 'single':
+                want = self._default_size().width()
+            else:
+                want = int(self._mode_width.get('single', self.width()) * 1.5)
+        self.splitter.updateGeometry()
+        self.layout().activate()
+        want = max(min(want, area.width() - 20), self.minimumSizeHint().width())
+        if want != self.width():
+            self.resize(want, self.height())
+        over = self.frameGeometry().right() - area.right()
+        if over > 0:
+            self.move(max(area.left(), self.x() - over), self.y())
+        if key == 'both':
+            self.splitter.setSizes([1, 1])
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            QTimer.singleShot(0, self, self._fit_width)
+
+    def _present(self):
+        """顯示並帶到最前：重開時還原關閉前的大小；最小化中則還原，不停留在工作列。"""
+        if not self.isVisible() and self._saved_geom is not None:
+            geom = self._saved_geom
+            self._fitted_key = ''
+            self.setWindowState(Qt.WindowState.WindowNoState)
+            least = self.minimumSizeHint()
+            if geom.width() < least.width() or geom.height() < least.height():
+                geom = QRect(geom.topLeft(), self._default_size())
+            if any(s.availableGeometry().contains(geom.center()) for s in QGuiApplication.screens()):
+                self.setGeometry(geom)
+            else:                                  # 原螢幕已拔除：移回比對資料視窗上
+                self.resize(geom.size())
+                owner = self.parentWidget()
+                if owner is not None:
+                    self.move(owner.window().geometry().center() - self.rect().center())
+            self._restore_geom = QRect(geom) if self._saved_max else None
+            self.showNormal()                      # 先建立一般視窗再最大化，畫面才會確實放大
+            if self._saved_max:
+                self.showMaximized()
+        elif self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.show()
+        else:
+            self.show()
+        self._fit_width()
+        self.raise_()
+        self.activateWindow()
+
     @property
     def last_key(self) -> tuple[int, int] | None:
         return self._last_key
@@ -577,11 +665,10 @@ class OfflinePhotoPopupDialog(QDialog):
         self.btn_current.setEnabled(self._has_current)
         self.btn_both.setEnabled(self._has_prior and self._has_current)
         self._switch_mode(mode)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self._present()
 
     def _switch_mode(self, mode: str):
+        self._remember_width()
         self._mode = mode
         for btn, m in ((self.btn_prior, 'prior'), (self.btn_current, 'current'), (self.btn_both, 'compare')):
             btn.blockSignals(True)
@@ -591,8 +678,7 @@ class OfflinePhotoPopupDialog(QDialog):
         show_c = mode in ('current', 'compare') and self._has_current
         self.prior_pane.setVisible(show_p)
         self.current_pane.setVisible(show_c)
-        if show_p and show_c:
-            self.splitter.setSizes([1, 1])
+        self._fit_width()
 
     def _toggle_photos_only(self, on: bool):
         self.prior_pane.set_photos_only(on)

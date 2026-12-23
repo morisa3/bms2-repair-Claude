@@ -167,3 +167,65 @@ def test_pci_end_section_and_diaphragm_bend_on_abutment():
     faces = end_diaphragm_wrap_shapes([a], plan, at_start=True, girder_h_m=h, diaphragm_h_m=d.height_m)
     assert [(f, z) for _a, f, z, _p in faces] == [('背面', 0.4)]        # A1 立面由 A2 往 A1 看，看到背面
     assert a.area_m2 == pytest.approx(a.width * (0.25 + 0.7), abs=0.01)
+
+
+def test_photo_popup_reopens_at_previous_size():
+    """v4.70.001：照片視窗關閉再開維持原大小；並排加寬、切回單期縮回；最小化關閉後不停留在最小化。"""
+    from bridgerepair.core.compare import CompareRow
+    from bridgerepair.ui.offline_photo_popup import OfflinePhotoPopupDialog
+    QApplication.instance() or QApplication([])
+    d = OfflinePhotoPopupDialog()
+    row = CompareRow('S1G1')
+    screen_w = d.screen().availableGeometry().width()
+
+    def show():
+        d.show_item('current', section_name='主梁', prior_row=row, current_row=row)
+        QTest.qWait(40)
+    show()
+    d.setGeometry(20, 30, d.minimumSizeHint().width() + 20, 560)
+    single = d.geometry().getRect()
+    for state in ('normal', 'max', 'max', 'min', 'esc'):
+        if state == 'max':
+            d.showMaximized()
+        elif state == 'min':
+            d.showNormal()                                        # 由最大化還原：回到原本大小
+            QTest.qWait(40)
+            assert d.geometry().getRect() == single
+            d.showMinimized()
+        QTest.qWait(40)
+        d.reject() if state == 'esc' else d.close()
+        assert not d.isVisible() and d._saved_geom.getRect() == single, state
+        show()
+        assert d.isVisible() and not d.isMinimized() and d.isMaximized() == (state == 'max')
+        assert d.width() >= screen_w - 10 if state == 'max' else d.geometry().getRect() == single, state
+    # 並排加寬；切回前期／本期、或並排時關閉後再開，都回到單期寬度
+    for back in ('btn_prior', 'btn_current', None):
+        d.btn_both.click()
+        assert d.width() > single[2]
+        getattr(d, back).click() if back else (d.close(), show())
+        assert d.width() == single[2] and d.height() == single[3]
+    # 最大化中切換不影響視窗，還原後才是單期寬度
+    d.btn_both.click()
+    d.showMaximized()
+    QTest.qWait(40)
+    d.btn_current.click()
+    assert d.isMaximized()
+    d.showNormal()
+    QTest.qWait(40)
+    assert d.width() == single[2]
+    d.resize(single[2] + 60, single[3])                           # 手動調寬後最小化再還原：保留調整後的寬度
+    d.showMinimized()
+    QTest.qWait(40)
+    d.showNormal()
+    QTest.qWait(40)
+    assert d.width() == single[2] + 60
+    d.resize(single[2], single[3])
+    d.showMinimized()
+    show()                                                        # 最小化時點另一列 [照片]
+    assert not d.isMinimized() and d.width() == single[2]
+    d.close()
+    d._saved_geom.setSize(d._saved_geom.size() / 10)              # 系統回報異常小尺寸：改用預設高度
+    show()
+    assert d.width() == single[2] and d.height() >= 480
+    d.close()
+    d.deleteLater()
