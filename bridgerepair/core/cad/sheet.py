@@ -1102,13 +1102,17 @@ class _SheetBuilder:
                                     flow_direction=flow_dir, span_no=1 if a_no == 1 else span_count,
                                     wrap_anns=anns, wrap_plan=pm_a)
 
+    def _abut_af_blocks(self) -> list:
+        return abutment_anti_fall(self.sec, self.abut, self.excel_values.get('pier_data'), clearance_m=self.clr,
+                                  span_count=self.span_count)[0]
+
     def draw_abutment_elevations(self):
         """Zone 4b-2：A1／A2 橋台立面圖（縱向剖面；上方橋座＋背牆合併為單一尺寸，側面尺寸在構件外側）。"""
         abut, active_plan, k, msp = self.abut, self.active_plan, self.k, self.msp
         blocks = [b for b in active_plan.blocks_of(BLOCK_ABUT_ELEV) if b.visible]
         if not blocks or abut is None:
             return
-        af_blocks, _af_h = abutment_anti_fall(self.sec, abut, self.excel_values.get('pier_data'), clearance_m=self.clr, span_count=self.span_count)
+        af_blocks = self._abut_af_blocks()
         for blk_a in blocks:
             a_no = blk_a.ref_no
             pm_a = self._plan_of(1 if a_no == 1 else self.span_count)
@@ -1166,7 +1170,7 @@ class _SheetBuilder:
                             wrap_anns=self._wrap_anns_for(blk_sd), flow_direction=flow_dir, ext_lines=ext_lines,
                             show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                             girder_code=blk_sd.group,
-                            abut=self.abut, pier=self.pier,
+                            abut=self.abut, pier=self.pier, abut_af_blocks=self._abut_af_blocks(),
                             break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                         )
                         drawn_sides.append((blk_sd.page, sx, sy, sw_s, sh_s, blk_sd.ref_no, sv_key))
@@ -1182,7 +1186,7 @@ class _SheetBuilder:
                                 wrap_anns=self._wrap_anns_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                                 show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                                 girder_code=_b.group,
-                                abut=self.abut, pier=self.pier,
+                                abut=self.abut, pier=self.pier, abut_af_blocks=self._abut_af_blocks(),
                                 break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                             ),
                         )

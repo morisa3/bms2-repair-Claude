@@ -1239,12 +1239,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._abut_af_blocks = list(af_blocks or [])
         self._refresh_section_abutment()
         self.plan_canvas.set_abutment(abut)
-        self.side_canvas.set_abutment(abut)
-        self.side_canvas_right.set_abutment(abut)
-        self.plan_side_canvas.set_abutment(abut)
+        self.side_canvas.set_abutment(abut, af_blocks)
+        self.side_canvas_right.set_abutment(abut, af_blocks)
+        self.plan_side_canvas.set_abutment(abut, af_blocks)
         if hasattr(self, 'girder_left_canvas'):
-            self.girder_left_canvas.set_abutment(abut)
-            self.girder_right_canvas.set_abutment(abut)
+            self.girder_left_canvas.set_abutment(abut, af_blocks)
+            self.girder_right_canvas.set_abutment(abut, af_blocks)
         self._refresh_abut_canvas()
         txt = (f'{abut.abut_type}｜{abut.seat_label} {fmt_num(abut.seat_w * 100, 1)}cm｜'
                f'{abut.top_label} {fmt_num(abut.top_h * 100, 1)}cm｜梁下淨高 {fmt_num(abut.clearance, 2)}m')

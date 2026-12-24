@@ -7,19 +7,21 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..core.abutment import AbutmentModel, profile_x_extent
+from ..core.abutment import AbutmentModel, abutment_side_af_rect, profile_x_extent
 from ..core.annotations import (
     FLOW_NONE, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     normalize_flow_direction, side_flow_tag,
 )
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
-    PierModel, pier_side_half,
+    PierModel, pier_side_af_spans, pier_side_half, side_view_face,
 )
 from ..core.section import SectionModel, fmt_num, side_railing_lines
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform, stack_tag
 from .canvas_common import (
+    _AF_EDGE,
+    _AF_FILL,
     _BEARING_FILL,
     _BG,
     _BORDER,
@@ -102,8 +104,9 @@ class SideElevationCanvas(QWidget):
         self._plan = plan
         self.update()
 
-    def set_abutment(self, abut: AbutmentModel | None):
+    def set_abutment(self, abut: AbutmentModel | None, af_blocks=None):
         self._abut = abut
+        self._abut_af_blocks = list(af_blocks or [])
         self.update()
 
     def set_pier(self, pier: PierModel | None):
@@ -331,6 +334,19 @@ class SideElevationCanvas(QWidget):
         if st.cut:
             p.setClipRect(QRectF(rect.left(), rect.top(), rect.width(), y_cut - rect.top()))
         breaks: list[tuple[float, float]] = []
+        st.af_rects = []                 # 防落 (QRectF, 是否虛線)：主梁畫完後再畫
+        face = side_view_face(st.plan, self._side, self._girder_code)
+        d_h = float(st.plan.height_m or 0.0) if st.plan.enabled else -1.0
+
+        def add_pier_af(cx: float, top_half: float, dirs):
+            af = pier_side_af_spans(st.pier, st.plan, face, st.g_h, top_half)
+            if af is not None:
+                w, h, hidden = af
+                y_top = y_girder_bot + (bear_pier - h) * sy
+                for d in dirs:           # d＝1 畫在圖面右側（墩右邊那一跨）
+                    x = cx + (top_half - w) * sx if d > 0 else cx - top_half * sx
+                    st.af_rects.append((QRectF(x, y_top, w * sx, h * sy), hidden))
+
 
         labels: list[tuple[QRectF, str]] = []
         diaph_x: list[tuple[float, bool]] = []
@@ -348,6 +364,10 @@ class SideElevationCanvas(QWidget):
                     p.setPen(QPen(_OUTLINE, 0.8))
                     p.drawRect(QRectF(mapper(bx_, by_ + bh_), mapper(bx_ + bw_, by_)).normalized())
                     p.restore()
+                af = abutment_side_af_rect(abut, self._abut_af_blocks, d_h, face)
+                if af is not None and st.g_h > 0:
+                    x_, y_, w_, h_, hidden = af
+                    st.af_rects.append((QRectF(mapper(x_, y_ + h_), mapper(x_ + w_, y_)).normalized(), hidden))
                 y_cut_l = abut.girder_bottom_y - st.below
                 if st.cut and y_cut_l > abut.break_y:
                     xa_c, xb_c = profile_x_extent(abut, y_cut_l, y_cut_l)
@@ -368,6 +388,7 @@ class SideElevationCanvas(QWidget):
                 y_cap_bot = y_cap_top + cap_h_pier * sy
                 cap_rect = QRectF(cx - cap_half * sx, y_cap_top, 2 * cap_half * sx, cap_h_pier * sy)
                 caps, cols = _pier_side_rects(st.pier, cx, cap_half, cap_h_pier, y_cap_top, y_ground, sx, sy)
+                add_pier_af(cx, caps[0].width() / 2.0 / sx, (1,) if at_left else (-1,))
                 col_rect = QRectF(cols[0].topLeft(), cols[-1].bottomRight())
                 if st.cut and y_cut < y_ground:
                     if y_cut > y_cap_bot:
@@ -403,6 +424,7 @@ class SideElevationCanvas(QWidget):
                 acc += sl_i
                 px_c = (ox + draw_w - acc * sx) if st.start_right else (ox + acc * sx)
                 caps, cols = _pier_side_rects(pier_m, px_c, cap_w_m / 2.0, cap_h_pier, y_cap_top, col_bot_y, sx, sy)
+                add_pier_af(px_c, caps[0].width() / 2.0 / sx, (-1, 1))
                 cap_r_p, col_r_p = caps[0], QRectF(cols[0].topLeft(), cols[-1].bottomRight())
                 p.setBrush(_SUPPORT_FILL)
                 p.setPen(QPen(_SUPPORT_EDGE, 1.1))
@@ -453,6 +475,12 @@ class SideElevationCanvas(QWidget):
                     p.setPen(QPen(QColor('#b45309'), 1.0, Qt.PenStyle.DashLine))
                     p.drawRect(xr)
                     p.restore()
+        for r, hidden in st.af_rects:      # 防落：懸臂端＝實線，僅梁間（主梁後方）＝虛線
+            p.save()
+            p.setBrush(_AF_FILL)
+            p.setPen(QPen(_AF_EDGE, 1.2, Qt.PenStyle.DashLine if hidden else Qt.PenStyle.SolidLine))
+            p.drawRect(r)
+            p.restore()
 
     def _side_draw_deck(self, p, rect, st):
         """上構：橋面板側面與護欄立面，最後寫上支承標籤。"""

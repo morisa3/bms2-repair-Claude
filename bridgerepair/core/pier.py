@@ -302,14 +302,36 @@ def pier_face_info(pier_no: int, back: bool, span_count: int) -> tuple[int, str,
     return n, ('A1' if n == 1 else f'P{n - 1}'), f'P{n}'
 
 
-def side_anti_fall(blocks) -> tuple[float, float, bool] | None:
-    """側視圖的防落 (側面長度, 高度, 是否被主梁遮住)：有懸臂端防落時看得到（實線），只有梁間時在主梁後方（虛線）。"""
+def side_anti_fall(blocks, face: str = '') -> tuple[float, float, bool] | None:
+    """側視圖的防落 (側面長度, 高度, 是否被主梁遮住)：有懸臂端防落時看得到（實線），只有梁間時在主梁後方（虛線）。
+
+    face（橋跨側視圖）：'left'／'right' 只有該側懸臂端看得到；'inner'＝內側主梁面，一律虛線。
+    """
     blocks = list(blocks or [])
-    seen = [b for b in blocks if b.position != 'inner']
-    use = seen or blocks
+    seen = [b for b in blocks if b.position != 'inner' and face in ('', b.position.replace('_cant', ''))]
+    use = seen or [b for b in blocks if b.position == 'inner'] or blocks
     if not use:
         return None
     return max(b.length for b in use), max(b.height for b in use), not seen
+
+
+def side_view_face(plan, side: str, girder_code: str = '') -> str:
+    """橋跨側視圖看到的是哪一面：最外側主梁的外側＝'left'／'right'，其餘主梁面＝'inner'。"""
+    girders = sorted(getattr(plan, 'girders', None) or [], key=lambda g: g.center_x)
+    if girder_code and girders:
+        outer = girders[0] if side == 'left' else girders[-1]
+        if girder_code.lstrip('0123456789') != outer.code.lstrip('0123456789'):
+            return 'inner'
+    return side
+
+
+def pier_side_af_spans(pier: PierModel | None, plan, face: str, girder_h_m: float, top_half_m: float) -> tuple[float, float, bool] | None:
+    """橋跨側視圖橋墩防落 (側面長, 高, 是否虛線)：自帽梁短邊外緣往墩中心，每側最多到墩中心。"""
+    af = side_anti_fall(pier.anti_fall_blocks, face) if pier is not None and girder_h_m > 0 else None
+    if af is None:
+        return None
+    d_used = (min(float(plan.height_m or 0.0), girder_h_m) or girder_h_m) if plan.enabled else 0.0
+    return min(af[0], top_half_m), min(af[1], max_anti_fall_height(girder_h_m, pier.bearing_height_m, d_used)), af[2]
 
 
 def pier_side_half(pier: PierModel | None) -> float:

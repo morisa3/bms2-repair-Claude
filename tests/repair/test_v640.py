@@ -83,3 +83,38 @@ def test_dxf_side_view_matches(cant):
         if abs(max(xs) - min(xs) - want[0]) < 1e-6 and abs(max(ys) - min(ys) - want[1]) < 1e-6:
             hit.append(e.dxf.linetype)
     assert len(hit) == 1 and (hit[0] == 'DASHED') is (not cant)
+
+
+INNER = {**LONG, 'inner_af_enabled': True, 'inner_af_height_m': 0.33, 'inner_af_length_m': 0.27,
+         'left_cant_af_enabled': False, 'right_cant_af_enabled': False}
+LEFT = {**INNER, 'left_cant_af_enabled': True, 'left_cant_af_height_m': 0.33, 'left_cant_af_length_m': 0.27}
+
+
+@pytest.mark.parametrize('spec,kind,code,dashed', [
+    (LEFT, sl.BLOCK_SIDE_LEFT, '', False), (LEFT, sl.BLOCK_SIDE_RIGHT, '', True), (INNER, sl.BLOCK_SIDE_LEFT, '', True),
+    (LEFT, sl.BLOCK_SIDE_LEFT, '1G1', False), (LEFT, sl.BLOCK_SIDE_LEFT, '1G2', True)])
+def test_span_side_view_dxf_draws_anti_fall_at_both_supports(spec, kind, code, dashed):
+    lay = sl.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
+    lay.blocks = [sl.LayoutBlock(id='a', kind=kind, label='t', x=5, y=10, ref=1, group=code)]
+    vals = {**VALS, 'abutment_data': json.dumps({**spec, 'seat_cm': 60}), 'pier_data': json.dumps(spec)}
+    doc, _ = cad_export.build_preview_dxf_doc(None, '橋', vals, scale=100, annotations=[], layout_plan=lay)
+    hit = []
+    for e in [*doc.modelspace(), *(x for b in doc.blocks if not b.name.startswith('*') for x in b)]:
+        if e.dxftype() == 'LWPOLYLINE':
+            xs, ys = zip(*e.get_points('xy'))
+            if abs(max(xs) - min(xs) - 0.27) < 1e-6 and abs(max(ys) - min(ys) - 0.33) < 1e-6:
+                hit.append((round(min(xs), 3), e.dxf.linetype == 'DASHED'))
+    assert len(hit) == 2 and {d for _x, d in hit} == {dashed}                  # A1 橋台與 P1 橋墩各一
+
+
+def test_span_side_canvas_draws_anti_fall(tmp_path):
+    from bridgerepair.ui.canvas_common import _AF_FILL
+    for spec, seen in ((LEFT, True), ({**LEFT, 'has_anti_fall': False}, False)):
+        panel = _panel(tmp_path, abutment_data=json.dumps(spec), pier_data=json.dumps(spec))
+        cv = panel.section_diagram.side_canvas
+        for spans in ([], [15, 15]):
+            cv.set_full_bridge_spans(spans)
+            cv.resize(1000, 400)
+            img = cv.grab().toImage()
+            found = any(img.pixelColor(x, y) == _AF_FILL for y in range(0, img.height(), 2) for x in range(0, img.width(), 2))
+            assert found is seen

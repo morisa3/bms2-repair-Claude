@@ -420,9 +420,9 @@ def effective_abutment_af_spec(abut: AbutmentModel, pier_spec: dict) -> dict:
     return out
 
 
-def abutment_side_af_rect(abut: AbutmentModel, blocks, diaphragm_h_m: float) -> tuple[float, float, float, float, bool] | None:
+def abutment_side_af_rect(abut: AbutmentModel, blocks, diaphragm_h_m: float, face: str = '') -> tuple[float, float, float, float, bool] | None:
     """側視圖防落 (x, y, 側面長, 高, 是否虛線)：自橋座（B2）外緣往背牆計算；diaphragm_h_m＜0＝無端橫隔梁、0＝與梁同高。"""
-    af = side_anti_fall(blocks) if abut.has_anti_fall else None
+    af = side_anti_fall(blocks, face) if abut.has_anti_fall else None
     if af is None:
         return None
     length, height, hidden = af

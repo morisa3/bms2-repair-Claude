@@ -35,12 +35,13 @@ from ..abutment import (
     ABUT_CANTILEVER,
     AbutmentModel,
     abutment_clearance_chain,
+    abutment_side_af_rect,
     clip_polygon_y_min,
     profile_x_extent,
 )
 from ..local_detail import DetailDrawing, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_side_half
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_side_af_spans, pier_side_half, side_view_face
 from ..section import (
     girder_pci_spec,
     pci_end_edge,
@@ -1186,6 +1187,7 @@ def _draw_side_elevation(
     abut: AbutmentModel | None = None,
     pier: PierModel | None = None,
     break_m: float = 1.2,
+    abut_af_blocks=None,
 ) -> tuple[float, float]:
     """繪製縱向左側視圖或右側視圖（上構：護欄＋橋面板側面；下構：外緣主梁＋兩端橋台／橋墩與支承；可隱藏護欄）。
 
@@ -1242,6 +1244,25 @@ def _draw_side_elevation(
             dh = min(g_h, float(plan.height_m or g_h))
             for x_end, at_left in ((gx0, True), (gx1, False)):
                 _rect(msp, x_end if at_left else x_end - thk, y_dbot - dh, thk, dh, layer='4', linetype='DASHED')
+        # 防落：橋座（B2）外緣往背牆／帽梁短邊外緣往墩中心；懸臂端＝實線，僅梁間（主梁後方）＝虛線
+        face = side_view_face(plan, side, girder_code)
+        for lbl, at_left in ((l_lbl, True), (r_lbl, False)):
+            sgn = 1.0 if at_left else -1.0
+            if str(lbl).startswith('橋台') and abut is not None:
+                af = abutment_side_af_rect(abut, abut_af_blocks, float(plan.height_m or 0.0) if plan.enabled else -1.0, face)
+                if af is None:
+                    continue
+                _x, ay, w, h, hidden = af
+                x_out, y0 = (gx0 if at_left else gx1) + sgn * abut.seat_w, y_gbot + ay - abut.girder_bottom_y
+            else:
+                half = pier.side_caps((geo['cap_l'] if at_left else geo['cap_r']) or 0.6) if pier is not None else []
+                top_half = half[0][0] if half else ((geo['cap_l'] if at_left else geo['cap_r']) or 0.6)
+                af = pier_side_af_spans(pier, plan, face, g_h, top_half)
+                if af is None:
+                    continue
+                w, h, hidden = af
+                x_out, y0 = (ox if at_left else ox + span_l) + sgn * top_half, y_gbot - geo['bear_pier']
+            _rect(msp, min(x_out, x_out - sgn * w), y0, w, h, layer='4', **({'linetype': 'DASHED'} if hidden else {}))
     # 上構：橋面板側面 + 護欄立面（可依 show_railing 隱藏橋護欄）
     _rect(msp, gx0, y_dbot, gx1 - gx0, deck_t, layer=STRUCT_LAYER)
     if show_railing and rail_h > 0.01:
