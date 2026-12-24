@@ -157,6 +157,8 @@ class LayoutBlock:
     scale_x: float = 1.0          # 非等比寬度倍率（平面圖長橋用，不等於 scale_y 時圖名自動標 N.T.S.）
     scale_y: float = 1.0          # 非等比長度倍率（平面圖長橋用）
     custom_title: str = ''        # 使用者自訂圖面標題（空白＝使用系統預設圖名）
+    # 橫式平面圖出圖時實測的 (橋寬, 橋面上下方固定留白)（m）；不存檔，未實測時以 width 估算
+    flat: tuple[float, float] | None = field(default=None, compare=False, repr=False)
 
     def effective_size(self) -> tuple[float, float]:
         """套用個別縮放與非等比倍率，旋轉 90° 或 270° 時寬高互換。"""
@@ -166,7 +168,8 @@ class LayoutBlock:
         w = round(self.width * cs * sx, 2)
         h = round(self.height * cs * sy, 2)
         if int(self.rotation) % 180 == 90:
-            return h, w
+            # width 含右側引線說明的預留寬度，轉成橫式會變成上方一大塊空白，故有實測值時以實測為準
+            return h, round(self.flat[0] * cs * sx + self.flat[1], 2) if self.flat else w
         return w, h
 
     def rotate_90(self) -> int:

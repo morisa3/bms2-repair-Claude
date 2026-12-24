@@ -648,6 +648,7 @@ class _SheetBuilder:
                 if sk in centers:
                     cross_centers.setdefault((blk.page, blk.ref_no, sk), []).extend(centers[sk])
                     cross_primary_anns.setdefault((blk.page, blk.ref_no, sk), []).extend(groups.get(sk, []))
+            above: list[tuple[float, float, float]] = []
             if groups:
                 horiz = is_horizontal(rot)
                 if horiz:               # 整組位置以有設定者為準
@@ -667,8 +668,12 @@ class _SheetBuilder:
                     top_y=cy + body_h / 2.0 + 1.8 * k,
                     stack=(cy + body_h / 2.0 + 1.6 * k, cy - body_h / 2.0 - 5.0 * k,
                            bx + 0.4 * k, max(bx + bw_eff - 0.4 * k, cx + body_w / 2.0)) if horiz else None,
-                    trunks=trunks, anchors=anchors, line_scale=v_scale,
+                    trunks=trunks, anchors=anchors, line_scale=v_scale, extents=above,
                 )
+            if rot % 180 == 90:         # 圖塊外框：橋面＋下方尺寸圖名＋橋面正上方的說明文字（拖到橋端外側者不計）
+                deck_top = cy + body_h / 2.0
+                text_top = max((t for x0, x1, t in above if x0 < cx + body_w / 2.0 and x1 > cx - body_w / 2.0), default=deck_top)
+                blk.flat = (pm_fw, round(4.0 * k + max(0.6 * k, text_top - deck_top + 0.3 * k), 2))
             cur_fd, flow_off = self._flow_for(blk, blk.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL))
             if rot == 90:
                 rot_fd = {FLOW_L2R: FLOW_B2T, FLOW_R2L: FLOW_T2B, FLOW_T2B: FLOW_L2R, FLOW_B2T: FLOW_R2L}.get(cur_fd, cur_fd)

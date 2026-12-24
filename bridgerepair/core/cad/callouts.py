@@ -533,7 +533,7 @@ def _leader_offset(lead, k: float, limit=LIMIT_V) -> tuple[float, float]:
             max(-ly, min(ly, float(getattr(lead, 'leader_dy', 0.0) or 0.0))))
 
 
-def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks, anchors, lines) -> set[str]:
+def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks, anchors, lines, extents=None) -> set[str]:
     """橫式平面圖：說明疊在圖的上方（未設定者自動沿跨長排開，已設定者依設定位置），放不下的排到圖名下方。回傳已畫的組別。"""
     base, low, lo, hi = stack
     free = (-1e9, 1e9)          # 手動設定的位置與製圖區一致：可放到圖塊外，只受圖框限制
@@ -574,6 +574,8 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
                                  line=lines[key])
     for key, (x, y) in pos.items():
         rail = base + y
+        if extents is not None:
+            extents.append((x, x + info[key][2], rail + info[key][1]))
         _add_mtext(msp, info[key][0], x, rail + info[key][1], th, layer='2', width=tw)
         _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail + info[key][1] - th / 2.0, th, k,
                              line=lines[key])
@@ -790,8 +792,12 @@ def _draw_callout_groups(
     trunks: dict[str, float] | None = None,
     anchors: dict[str, list[tuple[float, float]]] | None = None,
     line_scale: float = 1.0,
+    extents: list[tuple[float, float, float]] | None = None,
 ):
-    """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。"""
+    """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。
+
+    extents：收集疊在圖上方的文字範圍 (左, 右, 上緣)，供計算圖塊外框。
+    """
     if not groups:
         return
     if _state.ACTIVE_CENTERS_OUT is not None:
@@ -820,7 +826,7 @@ def _draw_callout_groups(
 
     if stack:
         done = _draw_stacked_callouts(msp, filtered, centers, tops, ref_width_m, k=k, th=th, tw=base_tw, stack=stack, bounds=bounds,
-                                      trunks=trunks or {}, anchors=anchors, lines=lines)
+                                      trunks=trunks or {}, anchors=anchors, lines=lines, extents=extents)
         filtered = {gk: g for gk, g in filtered.items() if gk not in done}
         order = [gk for gk in order if gk in filtered]
         if not filtered:
