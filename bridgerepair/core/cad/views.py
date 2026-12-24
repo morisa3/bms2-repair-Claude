@@ -62,7 +62,6 @@ from ..section import (
 from ..sheet_layout import (
     DETAIL_MAG,
     CALLOUT_TEXT_H,
-    mtext_height,
 )
 
 from .constants import STRUCT_LAYER
@@ -100,13 +99,21 @@ def detail_section_height(sec: SectionModel) -> float:
     return g_h + deck_t + rail_h
 
 
+def section_detail_note(h_girder_cm: int, h_slab_cm: int) -> str:
+    return (f'註:主梁、橋面板側面修補高度H、h應視現況調整，以修補表面混凝土破裂處為原則'
+            f'(H平均{int(h_girder_cm)}cm、h平均{int(h_slab_cm)}cm)，依實作數量結算。')
+
+
+SECTION_DETAIL_TITLE = '主梁、橋面板修復示意圖(橫斷面)'
+
+
 def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_girder_cm: int, h_slab_cm: int,
                          k: float, mag: float = DETAIL_MAG, note_w: float | None = None,
-                         title: str = '') -> tuple[float, float]:
+                         title: str = '', note: str | None = None, title_cx: float | None = None) -> tuple[float, float]:
     """主梁、橋面板修復示意圖（橫斷面局部）：護欄＋懸臂＋第一根主梁，右側以垂直截斷線收邊（放大 mag 倍）。
 
     ox＝左緣、oy＝主梁底。主梁底部側面＋底面（高 H）與懸臂板端面（高 h）、板底以斜線標示修補範圍，
-    並加註 H、h 應視現況調整。
+    並加註 H、h 應視現況調整（note：自訂註解；title_cx：圖名置中的位置，未給時對齊圖形中央）。
     """
     import ezdxf as _ez
     tmp = _ez.new('R2010', setup=True)
@@ -185,14 +192,17 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
     _draw_vdim(msp, ox - 0.35 * k, oy + deck_bot * mag, oy + (deck_bot + hs) * mag, 'h', ext_x=ox, k=dk, right=False)
 
     w = cut * mag
-    note = (f'註:主梁、橋面板側面修補高度H、h應視現況調整，以修補表面混凝土破裂處為原則'
-            f'(H平均{int(h_girder_cm)}cm、h平均{int(h_slab_cm)}cm)，依實作數量結算。')
+    ch = CALLOUT_TEXT_H * k * 0.85
     note_w = note_w if note_w else max(w + 2.0 * k, 7.2 * k)
-    _add_mtext(msp, note, ox, oy - 0.9 * k, CALLOUT_TEXT_H * k * 0.85, layer='2', width=note_w)
-    note_h = mtext_height(note, CALLOUT_TEXT_H * k * 0.85, note_w)
-    _add_text(msp, f'%%U{title or "主梁、橋面板修復示意圖(橫斷面)"}', ox + w / 2.0, oy - 1.9 * k - note_h,
+    note = _wrap_cjk_text(section_detail_note(h_girder_cm, h_slab_cm) if note is None else note, ch, note_w)   # 先斷好行，不超出圖框
+    note_h = 0.0
+    if note:
+        _add_mtext(msp, note, ox, oy - 0.9 * k, ch, layer='2', width=note_w * 1.1)
+        note_h = (note.count('\n') + 1) * ch * 1.67
+    tcx = ox + w / 2.0 if title_cx is None else title_cx
+    _add_text(msp, f'%%U{title or SECTION_DETAIL_TITLE}', tcx, oy - 1.3 * k - note_h,
               0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
-    _add_text(msp, 'N.T.S.', ox + w / 2.0, oy - 2.65 * k - note_h, 0.30 * k, layer='TEXT',
+    _add_text(msp, 'N.T.S.', tcx, oy - 2.05 * k - note_h, 0.30 * k, layer='TEXT',
               align=TextEntityAlignment.TOP_CENTER)
     return w, (deck_top + rail_h) * mag
 

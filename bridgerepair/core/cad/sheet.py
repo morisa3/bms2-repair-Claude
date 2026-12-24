@@ -40,7 +40,7 @@ from ..annotations import (
 from .. import cad_photos
 from ..leader_layout import AUTO_SIDE, anchor_frac, is_horizontal, line_value, oriented, trunk_x
 from ..abutment import abutment_anti_fall, abutment_side_af_rect, compute_abutment_model, plan_support_kwargs
-from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout
+from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout, note_with_sizes
 from ..diaphragm import (
     PCI_FLANGE_GBF,
     DeckPlanModel,
@@ -95,7 +95,7 @@ from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_a
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
     _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper,
-    _draw_local_detail, _draw_pier_elevation, _draw_qty_table, _draw_section_detail, _draw_side_elevation,
+    _draw_local_detail, _draw_pier_elevation, _draw_qty_table, _draw_section_detail, _draw_side_elevation, section_detail_note,
     detail_section_height,
 )
 from . import _state
@@ -1051,9 +1051,11 @@ class _SheetBuilder:
             bx, by = active_plan.block_model_origin(blk_det)
             g_top = detail_section_height(sec) * DETAIL_MAG   # 主梁底到護欄頂（放大後）
             h_g_cm, h_s_cm = sync_detail_wrap_heights_cm(anns, active_plan.detail_h_girder_cm, active_plan.detail_h_slab_cm)
+            texts = active_plan.detail_text_of(BLOCK_SECTION_DETAIL)
             _draw_section_detail(msp, sec, bx + 1.2 * k, by + blk_det.height - 0.6 * k - g_top,
                                  h_girder_cm=h_g_cm, h_slab_cm=h_s_cm, k=k,
-                                 note_w=max(4.0 * k, blk_det.width - 2.0 * k), title=self._title_for(blk_det))
+                                 note_w=max(4.0 * k, blk_det.width - 2.0 * k), title=str(texts.get('title') or ''),
+                                 note=note_with_sizes(texts, section_detail_note(h_g_cm, h_s_cm)), title_cx=bx + blk_det.width / 2.0)
 
     def draw_local_details(self):
         """Zone 4c-2：使用者勾選之局部斷面圖（主梁／端、中隔梁／橋面板懸臂端／護欄）。"""

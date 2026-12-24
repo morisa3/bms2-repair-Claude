@@ -21,11 +21,13 @@ class LocalDetailCanvas(QWidget):
     """已勾選的局部斷面圖；rail_segment_clicked＝點選護欄線段（線段 id）。"""
 
     rail_segment_clicked = Signal(str)
+    text_edit_requested = Signal(str)      # 連點兩下圖面：編輯圖名、註解、構件名稱（圖面鍵）
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._drawings: list[DetailDrawing] = []
         self._hits: list[tuple[str, QPointF, QPointF]] = []
+        self._cards: list[tuple[str, QRect]] = []
         self._hover = ''
         self._pending: set[str] = set()       # 已點選、待確認的護欄線段
         self.setMinimumHeight(240)
@@ -92,6 +94,15 @@ class LocalDetailCanvas(QWidget):
             return
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or self._segment_at(event.position()):
+            self.mousePressEvent(event)         # 連點護欄線段＝點兩次
+            return
+        key = next((k for k, r in self._cards if r.contains(event.position().toPoint())), '')
+        if key:
+            self.text_edit_requested.emit(key)
+            event.accept()
+
     def event(self, ev):
         if ev.type() == QEvent.Type.ToolTip and self._segment_at(QPointF(ev.pos())):
             QToolTip.showText(ev.globalPos(), '點一下選取／取消這一段（可多選），再按上方「確認範圍」畫上剖面線', self)
@@ -107,7 +118,7 @@ class LocalDetailCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
-        self._hits = []
+        self._hits, self._cards = [], []
         p.fillRect(rect, _BG)
         p.setPen(QPen(_BORDER, 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -125,7 +136,9 @@ class LocalDetailCanvas(QWidget):
         ch = (rect.height() - pad * (rows + 1)) // rows
         for i, d in enumerate(items):
             r, c = divmod(i, cols)
-            self._paint_card(p, QRect(rect.left() + pad + c * (cw + pad), rect.top() + pad + r * (ch + pad), cw, ch), d)
+            card = QRect(rect.left() + pad + c * (cw + pad), rect.top() + pad + r * (ch + pad), cw, ch)
+            self._cards.append((d.key, card))
+            self._paint_card(p, card, d)
 
     def _paint_card(self, p: QPainter, card: QRect, d: DetailDrawing):
         p.save()

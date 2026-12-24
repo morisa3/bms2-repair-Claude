@@ -24,7 +24,7 @@ from ..core.pier import PierModel, max_anti_fall_height, pier_face_info
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
 )
-from ..core.sheet_layout import DEFAULT_SIDE_BREAK_M, SheetLayoutPlan, normalize_side_break_m, output_groups_of
+from ..core.sheet_layout import BLOCK_SECTION_DETAIL, DEFAULT_SIDE_BREAK_M, SheetLayoutPlan, normalize_side_break_m, output_groups_of
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .zoom_area import ZoomArea
 from .abutment_canvas import AbutmentElevationCanvas
@@ -32,7 +32,8 @@ from .deck_plan_canvas import DeckPlanCanvas
 from .pier_canvas import PierElevationCanvas
 from ..core.local_detail import (
     DEFAULT_BEND_CM, KEY_DIA_END, KEY_DIA_MID, KEY_GIRDER, KEY_RAIL, KEY_SLAB, POSITIONS,
-    annotation_bends, annotation_slab_width, available_details, build_local_detail, detail_title, rail_segments, resolve_repair,
+    annotation_bends, annotation_slab_width, apply_detail_texts, available_details, build_local_detail, detail_title, label_names,
+    note_with_sizes, rail_segments, resolve_repair,
 )
 from .local_detail_canvas import LocalDetailCanvas
 from .side_view_canvas import SideElevationCanvas
@@ -419,7 +420,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         grid.setContentsMargins(10, 5, 10, 5)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(3)
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(4, 1)
         for c, t in enumerate(('出圖圖面', '修補位置', '彎折長度')):
             head = QLabel(t)
             head.setStyleSheet('color:#64748b; font-size:8.5pt;')
@@ -464,6 +465,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 hint.setStyleSheet('color:#64748b;')
                 self._local_extra[d_key + ':hint'] = hint
                 grid.addWidget(hint, row, 1)
+            tb = QPushButton('✏ 文字')
+            tb.setToolTip('編輯這張圖的圖名、註解與構件名稱（也可在下方圖面連點兩下）')
+            tb.clicked.connect(lambda _c=False, k=d_key: self.edit_detail_text(k))
+            self._local_extra[d_key + ':txt'] = tb
+            grid.addWidget(tb, row, 3)
         rail_row = [k for _r, k, _l in LOCAL_DETAIL_SPECS].index(KEY_RAIL) + 1
         slab_row = [k for _r, k, _l in LOCAL_DETAIL_SPECS].index(KEY_SLAB) + 1
         self.local_rail_ok_btn = QPushButton('確認範圍')
@@ -475,23 +481,24 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.local_rail_clear_btn.setToolTip('取消全部已點選的護欄剖面線')
         self.local_rail_clear_btn.clicked.connect(lambda: self._set_rail_segments([]))
         self._local_extra[KEY_RAIL] = self.local_rail_clear_btn
-        grid.addWidget(self.local_rail_clear_btn, rail_row, 3, Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self.local_rail_clear_btn, rail_row, 4, Qt.AlignmentFlag.AlignLeft)
         self.local_merge_chk = QCheckBox('與橋護欄斷面圖合併')
         self.local_merge_chk.setToolTip('橋面板懸臂端與橋護欄畫成一張圖，尺寸改標在上方與左側')
         self.local_merge_chk.toggled.connect(self._on_local_detail_toggled)
         self._local_extra[KEY_SLAB] = self.local_merge_chk
-        grid.addWidget(self.local_merge_chk, slab_row, 3)
+        grid.addWidget(self.local_merge_chk, slab_row, 4)
         self._local_src_lbls: dict[str, QLabel] = {}
         for row, (_r, d_key, _l) in enumerate(LOCAL_DETAIL_SPECS, 1):
             if d_key in POSITIONS and d_key != KEY_SLAB:
                 lb = QLabel('')
                 lb.setStyleSheet('color:#b45309; font-size:8.5pt;')
                 self._local_src_lbls[d_key] = lb
-                grid.addWidget(lb, row, 3)
+                grid.addWidget(lb, row, 4)
         ab_lay.addWidget(self.local_pick_bar)
 
         self.local_detail_canvas = LocalDetailCanvas()
         self.local_detail_canvas.rail_segment_clicked.connect(self._on_rail_segment_clicked)
+        self.local_detail_canvas.text_edit_requested.connect(self.edit_detail_text)
         self.local_full_sec_canvas = _BridgeCrossSectionCanvas()
         self.abut_canvas = AbutmentElevationCanvas()   # 保留相容物件
         self.local_stack = QStackedWidget()
@@ -521,7 +528,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             on = dk in avail
             cb.setText(detail_title(dk, steel=bool(model.is_steel)))
             for w in (cb, self._local_pos_boxes.get(dk), self._local_bend_spins.get(dk), self._local_extra.get(dk),
-                      self._local_extra.get(dk + ':hint'), self._local_extra.get(dk + ':ok'), self._local_src_lbls.get(dk)):
+                      self._local_extra.get(dk + ':hint'), self._local_extra.get(dk + ':ok'), self._local_extra.get(dk + ':txt'), self._local_src_lbls.get(dk)):
                 if w is not None:
                     w.setVisible(on)
             if not on and cb.isChecked():
@@ -592,17 +599,56 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._local_detail_chks[KEY_RAIL].setEnabled(not merged)
         self._local_detail_chks[KEY_RAIL].setToolTip('已併入橋面板懸臂端圖' if merged else '')
         out = []
+        texts = self._local_detail_texts()
         for key in self._local_detail_chks:
-            if not self._local_detail_on(key):
-                continue
-            d = build_local_detail(
-                key, self._model, plan, position=self._local_positions.get(key, ''), bend_cm=self._local_bends.get(key, 0),
-                ann_bend=bends.get(key), rail_selected=self._local_rail_segments, merge_railing=self.local_merge_chk.isChecked(),
-                slab_width=annotation_slab_width(self._annotations, plan))
+            d = self._build_local_drawing(key) if self._local_detail_on(key) else None
             if d is not None:
-                out.append(d)
+                out.append(apply_detail_texts(d, texts.get(key, {})))
+        self._local_texts_shown = texts
         self.local_detail_canvas.set_drawings(out)
         self._show_rail_picks()
+
+    def _build_local_drawing(self, key: str):
+        """依目前設定產生一張局部斷面圖（文字為預設）。"""
+        return build_local_detail(
+            key, self._model, self._plan_model, position=self._local_positions.get(key, ''), bend_cm=self._local_bends.get(key, 0),
+            ann_bend=annotation_bends(self._annotations, self._plan_model).get(key), rail_selected=self._local_rail_segments,
+            merge_railing=self.local_merge_chk.isChecked(), slab_width=annotation_slab_width(self._annotations, self._plan_model))
+
+    def _local_detail_texts(self) -> dict[str, dict]:
+        plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
+        return {k: plan.detail_text_of(k) for k in self._local_detail_chks} if plan is not None else {}
+
+    def edit_detail_text(self, key: str):
+        """編輯局部斷面圖（或排版頁的主梁、橋面板修復示意圖）的圖名、註解與構件名稱。"""
+        from ..core.annotations import sync_detail_wrap_heights_cm
+        from ..core.cad.views import SECTION_DETAIL_TITLE, section_detail_note
+        from .detail_text_dialog import DetailTextDialog
+        plan = self.layout_composer.plan()
+        if key == BLOCK_SECTION_DETAIL:
+            hs = sync_detail_wrap_heights_cm(self._annotations, plan.detail_h_girder_cm, plan.detail_h_slab_cm)
+            default = {'title': SECTION_DETAIL_TITLE, 'note': section_detail_note(*hs), 'labels': {}}
+        else:
+            d = self._build_local_drawing(key)
+            if d is None:
+                return
+            default = {'title': d.title, 'note': d.note, 'labels': {n: n for n in label_names(d)}}
+        own = plan.detail_text_of(key)
+        current = {'title': own.get('title') or default['title'], 'note': note_with_sizes(own, default['note']),
+                   'labels': {**default['labels'], **{k: v for k, v in (own.get('labels') or {}).items() if k in default['labels']}}}
+        dlg = DetailTextDialog(default, current, self)
+        if not dlg.exec():
+            return
+        new = dlg.result_texts()
+        kept = {k: v for k, v in (own.get('labels') or {}).items() if k not in default['labels']}     # 目前沒畫出的構件名稱保留
+        if kept:
+            new['labels'] = {**kept, **new.get('labels', {})}
+        plan.set_detail_text(key, new)
+        blk = plan.detail_block(key)
+        if blk is not None:
+            self.layout_composer._mark_page_changed(blk.page)
+        self.layout_composer._sync_block_inspector()
+        self._on_local_detail_toggled()
 
     def _on_local_detail_toggled(self, *_):
         self._refresh_local_details()
@@ -716,6 +762,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.layout_composer = SheetLayoutComposer()
         self.layout_composer.plan_rotation_of = self._plan_rotation_of
         self.layout_composer.layout_changed.connect(self._on_sheet_layout_changed_internal)
+        self.layout_composer.detail_text_requested.connect(self.edit_detail_text)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
@@ -771,6 +818,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if (plan.detail_h_girder_cm, plan.detail_h_slab_cm) != tuple(
                 self._local_bends.get(k) or DEFAULT_BEND_CM[k] for k in (KEY_GIRDER, KEY_SLAB)):
             self._load_local_detail_settings(plan)        # 出圖說明視窗也能改 H、h
+        elif self._local_detail_texts() != getattr(self, '_local_texts_shown', None):
+            self._refresh_local_details()                 # 排版頁改了圖名
         self.layout_changed.emit(plan)
 
     def _connect_overlays(self):

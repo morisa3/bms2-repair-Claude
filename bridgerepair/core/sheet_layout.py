@@ -257,6 +257,7 @@ class SheetLayoutPlan:
     detail_positions: dict[str, str] = field(default_factory=dict)   # 各局部斷面修補位置（local_detail.POSITIONS；未列＝自動）
     detail_rail_segments: list[str] = field(default_factory=list)    # 護欄斷面點選畫剖面線的線段 id
     detail_merge_railing: bool = False                   # 橋面板懸臂端與護欄斷面合併為一張
+    detail_texts: dict[str, dict] = field(default_factory=dict)      # 自訂的圖名、註解、構件名稱 {圖面鍵: {title, note, note_base, labels}}
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
     section_show_railing: bool = True                    # 橫斷面圖（含 A1／A2 橋台）是否繪製橋護欄
     side_break_m: float = DEFAULT_SIDE_BREAK_M           # 側視圖水平折斷線：主梁底以下顯示深度（m；0＝不截斷，畫至地面）
@@ -269,12 +270,36 @@ class SheetLayoutPlan:
             return int(self.detail_h_slab_cm)
         return int(self.detail_bend_cm.get(key) or DEFAULT_DETAIL_H_CM)
 
+    def detail_block(self, key: str) -> LayoutBlock | None:
+        """局部斷面（或主梁、橋面板修復示意圖）對應的排版區塊。"""
+        if key == BLOCK_SECTION_DETAIL:
+            return self.block_of(BLOCK_SECTION_DETAIL)
+        ref = LOCAL_DETAIL_BY_KEY.get(key, (0, ''))[0]
+        return next((b for b in self.blocks if b.kind == BLOCK_LOCAL_DETAIL and b.ref_no == ref), None)
+
+    def detail_text_of(self, key: str) -> dict:
+        """該圖的自訂文字；排版頁「圖名」欄填過的以該欄為準。"""
+        out = dict(self.detail_texts.get(key) or {})
+        blk = self.detail_block(key)
+        if blk is not None and blk.custom_title.strip():
+            out['title'] = blk.custom_title.strip()
+        return out
+
+    def set_detail_text(self, key: str, texts: dict) -> None:
+        self.detail_texts = {k: v for k, v in self.detail_texts.items() if k != key}
+        if texts:
+            self.detail_texts[key] = dict(texts)
+        blk = self.detail_block(key)
+        if blk is not None:
+            blk.custom_title = str(texts.get('title') or '')
+
     def copy_detail_settings(self, other: 'SheetLayoutPlan') -> None:
         """沿用另一份排版的局部斷面設定（重新排版時不遺失）。"""
         self.detail_h_girder_cm, self.detail_h_slab_cm = other.detail_h_girder_cm, other.detail_h_slab_cm
         self.enabled_local_details = list(other.enabled_local_details)
         self.detail_bend_cm, self.detail_positions = dict(other.detail_bend_cm), dict(other.detail_positions)
         self.detail_rail_segments, self.detail_merge_railing = list(other.detail_rail_segments), other.detail_merge_railing
+        self.detail_texts = {k: t for k in (*LOCAL_DETAIL_BY_KEY, BLOCK_SECTION_DETAIL) if (t := other.detail_text_of(k))}
 
     @property
     def general_note(self) -> str:
@@ -393,6 +418,7 @@ class SheetLayoutPlan:
             'detail_rail_segments': [str(x) for x in self.detail_rail_segments or []],
             'detail_merge_railing': bool(self.detail_merge_railing),
             'detail_positions': {str(k): str(v) for k, v in (self.detail_positions or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
+            **({'detail_texts': copy.deepcopy(self.detail_texts)} if self.detail_texts else {}),
             'side_show_railing': bool(self.side_show_railing),
             'side_break_m': round(float(self.side_break_m), 3),
             'section_show_railing': bool(self.section_show_railing),
@@ -423,9 +449,23 @@ class SheetLayoutPlan:
                    detail_merge_railing=bool(raw.get('detail_merge_railing', False)),
                    detail_positions={str(k): _OLD_POSITIONS.get(str(v), str(v)) for k, v in (raw.get('detail_positions') or {}).items()
                                      if str(k) in LOCAL_DETAIL_BY_KEY},
+                   detail_texts=_load_detail_texts(raw.get('detail_texts')),
                    side_show_railing=bool(raw.get('side_show_railing', True)),
                    side_break_m=normalize_side_break_m(raw.get('side_break_m', DEFAULT_SIDE_BREAK_M)),
                    section_show_railing=bool(raw.get('section_show_railing', True)))
+
+
+def _load_detail_texts(raw) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for key, t in (raw.items() if isinstance(raw, dict) else ()):
+        if key not in LOCAL_DETAIL_BY_KEY and key != BLOCK_SECTION_DETAIL or not isinstance(t, dict):
+            continue
+        item: dict = {k: str(t[k]) for k in ('title', 'note', 'note_base') if isinstance(t.get(k), str)}
+        if isinstance(t.get('labels'), dict) and t['labels']:
+            item['labels'] = {str(k): str(v) for k, v in t['labels'].items()}
+        if item:
+            out[key] = item
+    return out
 
 
 def _upgrade_blocks(blocks: list[LayoutBlock]) -> list[LayoutBlock]:
@@ -1118,7 +1158,7 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
         return round(22.0 * k, 2), round(8.0 * k, 2)
     if kind == BLOCK_SECTION_DETAIL:   # 局部斷面（放大 DETAIL_MAG 倍）＋尺寸＋註解
         return (round(min(fw, 2.6) * DETAIL_MAG + 4.0 * k, 2),
-                round((max(0.5, gh) + 1.3) * DETAIL_MAG + 6.0 * k, 2))
+                round((max(0.5, gh) + 1.3) * DETAIL_MAG + 6.8 * k, 2))
     if kind == BLOCK_LOCAL_DETAIL:     # 局部斷面圖（N.T.S.，依框自動取倍率）
         return round(11.0 * k, 2), round(9.6 * k, 2)
     if kind == BLOCK_QTY_TABLE:        # 維修數量統計表圖

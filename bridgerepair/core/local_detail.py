@@ -542,16 +542,54 @@ def available_details(sec: SectionModel, plan=None) -> list[str]:
     return out
 
 
+def note_with_sizes(texts: dict, default: str) -> str:
+    """自訂註解；其中與編輯當時相同的「○cm」依序換成目前的長度，彎折長度改了註解不會還寫舊數字。"""
+    if 'note' not in texts:
+        return default
+    old, new = (re.findall(r'[\d.]+(?=cm)', s) for s in (texts.get('note_base', ''), default))
+    if len(old) != len(new):
+        return texts['note']
+    i = 0
+
+    def swap(m):
+        nonlocal i
+        if i < len(old) and m.group() == old[i]:
+            i += 1
+            return new[i - 1]
+        return m.group()
+    return re.sub(r'[\d.]+(?=cm)', swap, texts['note'])
+
+
+def label_names(d: DetailDrawing) -> list[str]:
+    """圖內的構件名稱（直排者去掉換行）。"""
+    return list(dict.fromkeys(t.replace('\n', '') for *_xy, t in d.labels))
+
+
+def apply_detail_texts(d: DetailDrawing, texts: dict) -> DetailDrawing:
+    """套用使用者自訂的圖名、註解、構件名稱（SheetLayoutPlan.detail_text_of）。"""
+    d.title = texts.get('title') or d.title
+    d.note = note_with_sizes(texts, d.note)
+    names = texts.get('labels') or {}
+    out = []
+    for x, y, t in d.labels:
+        new = names.get(t.replace('\n', ''))
+        out.append((x, y, t if not new else ('\n'.join(new) if '\n' in t else new)))
+    d.labels = out
+    return d
+
+
 def drawing_from_layout(key: str, sec: SectionModel, plan, layout, bends: dict, slab_width: float = 0.0) -> DetailDrawing | None:
     """依排版設定（修補位置、彎折長度、護欄線段、合併）與標註彎折產生圖面；畫面與 DXF 共用。"""
-    return build_local_detail(
+    d = build_local_detail(
         key, sec, plan, position=str(layout.detail_positions.get(key, '')), bend_cm=layout.detail_bend(key),
         ann_bend=bends.get(key), rail_selected=layout.detail_rail_segments, merge_railing=layout.detail_merge_railing,
         slab_width=slab_width)
+    return apply_detail_texts(d, layout.detail_text_of(key)) if d is not None else None
 
 
 __all__ = [
     'KEY_DIA_MID', 'KEY_DIA_END', 'KEY_GIRDER', 'KEY_SLAB', 'KEY_RAIL', 'POSITIONS', 'DEFAULT_BEND_CM',
-    'DetailDrawing', 'RailSegment', 'annotation_bends', 'annotation_slab_width', 'available_details', 'build_local_detail', 'cm_text',
+    'DetailDrawing', 'RailSegment', 'apply_detail_texts', 'label_names', 'note_with_sizes',
+    'annotation_bends', 'annotation_slab_width', 'available_details', 'build_local_detail', 'cm_text',
     'detail_title', 'drawing_from_layout', 'rail_repair_bands', 'rail_segments', 'railing_detail_metrics', 'railing_outline', 'resolve_repair',
 ]

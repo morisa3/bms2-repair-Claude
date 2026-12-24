@@ -47,7 +47,9 @@ from ..core.sheet_layout import (
     BLOCK_SECTION,
     BLOCK_ABUT_ELEV,
     BLOCK_SECTION_ABUT,
+    BLOCK_LOCAL_DETAIL,
     BLOCK_SECTION_DETAIL,
+    LOCAL_DETAIL_BY_REF,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
     ROTATABLE_KINDS,
@@ -107,6 +109,7 @@ class SheetLayoutCanvas(QWidget):
     block_selected = Signal(str)
     layout_changed = Signal()
     block_context_menu = Signal(object, str)   # (QPoint global_pos, block_id)
+    block_double_clicked = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -489,6 +492,15 @@ class SheetLayoutCanvas(QWidget):
         else:
             self.setToolTip('')
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent):
+        hit = self._hit_test(event.position()) if event.button() == Qt.MouseButton.LeftButton else None
+        if hit is None:
+            super().mouseDoubleClickEvent(event)
+            return
+        self._dragging_id = ''
+        self.block_double_clicked.emit(hit.id)
+        event.accept()
+
     def mouseReleaseEvent(self, event: QMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging_id:
             self._dragging_id = ''
@@ -521,6 +533,7 @@ class SheetLayoutComposer(QWidget):
     layout_changed = Signal(object)     # SheetLayoutPlan
     export_requested = Signal(object)   # SheetLayoutPlan
     refresh_photos_requested = Signal()
+    detail_text_requested = Signal(str)  # 編輯局部斷面圖文字（圖面鍵）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -788,6 +801,7 @@ class SheetLayoutComposer(QWidget):
         self.canvas.block_selected.connect(self._on_canvas_block_selected)
         self.canvas.layout_changed.connect(self._on_canvas_layout_changed)
         self.canvas.block_context_menu.connect(self._show_block_context_menu)
+        self.canvas.block_double_clicked.connect(self._on_block_double_clicked)
         self.canvas_zoom = ZoomArea(self.canvas)
         self.canvas_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
         self.zoom_out_btn.clicked.connect(self.canvas_zoom.zoom_out)
@@ -1649,6 +1663,20 @@ class SheetLayoutComposer(QWidget):
         self.layout_changed.emit(self._plan)
         return True
 
+    @staticmethod
+    def _detail_key(blk) -> str:
+        """局部斷面類圖面的文字鍵；其他圖面為空字串。"""
+        if blk is None:
+            return ''
+        if blk.kind == BLOCK_LOCAL_DETAIL:
+            return LOCAL_DETAIL_BY_REF.get(blk.ref_no, ('', ''))[0]
+        return BLOCK_SECTION_DETAIL if blk.kind == BLOCK_SECTION_DETAIL else ''
+
+    def _on_block_double_clicked(self, block_id: str):
+        key = self._detail_key(next((b for b in self._plan.blocks if b.id == block_id), None))
+        if key:
+            self.detail_text_requested.emit(key)
+
     def _show_block_context_menu(self, global_pos, block_id: str):
         from PySide6.QtWidgets import QMenu
         blk = self._selected_block()
@@ -1669,6 +1697,8 @@ class SheetLayoutComposer(QWidget):
             swm.addAction('⬆ 與上方照片互換', lambda: self.swap_selected_photo('up'))
             swm.addAction('⬇ 與下方照片互換', lambda: self.swap_selected_photo('down'))
             menu.addAction('📐 重排本頁照片（預設網格）', self.rearrange_current_page_photos)
+        if key := self._detail_key(blk):
+            menu.addAction('✏ 編輯文字（圖名、註解、構件名稱）', lambda: self.detail_text_requested.emit(key))
         if blk.kind in ROTATABLE_KINDS:
             menu.addAction(f'↻ 旋轉 90°（目前 {blk.rotation}°）', self.rotate_selected_block)
         menu.addSeparator()
@@ -1701,6 +1731,9 @@ class SheetLayoutComposer(QWidget):
         new_t = self.block_title_edit.text().strip()
         if new_t == getattr(blk, 'custom_title', ''):
             return
+        if key := self._detail_key(blk):
+            old = {k: v for k, v in self._plan.detail_text_of(key).items() if k != 'title'}
+            self._plan.set_detail_text(key, {**old, **({'title': new_t} if new_t else {})})
         blk.custom_title = new_t
         self._mark_page_changed(blk.page)
         self.canvas.update()
