@@ -8,7 +8,7 @@ from dataclasses import replace
 from ezdxf.enums import TextEntityAlignment
 
 from ..annotations import (
-    PART_DIAPHRAGM, PART_GIRDER,
+    PART_DIAPHRAGM, PART_GIRDER, plan_group_parts,
     FLOW_L2R,
     FLOW_NONE,
     FLOW_R2L,
@@ -696,7 +696,7 @@ def _draw_deck_plan(
     text_rot: float = 0.0,
     part: str = '',
 ) -> tuple[float, float]:
-    """繪製橋面板平面圖（part＝構件圖面，只寫該構件編碼；左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
+    """繪製橋面板平面圖（part＝構件圖面，單一或「主梁＋橫隔梁」合併，只寫所含構件編碼；左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
     st = SimpleNamespace(
         msp=msp, plan=plan, ox=ox, oy=oy, anns=anns, scale=scale, k=k, title=title, flow_direction=flow_direction,
         flow_offset_rel=flow_offset_rel, crossover=crossover, ext_lines=ext_lines, draw_callouts=draw_callouts,
@@ -770,10 +770,11 @@ def _deck_plan_members(st):
         if jw > 0.01:
             msp.add_line((ox + (jx + jw) * sx, oy), (ox + (jx + jw) * sx, oy + sl_d), dxfattribs={'layer': '4', 'linetype': 'DASHED', 'ltscale': _state.ACTIVE_LTSCALE})
 
-    # 主梁
+    # 主梁（構件圖面只寫該圖構件的編碼）
+    shown = plan_group_parts(st.part)
     for g in plan.girders:
         _rect(msp, ox + g.x_left * sx, oy + gy0 * sy, max(0.10, g.width * sx), (gy1 - gy0) * sy, layer='3')
-        if st.part not in ('', PART_GIRDER):
+        if shown and PART_GIRDER not in shown:
             continue
         _add_text(msp, g.code, ox + g.center_x * sx, oy + sl_d * 0.52, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
@@ -784,13 +785,13 @@ def _deck_plan_members(st):
         y0 = max(oy + gy0 * sy, oy + d.y_center_m * sy - t / 2.0)
         y1 = min(oy + gy1 * sy, oy + d.y_center_m * sy + t / 2.0)
         _rect(msp, ox + d.x0 * sx, y0, max(0.05, (d.x1 - d.x0) * sx), max(0.10, y1 - y0), layer=STRUCT_LAYER)
-        if st.part not in ('', PART_DIAPHRAGM):
+        if shown and PART_DIAPHRAGM not in shown:
             continue
         _add_text(msp, d.code, ox + (d.x0 + d.x1) * sx / 2.0, (y0 + y1) / 2.0, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
     # 橋面板格位編碼
-    for sp in (() if st.part in (PART_GIRDER, PART_DIAPHRAGM) else plan.slab_panels):
+    for sp in (() if shown and set(shown) <= {PART_GIRDER, PART_DIAPHRAGM} else plan.slab_panels):
         _add_text(msp, sp.code, ox + (sp.x0 + sp.x1) * sx / 2.0, oy + (sp.y0_m + sp.y1_m) * sy / 2.0, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 

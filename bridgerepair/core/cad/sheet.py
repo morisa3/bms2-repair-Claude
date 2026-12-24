@@ -11,7 +11,7 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
 from ..annotations import (
-    PLAN_PARTS, plan_lower_text, plan_part_of, plan_parts_for,
+    PLAN_PARTS, plan_group_parts, plan_lower_text, plan_part_of, plan_parts_for,
     FLOW_B2T,
     FLOW_L2R,
     FLOW_NONE,
@@ -716,6 +716,8 @@ class _SheetBuilder:
         parts = plan_parts_for(self.sec, self._plan_of(blk.ref_no)) if blk.kind == BLOCK_PLAN_LOWER else []
         placed = {b.group for b in active_plan.blocks_of(blk.kind)
                   if b.visible and b.group and (blk.kind not in REF_KINDS or b.ref_no == blk.ref_no)}
+        placed |= {p for g in placed for p in plan_group_parts(g)}        # 合併圖面（主梁＋橫隔梁）含其中每一種構件
+        own_parts = plan_group_parts(blk.group)
 
         def part_of(a) -> str:
             # 已指定其他分組且該分組圖面有插入者，仍畫在該分組圖面
@@ -731,7 +733,7 @@ class _SheetBuilder:
             hidden = placed | self._inner_girders(blk)
             return [a for a in anns if a.output_group not in placed and side_out_group(a) not in hidden]
         if blk.group:
-            return [a for a in anns if a.output_group == blk.group or part_of(a) == blk.group]
+            return [a for a in anns if a.output_group == blk.group or part_of(a) in own_parts]
         # 橫斷面 A1／A2（顯示橋台）分組只畫在 A1／A2 橋台端橫斷面，不混入一般橫斷面
         return [a for a in anns if (not a.output_group or a.output_group not in placed)
                 and part_of(a) not in placed and not is_section_abut_group(a)]
@@ -875,7 +877,7 @@ class _SheetBuilder:
                 lambda target, ox, oy, dc, dt, sxb, syb, trot, _pm=pm_lo, _b=blk_lo, _fd=fd_lo, _off=off_lo: _draw_deck_plan(
                     target, _pm, ox, oy, self._anns_for(_b), scale=scale, k=k, title=self._title_for(_b),
                     flow_direction=_fd, flow_offset_rel=_off, crossover=crossover_txt, ext_lines=ext_lines, draw_callouts=dc, draw_title=dt,
-                    scale_x=sxb, scale_y=syb, text_rot=trot, part=_b.group if _b.group in PLAN_PARTS else '',
+                    scale_x=sxb, scale_y=syb, text_rot=trot, part=_b.group if plan_group_parts(_b.group) else '',
                 ),
                 view_anns=lo_anns_b, title_text=t_lo, pm=pm_lo, view_kind=VIEW_PLAN,
             )

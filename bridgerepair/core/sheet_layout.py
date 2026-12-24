@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, side_note_on_plan, side_out_group
+from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, plan_group_parts, plan_part_pairs, side_note_on_plan, side_out_group
 from .folders import BASIC, atomic_write_json
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -1043,6 +1043,7 @@ def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) ->
     """輸出分組圖面的圖名（依個人出圖習慣，例「橋面板修復平面示意圖」「P1橋墩修復立面示意圖」）。"""
     s = f'S{max(1, ref)}' if span_count >= 2 and not is_girder_group(group) and group not in ABUT_GROUPS else ''      # 橋台 A1／A2 不分跨；主梁編號 3G2 已含跨號
     if kind == BLOCK_PLAN_LOWER:
+        group = '、'.join(plan_group_parts(group)) or group            # 合併圖面：主梁、橫隔梁修復平面示意圖
         return f'{s}{group}修復平面示意圖'
     if kind == BLOCK_PLAN_UPPER:
         return f'{s}{group}修復平面示意圖(上構)'
@@ -1069,7 +1070,7 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
     """可插入的圖面，依序：位置圖與照片 → 全橋平面 → 各跨 → 局部斷面 → 說明與統計。
 
     各跨依「橋台立面、上／下構平面、橋墩立面、橋台側視、側視圖」排列；依輸出分組（output_groups_of）重複出圖者
-    接在同一種圖面下方。plan_parts＝下構平面可單獨出圖的構件（annotations.plan_parts_for）。
+    接在同一種圖面下方。plan_parts＝下構平面可單獨出圖的構件（annotations.plan_parts_for），另列出兩兩合併的圖面。
     """
     sc = max(1, int(span_count or 1))
     items: list[DrawingItem] = [DrawingItem(BLOCK_LOCATION, BLOCK_LOCATION, 0, '位置圖與照片', '位置圖')]
@@ -1087,11 +1088,11 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
         for kind in kinds:
             items.append(DrawingItem(block_id_for(kind, ref), kind, ref, grp, drawing_title(kind, ref, sc)))
             if kind == BLOCK_PLAN_LOWER:
-                for p in plan_parts:
+                for p in (*plan_parts, *plan_part_pairs(plan_parts)):
                     items.append(DrawingItem(block_id_for(kind, ref, p), kind, ref, grp,
                                              f'{drawing_title(kind, ref, sc)}（{p}）', out_group=p))
         for kind, g_ref, g in groups or []:
-            if kind in kinds and g_ref == ref and not (kind == BLOCK_PLAN_LOWER and g in plan_parts):
+            if kind in kinds and g_ref == ref and not (kind == BLOCK_PLAN_LOWER and (g in plan_parts or plan_group_parts(g))):
                 items.append(DrawingItem(block_id_for(kind, ref, g), kind, ref, grp,
                                          f'🔁 {group_drawing_title(kind, ref, g, sc)}', out_group=g))
 

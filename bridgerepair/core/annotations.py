@@ -16,6 +16,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from pathlib import Path
 
 from .diaphragm import DeckPlanModel
@@ -726,6 +727,17 @@ def plan_parts_for(sec, plan_model=None) -> list[str]:
         return []
     has_dia = plan_model is None or bool(plan_model.diaphragms)
     return [PART_GIRDER] + ([PART_DIAPHRAGM] if has_dia else []) + [PART_SLAB]
+
+
+def plan_part_pairs(parts) -> list[str]:
+    """下構平面圖可兩兩合併的構件圖面（主梁＋橫隔梁…）；只有兩種構件時合併即為下構總圖，不另列。"""
+    return ['＋'.join(p) for p in combinations(parts, 2)] if len(parts) > 2 else []
+
+
+def plan_group_parts(group: str) -> tuple[str, ...]:
+    """構件圖面（單一或合併）包含的構件；其他輸出分組為空。"""
+    parts = tuple(str(group or '').split('＋'))
+    return parts if all(p in PLAN_PARTS for p in parts) else ()
 
 
 def plan_lower_text(parts) -> str:
