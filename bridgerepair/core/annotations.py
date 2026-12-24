@@ -1096,6 +1096,22 @@ def side_note_on_plan(ann: 'DefectAnnotation') -> bool:
     return ann.view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and bool(_GIRDER_CODE_RE.match(code) or _DECK_EDGE_CODE_RE.match(code))
 
 
+def shares_callout(a: 'DefectAnnotation', b: 'DefectAnnotation') -> bool:
+    """兩筆標註是否寫在同一則引線說明：側面缺失（不分左、右側視圖）與平面圖同編號者併成一則。"""
+    def home(x):
+        return VIEW_PLAN if side_note_on_plan(x) else x.view
+    return a.span_index == b.span_index and home(a) == home(b) and callout_group_key(a) == callout_group_key(b)
+
+
+def synced_output_group(ann: 'DefectAnnotation', new: 'DefectAnnotation') -> str:
+    """備註同步時 ann 的輸出分組：平面圖與側視圖各自分組；單根主梁的分組不套到其他主梁。"""
+    if (ann.view == VIEW_PLAN) != (new.view == VIEW_PLAN):
+        return ann.output_group
+    if is_girder_group(new.output_group) and ann.component_code.strip() != new.output_group.strip():
+        return ann.output_group
+    return new.output_group
+
+
 def _side_location(ann: 'DefectAnnotation', span_length_m: float) -> str:
     """側面標註的維修位置：自訂文字優先（只寫 20L 時補上主梁編號）。"""
     code = ann.component_code.strip()

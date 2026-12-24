@@ -46,6 +46,7 @@ from ..core.annotations import (
     method_options,
     normalize_repair_type,
     parse_photo_caption,
+    shares_callout,
     side_note_on_plan,
     side_notes_for_plan,
     squash,
@@ -85,9 +86,11 @@ class AnnotationNoteDialog(QDialog):
         super().__init__(parent)
         self._horiz = bool(horiz)            # 引線位置與尺寸線編輯目前方向那一組
         self.setWindowTitle(f'缺失備註 — {ann.target_no or ann.id}')
-        self.resize(560, 520)
+        scr = self.screen()
+        self.resize(620, min(780, scr.availableGeometry().height() - 60) if scr is not None else 780)
         self._orig = ann
         self._siblings = [a for a in (siblings or []) if a.id != ann.id]
+        self._ann_pos = next((i for i, a in enumerate(siblings or []) if a.id == ann.id), 0)     # 維持與圖面相同的排列順序
         self._no_peers = number_peers([ann, *self._siblings], ann)      # 改編號時一起改的標註
         self._ref_w = float(ref_width_m or 8.5)
         self._plan_model = plan_model
@@ -126,7 +129,7 @@ class AnnotationNoteDialog(QDialog):
         """從劣化照片／劣化紀錄帶入維修位置與劣化類型的下拉選單與「帶入」鈕。"""
         # 從劣化照片／劣化紀錄帶入
         src_row = QHBoxLayout()
-        self.src_box = QComboBox()
+        self.src_box = self._elastic_combo()
         self.src_box.addItem('（從劣化照片或最新期劣化帶入維修位置與劣化類型）', None)
         for ph in self._photos:
             cap = str(ph.get('caption') or ph.get('filename') or '').replace('%%U', '')
@@ -237,8 +240,8 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('維修位置', self._with_break_btn(self.loc_edit))
         self.det_edit = _BreakableTextEdit(ann.deterioration, height=40)
         self.meth_edit = _BreakableTextEdit(ann.method, height=44)
-        self.meth_preset_box = QComboBox()
-        self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於左側輸入框自由修改或按 Enter 斷句')
+        self.meth_preset_box = self._elastic_combo()
+        self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於上方輸入框自由修改或按 Enter 斷句')
         self.meth_preset_box.activated.connect(self._apply_method_preset)
         self.meth_edit_presets_btn = QPushButton('✏ 編輯')
         self.meth_edit_presets_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
@@ -248,10 +251,16 @@ class AnnotationNoteDialog(QDialog):
         mx = QHBoxLayout(meth_extra)
         mx.setContentsMargins(0, 0, 0, 0)
         mx.setSpacing(4)
-        mx.addWidget(self.meth_preset_box)
+        mx.addWidget(self.meth_preset_box, 1)
         mx.addWidget(self.meth_edit_presets_btn)
         form.addRow('劣化類型', self._with_break_btn(self.det_edit))
-        form.addRow('維修工法', self._with_break_btn(self.meth_edit, meth_extra))
+        meth_box = QWidget()                # 預設工法另起一行，輸入框不會被長選項擠窄
+        mv = QVBoxLayout(meth_box)
+        mv.setContentsMargins(0, 0, 0, 0)
+        mv.setSpacing(4)
+        mv.addWidget(self._with_break_btn(self.meth_edit))
+        mv.addWidget(meth_extra)
+        form.addRow('維修工法', meth_box)
 
     def _build_wrap_row(self, ann, form, plan_model):
         """90° 轉折（主梁側面 H、懸臂端面 h、橫隔梁正／背面），依標註位置決定可否啟用。"""
@@ -316,14 +325,14 @@ class AnnotationNoteDialog(QDialog):
         self.leader_dx_spin.setSingleStep(0.5)
         self.leader_dx_spin.setSuffix('m')
         self.leader_dx_spin.setValue(self._leader0[1])
-        self.leader_dx_spin.setFixedWidth(74)
+        self.leader_dx_spin.setFixedWidth(92)
         self.leader_dy_spin = QDoubleSpinBox()
         self.leader_dy_spin.setRange(-60.0, 60.0)
         self.leader_dy_spin.setDecimals(2)
         self.leader_dy_spin.setSingleStep(0.5)
         self.leader_dy_spin.setSuffix('m')
         self.leader_dy_spin.setValue(self._leader0[2])
-        self.leader_dy_spin.setFixedWidth(74)
+        self.leader_dy_spin.setFixedWidth(92)
         lr.addWidget(self.leader_side_box, 1)
         lr.addWidget(QLabel('X偏:'))
         lr.addWidget(self.leader_dx_spin)
@@ -385,14 +394,20 @@ class AnnotationNoteDialog(QDialog):
         self._on_kind_changed(init=True)
 
     @staticmethod
-    def _with_break_btn(editor: _BreakableTextEdit, extra_widget=None) -> QWidget:
+    def _elastic_combo() -> QComboBox:
+        """選項文字很長的下拉選單：寬度隨視窗伸縮，不撐開或擠壓同列元件。"""
+        box = QComboBox()
+        box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        box.setMinimumContentsLength(8)
+        return box
+
+    @staticmethod
+    def _with_break_btn(editor: _BreakableTextEdit) -> QWidget:
         row = QWidget()
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(4)
         rl.addWidget(editor, 1)
-        if extra_widget is not None:
-            rl.addWidget(extra_widget)
         brk = QPushButton('↵ 斷句')
         brk.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
         brk.setToolTip('於游標處插入換行斷句（亦可直接在輸入框按 Enter 斷句），畫布與 CAD 同步分行顯示')
@@ -453,6 +468,10 @@ class AnnotationNoteDialog(QDialog):
             self.meth_edit.setText(val)
         self.meth_preset_box.setCurrentIndex(0)
 
+    def _keeps_side_location(self) -> bool:
+        """側面缺失各自標示里程（1G1-0.7L~2.2L），仍是自動位置時不被照片／劣化紀錄的構件名稱蓋掉。"""
+        return side_note_on_plan(self._orig) and self._auto_loc != '' and squash(self.loc_edit.text()) == squash(self._auto_loc)
+
     def _apply_source(self):
         data = self.src_box.currentData()
         if not data:
@@ -468,14 +487,14 @@ class AnnotationNoteDialog(QDialog):
             info = parse_photo_caption(val)
             if info['target_no'] and not self.no_edit.text().strip():
                 self.no_edit.setText(info['target_no'])
-            if info['location']:
+            if info['location'] and not self._keeps_side_location():
                 self.loc_edit.setText(info['location'])
             if info['deterioration']:
                 self.det_edit.setText(info['deterioration'])
         else:
             t = val
             loc = f'{t.get("code") or ""}{t.get("component") or ""}'.strip()
-            if loc:
+            if loc and not self._keeps_side_location():
                 self.loc_edit.setText(loc)
             if t.get('deterioration'):
                 self.det_edit.setText(str(t['deterioration']))
@@ -486,17 +505,20 @@ class AnnotationNoteDialog(QDialog):
                 self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(rt)))
 
     def _group_of(self, ann: DefectAnnotation) -> list[DefectAnnotation]:
-        """與 ann 併成同一則引線說明的標註（平面圖含側視圖的側面標註），ann 在最前。"""
+        """與 ann 併成同一則引線說明的標註（平面圖含側視圖的側面標註，側面標註含左右兩側），順序與圖面相同。"""
         key = callout_group_key(ann)
         others = [a for a in self._siblings if a.id != self._orig.id]
         no = ann.target_no.strip()
         if no and no != self._orig.target_no.strip() and self.sync_group_cb.isChecked():      # 編號整組一起改
             ids = {a.id for a in self._no_peers}
             others = [replace(a, target_no=no) if a.id in ids else a for a in others]
-        group = [ann] + [a for a in others if callout_group_key(a) == key and a.view == ann.view and a.span_index == ann.span_index]
-        if ann.view == VIEW_PLAN and self._plan_model is not None:
-            group += [a for a in side_notes_for_plan([ann, *others], ann.span_index, self._plan_model) if callout_group_key(a) == key]
-        return group
+        others.insert(min(self._ann_pos, len(others)), ann)
+        on_plan = side_note_on_plan(ann) and self._plan_model is not None
+        view = VIEW_PLAN if on_plan else ann.view
+        group = [a for a in others if callout_group_key(a) == key and a.view == view and a.span_index == ann.span_index]
+        if view == VIEW_PLAN and self._plan_model is not None:
+            group += [a for a in side_notes_for_plan(others, ann.span_index, self._plan_model) if callout_group_key(a) == key]
+        return group or [ann]
 
     def _fill_auto_texts(self, *, init: bool = False):
         """維修位置、劣化類型、維修工法直接帶入文字框；使用者改過的欄位不動，編號或種類變更時更新未改過的欄位。"""
@@ -507,7 +529,7 @@ class AnnotationNoteDialog(QDialog):
         loc = auto_location_text([ann] if side else group, self._ref_w)
         rtype = normalize_repair_type(self.kind_box.currentData())
         det, meth = DEFAULT_TEXTS.get(rtype, ('', ''))[0], default_method(rtype)
-        peers = group[1:]
+        peers = [a for a in group if a.id != ann.id]
         orig_loc = self._orig.location_text.strip()
         shown = {
             # 首次開啟：已存的斷句仍符合目前位置者沿用；同群組其他標註有自訂文字者帶入該文字（與引線說明一致）
@@ -582,12 +604,17 @@ class AnnotationNoteDialog(QDialog):
         ann = self.result_annotation()
         self._update_volume_label(ann)
         group = self._group_of(ann)
-        n = max(sum(1 for a in group if not a.from_side), len(self._no_peers))
+        if self.sync_group_cb.isChecked():          # 預覽即為同步後的結果
+            group = [a if a.id == ann.id else replace(a, deterioration=ann.deterioration, method=ann.method, note=ann.note) for a in group]
+        n = max(sum(1 for a in self._siblings if shares_callout(a, ann)) + 1, len(self._no_peers))
         self.sync_group_cb.setVisible(n > 1)
         if n > 1:
             fields = '劣化類型' if side_note_on_plan(ann) else '維修位置、劣化類型'
             self.sync_group_cb.setText(f'同步「編號、{fields}、維修工法、備註、輸出分組」至同引線群組（共 {n} 筆）')
-        self.preview.setPlainText(format_group_callout(group, self._ref_w))
+        ref_w = self._ref_w
+        if side_note_on_plan(ann) and self._plan_model is not None:         # 說明寫在平面圖：位置以橋寬換算
+            ref_w = float(getattr(self._plan_model, 'full_width_m', 0.0) or ref_w)
+        self.preview.setPlainText(format_group_callout(group, ref_w))
 
 
 __all__ = ['AnnotationNoteDialog', 'PRESET_GROUPS']

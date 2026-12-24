@@ -14,7 +14,7 @@ from ..core.annotations import (
     PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
-    next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, side_note_on_plan, summary_text, unit_of, unmerge_annotations_leader,
+    next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, shares_callout, side_note_on_plan, summary_text, synced_output_group, unit_of, unmerge_annotations_leader,
 )
 from ..core.leader_layout import is_horizontal
 from .annotation_note_dialog import AnnotationNoteDialog
@@ -812,22 +812,25 @@ class AnnotationActionsMixin:
                     new = replace(new, target_no=ann.target_no)
         self._push_undo()
         self._apply_numbers(numbers)
-        new_key = callout_group_key(new)
+
+        def own_loc(a) -> bool:
+            return side_note_on_plan(a) or side_note_on_plan(new)
+
         removed_refs = set(ann.photo_refs or ()) - set(new.photo_refs or ())
         updated: list[DefectAnnotation] = []
         for a in self._annotations:
             if a.id == ann_id:
                 updated.append(new)
-            elif sync_peers and a.view == new.view and a.span_index == new.span_index and callout_group_key(a) == new_key:
+            elif sync_peers and shares_callout(a, new):
                 updated.append(replace(
                     a,
                     # 側視圖的側面標註各自標示位置，不能互相覆蓋
-                    location_text=a.location_text if side_note_on_plan(a) else new.location_text,
-                    location_auto=a.location_auto if side_note_on_plan(a) else new.location_auto,
+                    location_text=a.location_text if own_loc(a) else new.location_text,
+                    location_auto=a.location_auto if own_loc(a) else new.location_auto,
                     deterioration=new.deterioration,
                     method=new.method,
                     note=new.note,
-                    output_group=new.output_group,
+                    output_group=synced_output_group(a, new),
                     leader_side=new.leader_side,
                     leader_dx=new.leader_dx,
                     leader_dy=new.leader_dy,
