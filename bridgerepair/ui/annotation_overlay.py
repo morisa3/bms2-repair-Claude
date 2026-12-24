@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, 
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 
 from ..core.leader_layout import (
-    AUTO_SIDE, LIMIT_H, LIMIT_V, dims_pos, lead_of, leader_pos, set_leader_pos, stack_callouts,
+    AUTO_SIDE, LIMIT_H, LIMIT_V, dims_pos, lead_of, leader_pos, leader_route, set_leader_pos, stack_callouts, trunk_x,
 )
 from ..core.annotations import (
     REPAIR_TYPE_CLEAN,
@@ -987,6 +987,10 @@ class InteractiveAnnotationOverlay(QObject):
         # 右側說明欄總高超過畫布高度時逐步縮小字高（不低於 7px），避免多組說明互相重疊
         max_bottom = float(self._canvas.height() - 6)
         deck_top_px = min(tf.to_px(0, 0).y(), tf.to_px(tf.max_x_m, tf.max_y_m).y())
+        # 橫式：缺失分散在橋面兩側者，引線走橋端外側
+        centers_px = {k: [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0) for a in g] for k, g in groups.items()}
+        deck_h_px = abs(tf.to_px(0, 0).y() - tf.to_px(tf.max_x_m, tf.max_y_m).y())
+        trunks = {k: trunk_x([c.y() for c in cs], deck_h_px, right_edge_px, 28.0) if rot90 else None for k, cs in centers_px.items()}
         for _shrink in range(10):
             blocks: list[dict] = []
             stacked: list[dict] = []           # 橫式：疊在圖上方的說明（自動排開或已設定為上方）
@@ -1020,10 +1024,13 @@ class InteractiveAnnotationOverlay(QObject):
                 block_w = max(60.0, min(ww, max((fm_c.horizontalAdvance(ln) for ln in lines_c), default=0.0) + 4.0))
                 block_h = max(float(lh), fm_c.lineSpacing() * len(lines_c) + 2.0)
                 if stack_it:
-                    xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
+                    xs = [c.x() for c in centers_px[key]]
+                    x_min = min(xs)
+                    if trunks[key] is not None:
+                        xs = [trunks[key]]
                     stacked.append({
-                        'key': key, 'group': g, 'text': full_txt, 'w': block_w, 'h': block_h, 'side': 'top', 'ww': ww, 'xs': xs,
-                        'want': None if lside == AUTO_SIDE else (min(xs) + dx_px, deck_top_px - 14.0 - (tops_px[key] - 14.0 + dy_px)),
+                        'key': key, 'group': g, 'text': full_txt, 'w': block_w, 'h': block_h, 'side': 'top', 'ww': ww, 'xs': xs, 'x_min': x_min,
+                        'want': None if lside == AUTO_SIDE else (x_min + dx_px, deck_top_px - 14.0 - (tops_px[key] - 14.0 + dy_px)),
                     })
                     continue
                 if lside == 'left':
@@ -1073,7 +1080,7 @@ class InteractiveAnnotationOverlay(QObject):
                     blocks[i]['top'] = max(24.0, limit)
 
         self._callout_rects = []
-        self._stacked_px = {id(b['group'][0]): (b['tx'], b['rail'], min(b['xs']), tops_px[b['key']]) for b in stacked}
+        self._stacked_px = {id(b['group'][0]): (b['tx'], b['rail'], b['x_min'], tops_px[b['key']]) for b in stacked}
         leader = QPen(QColor('#1d4ed8'), 1.0)
         for blk in [*blocks, *stacked]:
             g = blk['group']
@@ -1086,20 +1093,26 @@ class InteractiveAnnotationOverlay(QObject):
             self._callout_rects.append((crect, g))
             rail_y = blk.get('rail', top + lh / 2.0)
             p.setPen(leader)
-            xs = [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0).x() for a in g]
+            trunk = trunks[blk['key']]
+            xs = [trunk] if trunk is not None else [c.x() for c in centers_px[blk['key']]]
             # 底托線依說明框與缺失的實際左右關係連接（左側說明被拖到缺失右方、或右側說明被拖到左方時，
             # 不再穿過整段文字或接不到缺失）
-            if 'rail' in blk:
-                p.drawLine(QPointF(min([btx, *xs]), rail_y), QPointF(max([btx + bw, *xs]), rail_y))
+            if 'rail' in blk or (rot90 and bside == 'bottom'):      # 橫式：接到「No.x」那一行旁邊
+                near = blk.get('rail', top - 5.0)
+                rail_y, segs = leader_route(xs, btx, bw, fm_c.horizontalAdvance(blk['text'].split('\n')[0]), near, top + lh / 2.0, 7.0, 3.0)
+                for x1, y1, x2, y2 in segs:
+                    p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
             elif bside == 'left' and btx - 3 <= max(xs):
                 p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + bw + 4, rail_y))
             elif bside == 'right' and btx + bw + 4 < min(xs):
                 p.drawLine(QPointF(btx + bw + 4, rail_y), QPointF(max(xs), rail_y))
             else:
                 p.drawLine(QPointF(min(xs), rail_y), QPointF(btx - 3, rail_y))
-            for a in g:
-                c = tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0)
-                p.drawLine(c, QPointF(c.x(), rail_y))
+            if trunk is not None:
+                cys = [c.y() for c in centers_px[blk['key']]]
+                p.drawLine(QPointF(trunk, min(rail_y, *cys)), QPointF(trunk, max(rail_y, *cys)))
+            for c in centers_px[blk['key']]:
+                p.drawLine(c, QPointF(c.x(), rail_y) if trunk is None else QPointF(trunk, c.y()))
                 p.setBrush(QColor('#1d4ed8'))
                 p.drawEllipse(c, 2.2, 2.2)
             p.setPen(QColor('#1e3a8a'))

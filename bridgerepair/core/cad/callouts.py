@@ -32,7 +32,7 @@ from ..annotations import (
     squash,
 )
 from ..diaphragm import DeckPlanModel
-from ..leader_layout import AUTO_SIDE, LIMIT_H, LIMIT_V, local_dims_pos, stack_callouts
+from ..leader_layout import AUTO_SIDE, LIMIT_H, LIMIT_V, leader_route, local_dims_pos, stack_callouts
 from ..sheet_layout import (
     CALLOUT_TEXT_H,
     _char_w,
@@ -503,7 +503,7 @@ def _leader_offset(lead, k: float, limit=LIMIT_V) -> tuple[float, float]:
             max(-ly, min(ly, float(getattr(lead, 'leader_dy', 0.0) or 0.0))))
 
 
-def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds) -> set[str]:
+def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks) -> set[str]:
     """橫式平面圖：說明疊在圖的上方（未設定者自動沿跨長排開，已設定者依設定位置），放不下的排到圖名下方。回傳已畫的組別。"""
     base, low, lo, hi = stack
     if bounds is not None:
@@ -520,12 +520,15 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
         h = mtext_height(txt, th, tw) + pad
         xs = [c[0] for c in centers[key]]
-        info[key] = (body, h)
+        info[key] = (body, h, w)
+        x_min = min(xs)
+        if trunks.get(key) is not None:
+            xs = [trunks[key]]
         if side == AUTO_SIDE:
             auto.append((key, xs, w, h))
         else:
             ldx, ldy = _leader_offset(g[0], k, LIMIT_H)
-            fixed.append((key, xs, w, h, min(xs) + ldx, min(tops[key] + 0.7 * k + ldy - base, room - h)))
+            fixed.append((key, xs, w, h, x_min + ldx, min(tops[key] + 0.7 * k + ldy - base, room - h)))
     pos = stack_callouts(auto, lo, hi, gap, fixed, push=True)
     spill = [i for i in auto if pos[i[0]][1] + i[3] > room]
     if spill:       # 上方放不下：這幾則改排在圖名下方，其餘重排
@@ -535,19 +538,34 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         for key, (x, y) in down.items():
             rail = low - y
             _add_mtext(msp, info[key][0], x, rail - pad, th, layer='2', width=tw)
-            _draw_stack_rail(msp, centers[key], x, rail, k)
+            _draw_routed_leaders(msp, centers[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail - pad - th / 2.0, th, k)
     for key, (x, y) in pos.items():
         rail = base + y
         _add_mtext(msp, info[key][0], x, rail + info[key][1], th, layer='2', width=tw)
-        _draw_stack_rail(msp, centers[key], x, rail, k)
+        _draw_routed_leaders(msp, centers[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail + info[key][1] - th / 2.0, th, k)
     return set(info)
 
 
-def _draw_stack_rail(msp, pts, x: float, rail: float, k: float):
-    xs = [p[0] for p in pts]
-    a, b = min([x, *xs]), max([x + 1.0 * k, *xs])
-    msp.add_line((a, rail), (b, rail), dxfattribs={'layer': '1'})
-    _draw_callout_leaders(msp, pts, rail, 'top', k)
+def _draw_routed_leaders(msp, pts, trunk, x, w, body, near_y, title_y, th, k):
+    """橫式：引線接到文字「No.x」那一行旁邊（不畫在整段文字下方）。"""
+    title_w = sum(_char_w(c) for c in body.split('\n')[0]) * th
+    attach, segs = leader_route([trunk] if trunk is not None else [p[0] for p in pts], x, w, title_w, near_y, title_y, 0.4 * k, 0.15 * k)
+    for x1, y1, x2, y2 in segs:
+        if abs(x1 - x2) + abs(y1 - y2) > 1e-6:
+            msp.add_line((x1, y1), (x2, y2), dxfattribs={'layer': '1'})
+    if trunk is None:
+        _draw_callout_leaders(msp, pts, attach, 'top', k)
+    else:
+        _draw_trunk(msp, pts, trunk, attach, k)
+
+
+def _draw_trunk(msp, pts, trunk: float, rail_y: float, k: float):
+    """橋端外側的垂直線，水平接到每一處缺失中心。"""
+    ys = [p[1] for p in pts]
+    msp.add_line((trunk, min(rail_y, *ys)), (trunk, max(rail_y, *ys)), dxfattribs={'layer': '1'})
+    for cx, cy in pts:
+        msp.add_line((cx, cy), (trunk, cy), dxfattribs={'layer': '1'})
+        _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
 
 
 def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th, base_tw, bounds, seal) -> float:
@@ -625,8 +643,11 @@ def _place_callout_top(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th
     return t_top, rail_y, tw
 
 
-def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal):
-    """引線說明放下方：文字在缺失下方（不低於黃框底線），底托線水平橫越缺失。回傳 (t_top, rail_y, tw)。"""
+def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal, trunk=None, routed=False):
+    """引線說明放下方：文字在缺失下方（不低於黃框底線），底托線水平橫越缺失。回傳 (t_top, rail_y, tw)。
+
+    routed：橫式平面圖，引線（含各缺失的垂直線）接到「No.x」旁。
+    """
     ltx = min(c[0] for c in pts) + ldx
     if bounds is not None:
         bx0, by0, bx1, _ = bounds
@@ -639,7 +660,12 @@ def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k,
         bot_y = max(bot_y, min_top)
     t_top = bot_y
     rail_y = bot_y + 0.3 * k
-    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
+    body = wrap_callout_for_cad(txt, th, tw)
+    _add_mtext(msp, body, ltx, t_top, th, layer='2', width=tw)
+    if routed:
+        w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
+        _draw_routed_leaders(msp, pts, trunk, ltx, w, body, rail_y, t_top - th / 2.0, th, k)
+        return t_top, rail_y, tw
     x_min = min(c[0] for c in pts)
     x_max = max(c[0] for c in pts)
     msp.add_line((min(x_min, ltx), rail_y), (max(x_max, ltx + 1.0 * k), rail_y), dxfattribs={'layer': '1'})
@@ -714,6 +740,7 @@ def _draw_callout_groups(
     text_x: float,
     top_y: float,
     stack: tuple[float, float, float, float] | None = None,
+    trunks: dict[str, float] | None = None,
 ):
     """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。"""
     if not groups:
@@ -735,7 +762,8 @@ def _draw_callout_groups(
     seal = _state.ACTIVE_SEAL_BOX
 
     if stack:
-        done = _draw_stacked_callouts(msp, filtered, centers, tops, ref_width_m, k=k, th=th, tw=base_tw, stack=stack, bounds=bounds)
+        done = _draw_stacked_callouts(msp, filtered, centers, tops, ref_width_m, k=k, th=th, tw=base_tw, stack=stack, bounds=bounds,
+                                      trunks=trunks or {})
         filtered = {gk: g for gk, g in filtered.items() if gk not in done}
         order = [gk for gk in order if gk in filtered]
         if not filtered:
@@ -772,9 +800,20 @@ def _draw_callout_groups(
         rail_y = t_top - th / 2.0
 
         place = _CALLOUT_PLACERS.get(lside, _place_callout_right)
-        t_top, rail_y, tw = place(msp, txt, centers[key], tops[key], t_top=t_top, rail_y=rail_y, tw=tw, ldx=ldx,
-                                  ldy=ldy, k=k, th=th, tx=tx, gap=gap, bounds=bounds, seal=seal)
-        _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
+        pts, trunk, extra = centers[key], (trunks or {}).get(key), {}
+        if stack and lside == 'bottom':
+            extra = {'trunk': trunk, 'routed': True}
+        elif trunk is not None:         # 底托線接到橋端外側的垂直線；文字位置仍由缺失位置起算
+            if lside == 'left':
+                ldx += min(p[0] for p in pts) - trunk
+            pts = [(trunk, p[1]) for p in pts]
+        t_top, rail_y, tw = place(msp, txt, pts, tops[key], t_top=t_top, rail_y=rail_y, tw=tw, ldx=ldx,
+                                  ldy=ldy, k=k, th=th, tx=tx, gap=gap, bounds=bounds, seal=seal, **extra)
+        if not extra:
+            if trunk is not None:
+                _draw_trunk(msp, centers[key], trunk, rail_y, k)
+            else:
+                _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
 
         if lside == 'right':
             cur_top = t_top - mtext_height(txt, th, tw) - 0.9 * k

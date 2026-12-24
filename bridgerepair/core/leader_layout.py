@@ -99,6 +99,28 @@ def migrate_leader_orientation(annotations, horizontal_of) -> int:
     return n
 
 
+def trunk_x(ys, deck_h: float, deck_right: float, margin: float) -> float | None:
+    """橫式：同一則說明的缺失分散在橋面兩側（相距超過半個橋寬）時，引線改走橋端外側的垂直線，不直穿橋面。
+
+    回傳垂直線的 X；不需要時為 None。各缺失再以水平線接到這條垂直線（與直式由橋端進入的畫法相同）。
+    """
+    return deck_right + margin if len(ys) > 1 and max(ys) - min(ys) > 0.5 * abs(deck_h) else None
+
+
+def leader_route(xs, x: float, w: float, title_w: float, near_y: float, title_y: float, gap: float, tick: float):
+    """橫式：引線由各缺失的垂直線（xs）接到「No.x」那一行旁邊。
+
+    x、w：文字左緣與寬；title_w：No.x 該行寬；near_y：文字靠圖那一側的高度；title_y：No.x 行中央高度。
+    回傳 (垂直線要畫到的高度, [(x1, y1, x2, y2), …])。
+    """
+    if max(xs) <= x - tick:                 # 文字在右：直接接到 No.x 左側
+        return title_y, [(min(xs), title_y, x - tick, title_y)]
+    if min(xs) >= x + w:                    # 文字在左：接到 No.x 右側
+        return title_y, [(x + title_w + tick, title_y, max(xs), title_y)]
+    edge = x - gap                          # 文字在正上（下）方：沿文字外緣繞到 No.x 左側，不穿過文字
+    return near_y, [(min(edge, *xs), near_y, max(edge, *xs), near_y), (edge, near_y, edge, title_y), (edge, title_y, x - tick, title_y)]
+
+
 def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: bool = False) -> dict:
     """把說明文字疊在圖的上方，回傳 {key: (左緣 x, 離基準線高度 y)}；y 為文字下方底托線的高度。
 
@@ -133,19 +155,21 @@ def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: b
         while rest:
             key, xs, w, h = rest.pop(0)
             others = [v for it in rest for v in it[1]]
-            cands = [min(xs), max(xs) - w, min(xs) - w / 2.0]
+            want = max(xs) + gap            # 文字在引線右側，線直接接到 No.x 旁；其次在左側
+            cands = [want, min(xs) - w - gap / 2.0, min(xs), max(xs) - w, min(xs) - w / 2.0]
             cands += [c for v in others for c in (v + gap, v - gap - w) if min(xs) - 1.5 * w < c < max(xs) + 0.5 * w]
             best = None
             for c in cands:
                 x = max(lo, min(c, max(lo, hi - w)))
                 y = rest_y(x, w, h, xs, boxes)
                 cross = sum(covers(b[2], b[4], xs) for b in boxes if b[3] < y)
-                score = (covers(x, w, others) + cross, round(y, 3), abs(x - min(xs)))
+                over = min(xs) < x + w and max(xs) > x - gap / 3.0
+                score = (covers(x, w, others) + cross, round(y, 3), over, abs(x - want))
                 if best is None or score < best[0]:
                     best = (score, x, y, cross)
             _s, x, y, cross = best
             crossings += cross
-            shift += abs(x - min(xs))
+            shift += abs(x - want)
             boxes.append((key, xs, x, y, w, h))
         return (crossings, max((b[3] + b[5] for b in boxes), default=0.0), shift), boxes
 

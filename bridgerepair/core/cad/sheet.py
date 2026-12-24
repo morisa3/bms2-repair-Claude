@@ -38,7 +38,7 @@ from ..annotations import (
     sync_detail_wrap_heights_cm,
 )
 from .. import cad_photos
-from ..leader_layout import AUTO_SIDE, is_horizontal, oriented
+from ..leader_layout import AUTO_SIDE, is_horizontal, oriented, trunk_x
 from ..abutment import abutment_anti_fall, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout
 from ..diaphragm import (
@@ -656,6 +656,8 @@ class _SheetBuilder:
                     top_y=cy + body_h / 2.0 + 1.8 * k,
                     stack=(cy + body_h / 2.0 + 1.6 * k, cy - body_h / 2.0 - 5.0 * k,
                            bx + 0.4 * k, max(bx + bw_eff - 0.4 * k, cx + body_w / 2.0)) if horiz else None,
+                    trunks={gk: trunk_x([p[1] for p in pts], body_h, cx + body_w / 2.0, 1.2 * k)
+                            for gk, pts in centers.items()} if horiz else None,
                 )
             cur_fd, flow_off = self._flow_for(blk, blk.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL))
             if rot == 90:
