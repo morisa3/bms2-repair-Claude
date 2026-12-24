@@ -20,6 +20,7 @@ from ..sheet_layout import (
 )
 from ..workspace import BridgeData
 
+from . import _state
 from .constants import FRAME_LAYER, IMAGE_SUBDIR, LEGACY_ATTACH_SCR_NAME, NORTH_LAYER, PHOTO_LAYER, TEMPLATE_SCR_NAME
 from .primitives import _lisp_str, _wc_escape, frame_insert_point
 from .sheet import _build_dxf_document
@@ -150,6 +151,17 @@ def _mtext_box_model(ent) -> tuple[float, float, float, float] | None:
         return (x0, y1 - h, x0 + w, y1)
     except Exception:
         return None
+
+
+def page_callouts(layout_plan: SheetLayoutPlan, page: int) -> list[dict]:
+    """最近一次建立的 DXF 在指定圖頁的引線說明（rect 換算成該頁左下角為原點），供排版頁直接拖曳。"""
+    pox, poy = layout_plan.model_origin_of_page(page)
+    out = []
+    for rec in _state.CALLOUTS_OUT:
+        x0, y0, x1, y1 = rec['rect']
+        if 0.0 <= (y0 + y1) / 2.0 - poy <= layout_plan.sheet_height_m:
+            out.append({**rec, 'rect': (x0 - pox, y0 - poy, x1 - pox, y1 - poy)})
+    return out
 
 
 def audit_dxf_page_overflows(

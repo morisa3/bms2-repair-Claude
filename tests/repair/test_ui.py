@@ -218,6 +218,17 @@ def test_main_window_offline(tmp_path, profile):
         assert [a.id for a in sd.annotations()] == kept == [a.id for a in ws.load_annotations(folder)]
         assert history.versions(folder)[0].annotation_count == 0        # 還原前的內容也留著
 
+        # v7.20 匯出前檢查：標註所在圖面沒有插入時先詢問，選「返回修改」就不匯出
+        from bridgerepair.ui.export_check_dialog import ExportCheckDialog
+        plan, asked = sd.sheet_layout(), []
+        with mock.patch.object(window, '_run_zwcad_export') as run:
+            with mock.patch.object(ExportCheckDialog, 'exec', lambda dlg: asked.append(dlg.tree.topLevelItem(0).text(0)) or False):
+                window.export_zwcad_with_layout(plan)
+            assert asked and asked[0].startswith('沒有出圖的缺失') and not run.called
+            with mock.patch.object(ExportCheckDialog, 'exec', return_value=True):
+                window.export_zwcad_with_layout(plan)
+            assert run.called
+
         # v6.30 批次匯出：沿用上次圖框欄位、失敗不中斷、結束後回到原本的橋
         from bridgerepair.core import dxf_status
         from bridgerepair.ui import cad_export_actions as cea

@@ -5,6 +5,8 @@ from .constants import _DASH_LTSCALE
 
 ACTIVE_LTSCALE: float = _DASH_LTSCALE
 ANN_DRAWN: set[str] = set()  # 本次匯出已在圖面以引線標註的缺失 id（其餘列入說明區）
+ANN_TEXT: set[str] = set()   # 本次匯出已寫出引線說明文字的缺失 id
+CALLOUTS_OUT: list[dict] = []  # 本次匯出每一則引線說明的位置與換算基準（排版頁直接拖曳用；見 callouts.record_callout）
 ACTIVE_PAGE_BOUNDS: tuple[float, float, float, float] | None = None
 ACTIVE_SEAL_BOX: tuple[float, float, float, float] | None = None
 ACTIVE_SKIP_KEYS: set[str] = set()

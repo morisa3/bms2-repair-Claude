@@ -4,6 +4,7 @@
 - 橫式（90°／270°）：DefectAnnotation.leader_h（side／dx／dy／dim_h／dim_v，皆以轉正後看到的上下左右為準）；沒有 side＝自動排開。
 - leader_line：手動調整過的引線（文字不動）；各方向的 'v_'／'h_' ＋ rail（主橫線離群組最上緣的高度）、trunk（橋端外側垂直線離橋端的距離）、
   jog（主橫線接回 No.x 的垂直線離文字的距離），以及每處缺失的落點比例 u（寬度方向）、w（長度方向）；沒有值＝自動。
+- leader_line 的 'v_pin'／'h_pin'：文字是在排版頁指定位置（出圖時不再為了避開其他說明而推移）。
 - leader_ok：已排好的方向（'v'、'h'），供製圖區按鈕顏色判斷；None＝v5.70 以前的舊標註，尚未歸類方向。
 """
 from __future__ import annotations
@@ -29,8 +30,14 @@ def leader_pos(ann, horiz: bool) -> tuple[str, float, float]:
     return side, max(-lx, min(lx, float(dx or 0.0))), max(-ly, min(ly, float(dy or 0.0)))
 
 
-def set_leader_pos(ann, horiz: bool, side: str, dx: float, dy: float, *, done: bool = True):
+def set_leader_pos(ann, horiz: bool, side: str, dx: float, dy: float, *, done: bool = True, pin: bool = False):
+    """設定該方向的文字位置；pin＝出圖時固定在此處，不再推移（恢復預設位置時自動取消）。"""
     dx, dy = round(float(dx), 2), round(float(dy), 2)
+    key = 'h_pin' if horiz else 'v_pin'
+    if pin:
+        ann.leader_line = {**ann.leader_line, key: 1.0}
+    elif not dx and not dy and key in ann.leader_line:
+        ann.leader_line = {k: v for k, v in ann.leader_line.items() if k != key}
     if horiz:
         ann.leader_h = {**ann.leader_h, 'side': '' if side == AUTO_SIDE else side, 'dx': dx, 'dy': dy}
     else:
@@ -123,7 +130,7 @@ def leader_route(xs, x: float, w: float, title_w: float, near_y: float, title_y:
     return near_y, [(min(edge, *xs), near_y, max(edge, *xs), near_y), (edge, near_y, edge, title_y), (edge, title_y, x - tick, title_y)]
 
 
-LINE_KEYS = ('v_rail', 'v_jog', 'h_rail', 'h_jog', 'h_trunk', 'u', 'w')
+LINE_KEYS = ('v_rail', 'v_jog', 'h_rail', 'h_jog', 'h_trunk', 'v_pin', 'h_pin', 'u', 'w')
 
 
 def load_leader_line(raw) -> dict:
@@ -145,6 +152,10 @@ def line_value(group, horiz: bool, name: str) -> float | None:
     return next((a.leader_line[key] for a in group if key in a.leader_line), None)
 
 
+def is_pinned(group, horiz: bool) -> bool:
+    return line_value(group, horiz, 'pin') is not None
+
+
 def set_line_value(group, horiz: bool, name: str, value: float):
     for a in group:
         a.leader_line = {**a.leader_line, ('h_' if horiz else 'v_') + name: round(float(value), 2)}
@@ -152,7 +163,7 @@ def set_line_value(group, horiz: bool, name: str, value: float):
 
 def clear_line(group, horiz: bool, along: str):
     """引線恢復自動（只清除該方向）；along＝目前方向使用的落點比例 'u'／'w'。"""
-    drop = [k for k in LINE_KEYS if k.startswith('h_' if horiz else 'v_')] + [along]
+    drop = [k for k in LINE_KEYS if k.startswith('h_' if horiz else 'v_') and not k.endswith('_pin')] + [along]
     for a in group:
         a.leader_line = {k: v for k, v in a.leader_line.items() if k not in drop}
 
@@ -178,13 +189,14 @@ def manual_route(xs, rail: float, x: float, w: float, title_w: float, title_y: f
     return rail, [('rail', min(edge, *xs), rail, max(edge, *xs), rail), ('jog', edge, rail, edge, title_y), ('stub', edge, title_y, end, title_y)]
 
 
-def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: bool = False, free: tuple[float, float] | None = None) -> dict:
+def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: bool = False, free: tuple[float, float] | None = None,
+                   pinned=()) -> dict:
     """把說明文字疊在圖的上方，回傳 {key: (左緣 x, 離基準線高度 y)}；y 為文字下方底托線的高度。
 
     items：自動排列 [(key, 各缺失中心 x 清單, 文字寬, 文字高)]；fixed：已設定位置 [(key, xs, w, h, x, y)]。
     文字框互不重疊，並盡量不擋到其他缺失往上的引線；[lo, hi] 為可用的左右範圍；
     free：已設定位置者可用的左右範圍（手動位置可超出圖塊，只受圖框限制），未給時同 [lo, hi]。
-    push：已設定位置者彼此重疊時往上推開（DXF 字寬與畫面略有不同時的保護）。
+    push：已設定位置者彼此重疊時往上推開（DXF 字寬與畫面略有不同時的保護）；pinned：不推開的 key。
     """
     placed: list[tuple] = []        # (key, xs, x, y, w, h)
 
@@ -203,7 +215,7 @@ def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: b
     f_lo, f_hi = free or (lo, hi)
     for key, xs, w, h, x, y in sorted(fixed, key=lambda f: f[5]):
         x = max(f_lo, min(x, f_hi - w))
-        placed.append((key, xs, x, rest_y(x, w, h, xs, placed, y) if push else y, w, h))
+        placed.append((key, xs, x, rest_y(x, w, h, xs, placed, y) if push and key not in pinned else y, w, h))
 
     def covers(x, w, xs):
         return sum(1 for v in xs if x - gap / 2.0 < v < x + w + gap / 2.0)

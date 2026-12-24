@@ -227,6 +227,29 @@ class CadExportActionsMixin:
         if open_folder:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
 
+    def _confirm_export(self, *, scale: int, layout_plan, include_location: bool = True, include_photos: bool = True) -> bool:
+        """匯出前檢查：有漏畫的缺失、超框文字或未儲存的基本資料時列出，由使用者決定是否繼續。"""
+        from ..core import cad_export
+        from .export_check_dialog import ExportCheckDialog, build_report
+        sd = self.overview_panel.section_diagram
+        vals = {**self.current.values, **{k: v for k, v in self.overview_panel.current_form_values().items() if v}}
+        anns = sd.annotations()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            doc, active = cad_export.build_preview_dxf_doc(
+                self.data, self.current.name, vals, scale=scale, annotations=anns,
+                flow_direction=sd.flow_direction(), flow_direction_upper=sd.flow_direction_upper(),
+                flow_direction_lower=sd.flow_direction_lower(), flow_offset_rel=sd.flow_offset_rel(), flow_plans=sd.plan_flows(),
+                extension_lines=sd.extension_lines(), include_location=include_location, include_photos=include_photos, layout_plan=layout_plan)
+            report = build_report(anns, layout_plan, doc, active, unsaved=bool(self.overview_panel._dirty),
+                                  ref_width_of=sd._ref_width_for_view)
+        except Exception as err:  # noqa: BLE001  檢查失敗不擋匯出，由正式匯出回報真正的錯誤
+            self.log(f'⚠ 匯出前檢查未完成：{err}')
+            return True
+        finally:
+            QApplication.restoreOverrideCursor()
+        return not report.needs_confirm or bool(ExportCheckDialog(report, self).exec())
+
     def _export_current(self, *, scale: int, include_location: bool = True, include_photos: bool = True,
                         layout_plan=None, sheet_no: int | None = None):
         """匯出目前橋梁並記錄（單座與批次共用），失敗時拋出例外。"""
@@ -374,7 +397,10 @@ class CadExportActionsMixin:
         )
         row.export_dir = res.export_dir
         row.notes.append(f'1:{res.scale}，{res.page_count} 頁，標註 {res.annotation_count} 處，照片 {res.photo_count} 張')
-        warnings = list(plan.check_issues()) if plan is not None else []
+        from ..core.export_check import missing_annotations
+        lost = missing_annotations(diagram.annotations())
+        warnings = [f'{len(lost)} 處缺失沒有出現在圖面：{"、".join(dict.fromkeys(a.target_no or "未編號" for a, _w in lost))}'] if lost else []
+        warnings += list(plan.check_issues()) if plan is not None else []
         if res.stale_images:
             warnings.append(f'{len(res.stale_images)} 張舊照片被 CAD 占用，關閉圖檔後自動清除')
         row.notes += [f'⚠ {w}' for w in warnings]
@@ -385,6 +411,8 @@ class CadExportActionsMixin:
         if self.current is None or plan is None:
             return
         self.save_bridge_sheet_layout(plan)
+        if not self._confirm_export(scale=int(plan.scale or 100), layout_plan=plan):
+            return
         self._run_zwcad_export(scale=int(plan.scale or 100), layout_plan=plan, open_folder=True)
 
     def export_zwcad_dialog(self):
@@ -452,6 +480,9 @@ class CadExportActionsMixin:
             self.save_bridge_sheet_layout(use_plan)
         if use_plan is not None and use_plan.scale != chosen_scale:      # 換比例也只出已勾選的圖面
             use_plan = self.overview_panel.section_diagram.layout_composer.plan_at_scale(chosen_scale)
+        if use_plan is not None and not self._confirm_export(scale=chosen_scale, layout_plan=use_plan, include_location=chk_loc.isChecked(),
+                                                             include_photos=chk_photos.isChecked()):
+            return
         self._run_zwcad_export(
             scale=chosen_scale,
             include_location=chk_loc.isChecked(),

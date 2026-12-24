@@ -1301,7 +1301,7 @@ class InteractiveAnnotationOverlay(QObject):
             if seg is not None:             # 連點兩下引線：恢復自動引線
                 self._drag_leader = None
                 group = self._leader_group(seg[5])
-                if any(a.leader_line for a in group):
+                if any(not k.endswith('_pin') for a in group for k in a.leader_line):
                     self.drag_started.emit()
                     clear_line(group, self._horiz, 'u' if (seg[7]['trunk'] is not None) == self._horiz else 'w')
                     self.annotation_changed.emit(group[0].id)

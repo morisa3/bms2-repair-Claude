@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import copy
+
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
@@ -19,7 +21,7 @@ from ..core.annotations import (
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
-from ..core.leader_layout import is_group_done, is_horizontal, mark_leader_done, migrate_leader_orientation
+from ..core.leader_layout import is_group_done, is_horizontal, mark_leader_done, migrate_leader_orientation, set_leader_pos
 from ..core.pier import PierModel, max_anti_fall_height, pier_face_info
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
@@ -763,6 +765,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.layout_composer.plan_rotation_of = self._plan_rotation_of
         self.layout_composer.layout_changed.connect(self._on_sheet_layout_changed_internal)
         self.layout_composer.detail_text_requested.connect(self.edit_detail_text)
+        self.layout_composer.leaders_moved.connect(self._on_layout_leaders_moved)
+        self.layout_composer.leaders_restored.connect(self._restore_leaders)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')
@@ -812,6 +816,37 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         sc = int(getattr(p, 'scale', 100) or 100)
         for ov in self._edit_overlays():
             ov.set_sheet_scale(sc)
+
+    # 排版頁直接拖曳引線文字：寫回標註，製圖區與排版頁都能復原
+    _LEADER_FIELDS = ('leader_side', 'leader_dx', 'leader_dy', 'leader_h', 'leader_line', 'leader_ok')
+
+    def _leader_state(self, ids) -> dict:
+        return {a.id: {f: copy.copy(getattr(a, f)) for f in self._LEADER_FIELDS} for a in self._annotations if a.id in ids}
+
+    def _on_layout_leaders_moved(self, moves: list[dict]):
+        ids = {i for m in moves for i in m['ids']}
+        before = self._leader_state(ids)
+        if not before:
+            return
+        self._push_undo()
+        by_id = {a.id: a for a in self._annotations}
+        for m in moves:
+            for a in (by_id[i] for i in m['ids'] if i in by_id):
+                set_leader_pos(a, m['horiz'], m['side'], m['dx'], m['dy'], done=m['done'], pin=m['pin'])
+        self.layout_composer.record_leader_change(before, self._leader_state(ids))
+        self._after_leader_edit()
+
+    def _restore_leaders(self, state: dict):
+        self._push_undo()
+        for a in self._annotations:
+            for f, v in (state.get(a.id) or {}).items():
+                setattr(a, f, copy.copy(v))
+        self._after_leader_edit()
+
+    def _after_leader_edit(self):
+        self._sync_overlays()
+        self._refresh_ann_inspector()
+        self.annotations_changed.emit(list(self._annotations))
 
     def _on_sheet_layout_changed_internal(self, plan):
         self._sync_overlay_sheet_scale(plan)

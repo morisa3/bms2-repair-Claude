@@ -32,7 +32,7 @@ from ..annotations import (
     squash,
 )
 from ..diaphragm import DeckPlanModel
-from ..leader_layout import AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, line_value, local_dims_pos, manual_route, stack_callouts
+from ..leader_layout import is_pinned, AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, line_value, local_dims_pos, manual_route, stack_callouts
 from ..sheet_layout import (
     CALLOUT_TEXT_H,
     _char_w,
@@ -403,6 +403,7 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
     _add_mtext(msp, lbl_txt, ins_x, ins_y, CALLOUT_TEXT_H * k,
                layer='2', width=txt_w, attachment_point=4, rotation=text_rot, wrap_cjk=True)
     _state.ANN_DRAWN.add(ann.id)
+    _state.ANN_TEXT.add(ann.id)
 
 
 def _draw_patch_mark(msp, ann, rx, ry, rw, rh, k, poly=None):
@@ -533,13 +534,54 @@ def _draw_annotations_in_view(
     )
 
 
+def record_callout(group, *, horiz: bool, batch: int, side: str, at, used_w: float, height: float, pts, top: float, bh: float,
+                   text_x: float, base_tw: float, k: float, stacked_top: bool, limit, placed_pts=None):
+    """記下一則引線說明實際畫出的位置，與各方向偏移量的起算點（dx＝文字左緣－起算 x、dy＝文字頂－起算 y）。"""
+    x_min = min(p[0] for p in pts)
+    x_rail = min(p[0] for p in (placed_pts or pts))
+    row_y = top + 0.6 * k + CALLOUT_TEXT_H * k / 2.0
+    ltx, t_top = at
+    _state.ANN_TEXT.update(a.id for a in group)
+    _state.CALLOUTS_OUT.append({
+        'ids': [a.id for a in group], 'horiz': horiz, 'batch': batch, 'side': side, 'at': (ltx, t_top),
+        'rect': (ltx, t_top - height, ltx + used_w, t_top), 'pts_y': (min(p[1] for p in pts), max(p[1] for p in pts)),
+        'refs': {'right': (text_x, row_y), 'left': (x_min - base_tw - 2.0 * k, row_y),
+                 'top': (x_min, top + bh + 1.0 * k) if stacked_top else (x_rail, top + bh + 1.2 * k),
+                 'bottom': (x_rail, min(p[1] for p in pts) - 1.2 * k)},
+        'limit': (min(limit[0], limit[0] * k), min(limit[1], limit[1] * k)),
+        'pinned': is_pinned(group, horiz), 'f': 1.0,
+    })
+
+
+def callout_offsets(rec: dict, dx_m: float = 0.0, dy_m: float = 0.0) -> tuple[str, float, float]:
+    """把一則引線說明移動 (dx_m, dy_m)（圖紙座標）後的 (方向, 水平偏移, 垂直偏移)；上、下方的文字移過缺失時換邊。"""
+    f, side = rec['f'], rec['side']
+    x, y = rec['at'][0] + dx_m / f, rec['at'][1] + dy_m / f
+    h = (rec['rect'][3] - rec['rect'][1]) / f
+    lo, hi = rec['pts_y']
+    if side == 'top' and y < lo:
+        side = 'bottom'
+    elif side == 'bottom' and y - h > hi:
+        side = 'top'
+    (rx, ry), (lx, ly) = rec['refs'][side], rec['limit']
+    return side, max(-lx, min(lx, x - rx)), max(-ly, min(ly, y - ry))
+
+
+def callout_rect_at(rec: dict, side: str, dx: float, dy: float) -> tuple[float, float, float, float]:
+    """該偏移量對應的文字範圍（圖紙座標，與 rec['rect'] 同基準）。"""
+    mx = (rec['refs'][side][0] + dx - rec['at'][0]) * rec['f']
+    my = (rec['refs'][side][1] + dy - rec['at'][1]) * rec['f']
+    x0, y0, x1, y1 = rec['rect']
+    return x0 + mx, y0 + my, x1 + mx, y1 + my
+
+
 def _leader_offset(lead, k: float, limit=LIMIT_V) -> tuple[float, float]:
     lx, ly = limit[0] * k, limit[1] * k
     return (max(-lx, min(lx, float(getattr(lead, 'leader_dx', 0.0) or 0.0))),
             max(-ly, min(ly, float(getattr(lead, 'leader_dy', 0.0) or 0.0))))
 
 
-def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks, anchors, lines, extents=None) -> set[str]:
+def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks, anchors, lines, extents=None, record=None) -> set[str]:
     """橫式平面圖：說明疊在圖的上方（未設定者自動沿跨長排開，已設定者依設定位置），放不下的排到圖名下方。回傳已畫的組別。"""
     base, low, lo, hi = stack
     free = (-1e9, 1e9)          # 手動設定的位置與製圖區一致：可放到圖塊外，只受圖框限制
@@ -548,7 +590,7 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         lo, hi = max(lo, free[0]), min(hi, free[1])
     room = (bounds[3] - 0.35 * k - base) if bounds is not None else 1e9
     gap, pad = 0.45 * k, 0.3 * k
-    info, auto, fixed = {}, [], []
+    info, auto, fixed, pinned = {}, [], [], {key for key, g in groups.items() if is_pinned(g, True)}
     for key, g in groups.items():
         side = g[0].leader_side
         if side not in (AUTO_SIDE, 'top'):
@@ -567,15 +609,20 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         else:
             ldx, ldy = _leader_offset(g[0], k, LIMIT_H)
             fixed.append((key, xs, w, h, x_min + ldx, min(tops[key] + 0.7 * k + ldy - base, room - h)))
-    pos = stack_callouts(auto, lo, hi, gap, fixed, push=True, free=free)
+    def rec(key, side, x, t_top):
+        if record is not None:
+            record(key, side, (x, t_top), info[key][2], info[key][1] - pad)
+
+    pos = stack_callouts(auto, lo, hi, gap, fixed, push=True, free=free, pinned=pinned)
     spill = [i for i in auto if pos[i[0]][1] + i[3] > room]
     if spill:       # 上方放不下：這幾則改排在圖名下方，其餘重排
         names = {i[0] for i in spill}
-        pos = stack_callouts([i for i in auto if i[0] not in names], lo, hi, gap, fixed, push=True, free=free)
+        pos = stack_callouts([i for i in auto if i[0] not in names], lo, hi, gap, fixed, push=True, free=free, pinned=pinned)
         down = stack_callouts(spill, lo, hi, gap)
         for key, (x, y) in down.items():
             rail = low - y
             _add_mtext(msp, info[key][0], x, rail - pad, th, layer='2', width=tw)
+            rec(key, 'bottom', x, rail - pad)
             _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail - pad - th / 2.0, th, k,
                                  line=lines[key])
     for key, (x, y) in pos.items():
@@ -583,6 +630,7 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         if extents is not None:
             extents.append((x, x + info[key][2], rail + info[key][1]))
         _add_mtext(msp, info[key][0], x, rail + info[key][1], th, layer='2', width=tw)
+        rec(key, 'top', x, rail + info[key][1])
         _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail + info[key][1] - th / 2.0, th, k,
                              line=lines[key])
     return set(info)
@@ -615,7 +663,7 @@ def _draw_trunk(msp, pts, trunk: float, rail_y: float, k: float):
         _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
 
 
-def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th, base_tw, bounds, seal) -> float:
+def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th, base_tw, bounds, seal, pinned=()) -> float:
     """預先計算右側組別堆疊高度：若底部會切入黃框底線或右下技師圖記區，回傳整體安全上移量（防切斷）。"""
     right_shift_y = 0.0
     if bounds is not None:
@@ -624,7 +672,7 @@ def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th
         right_bottoms: list[tuple[float, float]] = []
         for idx, key in enumerate(order):
             lead = filtered[key][0]
-            if (lead.leader_side or 'right') != 'right':
+            if (lead.leader_side or 'right') != 'right' or key in pinned:
                 continue
             ldx, ldy = _leader_offset(lead, k)
             ltx_s = tx + ldx
@@ -799,22 +847,29 @@ def _draw_callout_groups(
     anchors: dict[str, list[tuple[float, float]]] | None = None,
     line_scale: float = 1.0,
     extents: list[tuple[float, float, float]] | None = None,
+    horiz: bool | None = None,
 ):
     """繪製水平（0°）缺失引線說明文字與折線（含黃框防切邊、右下技師圖記避讓與傳統 CAD No.x 底托線）。
 
     extents：收集疊在圖上方的文字範圍 (左, 右, 上緣)，供計算圖塊外框。
+    horiz：文字位置取橫式那一組；未給時以 stack（橫式平面圖）判斷。
     """
     if not groups:
         return
     if _state.ACTIVE_CENTERS_OUT is not None:
         for gk, pts in centers.items():
             _state.ACTIVE_CENTERS_OUT.setdefault(gk, []).extend(pts)
+    _state.ANN_TEXT.update(a.id for gk, g in groups.items() if gk in _state.ACTIVE_SKIP_KEYS for a in g)     # 由跨視圖合併引線標註
     filtered = {gk: g for gk, g in groups.items() if gk not in _state.ACTIVE_SKIP_KEYS}
     if not filtered:
         return
 
     # 手動調整過的引線：主橫線高度（自群組最上緣起算）與接回線距離；落點 anchors 不影響文字位置
+    pos_horiz = (stack is not None) if horiz is None else horiz
     horiz = stack is not None
+    pinned = {gk for gk, g in filtered.items() if is_pinned(g, pos_horiz)}
+    batch = (_state.CALLOUTS_OUT[-1]['batch'] + 1) if _state.CALLOUTS_OUT else 0
+    members = dict(filtered)
     lines = {}
     for gk, g in filtered.items():
         rail = line_value(g, horiz, 'rail') if anchors else None
@@ -830,16 +885,21 @@ def _draw_callout_groups(
     bounds = _state.ACTIVE_PAGE_BOUNDS
     seal = _state.ACTIVE_SEAL_BOX
 
+    def record(key, side, at, used_w, bh, stacked_top=True, placed_pts=None):
+        record_callout(members[key], horiz=pos_horiz, batch=batch, side=side, at=at, used_w=used_w, height=bh, pts=centers[key],
+                       top=tops[key], bh=bh, text_x=text_x, base_tw=base_tw, k=k, stacked_top=stacked_top,
+                       limit=LIMIT_H if stack else LIMIT_V, placed_pts=placed_pts)
+
     if stack:
         done = _draw_stacked_callouts(msp, filtered, centers, tops, ref_width_m, k=k, th=th, tw=base_tw, stack=stack, bounds=bounds,
-                                      trunks=trunks or {}, anchors=anchors, lines=lines, extents=extents)
+                                      trunks=trunks or {}, anchors=anchors, lines=lines, extents=extents, record=record)
         filtered = {gk: g for gk, g in filtered.items() if gk not in done}
         order = [gk for gk in order if gk in filtered]
         if not filtered:
             return
 
     right_shift_y = _callout_right_shift(filtered, order, tops, ref_width_m, k=k, tx=tx, top_y=top_y, th=th,
-                                         base_tw=base_tw, bounds=bounds, seal=seal)
+                                         base_tw=base_tw, bounds=bounds, seal=seal, pinned=pinned)
 
     if bounds is not None:
         cur_top = min(top_y + right_shift_y, bounds[3] - 0.35 * k)
@@ -851,8 +911,9 @@ def _draw_callout_groups(
         lside = lead.leader_side or 'right'
         ldx, ldy = _leader_offset(lead, k, LIMIT_H if stack else LIMIT_V)
         tw = base_tw
-        want_rail = tops[key] + 0.6 * k + ldy + (right_shift_y if lside == 'right' else 0.0)
-        if lside == 'right':
+        fixed = key in pinned           # 排版頁指定的位置：不為了避開其他說明而推移
+        want_rail = tops[key] + 0.6 * k + ldy + (right_shift_y if lside == 'right' and not fixed else 0.0)
+        if lside == 'right' and not fixed:
             if abs(ldy) > 1e-4:
                 t_top = min(want_rail + th / 2.0, cur_top) if idx > 0 else (want_rail + th / 2.0)
             else:
@@ -891,10 +952,11 @@ def _draw_callout_groups(
             else:
                 _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
 
+        used = max((sum(_char_w(c) for c in ln) * th for ln in wrap_callout_for_cad(txt, th, tw).split('\n')), default=0.0)
+        record(key, lside if lside in _CALLOUT_PLACERS else 'right', (ltx, t_top), used, _callout_height(txt, th, tw), stacked_top=False, placed_pts=pts)
         if _state.ACTIVE_TEXT_OUT is not None:
-            used = max((sum(_char_w(c) for c in ln) * th for ln in wrap_callout_for_cad(txt, th, tw).split('\n')), default=0.0)
             _state.ACTIVE_TEXT_OUT.append((ltx, t_top - _callout_height(txt, th, tw), ltx + used, t_top))
-        if lside == 'right':
+        if lside == 'right' and not fixed:
             cur_top = t_top - _callout_height(txt, th, tw) - 0.9 * k
 
 

@@ -2009,8 +2009,8 @@ def test_v310_phase3_ui_quick_scale_dual_screen_and_no_dup_export():
     assert lo is not None
     comp._selected_id = lo.id
     comp._sync_block_inspector()
-    comp._quick_scale_btns[0.75].click()
-    assert abs(lo.custom_scale - 0.75) < 1e-6
+    comp._quick_scale_btns[150].click()
+    assert abs(lo.custom_scale - 0.667) < 1e-6 and comp._quick_scale_btns[150].isChecked() and not comp._quick_scale_btns[100].isChecked()
     assert comp.plan().scale == 100   # 整頁比例不受影響
 
     # 3. 副螢幕「比對資料＋照片」整合獨立視窗：U≧3／U=2／過去維修與淨高清楚分區

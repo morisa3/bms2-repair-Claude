@@ -484,6 +484,8 @@ class _SheetBuilder:
         _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no)
         # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
         _state.ANN_DRAWN.clear()
+        _state.ANN_TEXT.clear()
+        _state.CALLOUTS_OUT.clear()
         self.draw_location()
         self.draw_photos()
         self._detect_cross_view_keys()
@@ -765,14 +767,22 @@ class _SheetBuilder:
     def _place_scaled(self, blk_name: str, blk, bx: float, by: float, draw_fn):
         """單一圖說個別縮放（custom_scale）：僅縮放幾何，文字字高除以 cs 以維持固定圖紙列印大小。"""
         doc, k, msp = self.doc, self.k, self.msp
-        """單一圖說個別縮放（custom_scale）：僅縮放幾何，文字字高除以 cs 以維持固定圖紙列印大小。"""
         cs = max(0.2, min(5.0, float(getattr(blk, 'custom_scale', 1.0) or 1.0))) if blk is not None else 1.0
         if abs(cs - 1.0) < 1e-4:
             draw_fn(msp, bx, by, k)
             return
         dxf_blk = doc.blocks.new(name=blk_name)
+        first = len(_state.CALLOUTS_OUT)
         draw_fn(dxf_blk, 0.0, 0.0, k / cs)
+        for rec in _state.CALLOUTS_OUT[first:]:         # 圖塊內座標換算成圖紙座標
+            x0, y0, x1, y1 = rec['rect']
+            rec.update(rect=(bx + x0 * cs, by + y0 * cs, bx + x1 * cs, by + y1 * cs), f=cs)
         msp.add_blockref(blk_name, (bx, by), dxfattribs={'xscale': cs, 'yscale': cs})
+
+    def _tag_scale(self, blk) -> int:
+        """圖名下方標示的比例：單塊縮放後的實際比例（1:100 縮成 0.75 倍＝1:133）。"""
+        cs = max(0.2, min(5.0, float(getattr(blk, 'custom_scale', 1.0) or 1.0))) if blk is not None else 1.0
+        return int(round(self.scale / cs))
 
     def draw_location(self):
         """Zone 1：橋梁位置圖紅框（21.17×15.88 @ 1:100）＋ GPS 座標 ＋ 指北針。"""
@@ -1029,7 +1039,7 @@ class _SheetBuilder:
             self._place_scaled(
                 f'{block_name}-SECTION', blk_sec, bx + 1.2 * k, by + 1.6 * k,
                 lambda target, ox, oy, kk: _draw_cross_section(
-                    target, sec, ox, oy, self._anns_for(blk_sec), scale=scale, k=kk,
+                    target, sec, ox, oy, self._anns_for(blk_sec), scale=self._tag_scale(blk_sec), k=kk,
                     title=self._title_for(blk_sec), flow_direction=flow_dir, ext_lines=ext_lines,
                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                 ),
@@ -1039,7 +1049,7 @@ class _SheetBuilder:
             self._place_scaled(
                 f'{block_name}-SECTION{self._gid(blk_sg)}', blk_sg, bx + 1.2 * k, by + 1.6 * k,
                 lambda target, ox, oy, kk, _b=blk_sg: _draw_cross_section(
-                    target, sec, ox, oy, self._anns_for(_b), scale=scale, k=kk,
+                    target, sec, ox, oy, self._anns_for(_b), scale=self._tag_scale(_b), k=kk,
                     title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                 ),
@@ -1162,7 +1172,7 @@ class _SheetBuilder:
                 self._place_scaled(
                     f'{block_name}-PIER_P{blk_pier.ref_no}{"B" if blk_pier.kind == BLOCK_PIER_BACK else ""}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
                     lambda target, ox, oy, kk, _b=blk_pier: _draw_pier_elevation(
-                        target, pier, ox, oy, self._anns_for(_b), scale=scale, k=kk,
+                        target, pier, ox, oy, self._anns_for(_b), scale=self._tag_scale(_b), k=kk,
                         pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                     ),
                 )
@@ -1203,7 +1213,7 @@ class _SheetBuilder:
                             f'{block_name}-SIDE_{side.upper()}_S{blk_sd.ref_no}{self._gid(blk_sd)}', blk_sd, sx, sy,
                             lambda target, ox, oy, kk, _b=blk_sd, _s=side: _draw_side_elevation(
                                 target, sec, self._plan_of(_b.ref_no), ox, oy, self._anns_for(_b),
-                                side=_s, scale=scale, k=kk, title=self._title_for(_b),
+                                side=_s, scale=self._tag_scale(_b), k=kk, title=self._title_for(_b),
                                 wrap_anns=self._wrap_anns_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                                 show_railing=bool(getattr(active_plan, 'side_show_railing', True)),
                                 girder_code=_b.group,
@@ -1268,7 +1278,7 @@ class _SheetBuilder:
                     if groups_c:
                         _draw_callout_groups(
                             msp, groups_c, centers_c, tops_c, full_w, k=k,
-                            text_x=tx_c, top_y=max(tops_c.values()) + 1.2 * k,
+                            text_x=tx_c, top_y=max(tops_c.values()) + 1.2 * k, horiz=True,
                         )
                 finally:
                     self._clear_page_ctx()
