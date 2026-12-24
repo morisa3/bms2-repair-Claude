@@ -1279,7 +1279,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             dh = float(ends[0].height_m or 0.0)
         self.abut_canvas.set_models(
             self._abut_sec, abut, diaphragm_thickness_m=thk, diaphragm_height_m=dh,
-            af_height_m=self._abut_af_h, support_label=f'橋台 {end}',
+            af_blocks=self._abut_af_blocks, support_label=f'橋台 {end}',
         )
 
     def _on_show_abut_toggled(self, on: bool):

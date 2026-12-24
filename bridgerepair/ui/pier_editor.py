@@ -351,6 +351,7 @@ class PierEditor(QWidget):
         self.brk_v_edit.setEnabled(self.brk_v_cb.isChecked())
 
         self.af_form.load(self._spec, self._sec)
+        self.af_form.setVisible(not self._sec.is_slab_like)   # 板橋不設防落（設定保留，改回梁橋即恢復）
 
         pier_cnt = max(0, self._span_count - 1)
         if pier_cnt == 0:

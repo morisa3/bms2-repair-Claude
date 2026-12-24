@@ -39,7 +39,6 @@ class BasicPreviewWidget(QWidget):
         self._abut = AbutmentModel()
         self._diaph_thk = 0.30
         self._diaph_h = 0.0
-        self._af_h = 0.40
         self._plan: DeckPlanModel | None = None
         self._af_blocks: list = []
         self._end_plans: tuple[DeckPlanModel | None, DeckPlanModel | None] = (None, None)
@@ -197,13 +196,12 @@ class BasicPreviewWidget(QWidget):
         cants = end_cantilever_diaphragms(self._plan, at_start=True)
         self.pier_canvas.set_models(sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0,
                                     cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
-        self.pier_side_canvas.set_models(sec, pier)
+        self.pier_side_canvas.set_models(sec, pier, self._diaph_h)
 
     def set_abutment_model(self, sec: SectionModel, abut: AbutmentModel, *, af_blocks=None, af_height_m: float = 0.40):
         self._sec = sec
         self._abut = abut
         self._af_blocks = list(af_blocks or [])
-        self._af_h = float(af_height_m)
         self._refresh_abut()
 
     def set_abut_end_plans(self, first: DeckPlanModel | None, last: DeckPlanModel | None):
@@ -231,7 +229,7 @@ class BasicPreviewWidget(QWidget):
             self._sec, self._abut,
             diaphragm_thickness_m=self._diaph_thk,
             diaphragm_height_m=self._diaph_h,
-            af_height_m=self._af_h,
+            af_blocks=self._af_blocks,
             support_label=lbl,
         )
         self._refresh_abut_elevation()

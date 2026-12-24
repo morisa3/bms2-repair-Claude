@@ -547,7 +547,7 @@ def abutment_elevation_extent(abut: AbutmentModel) -> tuple[float, float, float,
 
 def _draw_abutment_elevation(msp, abut: AbutmentModel, ox: float, oy: float, *, k: float, scale: int = 100,
                              label: str = 'A1', title: str = '', diaphragm_h: float = 0.0,
-                             diaphragm_t: float = 0.30, af_h: float = 0.0, mag: float = DETAIL_MAG) -> None:
+                             diaphragm_t: float = 0.30, af_rect: tuple | None = None, mag: float = DETAIL_MAG) -> None:
     """橋台立面圖（縱向剖面；原點 ox＝橋座前緣、oy＝地面；幾何放大 mag 倍）：橋台本體、主梁／板側面、支承、
     端橫隔梁、防落與尺寸。
 
@@ -610,12 +610,10 @@ def _draw_abutment_elevation(msp, abut: AbutmentModel, ox: float, oy: float, *, 
         d_top = gb + a.girder_depth
         d_h = min(diaphragm_h if diaphragm_h > 0 else a.girder_depth, a.girder_depth)
         R(g_end - diaphragm_t, d_top - d_h, diaphragm_t, d_h, layer='4')
-    # 防落設施（虛線）
-    if a.has_anti_fall and af_h > 0:
-        lp = a.ledge_proj if a.ledge_on else 0.0
-        x1 = lp + 0.05
-        x2 = min(max(x1 + 0.10, g_end - (0 if a.is_slab else diaphragm_t) - 0.05), x1 + 0.35)
-        R(x1, a.seat_y, x2 - x1, af_h, layer='4', linetype='DASHED')
+    # 防落設施：自橋座外緣往背牆；懸臂端有防落＝實線，僅梁間（在主梁後方）＝虛線
+    if af_rect is not None:
+        x, y, w, h, hidden = af_rect
+        R(x, y, w, h, layer='4', **({'linetype': 'DASHED'} if hidden else {}))
 
     # 名稱
     mid_y = max(0.4, a.seat_y * 0.45)
@@ -950,7 +948,7 @@ def _draw_pier_elevation(
     for br in pier.bearings:
         _rect_cut(msp, ox + br.center_x - br.width / 2.0, y_cap_top, br.width, br.height, x_max=xm, layer='4')
     for af in pier.anti_fall_blocks:
-        _rect_cut(msp, ox + af.x_left, y_cap_top, af.width, af.height, x_max=xm, layer='3')
+        _rect_cut(msp, ox + af.x_left, y_cap_top, af.x_right - af.x_left, af.height, x_max=xm, layer='3')
     if xm is not None:
         in_shaft = any(ox + sh.x_left < xm < ox + sh.x_right for sh in pier.shafts)
         _vbreak(msp, xm, y_foot_top if in_shaft else y_cap_bot, y_cap_top + 0.6, amp)

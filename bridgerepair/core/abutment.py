@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from .pier import ANTI_FALL_KEYS, compute_pier_model, resolve_pier_spec
+from .pier import ANTI_FALL_KEYS, compute_pier_model, max_anti_fall_height, resolve_pier_spec, side_anti_fall
 from .section import SectionModel
 
 ABUT_GRAVITY = '重力式'
@@ -339,13 +339,17 @@ def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type
     if 0 < af_h < 0.10:
         af_h = 0.10
         warnings.append('防落高至少 10cm')
+    if 'inner_af_enabled' in spec and spec.get('has_anti_fall') and not is_slab:
+        long = max((_f(spec.get(f'{p}_af_length_m'), 0.0) for p in ('inner', 'left_cant', 'right_cant') if spec.get(f'{p}_af_enabled')), default=0.0)
+        if long > seat + 0.005:
+            warnings.append(f'防落側面長 {long * 100:.0f}cm 大於橋座寬 {seat * 100:.0f}cm，圖面畫到背牆為止')
     return AbutmentModel(
         af_height=round(af_h, 3),
         af_spec={k: spec.get(k) for k in ANTI_FALL_KEYS} if 'inner_af_enabled' in spec else {},
         abut_type=t, seat_w=seat, backwall_w=backwall, ledge_on=ledge_on, ledge_h=ledge_h,
         ledge_proj=ledge_proj, top_h=top_h, girder_depth=depth, deck_t=deck_extra, bearing_h=bearing,
         include_bearing=include_bearing, is_slab=is_slab, clearance=clr,
-        has_anti_fall=bool(spec.get('has_anti_fall', False)),
+        has_anti_fall=bool(spec.get('has_anti_fall', False)) and not is_slab,      # 板橋不設防落
         remaining_h=round(seat_clr - lh, 3), warnings=warnings,
         break_h=round(brk_h, 3), break_v_on=brk_v_on, break_v_x=round(brk_vx, 3),
         dim_flip=bool(spec.get('dim_flip', False)),
@@ -416,6 +420,16 @@ def effective_abutment_af_spec(abut: AbutmentModel, pier_spec: dict) -> dict:
     return out
 
 
+def abutment_side_af_rect(abut: AbutmentModel, blocks, diaphragm_h_m: float) -> tuple[float, float, float, float, bool] | None:
+    """側視圖防落 (x, y, 側面長, 高, 是否虛線)：自橋座（B2）外緣往背牆計算；diaphragm_h_m＜0＝無端橫隔梁、0＝與梁同高。"""
+    af = side_anti_fall(blocks) if abut.has_anti_fall else None
+    if af is None:
+        return None
+    length, height, hidden = af
+    d_used = (diaphragm_h_m if diaphragm_h_m > 0 else abut.girder_depth) if diaphragm_h_m >= 0 else 0.0
+    return 0.0, abut.seat_y, min(length, abut.seat_w), min(height, max_anti_fall_height(abut.girder_depth, abut.bearing_h, d_used)), hidden
+
+
 def abutment_anti_fall(sec: SectionModel, abut: AbutmentModel | None, pier_raw, *,
                        clearance_m: float | None = None, span_count: int = 1) -> tuple[list, float]:
     """橋台防落塊（x 由 A1 往 A2 看、自橋面左緣起算）與側視圖的防落高（m；0＝不畫）。橋墩沒設防落也照樣計算。"""
@@ -428,7 +442,7 @@ def abutment_anti_fall(sec: SectionModel, abut: AbutmentModel | None, pier_raw, 
     if abut.af_spec:
         spec['cap_width_m'] = ''                # 橋座寬＝橋面全寬，與橋墩帽梁無關
     blocks = compute_pier_model(sec, spec, clearance_m=clearance_m, span_count=span_count).anti_fall_blocks
-    return blocks, max((b.height for b in blocks), default=0.0 if abut.af_spec else 0.40)
+    return blocks, max((b.height for b in blocks), default=0.0)
 
 
 def default_pier_cap_short_m(abut: AbutmentModel | None) -> float:

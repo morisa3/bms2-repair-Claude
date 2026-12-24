@@ -12,6 +12,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, Q
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..core.abutment import (
+    abutment_side_af_rect,
     ABUT_CANTILEVER, ABUT_STUB, BREAK_DEPTH_M, AbutmentModel, abutment_clearance_chain, profile_x_extent,
 )
 from ..core.pier import max_anti_fall_height
@@ -220,18 +221,18 @@ class AbutmentElevationCanvas(QWidget):
         self._abut = AbutmentModel()
         self._diaph_thk = 0.30
         self._diaph_h = 0.0
-        self._af_h = 0.40
+        self._af_blocks: list = []
         self._support_label = '橋台 A1'
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_models(self, sec: SectionModel, abut: AbutmentModel, *, diaphragm_thickness_m: float = 0.30,
-                   diaphragm_height_m: float = 0.0, af_height_m: float = 0.40, support_label: str = '橋台 A1'):
+                   diaphragm_height_m: float = 0.0, af_blocks=None, support_label: str = '橋台 A1'):
         self._sec = sec
         self._abut = abut
         self._diaph_thk = max(0.15, float(diaphragm_thickness_m or 0.30))
         self._diaph_h = float(diaphragm_height_m) if diaphragm_height_m is not None else 0.0   # <0＝無端橫隔梁
-        self._af_h = max(0.15, float(af_height_m)) if af_height_m > 0 else 0.0      # 0＝未選防落位置，不畫
+        self._af_blocks = list(af_blocks or [])
         self._support_label = support_label or '橋台 A1'
         self.update()
 
@@ -358,7 +359,7 @@ class AbutmentElevationCanvas(QWidget):
 
     def _abut_draw_bearing_diaphragm_af(self, p, rect, st):
         """支承、頭尾橫隔梁與防落設施。"""
-        P, X, Y, a, g_end, gb = st.P, st.X, st.Y, st.a, st.g_end, st.gb
+        P, a, g_end, gb = st.P, st.a, st.g_end, st.gb
         # 支承
         br = a.bearing_rect()
         if br is not None:
@@ -386,22 +387,19 @@ class AbutmentElevationCanvas(QWidget):
                                d_rect.top() + d_rect.height() * 0.28), lbl)
             p.restore()
 
-        # 防落設施（梁間剪力榫，位於橋座頂、端橫隔梁前方）
-        if a.has_anti_fall and self._af_h > 0:
-            d_used = (self._diaph_h if self._diaph_h > 0 else a.girder_depth) if (not a.is_slab and self._diaph_h >= 0) else 0.0
-            af_h = min(self._af_h, max_anti_fall_height(a.girder_depth, a.bearing_h, d_used))
-            lp = a.ledge_proj if a.ledge_on else 0.0
-            x1 = lp + 0.05
-            x2 = max(x1 + 0.10, g_end - (0 if a.is_slab else self._diaph_thk) - 0.05)
-            x2 = min(x2, x1 + 0.35)
+        # 防落設施：自橋座外緣往背牆；懸臂端有防落＝實線，僅梁間（在主梁後方）＝虛線
+        af = abutment_side_af_rect(a, self._af_blocks, self._diaph_h)
+        if af is not None:
+            x, y, w, h, hidden = af
+            r = QRectF(P(x, y + h), P(x + w, y))
             p.save()
             p.setBrush(AF_FILL)
-            p.setPen(QPen(AF_EDGE, 1.2, Qt.PenStyle.DashLine))
-            p.drawRect(QRectF(P(x1, a.seat_y + af_h), P(x2, a.seat_y)))
+            p.setPen(QPen(AF_EDGE, 1.3, Qt.PenStyle.DashLine if hidden else Qt.PenStyle.SolidLine))
+            p.drawRect(r)
             p.setPen(AF_EDGE)
             p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
-            p.drawText(QPointF(X(x1) - 2 - QFontMetrics(p.font()).horizontalAdvance('防落'),
-                               Y(a.seat_y + af_h / 2) + 4), '防落')
+            txt = f'防落 長{cm(w)}×高{cm(h)}'
+            p.drawText(QPointF(r.left() - 5 - QFontMetrics(p.font()).horizontalAdvance(txt), r.top() + 8), txt)
             p.restore()
 
     def _abut_draw_dims(self, p, rect, st):
@@ -625,7 +623,7 @@ def draw_abutment_in_section(
         for b in af_blocks:
             bx1 = origin_x + float(b.x_left) * scale
             bx2 = origin_x + float(b.x_right) * scale
-            for gl, gr in b_spans:          # 不與主梁重疊：夾在相鄰主梁淨距內
+            for gl, gr in (b_spans if b.position == 'inner' else ()):      # 不與主梁重疊：夾在相鄰主梁淨距內
                 if gl < bx2 and gr > bx1:
                     if (gl + gr) / 2.0 < (bx1 + bx2) / 2.0:
                         bx1 = max(bx1, gr + margin)

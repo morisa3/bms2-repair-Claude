@@ -177,7 +177,8 @@ class AbutmentEditor(QWidget):
         own = 'inner_af_enabled' in self._spec
         abut = compute_abutment_model(self._sec, self._spec)
         af = effective_abutment_af_spec(abut, self._pier_af or resolve_pier_spec(self._sec, None))
-        self.af_form.load({**af, 'has_anti_fall': abut.has_anti_fall}, self._sec)
+        self.af_form.load({**af, 'has_anti_fall': bool(self._spec.get('has_anti_fall'))}, self._sec)
+        self.af_form.setVisible(not self._is_slab())          # 板橋不設防落（設定保留，改回梁橋即恢復）
         self._af_base = self.af_form.collect()
         self.af_form.set_source_note('' if own or not self._has_pier else '（位置與寬高目前同橋墩，修改後橋台獨立）')
 

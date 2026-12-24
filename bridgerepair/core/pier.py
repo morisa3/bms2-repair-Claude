@@ -9,7 +9,9 @@
 防落設施（剪力榫／止震塊）：
 - 勾選「設有防落設施」後啟用。
 - 梁間防落：位於相鄰主梁間的帽梁頂面，寬度預設為「梁與梁間板寬」（inner_slab_width），可手動覆寫寬與高。
-- 懸臂端防落：勾選「左懸臂端有防落」／「右懸臂端有防落」後，可分別手動輸入寬與高。
+- 懸臂端防落：勾選「左懸臂端有防落」／「右懸臂端有防落」後，可分別手動輸入寬與高；寬度由橋面外緣往主梁計算。
+- 側面長度（順橋向）各位置可分別輸入：橋台自橋座（B2）外緣、橋墩自帽梁短邊外緣往內計算。
+- 板橋（沒有主梁）不設防落。
 """
 from __future__ import annotations
 
@@ -97,6 +99,7 @@ class AntiFallBlock:
     center_x: float
     width: float
     height: float
+    length: float = 0.35      # 側面長度（順橋向，m）
     uses_default_slab_width: bool = False
     clear_gap_m: float | None = None
     exceeds_gap: bool = False
@@ -271,6 +274,7 @@ class PierModel:
                         'center_x_m': round(b.center_x, 3),
                         'width_m': round(b.width, 3),
                         'height_m': round(b.height, 3),
+                        'length_m': round(b.length, 3),
                         'uses_default_slab_width': b.uses_default_slab_width,
                     }
                     for b in self.anti_fall_blocks
@@ -296,6 +300,16 @@ def pier_face_info(pier_no: int, back: bool, span_count: int) -> tuple[int, str,
     if back:
         return n + 1, ('A2' if n + 1 >= span_count else f'P{n + 1}'), f'P{n}'
     return n, ('A1' if n == 1 else f'P{n - 1}'), f'P{n}'
+
+
+def side_anti_fall(blocks) -> tuple[float, float, bool] | None:
+    """側視圖的防落 (側面長度, 高度, 是否被主梁遮住)：有懸臂端防落時看得到（實線），只有梁間時在主梁後方（虛線）。"""
+    blocks = list(blocks or [])
+    seen = [b for b in blocks if b.position != 'inner']
+    use = seen or blocks
+    if not use:
+        return None
+    return max(b.length for b in use), max(b.height for b in use), not seen
 
 
 def pier_side_half(pier: PierModel | None) -> float:
@@ -363,11 +377,13 @@ def default_lower_cap_short_m(upper_short_m: float, col_rows: int, row_spacing_m
     return round(w, 2)
 
 
+AF_LENGTH_M = 0.35          # 防落側面長度（順橋向）預設值
+
 # 防落位置與寬高的設計參數（橋墩、橋台共用同一組欄位）
 ANTI_FALL_KEYS = (
-    'inner_af_enabled', 'inner_af_width_m', 'inner_af_height_m',
-    'left_cant_af_enabled', 'left_cant_af_width_m', 'left_cant_af_height_m',
-    'right_cant_af_enabled', 'right_cant_af_width_m', 'right_cant_af_height_m',
+    'inner_af_enabled', 'inner_af_width_m', 'inner_af_height_m', 'inner_af_length_m',
+    'left_cant_af_enabled', 'left_cant_af_width_m', 'left_cant_af_height_m', 'left_cant_af_length_m',
+    'right_cant_af_enabled', 'right_cant_af_width_m', 'right_cant_af_height_m', 'right_cant_af_length_m',
 )
 
 
@@ -432,12 +448,15 @@ def default_pier_spec(
         'inner_af_enabled': True,
         'inner_af_width_m': '',   # 留空＝預設使用梁與梁間板寬
         'inner_af_height_m': 0.40,
+        'inner_af_length_m': AF_LENGTH_M,
         'left_cant_af_enabled': False,
         'left_cant_af_width_m': 0.30,
         'left_cant_af_height_m': 0.40,
+        'left_cant_af_length_m': AF_LENGTH_M,
         'right_cant_af_enabled': False,
         'right_cant_af_width_m': 0.30,
         'right_cant_af_height_m': 0.40,
+        'right_cant_af_length_m': AF_LENGTH_M,
         'break_h_on': False,      # 水平截斷線：墩身於帽梁底下 break_h_m 處截斷（省略基礎）
         'break_h_m': '',          # 留空＝墩高一半
         'break_v_on': False,      # 垂直截斷線：保留左側，截掉 break_v_m 右側
@@ -563,7 +582,9 @@ def compute_pier_model(
     bearings, girders = _pier_bearings(bearing_h, sec)
 
     # ── 防落設施（剪力榫／止震塊）──
-    has_af = bool(spec.get('has_anti_fall', False))
+    has_af = bool(spec.get('has_anti_fall', False)) and not sec.is_slab_like      # 板橋不設防落
+    inner_l, lc_l, rc_l = (max(0.10, to_float(spec.get(f'{k}_af_length_m')) or AF_LENGTH_M)
+                           for k in ('inner', 'left_cant', 'right_cant'))
     inner_af_on = bool(spec.get('inner_af_enabled', True))
     def_inner_w = default_inner_anti_fall_width(sec)
     raw_inner_w = to_float(spec.get('inner_af_width_m'))
@@ -582,7 +603,9 @@ def compute_pier_model(
     af_blocks = _pier_anti_fall_blocks(
         sec, girders, warnings, has_af=has_af, inner_af_on=inner_af_on, uses_def_w=uses_def_w, inner_w=inner_w,
         inner_h=inner_h, lc_on=lc_on, lc_w=lc_w, lc_h=lc_h, rc_on=rc_on, rc_w=rc_w, rc_h=rc_h,
-        cap_x_left=cap_x_left, cap_w=cap_w)
+        inner_l=inner_l, lc_l=lc_l, rc_l=rc_l, cap_lo=max(0.0, cap_x_left), cap_hi=min(full_w, cap_x_left + cap_w))
+    if af_blocks and max(b.length for b in af_blocks) > cap_short + 0.005:
+        warnings.append(f'防落側面長 ({fmt_num(max(b.length for b in af_blocks), 2)}m) 大於帽梁短邊投影 ({fmt_num(cap_short, 2)}m)')
 
     # ── 截斷線 ──
     brk_h, brk_h_on, brk_v, brk_v_on = _pier_break_lines(full_w, pier_h, spec, warnings)
@@ -693,39 +716,25 @@ def _pier_bearings(bearing_h, sec):
     return bearings, girders
 
 def _pier_anti_fall_blocks(sec, girders, warnings, *, has_af, inner_af_on, uses_def_w, inner_w, inner_h,
-                           lc_on, lc_w, lc_h, rc_on, rc_w, rc_h, cap_x_left, cap_w):
-    """防落設施（剪力榫／止震塊）：梁間、左／右懸臂端；板橋無主梁時擺於帽梁兩端。"""
+                           lc_on, lc_w, lc_h, rc_on, rc_w, rc_h, inner_l, lc_l, rc_l, cap_lo, cap_hi):
+    """防落設施（剪力榫／止震塊）：梁間、左／右懸臂端（由外緣往主梁算）。"""
     af_blocks: list[AntiFallBlock] = []
     if has_af and girders:
         # 1. 梁間防落（預設寬度＝該格梁與梁間板寬，可手動覆寫）
         if inner_af_on:
-            af_blocks.extend(_inner_anti_fall_blocks(sec, girders, warnings, uses_def_w, inner_w, inner_h))
-        # 2. 左懸臂端防落（緊貼最左主梁外側、坐落帽梁頂面）
+            af_blocks.extend(_inner_anti_fall_blocks(sec, girders, warnings, uses_def_w, inner_w, inner_h, inner_l))
+        # 2. 左懸臂端防落
         if lc_on:
-            af_blocks.append(_left_cant_anti_fall_block(sec, girders, warnings, lc_w, lc_h, cap_x_left))
-        # 3. 右懸臂端防落（緊貼最右主梁外側、坐落帽梁頂面）
+            af_blocks.append(_cant_anti_fall_block(sec, girders[0], warnings, left=True, width=lc_w, height=lc_h, length=lc_l,
+                                                   cap_lo=cap_lo, cap_hi=cap_hi))
+        # 3. 右懸臂端防落
         if rc_on:
-            af_blocks.append(_right_cant_anti_fall_block(sec, girders, warnings, rc_w, rc_h, cap_x_left, cap_w))
-    elif has_af and sec.is_slab_like:
-        # 板橋無主梁：若使用者仍勾選左右懸臂端防落，擺於帽梁左右兩端
-        if lc_on:
-            xl = cap_x_left + 0.05
-            af_blocks.append(AntiFallBlock(
-                position='left_cant', label='左端防落',
-                x_left=xl, x_right=xl + lc_w, center_x=xl + lc_w / 2.0,
-                width=lc_w, height=lc_h,
-            ))
-        if rc_on:
-            xr = cap_x_left + cap_w - 0.05
-            af_blocks.append(AntiFallBlock(
-                position='right_cant', label='右端防落',
-                x_left=xr - rc_w, x_right=xr, center_x=xr - rc_w / 2.0,
-                width=rc_w, height=rc_h,
-            ))
+            af_blocks.append(_cant_anti_fall_block(sec, girders[-1], warnings, left=False, width=rc_w, height=rc_h, length=rc_l,
+                                                   cap_lo=cap_lo, cap_hi=cap_hi))
     return af_blocks
 
 
-def _inner_anti_fall_blocks(sec, girders, warnings, uses_def_w, inner_w, inner_h) -> list[AntiFallBlock]:
+def _inner_anti_fall_blocks(sec, girders, warnings, uses_def_w, inner_w, inner_h, inner_l) -> list[AntiFallBlock]:
     """梁間防落：同一段相鄰主梁之間，坐落帽梁頂面（預力 I 梁緊貼下翼板）。"""
     blocks: list[AntiFallBlock] = []
     for i in range(len(girders) - 1):
@@ -756,6 +765,7 @@ def _inner_anti_fall_blocks(sec, girders, warnings, uses_def_w, inner_w, inner_h
             center_x=cx,
             width=bw,
             height=inner_h,
+            length=inner_l,
             uses_default_slab_width=uses_def_w,
             clear_gap_m=round(clear_gap, 3),
             exceeds_gap=exceeds,
@@ -763,45 +773,22 @@ def _inner_anti_fall_blocks(sec, girders, warnings, uses_def_w, inner_w, inner_h
     return blocks
 
 
-def _left_cant_anti_fall_block(sec, girders, warnings, lc_w, lc_h, cap_x_left) -> AntiFallBlock:
-    """左懸臂端防落：緊貼最左主梁外側、坐落帽梁頂面。"""
-    g0 = girders[0]
-    g0_w = max(0.15, girder_bottom_width_m(sec, g0))
-    g0_left = float(g0['center_x_m']) - g0_w / 2.0
-    gap_edge = 0.0 if sec.kind == KIND_PCI else 0.05   # 預力 I 梁緊貼下翼板
-    xr = g0_left - gap_edge
-    xl = xr - lc_w
-    if xl < cap_x_left - 0.02:
-        warnings.append(f'左懸臂端防落 ({fmt_num(lc_w, 2)}m) 超出帽梁左緣')
+def _cant_anti_fall_block(sec, girder, warnings, *, left: bool, width, height, length, cap_lo, cap_hi) -> AntiFallBlock:
+    """懸臂端防落：由橋面（帽梁）外緣往最外側主梁計算寬度，坐落帽梁頂面；寬度超過懸臂淨寬時畫到主梁為止。"""
+    side = '左' if left else '右'
+    half = max(0.15, girder_bottom_width_m(sec, girder)) / 2.0
+    face = float(girder['center_x_m']) + (-half if left else half)
+    edge = cap_lo if left else cap_hi
+    room = round(max(0.0, face - edge if left else edge - face), 3)
+    exceeds = width > room + 0.01
+    if exceeds:
+        warnings.append(f'{side}懸臂端防落寬 ({fmt_num(width, 2)}m) 大於外緣到主梁的淨距 ({fmt_num(room, 2)}m)')
+    draw_w = min(width, room)
+    xl, xr = (edge, edge + draw_w) if left else (edge - draw_w, edge)
     return AntiFallBlock(
-        position='left_cant',
-        label='左懸臂端',
-        x_left=xl,
-        x_right=xr,
-        center_x=(xl + xr) / 2.0,
-        width=lc_w,
-        height=lc_h,
-    )
-
-
-def _right_cant_anti_fall_block(sec, girders, warnings, rc_w, rc_h, cap_x_left, cap_w) -> AntiFallBlock:
-    """右懸臂端防落：緊貼最右主梁外側、坐落帽梁頂面。"""
-    gn = girders[-1]
-    gn_w = max(0.15, girder_bottom_width_m(sec, gn))
-    gn_right = float(gn['center_x_m']) + gn_w / 2.0
-    gap_edge = 0.0 if sec.kind == KIND_PCI else 0.05   # 預力 I 梁緊貼下翼板
-    xl = gn_right + gap_edge
-    xr = xl + rc_w
-    if xr > cap_x_left + cap_w + 0.02:
-        warnings.append(f'右懸臂端防落 ({fmt_num(rc_w, 2)}m) 超出帽梁右緣')
-    return AntiFallBlock(
-        position='right_cant',
-        label='右懸臂端',
-        x_left=xl,
-        x_right=xr,
-        center_x=(xl + xr) / 2.0,
-        width=rc_w,
-        height=rc_h,
+        position='left_cant' if left else 'right_cant', label=f'{side}懸臂端',
+        x_left=xl, x_right=xr, center_x=(xl + xr) / 2.0, width=width, height=height, length=length,
+        clear_gap_m=room, exceeds_gap=exceeds,
     )
 
 

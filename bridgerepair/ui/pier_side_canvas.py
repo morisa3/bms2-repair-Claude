@@ -1,14 +1,15 @@
-"""橋墩側視圖畫布（順橋向）：上／下帽梁短邊投影、單排或雙排樁柱、基礎與兩側主梁端。"""
+"""橋墩側視圖畫布（順橋向）：上／下帽梁短邊投影、防落、單排或雙排樁柱、基礎與兩側主梁端。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..core.pier import PIER_PILE_BENT, PierModel, pier_side_half
+from ..core.pier import PIER_PILE_BENT, PierModel, max_anti_fall_height, pier_side_half, side_anti_fall
 from ..core.section import SectionModel, fmt_num
 from .abutment_canvas import draw_break_line, draw_ground
 from .canvas_common import (
+    _AF_EDGE, _AF_FILL,
     _BEARING_FILL, _BG, _BORDER, _CAP_FILL, _DIM, _FOOTING_FILL, _OUTLINE, _SHAFT_FILL, _UPPER_GHOST_EDGE,
     _UPPER_GHOST_FILL, _WARN, _arrow_h, _arrow_v,
 )
@@ -24,11 +25,13 @@ class PierSideCanvas(QWidget):
         super().__init__(parent)
         self._sec = SectionModel()
         self._pier = PierModel()
+        self._diaph_h = -1.0
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-    def set_models(self, sec: SectionModel, pier: PierModel):
-        self._sec, self._pier = sec, pier
+    def set_models(self, sec: SectionModel, pier: PierModel, diaphragm_h_m: float = -1.0):
+        """diaphragm_h_m：端橫隔梁高（＜0＝無、0＝與梁同高），防落高度不超過橫隔梁底。"""
+        self._sec, self._pier, self._diaph_h = sec, pier, float(diaphragm_h_m)
         self.update()
 
     def paintEvent(self, _event):
@@ -95,6 +98,24 @@ class PierSideCanvas(QWidget):
         p.setPen(QPen(_OUTLINE, 0.9))
         for sgn in (-1, 1):
             p.drawRect(QRectF(cx + (sgn * top_half * 0.5 - bw / 2.0) * sc, y_gbot, bw * sc, pm.bearing_height_m * sc))
+
+        # 防落：自帽梁短邊兩側外緣往內；懸臂端有防落＝實線，僅梁間（在主梁後方）＝虛線
+        af = side_anti_fall(pm.anti_fall_blocks) if girder_h > 0 else None
+        if af is not None:
+            length, h, hidden = af
+            d_used = (min(self._diaph_h, girder_h) or girder_h) if self._diaph_h >= 0 else 0.0
+            h = min(h, max_anti_fall_height(girder_h, pm.bearing_height_m, d_used))
+            p.setBrush(_AF_FILL)
+            p.setPen(QPen(_AF_EDGE, 1.3, Qt.PenStyle.DashLine if hidden else Qt.PenStyle.SolidLine))
+            if length >= top_half:          # 兩側相接：畫成一整塊
+                rects = [QRectF(cx - top_half * sc, y_cap - h * sc, 2 * top_half * sc, h * sc)]
+            else:
+                rects = [QRectF(cx + x * sc, y_cap - h * sc, length * sc, h * sc) for x in (-top_half, top_half - length)]
+            for r in rects:
+                p.drawRect(r)
+            p.setPen(_AF_EDGE)
+            p.setFont(QFont('Microsoft JhengHei', 7.8, QFont.Weight.Bold))
+            p.drawText(QPointF(rects[0].left() + 1, rects[0].top() - 4), f'防落 長{fmt_num(length, 2)}×高{fmt_num(h, 2)}m')
 
         # 樁柱、基礎
         for x0, x1 in shafts:

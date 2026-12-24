@@ -39,7 +39,7 @@ from ..annotations import (
 )
 from .. import cad_photos
 from ..leader_layout import AUTO_SIDE, is_horizontal, oriented, trunk_x
-from ..abutment import abutment_anti_fall, compute_abutment_model, plan_support_kwargs
+from ..abutment import abutment_anti_fall, abutment_side_af_rect, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout
 from ..diaphragm import (
     PCI_FLANGE_GBF,
@@ -49,7 +49,7 @@ from ..diaphragm import (
     end_diaphragm_tags,
     infer_pci_flange_mode,
 )
-from ..pier import PierModel, compute_pier_model, max_anti_fall_height, parse_clearance_m
+from ..pier import PierModel, compute_pier_model, parse_clearance_m
 from ..section import (
     compute_section_model,
     layout_girder_height,
@@ -1108,21 +1108,19 @@ class _SheetBuilder:
         blocks = [b for b in active_plan.blocks_of(BLOCK_ABUT_ELEV) if b.visible]
         if not blocks or abut is None:
             return
-        _blocks, af_h = abutment_anti_fall(self.sec, abut, self.excel_values.get('pier_data'), clearance_m=self.clr, span_count=self.span_count)
+        af_blocks, _af_h = abutment_anti_fall(self.sec, abut, self.excel_values.get('pier_data'), clearance_m=self.clr, span_count=self.span_count)
         for blk_a in blocks:
             a_no = blk_a.ref_no
             pm_a = self._plan_of(1 if a_no == 1 else self.span_count)
             ends = [d for d in pm_a.diaphragms if d.is_end]
             d_h = float(ends[0].height_m or 0.0) if ends else -1.0
             d_t = max(0.15, float(ends[0].thickness_m or 0.30)) if ends else 0.30
-            d_used = (d_h if d_h > 0 else abut.girder_depth) if (not abut.is_slab and d_h >= 0) else 0.0
-            af_use = min(af_h, max_anti_fall_height(abut.girder_depth, abut.bearing_h, d_used)) if af_h > 0 else 0.0
             min_x, _max_x, bot_y, _top_y = abutment_elevation_extent(abut)
             bx, by = active_plan.block_model_origin(blk_a)
             side = 3.4 * k if not abut.dim_flip else 2.0 * k
             _draw_abutment_elevation(msp, abut, bx + side - min_x * DETAIL_MAG, by + 2.2 * k - bot_y * DETAIL_MAG,
                                      k=k, scale=self.scale,
-                                     label=f'A{a_no}', diaphragm_h=d_h, diaphragm_t=d_t, af_h=af_use,
+                                     label=f'A{a_no}', diaphragm_h=d_h, diaphragm_t=d_t, af_rect=abutment_side_af_rect(abut, af_blocks, d_h),
                                      title=self._title_for(blk_a))
 
     def draw_piers(self):
