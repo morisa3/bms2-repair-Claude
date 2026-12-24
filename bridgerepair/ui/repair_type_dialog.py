@@ -1,17 +1,19 @@
 """缺失樣態與維修工法編輯頁：新增自訂樣態，並編輯各樣態的計價單位、劣化類型文字與維修工法清單。
 
-存於 user_data\\repair_settings.json（repair_types、deterioration_options、method_options），所有橋梁通用；
+存於獨立檔案 user_data\\repair_types.json，所有橋梁通用，可匯出給其他電腦匯入；
 內建樣態的名稱與單位固定，文字與內建相同時不另存（日後內建更新時自動跟上）。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
+from ..core import repair_type_store
 from ..core.annotations import (
     BUILTIN_REPAIR_TYPES, UNIT_BRIDGE, UNIT_EACH, UNIT_LABELS, UNIT_M, UNIT_M2, UNIT_M3, builtin_deteriorations,
     builtin_method_options, deterioration_options, menu_repair_types, method_options, normalize_repair_type, set_user_repair_options,
@@ -37,15 +39,31 @@ def _lines(text: str) -> list[str]:
     return list(dict.fromkeys(ln.strip() for ln in text.splitlines() if ln.strip()))
 
 
-def save_repair_options(types: list, deteriorations: dict, methods: dict) -> None:
-    """套用、存回設定檔（優先更新主視窗持有的 Settings，避免關閉程式時被舊設定覆蓋），並更新畫面上的樣態選單。"""
-    from .settings import Settings
+def load_repair_options(settings) -> str:
+    """開啟程式時讀入樣態設定；獨立檔案還不存在時，把舊版存在設定檔的內容移過去。回傳需告知使用者的訊息。"""
+    legacy = (settings.repair_types, settings.deterioration_options, settings.method_options)
+    if repair_type_store.OPTIONS_FILE.exists():
+        try:
+            set_user_repair_options(*repair_type_store.read_options(repair_type_store.OPTIONS_FILE))
+            return ''
+        except (OSError, ValueError) as err:
+            set_user_repair_options([], {}, {})
+            return f'缺失樣態設定檔無法讀取，暫時使用內建樣態：{repair_type_store.OPTIONS_FILE}（{err}）'
+    clean = set_user_repair_options(*legacy)
+    if any(clean):
+        try:
+            repair_type_store.save_options(*clean)
+        except OSError as err:
+            return f'缺失樣態設定無法移到獨立檔案，仍使用原設定：{err}'
+        settings.repair_types, settings.deterioration_options, settings.method_options = [], {}, {}
+        settings.save()
+    return ''
 
-    clean = set_user_repair_options(types, deteriorations, methods)
-    st = next((s for s in (getattr(w, 'settings', None) for w in QApplication.topLevelWidgets()) if isinstance(s, Settings)), None)
-    st = st or Settings.load()
-    st.repair_types, st.deterioration_options, st.method_options = clean
-    st.save()
+
+def save_repair_options(types: list, deteriorations: dict, methods: dict) -> None:
+    """存到獨立設定檔並套用，更新畫面上的樣態選單。"""
+    repair_type_store.save_options(types, deteriorations, methods)
+    set_user_repair_options(types, deteriorations, methods)
     for w in QApplication.allWidgets():
         if hasattr(w, 'refresh_repair_types'):
             w.refresh_repair_types()
@@ -56,7 +74,11 @@ def edit_repair_types(repair_type: str = '', parent=None) -> bool:
     dlg = RepairTypeDialog(repair_type, parent)
     if not dlg.exec():
         return False
-    save_repair_options(*dlg.result_options())
+    try:
+        save_repair_options(*dlg.result_options())
+    except OSError as err:
+        QMessageBox.warning(parent, '缺失樣態與維修工法', f'無法存檔，修改沒有套用：{err}')
+        return False
     return True
 
 
@@ -121,11 +143,20 @@ class RepairTypeDialog(QDialog):
                       '沒有另外填寫的標註都以預設文字顯示與出圖，修改預設後，已匯出的 DXF 需重新匯出。')
         hint.setWordWrap(True)
         hint.setStyleSheet('color:#475569;')
+        hint.setToolTip(f'設定檔：{repair_type_store.OPTIONS_FILE}')
         lay.addWidget(hint)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.button(QDialogButtonBox.StandardButton.Save).setText('儲存')
         bb.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        self.import_btn = bb.addButton('匯入…', QDialogButtonBox.ButtonRole.ResetRole)
+        self.import_btn.setToolTip('讀入其他電腦匯出的樣態檔，併入目前清單；同一樣態以匯入的內容為準，按「儲存」才生效')
+        self.import_btn.clicked.connect(self._pick_import)
+        self.export_btn = bb.addButton('匯出…', QDialogButtonBox.ButtonRole.ResetRole)
+        self.export_btn.setToolTip('把目前清單另存成一個檔案，供其他電腦匯入')
+        self.export_btn.clicked.connect(self._pick_export)
+        for b in (self.import_btn, self.export_btn):
+            b.setAutoDefault(False)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -203,13 +234,67 @@ class RepairTypeDialog(QDialog):
             seen.add(e.name)
         return ''
 
-    def accept(self):
+    def _valid(self) -> bool:
         why = self.problem()
         if why:
             QMessageBox.warning(self, '缺失樣態與維修工法', why)
             self.name_edit.setFocus()
+        return not why
+
+    def accept(self):
+        if self._valid():
+            super().accept()
+
+    def _pick_export(self):
+        if not self._valid():
             return
-        super().accept()
+        path, _f = QFileDialog.getSaveFileName(self, '匯出缺失樣態與維修工法', '缺失樣態與維修工法.json', '樣態設定 (*.json)')
+        if not path:
+            return
+        try:
+            repair_type_store.write_options(path, *self.result_options())
+        except OSError as err:
+            QMessageBox.warning(self, '匯出', f'無法寫入：{err}')
+
+    def _pick_import(self):
+        path, _f = QFileDialog.getOpenFileName(self, '匯入缺失樣態與維修工法', '', '樣態設定 (*.json)')
+        if not path:
+            return
+        try:
+            new, changed = self.import_file(path)
+        except (OSError, ValueError) as err:
+            QMessageBox.warning(self, '匯入', f'無法匯入「{Path(path).name}」：{err}')
+            return
+        QMessageBox.information(self, '匯入', f'新增 {new} 種樣態，更新 {changed} 種。確認內容後按「儲存」才會生效。')
+
+    def import_file(self, path) -> tuple[int, int]:
+        """併入樣態檔 (新增數, 更新數)：鍵或名稱相同者以檔案內容取代，其餘保留。"""
+        types, dets, meths = repair_type_store.read_options(path)
+        self._stash()
+        incoming = {t['key']: t for t in types}
+        new = changed = 0
+        for key in dict.fromkeys((*incoming, *dets, *meths)):
+            t = incoming.get(key)
+            e = next((e for e in self._entries if e.key == key), None) \
+                or next((e for e in self._entries if t and not e.builtin and e.name == t['name']), None)
+            before = None if e is None else (e.name, e.unit, _lines(e.det), _lines(e.meth))
+            if e is None:
+                e = _Entry(key, '', UNIT_M2, '', '')
+                self._entries.append(e)
+            if t:
+                e.name, e.unit = t['name'], t['unit']
+            if t or key in dets:
+                e.det = '\n'.join(dets.get(key, ()))
+            if t or key in meths:
+                e.meth = '\n'.join(meths.get(key, ()))
+            new += before is None
+            changed += before is not None and before != (e.name, e.unit, _lines(e.det), _lines(e.meth))
+        row = max(0, self._row)
+        self._row = -1
+        self.list.clear()
+        self.list.addItems([e.name for e in self._entries])
+        self.list.setCurrentRow(row)
+        return new, changed
 
     def result_options(self) -> tuple[list[dict], dict[str, list[str]], dict[str, list[str]]]:
         """(自訂樣態, 劣化類型, 維修工法)；內建樣態只列出與內建不同的文字。"""

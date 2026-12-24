@@ -71,8 +71,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         super().__init__()
         self.start_url = start_url
         self.settings = settings or Settings.load()
-        from ..core.annotations import set_user_repair_options
-        set_user_repair_options(self.settings.repair_types, self.settings.deterioration_options, self.settings.method_options)
+        from .repair_type_dialog import load_repair_options
+        types_warning = load_repair_options(self.settings)
+        if types_warning:
+            QTimer.singleShot(0, lambda: self.log(types_warning))
         workspace.set_repair_root(self.settings.repair_root, self.settings.repair_sheet_roots)
         self.setWindowTitle(f'{APP_TITLE} v{VERSION}')
         self.profile = profile or make_profile(PROFILE_DIR, self)

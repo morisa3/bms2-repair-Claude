@@ -42,9 +42,10 @@ class Settings:
     splitter: list = field(default_factory=list)
     repair_root: str = ''               # 維修資料夾根目錄（未個別設定的橋梁自動對應根目錄內同名資料夾）
     repair_sheet_roots: dict = field(default_factory=dict)   # {總表/工作表: 根目錄}，優先於 repair_root
-    repair_types: list = field(default_factory=list)     # 自訂缺失樣態 [{key, name, unit}]
-    deterioration_options: dict = field(default_factory=dict)   # 自訂劣化類型文字 {種類: [文字…]}，第一項＝預設
-    method_options: dict = field(default_factory=dict)   # 自訂預設維修工法 {種類: [工法…]}，第一項＝預設
+    # 以下三項為舊版的存放位置，開啟程式時移到獨立檔案 repair_types.json（見 core/repair_type_store.py）
+    repair_types: list = field(default_factory=list)
+    deterioration_options: dict = field(default_factory=dict)
+    method_options: dict = field(default_factory=dict)
 
     @classmethod
     def load(
