@@ -425,6 +425,7 @@ class OverviewPanel(QWidget):
     sheet_layout_changed = Signal(object)
     save_diagram_state_requested = Signal()
     batch_export_requested = Signal()        # 批次重新匯出 DXF
+    cover_sheet_requested = Signal()         # A-0 封面與 A-1 圖目錄
     export_layout_requested = Signal(object)
 
     def __init__(self, parent=None):
@@ -758,6 +759,11 @@ class OverviewPanel(QWidget):
         self.batch_export_btn.clicked.connect(self.batch_export_requested)
         export_row.addWidget(stale_btn)
         export_row.addWidget(self.batch_export_btn)
+        self.cover_btn = QPushButton('封面與目錄…')
+        self.cover_btn.setStyleSheet(self.batch_export_btn.styleSheet())
+        self.cover_btn.setToolTip('產生 A-0 封面（維修橋梁位置表）與 A-1 圖目錄；可先在清單以 Ctrl／Shift 多選要列入的橋')
+        self.cover_btn.clicked.connect(self.cover_sheet_requested)
+        export_row.addWidget(self.cover_btn)
 
         self.bridge_list = QListWidget()
         self.bridge_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)

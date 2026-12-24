@@ -1,8 +1,9 @@
 """標註、排版與製圖狀態的保存，以及 ZWCAD／AutoCAD 素材包匯出（由 main_window.py 拆出）。"""
 from __future__ import annotations
 
+import re
 import threading
-
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -311,6 +312,37 @@ class CadExportActionsMixin:
         )
         self._track_stale_images(res.stale_images)
         return res
+
+    # ------------------------------------------------------------ 封面與圖目錄
+    def cover_sheet_dialog(self):
+        """依目前工作表的橋梁產生 A-0 封面與 A-1 圖目錄。"""
+        from ..core import cover_sheet as cs
+        from .cover_sheet_dialog import CoverSheetDialog
+        panel = self.overview_panel
+        if not panel._confirm_discard_if_dirty():       # 表單有未儲存的修改：先存回總表，封面才會是最新內容
+            return
+        bridges = panel.sheet_bridges()
+        found = [(b, self.folder_of(b)) for b in bridges]
+        first = next(((b, f) for b, f in found if f is not None), None)
+        if first is None:
+            QMessageBox.information(self, '封面與圖目錄', '目前工作表沒有已建檔的橋梁。')
+            return
+        sheet_dir = first[1].parent
+        year = re.match(r'\s*(\d{3})年', first[0].book)
+        rows = [cs.build_row(b, f) for b, f in found]
+        state = cs.load_state(sheet_dir, cs.default_titles(agency=next((p.name for p in first[1].parents if p.name.endswith('政府')), ''),
+                                                           year=year[1] if year else ''))
+        cs.apply_state(rows, state)
+        picked = {f'{b.sheet}/{b.label}' for b in panel.selected_bridges()}
+        if len(picked) > 1:
+            for r in rows:
+                r.checked = r.key in picked
+        repair = workspace.repair_root_for(first[0].book, first[0].sheet)
+        out = (Path(repair) if repair and Path(repair).is_dir() else sheet_dir) / cs.OUT_DIR
+        dlg = CoverSheetDialog(rows, state, sheet_dir, out, panel.sheet_title(), self)
+        if dlg.exec() and dlg.exported is not None:
+            self.log(f'已匯出封面與圖目錄（{len(dlg.chosen())} 座橋）→ {dlg.exported}')
+            theme.show_toast(self, '✓ 已匯出封面與圖目錄', kind='success')
 
     # ------------------------------------------------------------ 批次重新匯出
     def batch_export_dialog(self):

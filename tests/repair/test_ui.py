@@ -229,6 +229,17 @@ def test_main_window_offline(tmp_path, profile):
                 window.export_zwcad_with_layout(plan)
             assert run.called
 
+        # v7.30 封面與圖目錄：帶入本工作表的橋，圖號與頁數取自排版與上次匯出
+        from bridgerepair.ui.cover_sheet_dialog import CoverSheetDialog
+        shown = []
+        with mock.patch.object(CoverSheetDialog, 'exec', lambda dlg: shown.append(dlg) or False), \
+                mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=True):
+            panel.cover_btn.click()
+        row = next(r for r in shown[0].rows if r.values['name'] == '四湖N40')
+        assert row.checked and row.pages == plan.page_count and row.exported_no == row.sheet_no
+        assert shown[0].title_edits['agency'].text() == '雲林縣政府' and '115年度' in shown[0].title_edits['project'].text()
+        assert [r for r in shown[0].rows if not r.checked]                   # 尚未建檔的橋預設不列入
+
         # v6.30 批次匯出：沿用上次圖框欄位、失敗不中斷、結束後回到原本的橋
         from bridgerepair.core import dxf_status
         from bridgerepair.ui import cad_export_actions as cea
