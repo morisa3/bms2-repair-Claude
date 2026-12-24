@@ -2435,7 +2435,8 @@ def test_v221001_callout_line_breaks_formula_wrap_and_cantilever_code():
     wrapped = wrap_formula_lines(long, 20, len)
     assert all(len(ln) <= 20 for ln in wrapped.split('\n'))
     assert wrapped.replace('\n', '') == long and wrapped.split('\n')[-1].endswith('29.40m²')
-    assert wrap_callout_for_cad('維修位置:很長的中文說明文字不含算式符號', 0.3, 1.0) == '維修位置:很長的中文說明文字不含算式符號'
+    wrapped = wrap_callout_for_cad('維修位置:很長的中文說明文字不含算式符號', 0.3, 2.0)      # v7.00.001 起中文長行也先斷好
+    assert '\n' in wrapped and wrapped.replace('\n', '') == '維修位置:很長的中文說明文字不含算式符號'
 
     sec = compute_section_model({'full_width': '9.0', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
                                  'girder_count': '4', 'girder_height': '1.2', 'girder_width': '0.4',

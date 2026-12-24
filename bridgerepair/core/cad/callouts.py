@@ -120,8 +120,14 @@ def wrap_text_lines(text: str, max_w: float, measure) -> list[str]:
 
 
 def wrap_callout_for_cad(text: str, char_h: float, width: float) -> str:
-    """CAD MTEXT 用：依字寬估算斷開過長算式（ZWCAD／AutoCAD 不會在無空白的英數串中自動換行）。"""
-    return wrap_formula_lines(text, width, lambda s: sum(_char_w(c) for c in s) * char_h)
+    """CAD MTEXT 用：依字寬先斷好行（無空白的長算式 CAD 不會自動換行；中文長行先斷好，排版預覽與 CAD 才會一致）。"""
+    def measure(s: str) -> float:
+        return sum(_char_w(c) for c in s) * char_h
+    return '\n'.join(wrap_text_lines(wrap_formula_lines(text, width, measure), width, measure))
+
+
+def _callout_height(text: str, char_h: float, width: float) -> float:
+    return mtext_height(wrap_callout_for_cad(text, char_h, width), char_h, width)
 
 
 def _ann_key(ann: DefectAnnotation) -> str:
@@ -550,7 +556,7 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         txt = format_group_callout(g, ref_width_m)
         body = wrap_callout_for_cad(txt, th, tw)
         w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
-        h = mtext_height(txt, th, tw) + pad
+        h = _callout_height(txt, th, tw) + pad
         xs = [c[0] for c in centers[key]]
         info[key] = (body, h, w)
         x_min = min(xs)
@@ -628,7 +634,7 @@ def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th
                 if ltx_s + tw_s > bx1 - 0.35 * k:
                     ltx_s = max(bx0 + 0.35 * k, (bx1 - 0.35 * k) - tw_s)
             txt_s = format_group_callout(filtered[key], ref_width_m)
-            bh_s = mtext_height(txt_s, th, tw_s)
+            bh_s = _callout_height(txt_s, th, tw_s)
             want_r = tops[key] + 0.6 * k + ldy
             t_t = (want_r + th / 2.0) if (idx == 0 and abs(ldy) > 1e-4) else min(want_r + th / 2.0, sim_top)
             t_t = min(t_t, by1 - 0.35 * k)
@@ -674,7 +680,7 @@ def _place_callout_top(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th
         bx0, _, bx1, by1 = bounds
         ltx = max(bx0 + 0.35 * k, min(ltx, bx1 - 0.35 * k - min(tw, 7.5 * k)))
         tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
-    bh = mtext_height(txt, th, tw)
+    bh = _callout_height(txt, th, tw)
     t_top = top + bh + 1.2 * k + ldy
     if bounds is not None:
         t_top = min(t_top, bounds[3] - 0.35 * k)
@@ -699,7 +705,7 @@ def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k,
         ltx = max(bx0 + 0.35 * k, min(ltx, bx1 - 0.35 * k - min(tw, 7.5 * k)))
         tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
     bot_y = min(c[1] for c in pts) - 1.2 * k + ldy
-    bh = mtext_height(txt, th, tw)
+    bh = _callout_height(txt, th, tw)
     if bounds is not None:
         min_top = bounds[1] + 0.35 * k + bh
         bot_y = max(bot_y, min_top)
@@ -728,7 +734,7 @@ def _place_callout_right(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, 
             tw = max(7.0 * k, (bx1 - 0.35 * k) - ltx)
             if ltx + tw > bx1 - 0.35 * k:
                 ltx = max(bx0 + 0.35 * k, (bx1 - 0.35 * k) - tw)
-        bh = mtext_height(txt, th, tw)
+        bh = _callout_height(txt, th, tw)
         min_bot = by0 + 0.35 * k
         if seal is not None and (ltx + tw) > (seal[0] - 0.2 * k):
             min_bot = max(min_bot, seal[3] + 0.35 * k)
@@ -885,8 +891,11 @@ def _draw_callout_groups(
             else:
                 _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
 
+        if _state.ACTIVE_TEXT_OUT is not None:
+            used = max((sum(_char_w(c) for c in ln) * th for ln in wrap_callout_for_cad(txt, th, tw).split('\n')), default=0.0)
+            _state.ACTIVE_TEXT_OUT.append((ltx, t_top - _callout_height(txt, th, tw), ltx + used, t_top))
         if lside == 'right':
-            cur_top = t_top - mtext_height(txt, th, tw) - 0.9 * k
+            cur_top = t_top - _callout_height(txt, th, tw) - 0.9 * k
 
 
 def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str:

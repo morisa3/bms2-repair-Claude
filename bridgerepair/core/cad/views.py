@@ -64,6 +64,7 @@ from ..sheet_layout import (
     CALLOUT_TEXT_H,
 )
 
+from ..leader_layout import local_dims_pos
 from .constants import STRUCT_LAYER
 from .primitives import _add_mtext, _add_text, _clip_seg_x, _cm, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_vdim, _hbreak, _rect, _rect_cut, _vbreak, _wrap_cjk_text
 from .callouts import _draw_annotations_in_view
@@ -1187,6 +1188,28 @@ def _draw_side_pier_dxf(msp, cx: float, y_gbot: float, y_cut: float, *, cap_half
     _add_text(msp, label, cx, ty, 0.30 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
 
 
+def _draw_side_tags(msp, tags, boxes, k: float, x_lo: float, x_hi: float):
+    """側面缺失旁的編號與位置（No.2 3G1-4L~6L）：放在範圍上方，會壓到其他標籤、其他缺失或高度尺寸時往上移；
+    左右不超出跨長範圍 [x_lo, x_hi]，避免壓到圖面左側的尺寸。
+
+    tags：(左, 下, 寬, 高, 文字)；boxes：缺失範圍 (左, 下, 寬, 高, 高度尺寸在右側)。
+    """
+    th, gap = 0.40 * k, 0.1 * k
+    blocked = []
+    for x, y, w, h, right in boxes:
+        blocked.append((x, y, x + w, y + h))
+        dx = (x + w, x + w + 1.2 * k) if right else (x - 1.2 * k, x)       # 高度尺寸線與數字
+        blocked.append((dx[0], y + h / 2.0 - 0.2 * k, dx[1], y + h / 2.0 + 0.2 * k))
+    for x, y, w, h, txt in tags:
+        half = 0.5 * th * sum(1.0 if ord(ch) > 255 else 0.75 for ch in txt)
+        cx = max(x_lo + half, min(x + w / 2.0, x_hi - half))
+        base = y + h + gap
+        while hits := [b[3] for b in blocked if cx - half < b[2] and cx + half > b[0] and base < b[3] and base + th > b[1]]:
+            base = max(hits) + gap
+        blocked.append((cx - half, base, cx + half, base + th))
+        _add_text(msp, txt, cx, base, th, layer='TEXT', align=TextEntityAlignment.BOTTOM_CENTER)
+
+
 def _draw_side_elevation(
     msp,
     sec: SectionModel,
@@ -1312,6 +1335,7 @@ def _draw_side_elevation(
         msp, side_anns, ox, y_gbot, span_l, k=k, ref_height_m=g_h + deck_t + rail_h,
         ext_lines=side_exts, text_x=ox + span_l + 1.8 * k,
     )
+    strips: list[tuple[float, float, float, float, bool]] = []
     # 平面圖缺失的 90° 轉折側面（主梁側面 H／懸臂端面 h）：同步畫在側視圖，標高度（全橋外側僅顯示最外側 G1／Gn）
     for ann_w, sx, sz, sw, sh in side_wrap_strips(anns if wrap_anns is None else wrap_anns, side, plan.span_index, full_width_m=sec.full_width,
                                                   girder_height_m=g_h, cantilever_m=sec.cantilever_width,
@@ -1327,16 +1351,10 @@ def _draw_side_elevation(
         _draw_vdim(msp, rx + sw + 0.35 * k if in_left else rx - 0.35 * k, ry, ry + sh, _cm(sh),
                    ext_x=rx + sw if in_left else rx, k=k * 0.8, right=in_left, text_k=k)
         tags.append((sx, sz, sw, sh, wrap_strip_tag(ann_w, side)))
-    # 側面缺失旁的編號與位置（No.2 3G1-4L~6L）；左右相鄰會重疊時往上錯開一行
-    th_t, placed = 0.40 * k, []
-    for tx, tz, tw, t_h, txt in sorted(tags):
-        cx = ox + span_l - tx - tw + tw / 2.0
-        half = 0.5 * th_t * sum(1.0 if ord(ch) > 255 else 0.75 for ch in txt)
-        base = y_gbot + tz + t_h + 0.1 * k
-        while any(cx - half < x1 and cx + half > x0 and abs(base - y) < 1.2 * th_t for x0, x1, y in placed):
-            base += 1.25 * th_t
-        placed.append((cx - half, cx + half, base))
-        _add_text(msp, txt, cx, base, th_t, layer='TEXT', align=TextEntityAlignment.BOTTOM_CENTER)
+        strips.append((rx, ry, sw, sh, in_left))
+    boxes = [(ox + a.x, y_gbot + a.y, a.width, a.height, local_dims_pos(a, 0.0)[1]) for a in side_anns]
+    _draw_side_tags(msp, [(ox + span_l - tx - tw, y_gbot + tz, tw, t_h, txt) for tx, tz, tw, t_h, txt in sorted(tags)],
+                    boxes + strips, k, ox, ox + span_l)
 
     side_name = '右側視圖' if side == 'right' else '左側視圖'
     ftag = side_flow_tag(flow_direction, side)

@@ -9,3 +9,4 @@ ACTIVE_PAGE_BOUNDS: tuple[float, float, float, float] | None = None
 ACTIVE_SEAL_BOX: tuple[float, float, float, float] | None = None
 ACTIVE_SKIP_KEYS: set[str] = set()
 ACTIVE_CENTERS_OUT: dict[str, list[tuple[float, float]]] | None = None
+ACTIVE_TEXT_OUT: list[tuple[float, float, float, float]] | None = None  # 收集引線說明文字範圍 (x0, y0, x1, y1)，供計算圖塊外框

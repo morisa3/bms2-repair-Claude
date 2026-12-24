@@ -543,6 +543,7 @@ class _SheetBuilder:
         _state.ACTIVE_SEAL_BOX = None
         _state.ACTIVE_SKIP_KEYS = set()
         _state.ACTIVE_CENTERS_OUT = None
+        _state.ACTIVE_TEXT_OUT = None
 
     def _detect_cross_view_keys(self):
         """同頁「水平 90°/270° 平面圖＋正下方對齊側視圖」共用的缺失編號：兩圖都略過自身引線，改由跨視圖合併拉線標註。"""
@@ -1177,6 +1178,7 @@ class _SheetBuilder:
                 skip_s = cross_skip_side.get((blk_sd.page, blk_sd.ref_no, sv_key), set())
                 side_c_out: dict[str, list[tuple[float, float]]] = {}
                 self._set_page_ctx(blk_sd.page, skip_keys=skip_s, centers_out=side_c_out)
+                _state.ACTIVE_TEXT_OUT = texts = []
                 try:
                     cs_sd = max(0.2, min(5.0, float(getattr(blk_sd, 'custom_scale', 1.0) or 1.0)))
                     pm_sd = self._plan_of(blk_sd.ref_no)
@@ -1207,8 +1209,19 @@ class _SheetBuilder:
                                 break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                             ),
                         )
+                    self._fit_side_block(blk_sd, pm_sd, cs_sd, (sx, sy) if abs(cs_sd - 1.0) < 1e-4 else (0.0, 0.0), texts)
                 finally:
                     self._clear_page_ctx()
+
+    def _fit_side_block(self, blk, pm, cs: float, origin, texts):
+        """側視圖外框寬度：圖形＋兩側留白；有引線說明時包到文字右緣（超出圖塊上下範圍者不計）。"""
+        k, span = self.k, max(3.0, float(pm.span_length_m or 15.0)) * cs
+        right = 3.4 * k + span
+        for x0, y0, x1, y1 in texts:
+            lo, hi = ((y - origin[1]) * cs + 2.8 * k for y in (y0, y1))
+            if hi > 0.0 and lo < blk.height * cs:
+                right = max(right, (x1 - origin[0]) * cs + 2.7 * k)
+        blk.fit = (span / cs, round(right - span, 2))
 
     def draw_projection_lines(self):
         """跨視圖投影對齊虛線：水平平面圖與正下方對齊側視圖的 A1／A2 投影虛線。"""

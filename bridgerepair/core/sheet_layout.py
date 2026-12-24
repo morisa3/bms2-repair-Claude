@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, side_out_group
+from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, side_note_on_plan, side_out_group
 from .folders import BASIC, atomic_write_json
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -119,6 +119,8 @@ def callout_block_kinds(annotations) -> tuple[str, ...]:
     for a in (annotations or []):
         if str(getattr(a, 'repair_type', '') or '') == '橋面清理' or str(getattr(a, 'leader_side', '') or '') == 'center':
             continue
+        if side_note_on_plan(a):                 # 主梁側面缺失的說明寫在下構平面圖
+            continue
         bk = _VIEW_TO_BLOCK.get(getattr(a, 'view', ''))
         if bk == BLOCK_SECTION and str(getattr(a, 'output_group', '') or '') in ('A1', 'A2'):
             bk = BLOCK_SECTION_ABUT          # 橫斷面 A1／A2 標註畫在橋台端橫斷面
@@ -159,6 +161,8 @@ class LayoutBlock:
     custom_title: str = ''        # 使用者自訂圖面標題（空白＝使用系統預設圖名）
     # 橫式平面圖出圖時實測的 (橋寬, 橋面上下方固定留白)（m）；不存檔，未實測時以 width 估算
     flat: tuple[float, float] | None = field(default=None, compare=False, repr=False)
+    # 側視圖出圖時實測的 (跨長, 左右固定留白)（m）；沒有引線說明的圖不必預留右側文字寬度，只會比 width 小
+    fit: tuple[float, float] | None = field(default=None, compare=False, repr=False)
 
     def effective_size(self) -> tuple[float, float]:
         """套用個別縮放與非等比倍率，旋轉 90° 或 270° 時寬高互換。"""
@@ -170,6 +174,8 @@ class LayoutBlock:
         if int(self.rotation) % 180 == 90:
             # width 含右側引線說明的預留寬度，轉成橫式會變成上方一大塊空白，故有實測值時以實測為準
             return h, round(self.flat[0] * cs * sx + self.flat[1], 2) if self.flat else w
+        if self.fit:
+            w = min(w, round(self.fit[0] * cs * sx + self.fit[1], 2))
         return w, h
 
     def rotate_90(self) -> int:
