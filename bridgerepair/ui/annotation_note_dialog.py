@@ -27,15 +27,10 @@ from PySide6.QtWidgets import (
 from ..core.leader_layout import AUTO_SIDE, dims_pos, leader_pos, set_leader_pos
 from ..core.annotations import (
     DEFAULT_LOCATIONS,
-    DEFAULT_TEXTS,
     REPAIR_TYPE_CLEAN,
-    REPAIR_TYPES,
     SECTION_ABUT_GROUPS,
     VIEW_SECTION,
-    UNIT_BRIDGE,
-    UNIT_EACH,
-    UNIT_M,
-    UNIT_M2,
+    UNIT_LABELS,
     UNIT_M3,
     VIEW_PLAN,
     DefectAnnotation,
@@ -45,11 +40,15 @@ from ..core.annotations import (
     wrap_side_labels,
     callout_group_key,
     number_peers,
+    default_deterioration,
     default_method,
+    deterioration_options,
+    menu_repair_types,
     method_options,
     normalize_repair_type,
     parse_photo_caption,
     shares_callout,
+    short_name,
     shown_group,
     stored_group,
     side_note_on_plan,
@@ -174,12 +173,9 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('編號 No.', self.no_edit)
 
         self.kind_box = QComboBox()
-        for rtype, (_u, short) in REPAIR_TYPES.items():
-            self.kind_box.addItem(short, rtype)
-        self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(normalize_repair_type(ann.repair_type))))
+        self._fill_kind_box(normalize_repair_type(ann.repair_type))
         self.unit_box = QComboBox()
-        for u_val, u_lbl in ((UNIT_M2, '面積 (m²)'), (UNIT_M3, '體積 (m³)'), (UNIT_M, '長度 (m)'), (UNIT_EACH, '數量 (處)'),
-                             (UNIT_BRIDGE, '全橋 (座)')):
+        for u_val, u_lbl in UNIT_LABELS.items():
             self.unit_box.addItem(u_lbl, u_val)
         uidx = self.unit_box.findData(ann.unit)
         self.unit_box.setCurrentIndex(uidx if uidx >= 0 else max(0, self.unit_box.findData(unit_of(ann.repair_type))))
@@ -203,6 +199,16 @@ class AnnotationNoteDialog(QDialog):
         self.group_box.setToolTip('輸出分組：空白＝畫在預設圖面；填入分組名稱（例 橋面板、橫隔梁）後，出圖排版的圖面清單會多出\n'
                                   '「橋面板修復平面示意圖」等可另外插入的同一張圖，只畫該分組的缺失。相同名稱＝合併輸出，不同名稱＝分開輸出')
         form.addRow('輸出分組', self.group_box)
+
+    def _fill_kind_box(self, rtype: str):
+        self.kind_box.blockSignals(True)
+        self.kind_box.clear()
+        for key, _u, short in menu_repair_types():
+            self.kind_box.addItem(short, key)
+        if self.kind_box.findData(rtype) < 0:            # 已從選單移除、仍有標註使用的自訂樣態
+            self.kind_box.addItem(short_name(rtype), rtype)
+        self.kind_box.setCurrentIndex(self.kind_box.findData(rtype))
+        self.kind_box.blockSignals(False)
 
     def _build_depth_row(self, ann, form):
         """修補深度（cm）與即時面積／體積，填入深度後引線算式附上 V＝面積×深度。"""
@@ -250,7 +256,7 @@ class AnnotationNoteDialog(QDialog):
         self.meth_preset_box.activated.connect(self._apply_method_preset)
         self.meth_edit_presets_btn = QPushButton('✏ 編輯')
         self.meth_edit_presets_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
-        self.meth_edit_presets_btn.setToolTip('自行編輯此種類的預設工法清單（第一行＝預設工法；存於設定檔，所有橋梁通用）')
+        self.meth_edit_presets_btn.setToolTip('編輯缺失樣態、劣化類型與維修工法清單（第一行＝預設；存於設定檔，所有橋梁通用）')
         self.meth_edit_presets_btn.clicked.connect(self._edit_method_presets)
         meth_extra = QWidget()
         mx = QHBoxLayout(meth_extra)
@@ -258,7 +264,16 @@ class AnnotationNoteDialog(QDialog):
         mx.setSpacing(4)
         mx.addWidget(self.meth_preset_box, 1)
         mx.addWidget(self.meth_edit_presets_btn)
-        form.addRow('劣化類型', self._with_break_btn(self.det_edit))
+        self.det_preset_box = self._elastic_combo()
+        self.det_preset_box.setToolTip('快速套用此樣態的劣化類型文字，套用後仍可修改')
+        self.det_preset_box.activated.connect(self._apply_det_preset)
+        det_box = QWidget()
+        dv = QVBoxLayout(det_box)
+        dv.setContentsMargins(0, 0, 0, 0)
+        dv.setSpacing(4)
+        dv.addWidget(self._with_break_btn(self.det_edit))
+        dv.addWidget(self.det_preset_box)
+        form.addRow('劣化類型', det_box)
         meth_box = QWidget()                # 預設工法另起一行，輸入框不會被長選項擠窄
         mv = QVBoxLayout(meth_box)
         mv.setContentsMargins(0, 0, 0, 0)
@@ -432,7 +447,7 @@ class AnnotationNoteDialog(QDialog):
 
     def _on_kind_changed(self, *_, init: bool = False):
         rtype = normalize_repair_type(self.kind_box.currentData())
-        det = DEFAULT_TEXTS.get(rtype, ('', ''))[0]
+        det = default_deterioration(rtype)
         meth = default_method(rtype)
         if not init:
             uidx = self.unit_box.findData(unit_of(rtype))
@@ -447,25 +462,31 @@ class AnnotationNoteDialog(QDialog):
             self.loc_edit.setPlaceholderText(self._orig.component_code or '例 S1、S2橋面板-中間')
         self.det_edit.setPlaceholderText(det or '劣化類型')
         self.meth_edit.setPlaceholderText(meth or '維修工法')
-        opts = method_options(rtype)
-        self.meth_preset_box.blockSignals(True)
-        self.meth_preset_box.clear()
-        self.meth_preset_box.addItem('預設工法…', '')
-        for opt in opts:
-            self.meth_preset_box.addItem(opt, opt)
-        self.meth_preset_box.setVisible(len(opts) > 1)
-        self.meth_preset_box.blockSignals(False)
+        for box, title, opts in ((self.meth_preset_box, '預設工法…', method_options(rtype)),
+                                 (self.det_preset_box, '預設劣化類型…', deterioration_options(rtype))):
+            box.blockSignals(True)
+            box.clear()
+            box.addItem(title, '')
+            for opt in opts:
+                box.addItem(opt, opt)
+            box.setVisible(len(opts) > 1)
+            box.blockSignals(False)
         self._refresh_preview()
 
     def _edit_method_presets(self):
-        """開啟自訂預設工法視窗；儲存後立即更新選單與預覽（工法欄空白者顯示新的預設工法）。"""
-        from .method_preset_dialog import MethodPresetDialog, persist_method_options
+        """開啟缺失樣態與維修工法編輯頁；儲存後立即更新選單與預覽（文字空白者顯示新的預設）。"""
+        from .repair_type_dialog import edit_repair_types
 
-        dlg = MethodPresetDialog(str(self.kind_box.currentData() or ''), self)
-        if not dlg.exec():
-            return
-        persist_method_options(dlg.result_options())
-        self._on_kind_changed(init=True)
+        rtype = str(self.kind_box.currentData() or '')
+        if edit_repair_types(rtype, self):
+            self._fill_kind_box(rtype)
+            self._on_kind_changed(init=True)
+
+    def _apply_det_preset(self, idx: int):
+        val = str(self.det_preset_box.itemData(idx) or '').strip()
+        if val:
+            self.det_edit.setText(val)
+        self.det_preset_box.setCurrentIndex(0)
 
     def _apply_method_preset(self, idx: int):
         val = str(self.meth_preset_box.itemData(idx) or '').strip()
@@ -533,7 +554,7 @@ class AnnotationNoteDialog(QDialog):
         side = side_note_on_plan(ann)
         loc = auto_location_text([ann] if side else group, self._ref_w)
         rtype = normalize_repair_type(self.kind_box.currentData())
-        det, meth = DEFAULT_TEXTS.get(rtype, ('', ''))[0], default_method(rtype)
+        det, meth = default_deterioration(rtype), default_method(rtype)
         peers = [a for a in group if a.id != ann.id]
         orig_loc = self._orig.location_text.strip()
         shown = {

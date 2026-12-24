@@ -2488,25 +2488,24 @@ def test_v224000_ctrl_d_copies_selected_photos_to_other_pic(tmp_path):
 
 
 def test_v225_method_preset_dialog_and_note_dialog_menu(tmp_path):
-    """v2.25.000：編輯預設工法視窗（一行一個、第一行預設、恢復內建、只存與內建不同者）；備註視窗選單即時更新；設定檔可存回。"""
+    """v2.25.000：編輯預設工法（一行一個、第一行預設、恢復內建、只存與內建不同者）；備註視窗選單即時更新；設定檔可存回。"""
     from bridgerepair.core.annotations import (
         REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, DefectAnnotation, builtin_method_options, set_user_method_options,
     )
     from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
-    from bridgerepair.ui.method_preset_dialog import MethodPresetDialog
+    from bridgerepair.ui.repair_type_dialog import RepairTypeDialog
     from bridgerepair.ui.settings import Settings
 
     try:
-        dlg = MethodPresetDialog(REPAIR_TYPE_CRACK)
-        assert dlg.kind_box.currentData() == REPAIR_TYPE_CRACK
-        assert dlg.edit.toPlainText() == '裂縫寬度大於0.3mm修補'
-        dlg.edit.setPlainText('環氧樹脂灌注修補\n\n裂縫寬度大於0.3mm修補\n')
-        dlg.kind_box.setCurrentIndex(dlg.kind_box.findData(REPAIR_TYPE_REBAR))
-        dlg.edit.setPlainText('暫改')
-        dlg._reset_current()                                   # 恢復內建
-        assert tuple(dlg._lines()) == builtin_method_options(REPAIR_TYPE_REBAR)
-        out = dlg.result_options()
-        assert out == {REPAIR_TYPE_CRACK: ['環氧樹脂灌注修補', '裂縫寬度大於0.3mm修補']}
+        dlg = RepairTypeDialog(REPAIR_TYPE_CRACK)
+        assert dlg.name_edit.text() == '混凝土裂縫' and dlg.meth_edit.toPlainText() == '裂縫寬度大於0.3mm修補'
+        dlg.meth_edit.setPlainText('環氧樹脂灌注修補\n\n裂縫寬度大於0.3mm修補\n')
+        dlg.select_type(REPAIR_TYPE_REBAR)
+        dlg.meth_edit.setPlainText('暫改')
+        dlg.reset_current()                                    # 恢復內建
+        assert tuple(dlg.meth_edit.toPlainText().split('\n')) == builtin_method_options(REPAIR_TYPE_REBAR)
+        types, dets, out = dlg.result_options()
+        assert (types, dets) == ([], {}) and out == {REPAIR_TYPE_CRACK: ['環氧樹脂灌注修補', '裂縫寬度大於0.3mm修補']}
         set_user_method_options(out)
 
         note = AnnotationNoteDialog(DefectAnnotation(id='c1', repair_type=REPAIR_TYPE_CRACK, width=1.0, height=0.3))

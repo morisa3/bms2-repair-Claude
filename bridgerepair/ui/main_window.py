@@ -71,8 +71,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         super().__init__()
         self.start_url = start_url
         self.settings = settings or Settings.load()
-        from ..core.annotations import set_user_method_options
-        set_user_method_options(self.settings.method_options)
+        from ..core.annotations import set_user_repair_options
+        set_user_repair_options(self.settings.repair_types, self.settings.deterioration_options, self.settings.method_options)
         workspace.set_repair_root(self.settings.repair_root, self.settings.repair_sheet_roots)
         self.setWindowTitle(f'{APP_TITLE} v{VERSION}')
         self.profile = profile or make_profile(PROFILE_DIR, self)
@@ -304,7 +304,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         settings_btn = QPushButton('⚙')
         settings_btn.setFixedWidth(32)
         settings_btn.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
-        settings_btn.setToolTip('設定工作資料夾、照片捷徑資料夾與 GIS 截圖參數')
+        settings_btn.setToolTip('設定工作資料夾、照片捷徑資料夾、GIS 截圖參數，以及缺失樣態與維修工法')
         settings_btn.clicked.connect(self.edit_settings)
 
         account = QToolButton()

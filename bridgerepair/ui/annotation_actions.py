@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..core.annotations import (
     PIER_VIEWS, PLAN_VIEWS, VIEW_PIER_BACK, is_section_abut_group, plan_part_of, side_out_group, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
-    REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
+    BUILTIN_REPAIR_TYPES, REPAIR_TYPE_REBAR, DefectAnnotation, menu_repair_types, short_name, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, detect_upper_component, extract_rebar_targets, refresh_abut_group, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, shares_callout, side_note_on_plan, summary_text, synced_output_group, unit_of, unmerge_annotations_leader,
 )
@@ -68,10 +68,11 @@ class AnnotationActionsMixin:
         ap_row1 = QHBoxLayout()
         ap_row1.setSpacing(4)
         self.ann_type_box = WheelSafeCombo()
-        for rtype, (unit, short) in REPAIR_TYPES.items():
-            unit_lbl = {'m2': 'm²', 'm': 'm 長', '處': '處'}.get(unit, unit)
-            self.ann_type_box.addItem(f'{short}（{unit_lbl}）', rtype)
-        self.ann_type_box.setToolTip('新增標註的種類：鋼筋外露修補（m²）、混凝土裂縫（m）、木本植生（處）、金屬護欄（m）、其他（m²）')
+        self.ann_type_box.setToolTip('新增標註的缺失樣態；按右邊「⚙ 樣態」可新增自訂樣態')
+        self.ann_types_btn = QPushButton('⚙ 樣態')
+        self.ann_types_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
+        self.ann_types_btn.setToolTip('編輯缺失樣態與維修工法：新增自訂樣態、計價單位、劣化類型文字與工法清單')
+        self.ann_types_btn.clicked.connect(self._open_repair_types)
         self.ann_add_btn = QPushButton('＋ 新增')
         self.ann_add_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:52px; font-weight:bold;}')
         self.ann_add_btn.setToolTip('在目前圖面新增一處所選種類的缺失標註框，可直接滑鼠拖動位置與 8 向拉縮尺寸')
@@ -165,7 +166,7 @@ class AnnotationActionsMixin:
         self.ann_help_btn.clicked.connect(lambda: QMessageBox.information(self, '標註操作說明', self.ann_help_btn.toolTip()))
 
         for w in (
-            self.ann_type_box, self.ann_add_btn, self.ann_pick_btn, self.ann_import_btn,
+            self.ann_type_box, self.ann_types_btn, self.ann_add_btn, self.ann_pick_btn, self.ann_import_btn,
             self.ann_mirror_btn, self.ann_merge_btn, self.ann_ext_btn,
             self.ann_undo_btn, self.ann_redo_btn,
             self.ann_callout_cb, self.ann_snap_cb,
@@ -226,8 +227,7 @@ class AnnotationActionsMixin:
         self.ann_no_edit.editingFinished.connect(self._on_no_edited)
 
         self.ann_kind_box = WheelSafeCombo()
-        for rtype, (_unit, short) in REPAIR_TYPES.items():
-            self.ann_kind_box.addItem(short, rtype)
+        self._fill_type_boxes()
         self.ann_kind_box.setToolTip('此筆標註的種類（可改）')
         self.ann_kind_box.currentIndexChanged.connect(self._on_inspector_kind_changed)
 
@@ -460,6 +460,31 @@ class AnnotationActionsMixin:
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
         self.annotations_changed.emit(list(self._annotations))
+
+    def _fill_type_boxes(self):
+        """依目前的樣態清單重填「新增種類」與「此筆種類」選單，保留原本的選擇。"""
+        for box, with_unit in ((self.ann_type_box, True), (self.ann_kind_box, False)):
+            cur = box.currentData()
+            box.blockSignals(True)
+            box.clear()
+            for key, unit, short in menu_repair_types():
+                unit_lbl = {'m2': 'm²', 'm3': 'm³', 'm': 'm 長'}.get(unit, unit)
+                box.addItem(f'{short}（{unit_lbl}）' if with_unit else short, key)
+            box.setCurrentIndex(max(0, box.findData(cur)))
+            box.blockSignals(False)
+
+    def _open_repair_types(self):
+        from .repair_type_dialog import edit_repair_types
+        edit_repair_types(str(self.ann_type_box.currentData() or ''), self)
+
+    def refresh_repair_types(self):
+        """樣態或預設文字更新後，重填選單並重畫引線說明；本橋已建檔時一併存檔。"""
+        self._fill_type_boxes()
+        self._sync_overlays()
+        self._refresh_ann_summary()
+        self._refresh_ann_inspector()
+        if any(a.repair_type not in BUILTIN_REPAIR_TYPES for a in self._annotations):
+            self.annotations_changed.emit(list(self._annotations))      # 自訂樣態的定義隨標註存檔
 
     def _refresh_ann_summary(self):
         self.ann_summary_lbl.setText(summary_text(self._annotations))
@@ -943,7 +968,7 @@ class AnnotationActionsMixin:
             '金屬護欄損傷': (1.2, 0.25),
             '木本植生清除': (0.6, 0.6),
             '橋面清理': (1.6, 1.0),
-        }.get(rtype, (1.0, 0.6))
+        }.get(rtype, {'m': (1.2, 0.25), '處': (0.6, 0.6)}.get(unit_of(rtype), (1.0, 0.6)))
         w = float(target['width']) if target else default_wh[0]
         h = float(target['height']) if target else default_wh[1]
         w = min(max(0.10, round(w, 2)), max(0.20, round(ref_w * 0.8, 2)))
@@ -1403,7 +1428,10 @@ class AnnotationActionsMixin:
             is_elev = ann.view not in PLAN_VIEWS
             self.ann_side_box.setVisible(is_elev)
             self.ann_no_edit.setText(ann.target_no)
-            self.ann_kind_box.setCurrentIndex(max(0, self.ann_kind_box.findData(normalize_repair_type(ann.repair_type))))
+            kind = normalize_repair_type(ann.repair_type)
+            if self.ann_kind_box.findData(kind) < 0:          # 已從選單移除、仍有標註使用的自訂樣態
+                self.ann_kind_box.addItem(short_name(kind), kind)
+            self.ann_kind_box.setCurrentIndex(self.ann_kind_box.findData(kind))
             self.ann_note_edit.setText(ann.note)
             if is_elev:
                 sd = ann.resolved_side(ref_w)

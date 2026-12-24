@@ -45,6 +45,8 @@ REPAIR_TYPES = {
     REPAIR_TYPE_CLEAN: (UNIT_BRIDGE, '橋面清理'),
     REPAIR_TYPE_OTHER: (UNIT_M, '其他損傷'),
 }
+BUILTIN_REPAIR_TYPES = tuple(REPAIR_TYPES)
+UNIT_LABELS = {UNIT_M2: '面積 (m²)', UNIT_M3: '體積 (m³)', UNIT_M: '長度 (m)', UNIT_EACH: '數量 (處)', UNIT_BRIDGE: '全橋 (座)'}
 # 長度計價（取框的長邊）：裂縫、金屬護欄、其他損傷（護欄高度不足預設 m，可於備註視窗切換單位）
 LENGTH_TYPES = (REPAIR_TYPE_CRACK, REPAIR_TYPE_RAIL, REPAIR_TYPE_OTHER)
 # 單件計價（每框計 1 處或 1 座）
@@ -88,6 +90,75 @@ DEFAULT_METHOD_OPTIONS = {
 }
 # 使用者自訂預設工法（設定檔 method_options；{種類: [工法…]}，第一項＝新標註的預設工法）
 _USER_METHOD_OPTIONS: dict[str, list[str]] = {}
+_USER_DETERIORATIONS: dict[str, list[str]] = {}      # 自訂劣化類型文字 {種類: [文字…]}，第一項＝預設
+_USER_TYPES: list[str] = []                          # 使用者自訂樣態的鍵（設定檔 repair_types）
+_FILE_TYPES: list[str] = []                          # 標註檔帶入、本機設定沒有的自訂樣態
+
+
+def _define_type(key: str, name: str, unit: str, det: str = '', meth: str = '') -> None:
+    REPAIR_TYPES[key] = (unit if unit in VALID_UNITS else UNIT_M2, name or key)
+    DEFAULT_TEXTS[key] = (det or name or key, meth)
+
+
+def set_user_repair_options(types, deteriorations: dict | None, methods: dict | None) -> tuple[list[dict], dict, dict]:
+    """套用使用者的自訂樣態、劣化類型文字與維修工法；回傳整理後的內容（供存回設定檔）。
+
+    移除的自訂樣態只從選單消失，定義保留到程式結束，已標註的缺失不會變成其他種類。
+    """
+    clean: list[dict] = []
+    for t in types if isinstance(types, (list, tuple)) else ():
+        key = str(t.get('key') or '').strip() if isinstance(t, dict) else ''
+        if not key or key in BUILTIN_REPAIR_TYPES or any(c['key'] == key for c in clean):
+            continue
+        unit = t.get('unit') if t.get('unit') in VALID_UNITS else UNIT_M2
+        name = str(t.get('name') or key).strip()
+        clean.append({'key': key, 'name': name, 'unit': unit})
+        _define_type(key, name, unit)
+    _USER_TYPES[:] = [c['key'] for c in clean]
+    _FILE_TYPES.clear()
+    dets = {}
+    for key, vals in (deteriorations or {}).items():
+        items = list(dict.fromkeys(str(v).strip() for v in vals if str(v or '').strip())) if isinstance(vals, (list, tuple)) else []
+        if items and key in REPAIR_TYPES:
+            dets[key] = items
+    _USER_DETERIORATIONS.clear()
+    _USER_DETERIORATIONS.update(dets)
+    return clean, {k: list(v) for k, v in dets.items()}, set_user_method_options(methods)
+
+
+def menu_repair_types() -> list[tuple[str, str, str]]:
+    """樣態選單 [(種類, 計價單位, 名稱)]：內建、使用者自訂、標註檔帶入的樣態。"""
+    return [(k, *REPAIR_TYPES[k]) for k in (*BUILTIN_REPAIR_TYPES, *_USER_TYPES, *_FILE_TYPES)]
+
+
+def deterioration_options(repair_type: str) -> tuple[str, ...]:
+    """此種類可選的劣化類型文字（使用者自訂優先）；第一項＝預設。"""
+    rtype = normalize_repair_type(repair_type)
+    return tuple(_USER_DETERIORATIONS.get(rtype) or builtin_deteriorations(rtype))
+
+
+def builtin_deteriorations(repair_type: str) -> tuple[str, ...]:
+    det = DEFAULT_TEXTS.get(normalize_repair_type(repair_type), ('', ''))[0]
+    return (det,) if det else ()
+
+
+def default_deterioration(repair_type: str) -> str:
+    return next(iter(deterioration_options(repair_type)), '')
+
+
+def _type_definition(key: str) -> dict:
+    """自訂樣態的定義，隨標註存檔；換電腦或設定遺失時仍能還原名稱、單位與文字。"""
+    if key not in REPAIR_TYPES or key in BUILTIN_REPAIR_TYPES:
+        return {}
+    unit, name = REPAIR_TYPES[key]
+    return {'repair_type_def': {'name': name, 'unit': unit, 'deterioration': default_deterioration(key), 'method': default_method(key)}}
+
+
+def _load_type_definition(raw: dict) -> None:
+    key, d = str(raw.get('repair_type') or '').strip(), raw.get('repair_type_def')
+    if key and key not in REPAIR_TYPES and isinstance(d, dict):
+        _define_type(key, str(d.get('name') or key), str(d.get('unit') or ''), str(d.get('deterioration') or ''), str(d.get('method') or ''))
+        _FILE_TYPES.append(key)
 
 
 def set_user_method_options(data: dict | None) -> dict[str, list[str]]:
@@ -418,7 +489,7 @@ class DefectAnnotation:
     def texts(self) -> tuple[str, str]:
         """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
         rtype = normalize_repair_type(self.repair_type)
-        det = DEFAULT_TEXTS.get(rtype, ('', ''))[0]
+        det = default_deterioration(rtype)
         return (self.deterioration.strip() or det, self.method.strip() or default_method(rtype))
 
     @property
@@ -489,6 +560,7 @@ class DefectAnnotation:
             'target_no': self.target_no,
             'der_id': self.der_id,
             'repair_type': self.repair_type,
+            **_type_definition(self.repair_type),
             'unit': self.unit,
             'view': self.view,
             'span_index': int(self.span_index),
@@ -538,6 +610,7 @@ class DefectAnnotation:
         view = str(raw.get('view') or VIEW_PLAN)
         if view not in VALID_VIEWS:
             view = VIEW_PLAN
+        _load_type_definition(raw)
         return cls(
             id=str(raw.get('id') or 'ann_001'),
             view=view,

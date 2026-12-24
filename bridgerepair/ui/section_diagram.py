@@ -1659,6 +1659,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         diagram_state: dict | None = None,
     ):
         self._annotations = list(items or [])
+        self._fill_type_boxes()               # 標註檔可能帶入本機沒有的自訂樣態
         if extension_lines is not None:
             self._extension_lines = list(extension_lines)
         if flow_direction is not None or flow_direction_upper is not None or flow_direction_lower is not None:

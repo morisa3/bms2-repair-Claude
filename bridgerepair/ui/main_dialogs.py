@@ -15,6 +15,7 @@ from ..core import shortcuts
 from ..core.repair_list import BridgeRow
 from .google_capture import MAP_KINDS
 from .photo_viewer import RootsDialog
+from .repair_type_dialog import edit_repair_types
 from .settings import Settings
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
@@ -154,6 +155,10 @@ class SettingsDialog(QDialog):
         form.addRow('工作資料夾', root_row)
         form.addRow('照片捷徑資料夾', sc_row)
         form.addRow('資料夾層級', self.layout_box)
+        types_btn = QPushButton('編輯缺失樣態與維修工法…')
+        types_btn.setToolTip('新增自訂樣態，編輯各樣態的計價單位、劣化類型文字與維修工法')
+        types_btn.clicked.connect(lambda: edit_repair_types(parent=self))
+        form.addRow('缺失樣態', types_btn)
         form.addRow('位置圖尺寸（像素）', size)
         form.addRow('建檔時位置圖來源', self.gis_source)
         form.addRow('Google 地圖圖層', self.gis_map_type)
