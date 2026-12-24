@@ -178,11 +178,12 @@ def manual_route(xs, rail: float, x: float, w: float, title_w: float, title_y: f
     return rail, [('rail', min(edge, *xs), rail, max(edge, *xs), rail), ('jog', edge, rail, edge, title_y), ('stub', edge, title_y, end, title_y)]
 
 
-def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: bool = False) -> dict:
+def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: bool = False, free: tuple[float, float] | None = None) -> dict:
     """把說明文字疊在圖的上方，回傳 {key: (左緣 x, 離基準線高度 y)}；y 為文字下方底托線的高度。
 
     items：自動排列 [(key, 各缺失中心 x 清單, 文字寬, 文字高)]；fixed：已設定位置 [(key, xs, w, h, x, y)]。
-    文字框互不重疊，並盡量不擋到其他缺失往上的引線；[lo, hi] 為可用的左右範圍。
+    文字框互不重疊，並盡量不擋到其他缺失往上的引線；[lo, hi] 為可用的左右範圍；
+    free：已設定位置者可用的左右範圍（手動位置可超出圖塊，只受圖框限制），未給時同 [lo, hi]。
     push：已設定位置者彼此重疊時往上推開（DXF 字寬與畫面略有不同時的保護）。
     """
     placed: list[tuple] = []        # (key, xs, x, y, w, h)
@@ -199,8 +200,9 @@ def stack_callouts(items, lo: float, hi: float, gap: float, fixed=(), *, push: b
             y = max(p[3] + p[5] for p in hit) + gap
         return y
 
+    f_lo, f_hi = free or (lo, hi)
     for key, xs, w, h, x, y in sorted(fixed, key=lambda f: f[5]):
-        x = max(lo, min(x, hi - w))
+        x = max(f_lo, min(x, f_hi - w))
         placed.append((key, xs, x, rest_y(x, w, h, xs, placed, y) if push else y, w, h))
 
     def covers(x, w, xs):

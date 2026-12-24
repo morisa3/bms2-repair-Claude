@@ -536,8 +536,10 @@ def _leader_offset(lead, k: float, limit=LIMIT_V) -> tuple[float, float]:
 def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks, anchors, lines) -> set[str]:
     """橫式平面圖：說明疊在圖的上方（未設定者自動沿跨長排開，已設定者依設定位置），放不下的排到圖名下方。回傳已畫的組別。"""
     base, low, lo, hi = stack
+    free = (-1e9, 1e9)          # 手動設定的位置與製圖區一致：可放到圖塊外，只受圖框限制
     if bounds is not None:
-        lo, hi = max(lo, bounds[0] + 0.35 * k), min(hi, bounds[2] - 0.35 * k)
+        free = (bounds[0] + 0.35 * k, bounds[2] - 0.35 * k)
+        lo, hi = max(lo, free[0]), min(hi, free[1])
     room = (bounds[3] - 0.35 * k - base) if bounds is not None else 1e9
     gap, pad = 0.45 * k, 0.3 * k
     info, auto, fixed = {}, [], []
@@ -559,11 +561,11 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         else:
             ldx, ldy = _leader_offset(g[0], k, LIMIT_H)
             fixed.append((key, xs, w, h, x_min + ldx, min(tops[key] + 0.7 * k + ldy - base, room - h)))
-    pos = stack_callouts(auto, lo, hi, gap, fixed, push=True)
+    pos = stack_callouts(auto, lo, hi, gap, fixed, push=True, free=free)
     spill = [i for i in auto if pos[i[0]][1] + i[3] > room]
     if spill:       # 上方放不下：這幾則改排在圖名下方，其餘重排
         names = {i[0] for i in spill}
-        pos = stack_callouts([i for i in auto if i[0] not in names], lo, hi, gap, fixed, push=True)
+        pos = stack_callouts([i for i in auto if i[0] not in names], lo, hi, gap, fixed, push=True, free=free)
         down = stack_callouts(spill, lo, hi, gap)
         for key, (x, y) in down.items():
             rail = low - y
