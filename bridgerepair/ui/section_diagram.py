@@ -890,6 +890,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if deg:
             self._plan_last_h[self._plan_flow_key()] = deg
         self._sync_plan_rotation()
+        self.annotations_changed.emit(list(self._annotations))      # 只切換方向、沒有改標註時也要存檔
 
     def toggle_plan_direction(self):
         """直式／橫式切換：引線說明各有一組位置（橫式記得上次用 90° 或 270°）。"""
@@ -1727,6 +1728,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         return {
             'plan_rotation': self._plan_rotation,
             'plan_rotations': dict(self._plan_rots),
+            'plan_last_h': dict(self._plan_last_h),
             'flow_plans': self.plan_flows(),
             'plan_rotated_90': self._plan_rotation == 90,
             'plan_layer': str(self.plan_layer_box.currentData() or 'lower'),
@@ -1790,6 +1792,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._plan_rotation = rot_deg
         raw = st.get('plan_rotations')
         self._plan_rots = {str(k): v for k, v in (raw.items() if isinstance(raw, dict) else ()) if v in (0, 90, 270)}
+        last = st.get('plan_last_h')
+        self._plan_last_h = {k: v for k, v in self._plan_rots.items() if v}
+        self._plan_last_h.update({str(k): v for k, v in (last.items() if isinstance(last, dict) else ()) if v in (90, 270)})
 
         self._fill_plan_layer_box(plan_parts_for(self._model, self._plan_model))
         l_idx = self.plan_layer_box.findData(str(st.get('plan_layer') or 'lower'))
