@@ -11,12 +11,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
-    PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    PIER_VIEWS, PLAN_VIEWS, VIEW_PIER_BACK, is_section_abut_group, plan_part_of, side_out_group, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, detect_upper_component, extract_rebar_targets, refresh_abut_group, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, shares_callout, side_note_on_plan, summary_text, synced_output_group, unit_of, unmerge_annotations_leader,
 )
 from ..core.leader_layout import is_horizontal
+from .annotation_list import AnnotationListPanel
 from .annotation_note_dialog import AnnotationNoteDialog
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .wheel_guard import WheelSafeCombo
@@ -54,6 +55,11 @@ class AnnotationActionsMixin:
         self._build_single_edit_row(ai_lay)
         self.ann_inspector.hide()
         ap_lay.addWidget(self.ann_inspector)
+        self.ann_list = AnnotationListPanel()
+        self.ann_list.hide()
+        self.ann_list.delete_requested.connect(self.delete_annotations)
+        self.ann_list.goto_requested.connect(self.goto_annotation)
+        ap_lay.addWidget(self.ann_list)
         self.ann_panel.hide()
         root.addWidget(self.ann_panel)
 
@@ -165,6 +171,12 @@ class AnnotationActionsMixin:
             self.ann_callout_cb, self.ann_snap_cb,
         ):
             ap_row1.addWidget(w)
+        self.ann_list_btn = QPushButton('📑 全部缺失')
+        self.ann_list_btn.setCheckable(True)
+        self.ann_list_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;} QPushButton:checked{background:#fecaca; font-weight:bold;}')
+        self.ann_list_btn.setToolTip('在下方列出本橋所有圖面的缺失，可直接多選刪除，或連點兩下前往該圖面')
+        self.ann_list_btn.toggled.connect(self._on_ann_list_toggled)
+        ap_row1.addWidget(self.ann_list_btn)
         ap_row1.addWidget(self.ann_summary_lbl, 1)
         ap_row1.addWidget(self.ann_help_btn)
         ap_lay.addLayout(ap_row1)
@@ -451,6 +463,61 @@ class AnnotationActionsMixin:
 
     def _refresh_ann_summary(self):
         self.ann_summary_lbl.setText(summary_text(self._annotations))
+        self._refresh_ann_list()
+
+    def _on_ann_list_toggled(self, on: bool):
+        self.ann_list.setVisible(on)
+        self._refresh_ann_list()
+
+    def _refresh_ann_list(self):
+        if self.ann_list_btn.isChecked():
+            self.ann_list.set_annotations(self._annotations, self._ref_width_for_view)
+
+    def goto_annotation(self, ann_id: str):
+        """切換到標註所在的圖面（分頁、跨別／墩號、上下構、正背面、A1／A2）並選取。"""
+        ann = next((a for a in self._annotations if a.id == ann_id), None)
+        if ann is None:
+            return
+        from .section_diagram import TAB_GIRDER_SIDE, TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
+
+        def pick(box, value):
+            i = box.findData(value)
+            if i >= 0:
+                box.setCurrentIndex(i)
+        v = ann.view
+        if v in PIER_VIEWS:
+            self.show_tab(TAB_PIER)
+            pick(self.pier_no_box, min(max(1, ann.span_index), max(1, self._pier_model.pier_count)))
+            pick(self.pier_face_box, 'back' if v == VIEW_PIER_BACK else 'front')
+        elif v == VIEW_SECTION:
+            self.show_tab(TAB_SECTION)
+            is_abut = is_section_abut_group(ann)
+            self.show_abut_cb.setChecked(is_abut)
+            if is_abut:
+                pick(self.sec_abut_end_box, ann.output_group)
+        else:
+            pick(self.span_box, max(1, ann.span_index))
+            if v in PLAN_VIEWS:
+                self.show_tab(TAB_PLAN)
+                if v == VIEW_PLAN_UPPER or self._plan_layer() == 'upper' or (
+                        self._plan_part() and plan_part_of(ann, self._plan_parts) != self._plan_part()):
+                    pick(self.plan_layer_box, 'upper' if v == VIEW_PLAN_UPPER else 'lower')
+            else:
+                side, gc = ('right' if v == VIEW_SIDE_RIGHT else 'left'), side_out_group(ann)
+                codes = [g.code for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)]
+                outer = codes[-1 if side == 'right' else 0] if codes else ''
+                if self.girder_only_box.findData(gc) >= 0 and gc != outer:
+                    self.show_tab(TAB_GIRDER_SIDE)
+                    pick(self.girder_only_box, gc)
+                    if self.girder_view_box.currentData() not in ('both', side):
+                        pick(self.girder_view_box, side)
+                else:
+                    self.show_tab(TAB_SIDE)
+                    pick(self.side_girder_box, '')
+                    if self.side_view_box.currentData() not in ('both', side):
+                        pick(self.side_view_box, side)
+                self._active_side_pane = side
+        self._on_overlay_selection_changed(ann.id)
 
     def _populate_rebar_target_menu(self):
         self._ann_import_menu.clear()
@@ -1217,11 +1284,18 @@ class AnnotationActionsMixin:
             sel_ids = [self._selected_ann_id]
         if not sel_ids:
             return
+        self.delete_annotations(sel_ids)
+
+    def delete_annotations(self, ids: list[str]):
+        """刪除指定標註（不限目前圖面），可復原。"""
+        drop = set(ids)
+        if not any(a.id in drop for a in self._annotations):
+            return
         self._push_undo()
-        drop = set(sel_ids)
         self._annotations = [a for a in self._annotations if a.id not in drop]
-        self._selected_ann_id = ''
-        self._selected_ann_ids = []
+        self._selected_ann_ids = [i for i in self._selected_ann_ids if i not in drop]
+        if self._selected_ann_id in drop:
+            self._selected_ann_id = self._selected_ann_ids[0] if self._selected_ann_ids else ''
         self._sync_overlays()
         self._refresh_ann_summary()
         self._refresh_ann_inspector()
