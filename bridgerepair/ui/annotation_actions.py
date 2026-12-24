@@ -910,8 +910,10 @@ class AnnotationActionsMixin:
         self._push_undo()
         self._apply_numbers(numbers)
 
+        whole = dlg.whole_location()           # 整則引線的維修位置：同一則引線的每一筆都記，單筆的位置不動
+
         def own_loc(a) -> bool:
-            return side_note_on_plan(a) or side_note_on_plan(new)
+            return whole is not None or side_note_on_plan(a) or side_note_on_plan(new)
 
         removed_refs = set(ann.photo_refs or ()) - set(new.photo_refs or ())
         updated: list[DefectAnnotation] = []
@@ -940,6 +942,8 @@ class AnnotationActionsMixin:
                 ))
             else:
                 updated.append(a)
+        if whole is not None:
+            updated = [replace(a, callout_loc=dict(whole)) if shares_callout(a, new) else a for a in updated]
         self._annotations = updated
         self._selected_ann_id = new.id
         self._selected_ann_ids = [new.id]

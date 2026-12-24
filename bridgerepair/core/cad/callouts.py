@@ -258,6 +258,44 @@ def auto_location_text(group: list[DefectAnnotation], ref_width_m: float) -> str
         list(dict.fromkeys((a.location_code(ref_width_m) or a.component_code) for a in group if a.component_code))))
 
 
+def _mentions(text: str, loc: str) -> bool:
+    """文字是否已寫到該位置（同主梁合併後只留里程，故只比對里程）。"""
+    return bool(re.search(rf'(?<![\d.]){re.escape(squash(loc.split("-", 1)[-1]))}', squash(text)))
+
+
+def member_locations(group: list[DefectAnnotation], ref_width_m: float) -> list[str]:
+    return list(dict.fromkeys(loc for loc in (a.location_code(ref_width_m) or a.component_code for a in group) if loc))
+
+
+def group_location_text(group: list[DefectAnnotation], ref_width_m: float, *, saved: bool = True) -> str:
+    """整則引線的維修位置；沒有構件也沒有自訂文字時為空字串。
+
+    saved：採用備註視窗對整則引線編修過的文字（callout_loc）。只加斷句者在位置變動後改用新的自動文字；改過內容者
+    維持使用者的文字，之後才新增或移動的缺失補在後面。群組成員過半已不在（改編號、刪除）時不再採用。
+    """
+    ids = {a.id for a in group}
+    kept = next((a.callout_loc for a in group if a.callout_loc
+                 and 2 * len(ids & set(a.callout_loc['ids'])) > len(a.callout_loc['ids'])), None) if saved else None
+    if kept:
+        text = kept['text'].strip()
+        if squash(text) != kept['base']:
+            return '、'.join([text, *(loc for loc in member_locations(group, ref_width_m)
+                                      if loc not in kept['codes'] and not _mentions(text, loc))])
+        if squash(group_location_text(group, ref_width_m, saved=False)) == kept['base']:
+            return text
+    custom = list(dict.fromkeys(a.custom_location for a in group if a.custom_location))
+    auto = auto_location_text(group, ref_width_m)
+    if custom and any(a.from_side for a in group):       # 併入側視圖標註：自訂文字尚未提到的側面位置補在後面
+        for a in group:
+            loc = a.location_code() if a.from_side else ''
+            if loc and not _mentions(''.join(custom), loc):
+                custom.append(loc)
+    # 自動文字加斷句：內容仍符合目前位置才沿用，否則改用新的自動文字
+    broken = next((a.location_text.strip() for a in group if a.location_auto and a.location_auto == squash(auto)
+                   and not a.custom_location), '')
+    return '、'.join(custom) or broken or auto
+
+
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:
     """引線說明文字：No.x／維修位置／劣化類型／維修工法／數量算式（同引線群組或同編號合併一則）。
 
@@ -267,20 +305,9 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     # 各欄逐一組成（維修位置等自訂文字可含「斷句」換行，不能用固定行號取代，否則多出的行會重複殘留）
     # 合併引線保留各自編號時，標題顯示「No.1、No.2」；同編號則顯示「No.1」
     nos = list(dict.fromkeys(a.target_no.strip() or a.id for a in group))
-    custom = list(dict.fromkeys(a.custom_location for a in group if a.custom_location))
-    auto = auto_location_text(group, ref_width_m)
-    if custom and any(a.from_side for a in group):       # 併入側視圖標註：自訂文字尚未提到的側面位置補在後面
-        for a in group:
-            loc = a.location_code() if a.from_side else ''
-            if loc and squash(loc.split('-', 1)[-1]) not in squash(''.join(custom)):
-                custom.append(loc)
-    # 自動文字加斷句：內容仍符合目前位置才沿用，否則改用新的自動文字
-    broken = next((a.location_text.strip() for a in group if a.location_auto and a.location_auto == squash(auto)
-                   and not a.custom_location), '')
-    if custom:
-        loc_line = f'維修位置:{"、".join(custom)}'
-    elif auto:
-        loc_line = f'維修位置:{broken or auto}'
+    loc = group_location_text(group, ref_width_m)
+    if loc:
+        loc_line = f'維修位置:{loc}'
     else:
         pos = '、'.join(dict.fromkeys(a.position_tag(ref_width_m) for a in group))
         loc_line = f'維修位置:{_VIEW_FALLBACK.get(first.view, "主梁／上構")}（{pos}）'

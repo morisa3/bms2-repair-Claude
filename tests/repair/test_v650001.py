@@ -57,7 +57,7 @@ def test_import_keeps_side_mileage():
     loc = dlg.loc_edit.text()
     dlg.src_box.setCurrentIndex(1)
     dlg.src_btn.click()
-    assert dlg.loc_edit.text() == loc == '3G1-0.7L~2.2L' and '剝落' in dlg.det_edit.text()
+    assert dlg.loc_edit.text() == loc and loc.startswith('3G1-0.7L~2.2L、4L~5L、') and '剝落' in dlg.det_edit.text()
 
 
 def test_method_editor_not_squeezed():

@@ -384,6 +384,7 @@ class DefectAnnotation:
     leader_dx: float = 0.0                # 引線文字額外水平偏移 (m)
     leader_dy: float = 0.0                # 引線文字額外垂直偏移 (m)
     leader_h: dict = field(default_factory=dict)          # 橫式平面圖的文字與尺寸線位置（見 core/leader_layout.py）
+    callout_loc: dict = field(default_factory=dict)       # 整則引線的維修位置（含側面缺失的群組在備註視窗編修過）；見 callouts.group_location_text
     leader_line: dict = field(default_factory=dict)       # 手動調整過的引線位置（見 core/leader_layout.py）；空＝自動
     leader_ok: list[str] | None = field(default_factory=list)   # 文字位置已排好的方向 'v'／'h'；None＝舊檔未歸類
     photo_refs: list[str] = field(default_factory=list)  # 備註彈窗明確帶入之照片檔名／標題（優先對應照片 No.x）
@@ -596,6 +597,7 @@ class DefectAnnotation:
             'leader_dx': _round2(self.leader_dx),
             'leader_dy': _round2(self.leader_dy),
             'leader_h': dict(self.leader_h),
+            **({'callout_loc': dict(self.callout_loc)} if self.callout_loc else {}),
             **({'leader_line': dict(self.leader_line)} if self.leader_line else {}),      # 沒調整就不寫，舊圖不會被判為需重新匯出
             'leader_ok': None if self.leader_ok is None else list(self.leader_ok),
             'photo_refs': list(self.photo_refs or ()),
@@ -644,6 +646,7 @@ class DefectAnnotation:
             leader_dx=_round2(_float(raw.get('leader_dx'))),
             leader_dy=_round2(_float(raw.get('leader_dy'))),
             leader_h=_load_leader_h(raw.get('leader_h')),
+            callout_loc=_load_callout_loc(raw.get('callout_loc')),
             leader_line=load_leader_line(raw.get('leader_line')),
             leader_ok=[f for f in raw['leader_ok'] if f in ('v', 'h')] if isinstance(raw.get('leader_ok'), list) else None,
             photo_refs=[str(x).strip() for x in (raw.get('photo_refs') or ()) if str(x).strip()],
@@ -654,6 +657,14 @@ class DefectAnnotation:
             shape_poly=[[_float(pt[0]), _float(pt[1])] for pt in (raw.get('shape_poly') or [])
                         if isinstance(pt, (list, tuple)) and len(pt) >= 2],
         )
+
+
+def _load_callout_loc(raw) -> dict:
+    """整則引線的維修位置：{text 文字, base 編修當時的自動文字（去空白）, ids 與 codes 當時的標註與位置}。"""
+    if not isinstance(raw, dict) or not str(raw.get('text') or '').strip():
+        return {}
+    return {'text': str(raw['text']), 'base': str(raw.get('base') or ''),
+            **{k: [str(v) for v in raw[k]] if isinstance(raw.get(k), list) else [] for k in ('ids', 'codes')}}
 
 
 def _load_leader_h(raw) -> dict:
@@ -1248,10 +1259,17 @@ def synced_output_group(ann: 'DefectAnnotation', new: 'DefectAnnotation', plan_m
     return new.output_group
 
 
+def holds_group_location(ann: 'DefectAnnotation', span_length_m: float) -> bool:
+    """側面標註的維修位置被填成整組位置（v6.90 以前的備註視窗只能填在單筆）：列出多處且含自己的里程。"""
+    own = squash(ann.location_code(span_length_m)).split('-', 1)[-1]
+    txt = squash(ann.location_text)
+    return bool(own) and '、' in txt and own in txt and side_note_on_plan(ann)
+
+
 def _side_location(ann: 'DefectAnnotation', span_length_m: float) -> str:
     """側面標註的維修位置：自訂文字優先（只寫 20L 時補上主梁編號）。"""
     code = ann.component_code.strip()
-    txt = ann.location_text.strip().replace('\n', ' ')
+    txt = '' if holds_group_location(ann, span_length_m) else ann.location_text.strip().replace('\n', ' ')
     if txt and re.fullmatch(r'[\d.]+[LR](~[\d.]+[LR])?', txt):
         return f'{code}-{txt}'
     return txt or ann.location_code(span_length_m) or code
@@ -1559,6 +1577,7 @@ def mirror_annotation(
         wrap_right_m=wr,
         dim_h_pos=dh,
         dim_v_pos=dv,
+        callout_loc={},
         leader_line={},
         leader_ok=[],           # 位置已改變，說明文字需重新確認
     )

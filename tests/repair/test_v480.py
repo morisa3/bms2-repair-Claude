@@ -204,12 +204,13 @@ def test_sync_does_not_overwrite_side_positions(sd, monkeypatch):
     sd.set_annotations([_side('S1', x=2.0, width=2.0), _side('S2', x=8.0, width=2.0)])
 
     def fake_exec(dlg):
-        assert dlg.loc_edit.text() == '3G1-2L~4L'
-        dlg.loc_edit.setText('3L')
+        assert dlg.loc_edit.text() == '3G1-2L~4L、8L~10L'      # v6.90.001 起為整則引線的位置
+        dlg.loc_edit.setText('3G1左側面')
         return True
     monkeypatch.setattr(aa.AnnotationNoteDialog, 'exec', fake_exec)
     sd.open_note_dialog('S1')
-    assert [a.location_text for a in sd._annotations] == ['3L', '']
+    assert [a.location_text for a in sd._annotations] == ['', '']
+    assert [a.callout_loc['text'] for a in sd._annotations] == ['3G1左側面'] * 2
 
 
 def test_side_views_face_the_bridge(sd):
