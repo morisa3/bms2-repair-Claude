@@ -38,7 +38,7 @@ from ..annotations import (
     sync_detail_wrap_heights_cm,
 )
 from .. import cad_photos
-from ..leader_layout import AUTO_SIDE, is_horizontal, oriented, trunk_x
+from ..leader_layout import AUTO_SIDE, anchor_frac, is_horizontal, line_value, oriented, trunk_x
 from ..abutment import abutment_anti_fall, abutment_side_af_rect, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout
 from ..diaphragm import (
@@ -626,6 +626,7 @@ class _SheetBuilder:
             groups: dict[str, list[DefectAnnotation]] = {}
             centers: dict[str, list[tuple[float, float]]] = {}
             tops: dict[str, float] = {}
+            anchors: dict[str, list[tuple[float, float]]] = {}
             for a in view_anns:
                 if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN:
                     continue
@@ -633,6 +634,8 @@ class _SheetBuilder:
                 groups.setdefault(key, []).append(oriented(a, rot))
                 wx, wy = _rot_pt((a.x + a.width / 2.0) * sx_b - fw_d / 2.0, (a.y + a.height / 2.0) * sy_b - sl_d / 2.0)
                 centers.setdefault(key, []).append((wx, wy))
+                fu, fw_ = anchor_frac(a)
+                anchors.setdefault(key, []).append(_rot_pt((a.x + a.width * fu) * sx_b - fw_d / 2.0, (a.y + a.height * fw_) * sy_b - sl_d / 2.0))
                 corners = [
                     _rot_pt(a.x * sx_b - fw_d / 2.0, a.y * sy_b - sl_d / 2.0),
                     _rot_pt((a.x + a.width) * sx_b - fw_d / 2.0, a.y * sy_b - sl_d / 2.0),
@@ -650,14 +653,21 @@ class _SheetBuilder:
                 if horiz:               # 整組位置以有設定者為準
                     groups = {gk: sorted(g, key=lambda a: a.leader_side == AUTO_SIDE) for gk, g in groups.items()}
                 bw_eff = blk.effective_size()[0]
+                h_scale, v_scale = (sy_b, sx_b) if horiz else (sx_b, sy_b)
+                trunks = None
+                if horiz:
+                    trunks = {gk: trunk_x([p[1] for p in pts], body_h, cx + body_w / 2.0, 1.2 * k) for gk, pts in centers.items()}
+                    for gk, g in groups.items():
+                        d = line_value(g, True, 'trunk')
+                        if trunks[gk] is not None and d is not None:
+                            trunks[gk] = cx + body_w / 2.0 + d * h_scale
                 _draw_callout_groups(
                     msp, groups, centers, tops, pm_fw, k=k,
                     text_x=cx + body_w / 2.0 + 2.4 * k,
                     top_y=cy + body_h / 2.0 + 1.8 * k,
                     stack=(cy + body_h / 2.0 + 1.6 * k, cy - body_h / 2.0 - 5.0 * k,
                            bx + 0.4 * k, max(bx + bw_eff - 0.4 * k, cx + body_w / 2.0)) if horiz else None,
-                    trunks={gk: trunk_x([p[1] for p in pts], body_h, cx + body_w / 2.0, 1.2 * k)
-                            for gk, pts in centers.items()} if horiz else None,
+                    trunks=trunks, anchors=anchors, line_scale=v_scale,
                 )
             cur_fd, flow_off = self._flow_for(blk, blk.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL))
             if rot == 90:

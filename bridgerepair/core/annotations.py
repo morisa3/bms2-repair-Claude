@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .diaphragm import DeckPlanModel
 from .folders import BASIC, atomic_write_json
+from .leader_layout import load_leader_line
 
 ANNOTATIONS_FILE = 'annotations.json'
 REPAIR_TYPE_REBAR = '鋼筋外露修補'
@@ -312,6 +313,7 @@ class DefectAnnotation:
     leader_dx: float = 0.0                # 引線文字額外水平偏移 (m)
     leader_dy: float = 0.0                # 引線文字額外垂直偏移 (m)
     leader_h: dict = field(default_factory=dict)          # 橫式平面圖的文字與尺寸線位置（見 core/leader_layout.py）
+    leader_line: dict = field(default_factory=dict)       # 手動調整過的引線位置（見 core/leader_layout.py）；空＝自動
     leader_ok: list[str] | None = field(default_factory=list)   # 文字位置已排好的方向 'v'／'h'；None＝舊檔未歸類
     photo_refs: list[str] = field(default_factory=list)  # 備註彈窗明確帶入之照片檔名／標題（優先對應照片 No.x）
     depth_m: float = 0.0                  # 修補深度／厚度 (m)；> 0 時計算體積 V＝面積×深度（m³）
@@ -522,6 +524,7 @@ class DefectAnnotation:
             'leader_dx': _round2(self.leader_dx),
             'leader_dy': _round2(self.leader_dy),
             'leader_h': dict(self.leader_h),
+            **({'leader_line': dict(self.leader_line)} if self.leader_line else {}),      # 沒調整就不寫，舊圖不會被判為需重新匯出
             'leader_ok': None if self.leader_ok is None else list(self.leader_ok),
             'photo_refs': list(self.photo_refs or ()),
             'area_override_m2': round(float(self.area_override_m2), 4),
@@ -568,6 +571,7 @@ class DefectAnnotation:
             leader_dx=_round2(_float(raw.get('leader_dx'))),
             leader_dy=_round2(_float(raw.get('leader_dy'))),
             leader_h=_load_leader_h(raw.get('leader_h')),
+            leader_line=load_leader_line(raw.get('leader_line')),
             leader_ok=[f for f in raw['leader_ok'] if f in ('v', 'h')] if isinstance(raw.get('leader_ok'), list) else None,
             photo_refs=[str(x).strip() for x in (raw.get('photo_refs') or ()) if str(x).strip()],
             depth_m=max(0.0, _round3(_float(raw.get('depth_m')))),
@@ -1403,6 +1407,7 @@ def mirror_annotation(
         wrap_right_m=wr,
         dim_h_pos=dh,
         dim_v_pos=dv,
+        leader_line={},
         leader_ok=[],           # 位置已改變，說明文字需重新確認
     )
 
@@ -1414,6 +1419,8 @@ def flip_annotation_x(ann: DefectAnnotation, ref_width_m: float) -> None:
     ann.side = 'R' if ann.resolved_side(fw) == 'L' else 'L'
     ann.x = _round2(fw - ann.x - ann.width)
     ann.dim_v_pos = 'right' if ann.dim_v_pos == 'left' else 'left'
+    if 'u' in ann.leader_line:
+        ann.leader_line = {**ann.leader_line, 'u': round(1.0 - ann.leader_line['u'], 3)}
     ann.shape_poly = [[round(fw - px, 3), py] for px, py in ann.shape_poly]
     if valid:
         ann.shape_box = ann.current_shape_signature()

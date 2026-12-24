@@ -17,7 +17,8 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, 
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 
 from ..core.leader_layout import (
-    AUTO_SIDE, LIMIT_H, LIMIT_V, dims_pos, lead_of, leader_pos, leader_route, set_leader_pos, stack_callouts, trunk_x,
+    AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, clear_line, dims_pos, lead_of, leader_pos, leader_route, line_value, manual_route,
+    mark_leader_done, set_leader_pos, set_line_value, stack_callouts, trunk_x,
 )
 from ..core.annotations import (
     REPAIR_TYPE_CLEAN,
@@ -230,6 +231,8 @@ class InteractiveAnnotationOverlay(QObject):
         self._drag_moved: bool = False
         self._callout_rects: list[tuple[QRectF, list[DefectAnnotation]]] = []
         self._drag_callout: list[DefectAnnotation] | None = None
+        self._leader_segs: list[tuple] = []          # 畫出的引線 (種類, x1, y1, x2, y2, 群組, 缺失, 幾何)，供拖曳判斷
+        self._drag_leader: tuple | None = None
         self._drag_callout_start_px: QPointF = QPointF()
         self._drag_callout_orig_dxy: tuple[float, float] = (0.0, 0.0)
 
@@ -970,7 +973,7 @@ class InteractiveAnnotationOverlay(QObject):
                 continue
             groups.setdefault(callout_group_key(a), []).append(a)
         if not groups:
-            self._callout_rects = []
+            self._callout_rects, self._leader_segs = [], []
             p.restore()
             return
         callout_font, wrap_w_px = self._callout_font_and_wrap(tf)
@@ -991,6 +994,14 @@ class InteractiveAnnotationOverlay(QObject):
         centers_px = {k: [tf.to_px(a.x + a.width / 2.0, self._ann_display_y(a) + a.height / 2.0) for a in g] for k, g in groups.items()}
         deck_h_px = abs(tf.to_px(0, 0).y() - tf.to_px(tf.max_x_m, tf.max_y_m).y())
         trunks = {k: trunk_x([c.y() for c in cs], deck_h_px, right_edge_px, 28.0) if rot90 else None for k, cs in centers_px.items()}
+        # 手動調整過的引線：落點只影響引線，文字位置仍由缺失中心起算
+        px_h, px_v = (tf.sy, tf.sx) if rot90 else (tf.sx, tf.sy)
+        anchors_px = {k: [tf.to_px(a.x + a.width * u, self._ann_display_y(a) + a.height * w) for a in g for u, w in (anchor_frac(a),)]
+                      for k, g in groups.items()}
+        for k, g in groups.items():
+            d = line_value(g, True, 'trunk') if trunks[k] is not None else None
+            if d is not None:
+                trunks[k] = right_edge_px + d * px_h
         for _shrink in range(10):
             blocks: list[dict] = []
             stacked: list[dict] = []           # 橫式：疊在圖上方的說明（自動排開或已設定為上方）
@@ -1079,7 +1090,7 @@ class InteractiveAnnotationOverlay(QObject):
                 if blocks[i]['top'] > limit:
                     blocks[i]['top'] = max(24.0, limit)
 
-        self._callout_rects = []
+        self._callout_rects, self._leader_segs = [], []
         self._stacked_px = {id(b['group'][0]): (b['tx'], b['rail'], b['x_min'], tops_px[b['key']]) for b in stacked}
         leader = QPen(QColor('#1d4ed8'), 1.0)
         for blk in [*blocks, *stacked]:
@@ -1094,26 +1105,36 @@ class InteractiveAnnotationOverlay(QObject):
             rail_y = blk.get('rail', top + lh / 2.0)
             p.setPen(leader)
             trunk = trunks[blk['key']]
-            xs = [trunk] if trunk is not None else [c.x() for c in centers_px[blk['key']]]
+            pts = anchors_px[blk['key']]
+            xs = [trunk] if trunk is not None else [c.x() for c in pts]
+            title_y, title_w = top + lh / 2.0, fm_c.horizontalAdvance(blk['text'].split('\n')[0])
+            rail_m, jog_m = line_value(g, rot90, 'rail'), line_value(g, rot90, 'jog')
             # 底托線依說明框與缺失的實際左右關係連接（左側說明被拖到缺失右方、或右側說明被拖到左方時，
             # 不再穿過整段文字或接不到缺失）
-            if 'rail' in blk or (rot90 and bside == 'bottom'):      # 橫式：接到「No.x」那一行旁邊
+            if rail_m is not None:                                  # 手動調整過：主橫線固定，再接回「No.x」旁
+                rail_y, segs = manual_route(xs, tops_px[blk['key']] - rail_m * px_v, btx, bw, title_w, title_y, 7.0, 3.0, lh * 0.4,
+                                            None if jog_m is None else jog_m * px_h)
+            elif 'rail' in blk or (rot90 and bside == 'bottom'):      # 橫式：接到「No.x」那一行旁邊
                 near = blk.get('rail', top - 5.0)
-                rail_y, segs = leader_route(xs, btx, bw, fm_c.horizontalAdvance(blk['text'].split('\n')[0]), near, top + lh / 2.0, 7.0, 3.0)
-                for x1, y1, x2, y2 in segs:
-                    p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+                rail_y, segs = leader_route(xs, btx, bw, title_w, near, title_y, 7.0, 3.0)
+                segs = [(kind, *sg) for kind, sg in zip(('rail', 'jog', 'stub'), segs)]
             elif bside == 'left' and btx - 3 <= max(xs):
-                p.drawLine(QPointF(max(xs), rail_y), QPointF(btx + bw + 4, rail_y))
+                segs = [('rail', max(xs), rail_y, btx + bw + 4, rail_y)]
             elif bside == 'right' and btx + bw + 4 < min(xs):
-                p.drawLine(QPointF(btx + bw + 4, rail_y), QPointF(max(xs), rail_y))
+                segs = [('rail', btx + bw + 4, rail_y, max(xs), rail_y)]
             else:
-                p.drawLine(QPointF(min(xs), rail_y), QPointF(btx - 3, rail_y))
+                segs = [('rail', min(xs), rail_y, btx - 3, rail_y)]
+            segs = [(*sg, None) for sg in segs]
             if trunk is not None:
-                cys = [c.y() for c in centers_px[blk['key']]]
-                p.drawLine(QPointF(trunk, min(rail_y, *cys)), QPointF(trunk, max(rail_y, *cys)))
-            for c in centers_px[blk['key']]:
-                p.drawLine(c, QPointF(c.x(), rail_y) if trunk is None else QPointF(trunk, c.y()))
-                p.setBrush(QColor('#1d4ed8'))
+                cys = [c.y() for c in pts]
+                segs.append(('trunk', trunk, min(rail_y, *cys), trunk, max(rail_y, *cys), None))
+            segs += [('branch', c.x(), c.y(), *((c.x(), rail_y) if trunk is None else (trunk, c.y())), a) for c, a in zip(pts, g)]
+            geo = {'rail': rail_y, 'trunk': trunk, 'top': tops_px[blk['key']], 'deck': right_edge_px, 'x': btx, 'w': bw}
+            for kind, x1, y1, x2, y2, a in segs:
+                p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+                self._leader_segs.append((kind, x1, y1, x2, y2, g, a, geo))
+            p.setBrush(QColor('#1d4ed8'))
+            for c in pts:
                 p.drawEllipse(c, 2.2, 2.2)
             p.setPen(QColor('#1e3a8a'))
             p.drawText(
@@ -1269,6 +1290,16 @@ class InteractiveAnnotationOverlay(QObject):
                     self._canvas.update()
                     self.edit_requested.emit(cid)
                     return True
+            seg = self._hit_leader(pos)
+            if seg is not None:             # 連點兩下引線：恢復自動引線
+                self._drag_leader = None
+                group = self._leader_group(seg[5])
+                if any(a.leader_line for a in group):
+                    self.drag_started.emit()
+                    clear_line(group, self._horiz, 'u' if (seg[7]['trunk'] is not None) == self._horiz else 'w')
+                    self.annotation_changed.emit(group[0].id)
+                    self._canvas.update()
+                return True
             return False
 
         if et == QEvent.Type.KeyPress:
@@ -1438,6 +1469,10 @@ class InteractiveAnnotationOverlay(QObject):
                 self._drag_moved = False
                 self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
                 return True
+        seg = self._hit_leader(pos)
+        if seg is not None:
+            self._drag_leader, self._drag_callout_start_px, self._drag_moved = seg, pos, False
+            return True
         changed_sel = bool(self._selected_id or self._selected_ids or self._selected_line_id)
         if changed_sel:
             self._selected_id = ''
@@ -1470,6 +1505,18 @@ class InteractiveAnnotationOverlay(QObject):
             self._set_group_leader(self._drag_callout, self._drag_side, ndx, ndy)
             self._canvas.update()
             return True
+        if self._drag_leader is not None and self._transform is not None:
+            if not self._drag_moved:
+                if (pos - self._drag_callout_start_px).manhattanLength() < 4:
+                    return True
+                self._drag_moved = True
+                self.drag_started.emit()
+                self._freeze_auto_callouts()
+                for a in self._leader_group(self._drag_leader[5]):
+                    mark_leader_done(a, self._horiz, True)
+            self._apply_leader_drag(pos)
+            self._canvas.update()
+            return True
         if self._drag_ann is not None and self._drag_mode:
             if not self._drag_moved:
                 self._drag_moved = True
@@ -1486,6 +1533,8 @@ class InteractiveAnnotationOverlay(QObject):
             self._canvas.setCursor(Qt.CursorShape.OpenHandCursor)
         elif self._hit_extension_line(pos) is not None:
             self._canvas.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif (seg := self._hit_leader(pos)) is not None:
+            self._canvas.setCursor(Qt.CursorShape.SizeVerCursor if self._leader_moves_vertically(seg) else Qt.CursorShape.SizeHorCursor)
         else:
             self._canvas.unsetCursor()
         return False
@@ -1504,6 +1553,14 @@ class InteractiveAnnotationOverlay(QObject):
                 self.annotation_changed.emit(cid)
             self._canvas.update()
             return True
+        if self._drag_leader is not None:
+            cid, was_moved = self._drag_leader[5][0].id, self._drag_moved
+            self._drag_leader, self._drag_moved = None, False
+            self._canvas.unsetCursor()
+            if was_moved:
+                self.annotation_changed.emit(cid)
+            self._canvas.update()
+            return True
         if self._drag_ann is not None:
             changed_id = self._drag_ann.id
             was_moved = self._drag_moved
@@ -1517,6 +1574,50 @@ class InteractiveAnnotationOverlay(QObject):
             self._canvas.update()
             return True
         return False
+
+    def _leader_group(self, group: list[DefectAnnotation]) -> list[DefectAnnotation]:
+        """畫面上的群組成員加上側視圖投影者的原標註（調整引線時一起寫入）。"""
+        return group + [s for s in self._callout_sources(group) if s not in group]
+
+    def _hit_leader(self, pos: QPointF) -> tuple | None:
+        """游標 5px 內最近的引線線段（No.x 旁的短線不可拖）。"""
+        best, best_d = None, 5.0
+        for seg in self._leader_segs:
+            kind, x1, y1, x2, y2, _g, a, _geo = seg
+            if kind == 'stub' or (kind == 'branch' and a.from_side):
+                continue
+            dx = max(min(x1, x2) - pos.x(), 0.0, pos.x() - max(x1, x2))
+            dy = max(min(y1, y2) - pos.y(), 0.0, pos.y() - max(y1, y2))
+            if math.hypot(dx, dy) < best_d:
+                best, best_d = seg, math.hypot(dx, dy)
+        return best
+
+    @staticmethod
+    def _leader_moves_vertically(seg: tuple) -> bool:
+        return seg[0] == 'rail' or (seg[0] == 'branch' and seg[7]['trunk'] is not None)
+
+    def _apply_leader_drag(self, pos: QPointF):
+        """拖曳引線：主橫線上下、垂直線左右、缺失的引出線沿缺失範圍移動；文字不動。"""
+        kind, x1, y1, _x2, _y2, group, ann, geo = self._drag_leader
+        tf, horiz = self._transform, self._horiz
+        px_h, px_v = (tf.sy, tf.sx) if horiz else (tf.sx, tf.sy)
+        d = pos - self._drag_callout_start_px
+        x = max(4.0, min(float(self._canvas.width()) - 4.0, x1 + d.x()))
+        y = max(4.0, min(float(self._canvas.height()) - 4.0, y1 + d.y()))
+        members = self._leader_group(group)
+        if kind == 'rail':
+            set_line_value(members, horiz, 'rail', (geo['top'] - y) / max(px_v, 1e-6))
+        elif kind == 'trunk':
+            set_line_value(members, horiz, 'trunk', (x - geo['deck']) / max(px_h, 1e-6))
+        elif kind == 'jog':
+            gap = x - geo['x'] - geo['w'] if x1 > geo['x'] else geo['x'] - x
+            set_line_value(members, horiz, 'rail', (geo['top'] - geo['rail']) / max(px_v, 1e-6))
+            set_line_value(members, horiz, 'jog', max(3.0, gap) / max(px_h, 1e-6))
+        else:
+            wx, wy = tf.to_world(*((x1, y) if geo['trunk'] is not None else (x, y1)))
+            across = (geo['trunk'] is not None) == horiz        # 沿缺失寬度方向（u）移動
+            f = (wx - ann.x) / max(ann.width, 1e-6) if across else (wy - self._ann_display_y(ann)) / max(ann.height, 1e-6)
+            ann.leader_line = {**ann.leader_line, 'u' if across else 'w': round(max(0.0, min(1.0, f)), 3)}
 
     def _stacked_offset(self, group: list[DefectAnnotation]) -> tuple[str, float, float]:
         """橫式：把目前畫在圖上方的位置（含自動排開者）換算成「上方＋偏移」。"""

@@ -1284,7 +1284,8 @@ def _draw_side_elevation(
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
     side_anns = [a for a in anns if a.view == target_view and a.span_index == plan.span_index]
     tags = [(a.x, a.y, a.width, a.height, side_ann_tag(a, span_l)) for a in side_anns if side_note_on_plan(a)]
-    side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3))) for a in side_anns]
+    side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3)),
+                         leader_line={**a.leader_line, 'u': 1.0 - a.leader_line['u']} if 'u' in a.leader_line else a.leader_line) for a in side_anns]
     side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index]
     side_exts = [replace(ln, x1=round(span_l - ln.x1, 3), x2=round(span_l - ln.x2, 3)) for ln in side_exts]
     _draw_annotations_in_view(
