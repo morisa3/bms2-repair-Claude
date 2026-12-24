@@ -101,7 +101,7 @@ def side_component_shapes(plan_model, side: str, *, girder_code: str, girder_h: 
     out = []
     z = 0.0
     for kind, code, h, label in (('girder_side', girder_code, girder_h, f'主梁 {girder_code} 側面'),
-                                 ('slab_side', edge, deck_t, f'橋面板端緣 {edge}'), ('rail_side', '', rail_h, '護欄外側面')):
+                                 ('slab_side', edge, deck_t, f'橋面板端緣 {edge}'), ('rail_side', f'{edge}護欄', rail_h, '護欄外側面')):
         if h > 0.02:
             out.append(ComponentShape(
                 code=code, kind=kind, poly=[(x0, z), (x1, z), (x1, z + h), (x0, z + h)],
@@ -214,6 +214,169 @@ def section_component_shapes(
     return out
 
 
+# ── 橋面板、護欄、橋台、橋墩與防落 ──────────────────────────────
+
+def _rect_shape(code: str, kind: str, x0: float, y0: float, w: float, h: float, label: str = '') -> ComponentShape:
+    return ComponentShape(code=code, kind=kind, poly=[(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)],
+                          area=round(w * h, 4), formula=f'{fmt_m(w)}*{fmt_m(h)}', label=label or code)
+
+
+def deck_shapes(*, full_w: float, span_no: int, z0: float, deck_t: float, rail_w: float, rail_h: float,
+                mirrored: bool = False) -> list[ComponentShape]:
+    """橫斷面的橋面板（S1橋面板）與左右護欄（S1-L護欄、S1-R護欄；左右以 A1 往 A2 看為準）。"""
+    out = []
+    s = f'S{max(1, int(span_no))}'
+    if deck_t > 0.02:
+        out.append(_rect_shape(f'{s}橋面板', 'deck', 0.0, z0, full_w, deck_t))
+    if rail_h > 0.05 and rail_w > 0.02:
+        for at_left in (True, False):
+            side = 'L' if at_left != mirrored else 'R'
+            out.append(_rect_shape(f'{s}-{side}護欄', 'railing', 0.0 if at_left else full_w - rail_w, z0 + deck_t, rail_w, rail_h))
+    return out
+
+
+def _seat_shapes(prefix: str, *, z_seat: float, blocks, af_cap_h: float, bearings, bearing_h: float, mirrored: bool) -> list[ComponentShape]:
+    """橋座／帽梁頂面的防落（A1防落-1…）與支承（A1支承-1…），編號與主梁相同由 A1 往 A2 看自左起算。"""
+    out = []
+    for b in blocks or []:
+        out.append(_rect_shape(f'{prefix}防落-{b.no}', 'anti_fall', b.x_left, z_seat, b.x_right - b.x_left, min(b.height, af_cap_h)))
+    bs = sorted(bearings or [])
+    if bearing_h > 0.01:
+        for i, (cx, w) in enumerate(bs, 1):
+            out.append(_rect_shape(f'{prefix}支承-{len(bs) + 1 - i if mirrored else i}', 'bearing', cx - w / 2.0, z_seat, w, bearing_h))
+    return out
+
+
+def abutment_shapes(abut, label: str, *, full_w: float, girder_h: float, bearings, blocks, af_cap_h: float,
+                    mirrored: bool = False) -> list[ComponentShape]:
+    """橋台立面圖：橋台本體（橋座頂～地面）、背牆（橋座頂～橋面板底）、防落與支承；z 自主梁底起算。"""
+    seat = -float(abut.bearing_h)
+    out = [_rect_shape(f'{label}橋台背牆', 'backwall', 0.0, seat, full_w, float(abut.bearing_h) + max(0.0, girder_h), f'{label} 背牆')]
+    if abut.seat_clear > 0.02:
+        out.append(_rect_shape(f'{label}橋台', 'abutment', 0.0, seat - abut.seat_clear, full_w, abut.seat_clear, f'{label} 橋台'))
+    return [s for s in out if s.area > 0.01] + _seat_shapes(
+        label, z_seat=seat, blocks=blocks if abut.has_anti_fall else [], af_cap_h=af_cap_h, bearings=bearings,
+        bearing_h=float(abut.bearing_h), mirrored=mirrored)
+
+
+def shift_shapes(shapes: list[ComponentShape], dz: float) -> list[ComponentShape]:
+    for s in shapes:
+        s.poly = [(x, z + dz) for x, z in s.poly]
+    return shapes
+
+
+def pier_shapes(pier, pier_no: int, *, af_cap_h: float, back: bool = False) -> list[ComponentShape]:
+    """橋墩立面圖（pier＝圖面上的幾何，背面已左右對調）：帽梁、墩柱、基礎、防落與支承；z 自圖面底（基礎底）起算。"""
+    from .pier import PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL
+    me = f'P{max(1, int(pier_no))}'
+    foot = 0.55 if pier.has_footing and not pier.break_h_on else 0.0
+    h = min(pier.pier_height_m, pier.break_h_m) if pier.break_h_on else pier.pier_height_m
+    cap_h = pier.cap_height_m if pier.has_cap_beam else 0.0
+    z_cap = foot + h
+    out: list[ComponentShape] = []
+    name = {PIER_PILE_BENT: '樁柱', PIER_WALL: '墩牆'}.get(pier.pier_type, '墩柱')
+    n = len(pier.shafts)
+    for i, sh in enumerate(sorted(pier.shafts, key=lambda s: s.x_left), 1):
+        no = n + 1 - i if back else i
+        out.append(_rect_shape(f'{me}{name}' + (f'-{no}' if n > 1 else ''), 'shaft', sh.x_left, foot, sh.width, h))
+    if foot and pier.shafts:
+        x0, x1 = min(s.x_left for s in pier.shafts), max(s.x_right for s in pier.shafts)
+        pad = 0.45
+        if not (pier.pier_type == PIER_MULTI_COL and n >= 2 and pier.shafts[-1].x_left - pier.shafts[0].x_right > pier.col_width_m * 1.4):
+            pad = 0.45 if pier.pier_type == PIER_WALL else min(0.75, max(0.40, pier.col_width_m * 0.35))
+        out.append(_rect_shape(f'{me}基礎', 'footing', x0 - pad, 0.0, x1 - x0 + 2 * pad, foot))
+    if cap_h > 0:
+        x0, w = pier.cap_x_left, pier.cap_width_m
+        end_h = pier.cap_end_height_m
+        if pier.pier_type == PIER_SINGLE_COL and pier.shafts and end_h < cap_h - 0.01:
+            sh = pier.shafts[0]
+            sl, sr = max(x0, sh.x_left - 0.15), min(x0 + w, sh.x_right + 0.15)
+            z_end = z_cap + cap_h - end_h
+            poly = [(x0, z_cap + cap_h), (x0 + w, z_cap + cap_h), (x0 + w, z_end), (sr, z_cap), (sl, z_cap), (x0, z_end)]
+            d = cap_h - end_h
+            out.append(ComponentShape(code=f'{me}帽梁', kind='cap', poly=poly, area=round(polygon_area(poly), 4),
+                                      formula=f'{fmt_m(w)}*{fmt_m(end_h)}+({fmt_m(w)}+{fmt_m(sr - sl)})/2*{fmt_m(d)}', label=f'{me}帽梁'))
+        elif pier.cap_split:
+            low = pier.lower_cap_height_m
+            out += [_rect_shape(f'{me}下帽梁', 'cap', x0, z_cap, w, low), _rect_shape(f'{me}上帽梁', 'cap', x0, z_cap + low, w, cap_h - low)]
+        else:
+            out.append(_rect_shape(f'{me}帽梁', 'cap', x0, z_cap, w, cap_h))
+    return out + _seat_shapes(me, z_seat=z_cap + cap_h, blocks=pier.anti_fall_blocks, af_cap_h=af_cap_h,
+                              bearings=[(b.center_x, b.width) for b in pier.bearings], bearing_h=pier.bearing_height_m, mirrored=back)
+
+
+def culvert_shapes(geo: dict) -> list[ComponentShape]:
+    """箱涵橫斷面：頂板、底板、端牆與中隔板（原點為底板底左緣）。"""
+    w, h, top, bot = geo['total_width'], geo['total_height'], geo['top_slab'], geo['bottom_slab']
+    clr, hw, mw, cell = geo['clear_height'], geo['headwall'], geo['midwall'], geo['cell_width']
+    out = [_rect_shape('頂板', 'top_slab', 0.0, h - top, w, top), _rect_shape('底板', 'bottom_slab', 0.0, 0.0, w, bot),
+           _rect_shape('A1端牆', 'headwall', 0.0, bot, hw, clr), _rect_shape('A2端牆', 'headwall', w - hw, bot, hw, clr)]
+    for i in range(1, int(geo['cells'])):
+        out.append(_rect_shape(f'P{i}中隔板', 'midwall', hw + i * cell + (i - 1) * mw, bot, mw, clr))
+    return out
+
+
+def side_support_shapes(plan_model, side: str, *, girder_code: str, girder_h: float, abut, abut_af_blocks, pier) -> list[ComponentShape]:
+    """側視圖兩端支承：橋台側面、帽梁、墩柱、支承，與看得到的防落（懸臂端；被主梁遮住的虛線防落不列入）。x、z 同側視圖標註。"""
+    from .abutment import abutment_side_af_rect, clip_polygon_y_min
+    from .pier import pier_side_af_spans, side_view_face
+    if plan_model is None:
+        return []
+    span_l = max(3.0, float(plan_model.span_length_m or 15.0))
+    y0, y1 = float(plan_model.girder_y0_m or 0.0), float(plan_model.girder_y1_m or span_l)
+    face = side_view_face(plan_model, side, girder_code)
+    girders = sorted(plan_model.girders or [], key=lambda g: g.center_x)
+    want = girder_code.lstrip('0123456789')
+    g_no = next((i for i, g in enumerate(girders, 1) if g.code.lstrip('0123456789') == want), 1 if side == 'left' else len(girders))
+    d_h = float(plan_model.height_m or 0.0) if plan_model.enabled else -1.0
+    out: list[ComponentShape] = []
+
+    def place(poly, at_start: bool):
+        """poly 為自 A1 端起算的里程；右側視圖自 A2 端量起。"""
+        return [(x if side == 'left' else span_l - x, z) for x, z in poly]
+
+    def box(code, kind, xa, xb, z, h, at_start):
+        (px0, _z), (px1, _z2) = place([(xa, z), (xb, z)], at_start)
+        out.append(_rect_shape(code, kind, min(px0, px1), z, abs(px1 - px0), h))
+
+    for at_start, support in ((True, plan_model.start_support), (False, plan_model.end_support)):
+        name = str(support).split()[-1]
+        sgn = 1.0 if at_start else -1.0
+        if str(support).startswith('橋台') and abut is not None:
+            end = y0 if at_start else y1
+
+            def X(lx, _e=end, _s=sgn):
+                return _e - _s * (lx - abut.seat_w)
+            gb = abut.girder_bottom_y
+            poly = place([(X(x), y - gb) for x, y in clip_polygon_y_min(abut.profile(), max(0.0, abut.break_y))], at_start)
+            area = round(polygon_area(poly), 4)
+            out.append(ComponentShape(code=f'{name}橋台', kind='abutment_side', poly=poly, area=area, formula=f'{area:.2f}m²', label=f'{name} 橋台側面'))
+            br = abut.bearing_rect()
+            if br is not None and g_no:
+                box(f'{name}支承-{g_no}', 'bearing', X(br[0]), X(br[0] + br[2]), br[1] - gb, br[3], at_start)
+            af = abutment_side_af_rect(abut, abut_af_blocks, d_h, face)
+            if af is not None and not af[4] and girder_h > 0:
+                no = next(b.no for b in abut_af_blocks if b.position == f'{face}_cant')
+                box(f'{name}防落-{no}', 'anti_fall', X(af[0]), X(af[0] + af[2]), af[1] - gb, af[3], at_start)
+        elif pier is not None and not str(support).startswith('橋台'):
+            c = 0.0 if at_start else span_l
+            cap = float((plan_model.start_cap_m if at_start else plan_model.end_cap_m) or 0.0) or 0.6
+            z = -pier.bearing_height_m
+            caps = pier.side_caps(cap)
+            top_half = caps[0][0] if caps else cap
+            for part, (half, h) in zip(('上帽梁', '下帽梁') if pier.cap_split else ('帽梁',), caps):
+                box(f'{name}{part}', 'cap', c - half, c + half, z - h, h, at_start)
+                z -= h
+            for xa, xb in pier.side_shafts(None if pier.cap_split else cap):
+                box(f'{name}墩柱', 'shaft', c + xa, c + xb, z - pier.pier_height_m, pier.pier_height_m, at_start)
+            af = pier_side_af_spans(pier, plan_model, face, girder_h, top_half)
+            if af is not None and not af[2]:
+                no = next(b.no for b in pier.anti_fall_blocks if b.position == f'{face}_cant')
+                xo = c + sgn * top_half
+                box(f'{name}防落-{no}', 'anti_fall', xo - sgn * af[0], xo, -pier.bearing_height_m, af[1], at_start)
+    return out
+
+
 # ── 平面圖（下構）──────────────────────────────────────────────────
 
 def plan_component_shapes(plan_model, girder_h: float = 0.0) -> list[ComponentShape]:
@@ -231,6 +394,10 @@ def plan_component_shapes(plan_model, girder_h: float = 0.0) -> list[ComponentSh
         b0, b1 = gy0, gy1
     bot_len = b1 - b0
     g_h = max(0.0, float(girder_h or 0.0))
+    fw, sl = float(getattr(plan_model, 'full_width_m', 0.0) or 0.0), float(getattr(plan_model, 'span_length_m', 0.0) or 0.0)
+    for support, y_a, y_b in ((getattr(plan_model, 'start_support', ''), 0.0, gy0), (getattr(plan_model, 'end_support', ''), gy1, sl)):
+        if str(support).startswith('橋台') and y_b - y_a > 0.02 and fw > 0:      # 背牆頂
+            out.append(_rect_shape(f'{str(support).split()[-1]}橋台', 'abutment_plan', 0.0, y_a, fw, y_b - y_a))
     for g in getattr(plan_model, 'girders', None) or []:
         w = float(g.x_right - g.x_left)
         area = w * bot_len + 2.0 * g_h * g_len

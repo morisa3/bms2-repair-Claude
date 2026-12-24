@@ -619,7 +619,8 @@ def draw_abutment_in_section(
         p.setBrush(AF_FILL)
         p.setPen(QPen(AF_EDGE, 1.3))
         margin = 0.0 if hug else 0.05 * scale
-        first = None
+        p_af = p.font()
+        p_af.setPixelSize(10)
         for b in af_blocks:
             bx1 = origin_x + float(b.x_left) * scale
             bx2 = origin_x + float(b.x_right) * scale
@@ -633,10 +634,7 @@ def draw_abutment_in_section(
                 continue
             bh = min(float(b.height), cap_h) * scale
             p.drawRect(QRectF(bx1, seat_y - bh, bx2 - bx1, bh))
-            if first is None:
-                first = QRectF(bx1, seat_y - bh, bx2 - bx1, bh)
-        if first is not None:
-            draw_label_in_block(p, first, '防落', AF_EDGE)
+            draw_anti_fall_tag(p, QRectF(bx1, seat_y - bh, bx2 - bx1, bh), f'{label[:2]}-{b.no}' if label[:1] == 'A' else '防落', p_af)
     if girder_labels:
         p.setFont(QFont('Microsoft JhengHei', 8, QFont.Weight.Bold))
         fm = QFontMetrics(p.font())
@@ -644,6 +642,20 @@ def draw_abutment_in_section(
         for (gl, gr), txt in zip(spans, girder_labels):
             tw = fm.horizontalAdvance(txt)
             p.drawText(QPointF((gl + gr) / 2.0 - tw / 2.0, seat_y + fm.ascent() + 3), txt)
+    p.restore()
+
+
+def draw_anti_fall_tag(p: QPainter, r: QRectF, text: str, font: QFont, color: QColor = AF_EDGE):
+    """防落編號（A1-1、P1-2）：放得下寫在塊內，否則置中寫在上方。"""
+    p.save()
+    p.setFont(font)
+    p.setPen(color)
+    fm = QFontMetrics(font)
+    tw = fm.horizontalAdvance(text)
+    if r.width() >= tw + 2 and r.height() >= fm.ascent():
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+    else:
+        p.drawText(QPointF(r.center().x() - tw / 2.0, r.top() - 3), text)
     p.restore()
 
 

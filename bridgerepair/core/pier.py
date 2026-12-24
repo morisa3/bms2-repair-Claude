@@ -103,6 +103,7 @@ class AntiFallBlock:
     uses_default_slab_width: bool = False
     clear_gap_m: float | None = None
     exceeds_gap: bool = False
+    no: int = 0               # 編號：與主梁相同，由 A1 往 A2 看自左起算（A1-1、P1-2…），圖面左右對調時不變
 
 
 @dataclass
@@ -626,6 +627,8 @@ def compute_pier_model(
         sec, girders, warnings, has_af=has_af, inner_af_on=inner_af_on, uses_def_w=uses_def_w, inner_w=inner_w,
         inner_h=inner_h, lc_on=lc_on, lc_w=lc_w, lc_h=lc_h, rc_on=rc_on, rc_w=rc_w, rc_h=rc_h,
         inner_l=inner_l, lc_l=lc_l, rc_l=rc_l, cap_lo=max(0.0, cap_x_left), cap_hi=min(full_w, cap_x_left + cap_w))
+    for i, b in enumerate(sorted(af_blocks, key=lambda b: b.center_x), 1):
+        b.no = i
     if af_blocks and max(b.length for b in af_blocks) > cap_short + 0.005:
         warnings.append(f'防落側面長 ({fmt_num(max(b.length for b in af_blocks), 2)}m) 大於帽梁短邊投影 ({fmt_num(cap_short, 2)}m)')
 

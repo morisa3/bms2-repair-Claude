@@ -15,7 +15,7 @@ from ..core.pier import (
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
 from ..core.section import KIND_PCI, SectionModel, fmt_num, pci_end_outline_points
-from .abutment_canvas import draw_break_line, draw_vbreak_line
+from .abutment_canvas import draw_anti_fall_tag, draw_break_line, draw_vbreak_line
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
 from .canvas_common import (
     _AF_EDGE,
@@ -133,13 +133,38 @@ class PierElevationCanvas(QWidget):
             out.append(g)
         return sorted(out, key=lambda g: float(g.get('center_x_m') or 0.0))
 
-    def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0, cant_diaphs=None):
+    def component_shapes(self):
+        """目前橋墩立面圖可點選的構件：帽梁、墩柱、基礎、防落、支承，與該側橋跨的主梁、端隔梁、橋面板。"""
+        from ..core.component_pick import deck_shapes, pier_shapes, section_component_shapes, shift_shapes
+        if not self._face or getattr(self, '_af_cap_h', None) is None:
+            return []
+        pm = self._pier
+        out = pier_shapes(pm, self._face[0], af_cap_h=self._af_cap_h, back=self.is_back)
+        foot = 0.55 if pm.has_footing and not pm.break_h_on else 0.0
+        z0 = foot + (min(pm.pier_height_m, pm.break_h_m) if pm.break_h_on else pm.pier_height_m) \
+            + (pm.cap_height_m if pm.has_cap_beam else 0.0) + pm.bearing_height_m
+        span, g_h = pier_face_info(*self._face)[0], self._girder_h_world
+        girders = [(float(g['center_x_m']) - max(0.18, float(g.get('width_m') or 0.35)) / 2.0,
+                    float(g['center_x_m']) + max(0.18, float(g.get('width_m') or 0.35)) / 2.0, str(g.get('label') or '')) for g in self.drawn_girders()]
+        upper = section_component_shapes(girders=girders, girder_h=g_h, diaphragm_h=self._diaph_h, tags=self._diaph_tags,
+                                         cants=self._cant_diaphs, span_no=span)
+        deck_t = self._sec.deck_thickness if self._sec.deck_thickness > 0 else 0.25
+        upper += deck_shapes(full_w=pm.full_width_m, span_no=span, z0=g_h, deck_t=deck_t, rail_w=0.0, rail_h=0.0)
+        return out + shift_shapes(upper, z0)
+
+    def detect_component(self, x: float, y: float, w: float, h: float) -> str:
+        from ..core.component_pick import detect_shape_code
+        return detect_shape_code(self.component_shapes(), x, y, w, h)
+
+    def set_models(self, sec: SectionModel, pier: PierModel, *, diaphragm_h_m: float = -1.0, cant_diaphs=None, diaphragm_tags=None):
         self._sec = sec
         self._pier = pier.mirrored() if self.is_back else pier
         self._diaph_h = float(diaphragm_h_m)        # <0＝無頭尾橫隔梁
+        self._diaph_tags = list(diaphragm_tags or [])
         self._cant_diaphs = list(cant_diaphs or [])  # 懸臂隔梁 [(x0, x1, tip_at_left, tip_m)]（梯形）
         if self.is_back:
             fw = pier.full_width_m
+            self._diaph_tags = [(fw - x1, fw - x0, code) for x0, x1, code in reversed(self._diaph_tags)]
             self._cant_diaphs = [(fw - x1, fw - x0, not left, tip) for x0, x1, left, tip in self._cant_diaphs]
         self.update()
 
@@ -311,6 +336,7 @@ class PierElevationCanvas(QWidget):
             p.drawText(QRectF(gx0 - 10, g_top, gw_px + 20, max(12.0, gh * scale)),
                        Qt.AlignmentFlag.AlignCenter, str(g.get('label') or ''))
         st.af_cap_h, st.cut_px = af_cap_h, cut_px
+        self._af_cap_h, self._girder_h_world = af_cap_h, girder_h        # 點選構件／自動判讀用
 
     def _pier_draw_bearings_and_shafts(self, p, rect, st):
         """2.～3. 支承墊、墩身與樁排架式橫繫梁。"""
@@ -459,10 +485,12 @@ class PierElevationCanvas(QWidget):
 
                 # 標籤（第一處梁間防落與每個懸臂端防落標註 W×H，避免過密重疊）
                 show_tag = (blk.position != 'inner') or (not inner_annotated)
+                if not show_tag and self._face:
+                    draw_anti_fall_tag(p, brect, f'P{self._face[0]}-{blk.no}', QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold), edge_c)
                 if show_tag:
                     if blk.position == 'inner':
                         inner_annotated = True
-                    tag = f'{fmt_num(blk.width, 2)}×{fmt_num(min(blk.height, af_cap_h), 2)}'
+                    tag = (f'P{self._face[0]}-{blk.no} ' if self._face else '') + f'{fmt_num(blk.width, 2)}×{fmt_num(min(blk.height, af_cap_h), 2)}'
                     p.setFont(QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold))
                     p.setPen(edge_c)
                     fm = QFontMetrics(p.font())

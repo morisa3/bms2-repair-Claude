@@ -1206,7 +1206,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         cants = end_cantilever_diaphragms(plan, at_start=back)
         self.pier_canvas.set_face(no, back, max(2, pier.span_count))
         self.pier_canvas.set_models(self._pier_sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0,
-                                    cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants])
+                                    cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants],
+                                    diaphragm_tags=end_diaphragm_tags(plan, at_start=back))
 
     def set_pier_model(self, sec: SectionModel, pier: PierModel, *, plan_of=None):
         """plan_of(跨號)：取得該跨平面模型（橋墩正／背面分屬前後兩跨）。"""
@@ -2013,6 +2014,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         sec_grp = self._section_group()
         self.bridge_canvas.set_component_span(self._section_component_span())
         self.bridge_canvas.overlay.component_detector = self.bridge_canvas.detect_component
+        self.bridge_canvas.overlay.below_m = float(self._abut_model.clearance) if sec_grp and getattr(self, '_abut_model', None) else 0.0
+        self.pier_canvas.overlay.component_detector = self.pier_canvas.detect_component
         self.bridge_canvas.overlay.snap_edges_provider = self._section_snap_edges
         self.pier_canvas.overlay.snap_edges_provider = self._pier_snap_edges
         self.bridge_canvas.overlay.set_context(

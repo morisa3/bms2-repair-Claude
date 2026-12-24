@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import (
     PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     REPAIR_TYPE_REBAR, REPAIR_TYPES, DefectAnnotation, ExtensionLine, auto_merge_same_defects, callout_group_key,
-    PART_BOTTOM_SLAB, detect_plan_component, extract_rebar_targets, merge_annotations_leader, mirror_annotation,
+    PART_BOTTOM_SLAB, detect_plan_component, detect_upper_component, extract_rebar_targets, refresh_abut_group, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, shares_callout, side_note_on_plan, summary_text, synced_output_group, unit_of, unmerge_annotations_leader,
 )
 from ..core.leader_layout import is_horizontal
@@ -74,9 +74,10 @@ class AnnotationActionsMixin:
         self.ann_pick_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
         self.ann_pick_btn.setToolTip(
             '點選構件位置，自動帶入該構件的範圍與面積並拉線標註：\n'
-            '• 橫斷面（顯示橋台）：梯形懸臂隔梁＝(隔梁高＋端部高)/2×寬、梁間頭尾隔梁、主梁\n'
+            '• 橋台立面圖：梯形懸臂隔梁＝(隔梁高＋端部高)/2×寬、梁間頭尾隔梁、主梁、橋台、背牆、防落、支承\n'
+            '• 橋墩立面圖：帽梁、墩柱、基礎、防落、支承\n'
             '• 平面圖（下構）：主梁＝底面（扣除兩端 B2 支承範圍）＋兩側面（全長，含 B2）、橫隔梁、橋面板\n'
-            '• 橋跨側視圖／主梁兩側視圖：主梁側面、橋面板端緣、護欄外側面\n'
+            '• 橋跨側視圖／主梁兩側視圖：主梁側面、橋面板端緣、護欄外側面、橋台、橋墩、看得到的防落\n'
             '標註框移動或縮放後改回一般框面積計算（Esc／右鍵取消點選）')
         self.ann_pick_btn.clicked.connect(self.start_component_pick)
 
@@ -541,6 +542,7 @@ class AnnotationActionsMixin:
                     new_id=next_annotation_id(self._annotations),
                     plan_model=plan_m,
                 )
+                self._redetect(m_ann)
                 self._annotations.append(m_ann)
                 created.append(m_ann)
             self._selected_ann_ids = [a.id for a in created]
@@ -552,6 +554,7 @@ class AnnotationActionsMixin:
                     a, axis=axis, axis_pos=pos, ref_width_m=ref_w, ref_height_m=ref_h,
                     new_id=a.id, plan_model=plan_m,
                 )
+                self._redetect(m_ann)
                 repl[a.id] = m_ann
                 created.append(m_ann)
             self._annotations = [repl.get(a.id, a) for a in self._annotations]
@@ -719,8 +722,10 @@ class AnnotationActionsMixin:
                 code = detect_plan_component(self._plan_model, dup.x, dup.y, dup.width, dup.height, self._plan_part())
                 if code:
                     dup.component_code = code
+                refresh_abut_group(dup, self._plan_model)
             else:
                 dup.update_auto_side(ref_w)
+                self._redetect(dup)
             self._annotations.append(dup)
             created.append(dup)
         self._selected_ann_ids = [a.id for a in created]
@@ -830,7 +835,7 @@ class AnnotationActionsMixin:
                     deterioration=new.deterioration,
                     method=new.method,
                     note=new.note,
-                    output_group=synced_output_group(a, new),
+                    output_group=synced_output_group(a, new, self._plan_model),
                     leader_side=new.leader_side,
                     leader_dx=new.leader_dx,
                     leader_dy=new.leader_dy,
@@ -881,7 +886,7 @@ class AnnotationActionsMixin:
             span_l = max(3.0, float(self._plan_model.span_length_m or 15.0))
             x = round(max(0.0, (ref_w - w) / 2.0), 2)
             y = round(max(0.0, (span_l - h) / 2.0), 2)
-            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else '橋面／護欄(上構)'
+            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else detect_upper_component(self._plan_model, x, w)
             side = ''
         else:
             x = round(max(0.0, min(ref_w - w, 0.8)), 2)
@@ -889,6 +894,9 @@ class AnnotationActionsMixin:
             comp = target['code'] if target else ''
             if not comp and v == VIEW_SECTION and hasattr(self, 'bridge_canvas'):
                 comp = self.bridge_canvas.detect_component(x, y, w, h)
+            if not comp and v in PIER_VIEWS:
+                y = self._new_pier_y(x, w, h)
+                comp = self.pier_canvas.detect_component(x, y, w, h)
             if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
                 x, y, h = self._new_side_box(v, w, h, keep_h=bool(target))
                 comp = comp or self._side_canvas_and_zoom('right' if v == VIEW_SIDE_RIGHT else 'left')[0].detect_component(x, y, w, h)
@@ -918,7 +926,7 @@ class AnnotationActionsMixin:
             side=side,
             target_no=(target['target_no'] if target else next_target_no(self._annotations)),
             der_id=(target['der_id'] if target else ''),
-            component_code=side_gcode or comp or (target['code'] if target else ''),
+            component_code=comp or side_gcode or (target['code'] if target else ''),
             location_text=loc_default,
             output_group=out_grp,
             note='',
@@ -926,6 +934,7 @@ class AnnotationActionsMixin:
             unit=unit_of(rtype),
             depth_m=float((target or {}).get('depth') or 0.0),
         )
+        refresh_abut_group(ann, self._plan_model)
         self._annotations.append(ann)
         self._selected_ann_id = ann.id
         self._selected_ann_ids = [ann.id]
@@ -936,6 +945,24 @@ class AnnotationActionsMixin:
         self.ann_panel.setVisible(True)
         self.annotations_changed.emit(list(self._annotations))
         return ann
+
+    def _redetect(self, ann: DefectAnnotation):
+        """橫斷面、橋墩、側視圖標註改變位置後（數值輸入、複製、鏡像）重新判讀構件；判讀不到時保留原編號。"""
+        if ann.view in PLAN_VIEWS or ann.view != self._current_view_kind():
+            return
+        ov = self._active_overlay()
+        code = ov.component_detector(ann.x, ann.y, ann.width, ann.height) if ov is not None and ov.component_detector else ''
+        if code:
+            ann.component_code = code
+            refresh_abut_group(ann)
+
+    def _new_pier_y(self, x: float, w: float, h: float) -> float:
+        """橋墩立面圖新標註的高度：帽梁中央（沒有帽梁時為墩柱中段）。"""
+        cap = next((s for s in self.pier_canvas.component_shapes() if s.kind == 'cap'), None)
+        if cap is None:
+            return 0.40
+        _x, y0, _w, ch = cap.bbox()
+        return round(max(0.0, y0 + ch - min(ch, h)), 2)
 
     def _side_view_center_x(self, side: str) -> float | None:
         """側視圖目前可見範圍中央的世界座標 x（放大捲動後新標註才會出現在眼前）。"""
@@ -1066,7 +1093,7 @@ class AnnotationActionsMixin:
             if abs(x - src.x) < 0.05 and abs(y - src.y) < 0.05:
                 x = round(max(0.0, (ref_w - w) / 2.0), 2)
                 y = round(max(0.0, (span_l - h) / 2.0), 2)
-            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else '橋面／護欄(上構)'
+            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else detect_upper_component(self._plan_model, x, w)
             side = ''
         else:
             x = round(min(max(0.0, src.x + 0.6), max(0.0, ref_w - w)), 2)
@@ -1123,10 +1150,12 @@ class AnnotationActionsMixin:
             canvas = self._side_canvas_and_zoom(side)[0]
             g_h = self._effective_girder_height()
             return side_component_shapes(
-                self._plan_model, side, girder_code=canvas.detect_component(0.0, 0.0, 0.1, 0.02, self._side_girder_code()), girder_h=g_h,
-                deck_t=float(self._model.deck_thickness or 0.25), rail_h=float(self._model.railing_height or 0.85) if canvas.show_railing() else 0.0)
+                self._plan_model, side, girder_code=self._side_girder_code() or canvas.outer_girder_code(), girder_h=g_h,
+                deck_t=float(self._model.deck_thickness or 0.25), rail_h=float(self._model.railing_height or 0.85) if canvas.show_railing() else 0.0) + canvas.support_shapes(self._side_girder_code())
         if view == VIEW_SECTION:
             return self.bridge_canvas.component_shapes()
+        if view in PIER_VIEWS:
+            return self.pier_canvas.component_shapes()
         if view == VIEW_PLAN:
             return plan_component_shapes(self._plan_model, self._effective_girder_height())
         return []
@@ -1135,8 +1164,8 @@ class AnnotationActionsMixin:
         v = self._current_view_kind()
         if v in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             self._leave_full_bridge(self._active_side())
-        elif v not in (VIEW_SECTION, VIEW_PLAN):
-            QMessageBox.information(self, '點選構件', '點選構件目前支援「橫斷面圖」、「橋面板平面圖（下構）」、「橋跨側視圖」與「主梁兩側視圖」。')
+        elif v == VIEW_PLAN_UPPER:
+            QMessageBox.information(self, '點選構件', '上構平面圖（路面＋護欄）不支援點選構件，請切換到下構平面圖、立面圖或側視圖。')
             return
         if not self._component_shapes_for(v):
             QMessageBox.information(self, '點選構件', '此圖面目前沒有可點選的構件（請確認主梁／橫隔梁資料）。')
@@ -1168,14 +1197,13 @@ class AnnotationActionsMixin:
         if shp is None:
             from PySide6.QtGui import QCursor
             from PySide6.QtWidgets import QToolTip
-            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁、橋面板或護欄上；Esc／右鍵取消）')
+            QToolTip.showText(QCursor.pos(), '此位置沒有可點選的構件（請點在主梁、橫隔梁、橋面板、護欄、橋台、橋墩或防落上；Esc／右鍵取消）')
             self.start_component_pick()        # 點空時保留點選模式，不必重按按鈕
             return
         ann = self.add_rebar_annotation(view=v, repair_type=self.ann_type_box.currentData())
         apply_shape(ann, shp)
-        if shp.kind == 'rail_side':
-            ann.component_code, ann.location_text = '', ann.location_text or '護欄外側面'
-        if v == VIEW_SECTION:
+        refresh_abut_group(ann, self._plan_model)
+        if v == VIEW_SECTION or v in PIER_VIEWS:
             ann.update_auto_side(self._ref_width_for_view(v))
         self._sync_overlays()
         self._refresh_ann_summary()
@@ -1451,6 +1479,9 @@ class AnnotationActionsMixin:
                 code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height, self._plan_part())
                 if code:
                     ann.component_code = code
+                    refresh_abut_group(ann, self._plan_model)
+            else:
+                ann.component_code = detect_upper_component(self._plan_model, ann.x, ann.width) or ann.component_code
         else:
             sd = str(self.ann_side_box.currentData() or 'L')
             ann.side = sd
@@ -1459,6 +1490,7 @@ class AnnotationActionsMixin:
                 ann.x = round(ref_w - ann.width - val, 2)
             else:
                 ann.x = val
+            self._redetect(ann)
         self.ann_area_lbl.setText(f'= {ann.quantity_detail_text()}')
         self._refresh_ann_summary()
         self._sync_overlays()

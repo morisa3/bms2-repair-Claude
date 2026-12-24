@@ -127,7 +127,7 @@ def test_pick_component_on_side_view(sd):
     sd.start_component_pick()
     c = sd.side_canvas
     QTest.mouseClick(c, Qt.LeftButton, pos=c.overlay.transform().to_px(10, 2.3).toPoint())
-    assert sd._annotations[-1].location_text == '護欄外側面' and sd._annotations[-1].component_code == ''
+    assert sd._annotations[-1].component_code == 'S3-L護欄' and sd._annotations[-1].location_text == ''
 
 
 def test_dxf_side_tags_and_single_plan_callout(tmp_path):

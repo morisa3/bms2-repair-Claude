@@ -22,7 +22,7 @@ from ..core.annotations import (
     VIEW_SECTION, mirror_flow_direction, normalize_flow_direction,
 )
 from ..core.abutment import AbutmentModel
-from ..core.pier import mirror_blocks_x
+from ..core.pier import girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_BOX_CULVERT, KIND_CONCRETE_BOX, KIND_PCI, KIND_SOLID_SLAB,
     KIND_STEEL_BOX, KIND_STEEL_I, KIND_T_GIRDER,
@@ -670,20 +670,43 @@ class _BridgeCrossSectionCanvas(QWidget):
         return mirror_flow_direction(self._flow_dir) if self.is_mirrored else self._flow_dir
 
     def component_shapes(self):
-        """目前橫斷面可點選的構件外形（主梁；顯示橋台時另含頭尾橫隔梁與梯形懸臂隔梁）。"""
-        from ..core.component_pick import section_component_shapes
+        """目前橫斷面可點選的構件外形：主梁、橋面板、護欄；顯示橋台時另含頭尾橫隔梁、橋台、背牆、防落與支承；箱涵為頂底板與牆。"""
+        from ..core.component_pick import abutment_shapes, culvert_shapes, deck_shapes, section_component_shapes
+        m = self._model
+        if m.is_culvert:
+            return culvert_shapes(culvert_geometry(m))
+        view, fw = self.view_model(), float(m.full_width or 0.0)
         girders = list(getattr(self, '_girders_world', []) or [])
-        if not girders:
+        g_h = float(getattr(self, '_girder_h_world', 0.0) or 0.0) if girders else 0.0
+        if m.is_widened:                        # 擴建斷面：各段主梁（編號依各段設定）
+            flat = [g for g in view.flat_girders_cad() if float(g.get('height_m') or 0.0) > 0]
+            girders = [(float(g['center_x_m']) - float(g.get('width_m') or 0.35) / 2.0,
+                        float(g['center_x_m']) + float(g.get('width_m') or 0.35) / 2.0, str(g.get('label') or '')) for g in flat]
+            g_h = max((float(g['height_m']) for g in flat), default=0.0)
+        if fw <= 0:
             return []
-        shown = self.abutment_shown()
-        return section_component_shapes(
-            girders=girders, girder_h=float(getattr(self, '_girder_h_world', 0.0) or 0.0),
-            diaphragm_h=(float(getattr(self, '_diaph_h', 0.0)) if shown else -1.0),
+        shown, span = self.abutment_shown(), int(getattr(self, '_comp_span', 1) or 1)
+        d_h = float(getattr(self, '_diaph_h', 0.0)) if shown else -1.0
+        out = section_component_shapes(
+            girders=girders, girder_h=g_h, diaphragm_h=d_h,
             tags=self._view_tags() if shown else [],
             cants=self._view_cants() if shown else [],
-            span_no=int(getattr(self, '_comp_span', 1) or 1),
-            faces=list(getattr(self, '_faces_world', []) or []),
-        )
+            span_no=span,
+            faces=[] if m.is_widened else list(getattr(self, '_faces_world', []) or []),
+        ) if girders else []
+        deck_t = m.deck_thickness if m.deck_thickness > 0 else 0.20
+        out += deck_shapes(full_w=fw, span_no=span, z0=g_h, deck_t=deck_t,
+                           rail_w=m.railing_width if m.railing_width >= 0.12 else min(0.35, fw * 0.05),
+                           rail_h=(m.railing_height if m.railing_height > 0 else 0.85) if self.show_railing() else 0.0,
+                           mirrored=self.is_mirrored)
+        if shown:
+            flat = view.flat_girders_cad() if girders else []
+            d_used = (d_h if d_h > 0 else 0.0) if len(flat) >= 2 else 0.0
+            out += abutment_shapes(
+                self._abut, getattr(self, '_abut_label', '') or 'A1', full_w=fw, girder_h=g_h,
+                bearings=[(float(g['center_x_m']), girder_bottom_width_m(m, g) * (1.0 if g.get('kind') == KIND_PCI else 0.7)) for g in flat],
+                blocks=self._view_af_blocks(), af_cap_h=max_anti_fall_height(g_h, self._abut.bearing_h, d_used), mirrored=self.is_mirrored)
+        return out
 
     def detect_component(self, x: float, y: float, w: float, h: float) -> str:
         from ..core.component_pick import detect_shape_code
@@ -954,7 +977,7 @@ class _BridgeCrossSectionCanvas(QWidget):
                 p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=deck_bot_y + g_h * scale,
                 deck_bot_y=deck_bot_y, scale=scale,
                 girder_spans_px=[(cx - gw_half, cx + gw_half) for cx in girder_centers_x],
-                af_blocks=self._view_af_blocks(), stage='front', diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
+                af_blocks=self._view_af_blocks(), stage='front', label=self._abut_text(), diaphragm_h_m=getattr(self, '_diaph_h', 0.0),
                 girder_labels=list(m.girder_labels[:len(girder_centers_x)]),
                 bottom_spans_px=bot_spans, diaphragm_tags_px=self._tags_px(origin_x, scale),
             )
@@ -1347,7 +1370,7 @@ class _BridgeCrossSectionCanvas(QWidget):
             draw_abutment_in_section(
                 p, abut, origin_x=origin_x, full_w=full_w, girder_bot_y=max_bot_y,
                 deck_bot_y=deck_top_y + max_deck * scale, scale=scale, girder_spans_px=all_spans,
-                girder_bottoms_px=all_bots, af_blocks=self._view_af_blocks(), stage='front',
+                girder_bottoms_px=all_bots, af_blocks=self._view_af_blocks(), stage='front', label=self._abut_text(),
                 diaphragm_h_m=getattr(self, '_diaph_h', 0.0), girder_labels=all_labels,
                 bottom_spans_px=all_bot_spans if all_pci else None,
                 diaphragm_tags_px=self._tags_px(origin_x, scale),

@@ -30,6 +30,8 @@ from ..core.annotations import (
     DEFAULT_TEXTS,
     REPAIR_TYPE_CLEAN,
     REPAIR_TYPES,
+    SECTION_ABUT_GROUPS,
+    VIEW_SECTION,
     UNIT_BRIDGE,
     UNIT_EACH,
     UNIT_M,
@@ -37,6 +39,7 @@ from ..core.annotations import (
     UNIT_M3,
     VIEW_PLAN,
     DefectAnnotation,
+    abut_group_of,
     allowed_wrap_sides,
     plan_diaphragm_of,
     wrap_side_labels,
@@ -47,13 +50,15 @@ from ..core.annotations import (
     normalize_repair_type,
     parse_photo_caption,
     shares_callout,
+    shown_group,
+    stored_group,
     side_note_on_plan,
     side_notes_for_plan,
     squash,
     unit_of,
 )
 
-PRESET_GROUPS = ('橋面板', '主梁', '橫隔梁', '護欄', '橋墩', '橋台', '支承', '伸縮縫')
+PRESET_GROUPS = ('橋面板', '主梁', '橫隔梁', '護欄', '橋墩', 'A1橋台', 'A2橋台', '支承', '伸縮縫')
 
 
 class _BreakableTextEdit(QPlainTextEdit):
@@ -192,9 +197,9 @@ class AnnotationNoteDialog(QDialog):
         self.group_box = QComboBox()
         self.group_box.setEditable(True)
         self.group_box.addItem('')
-        for g in list(dict.fromkeys(list(groups or []) + list(PRESET_GROUPS))):
+        for g in list(dict.fromkeys([g for g in (groups or []) if g not in SECTION_ABUT_GROUPS] + list(PRESET_GROUPS))):
             self.group_box.addItem(g)
-        self.group_box.setCurrentText(ann.output_group)
+        self.group_box.setCurrentText(shown_group(ann.view, ann.output_group) or (abut_group_of(ann, self._plan_model) if ann.view != VIEW_SECTION else ''))
         self.group_box.setToolTip('輸出分組：空白＝畫在預設圖面；填入分組名稱（例 橋面板、橫隔梁）後，出圖排版的圖面清單會多出\n'
                                   '「橋面板修復平面示意圖」等可另外插入的同一張圖，只畫該分組的缺失。相同名稱＝合併輸出，不同名稱＝分開輸出')
         form.addRow('輸出分組', self.group_box)
@@ -577,7 +582,7 @@ class AnnotationNoteDialog(QDialog):
             target_no=self.no_edit.text().strip(),
             repair_type=rtype,
             unit=str(self.unit_box.currentData() or unit_of(rtype)),
-            output_group=self.group_box.currentText().strip(),
+            output_group=stored_group(self._orig.view, self.group_box.currentText()),
             location_text=loc_text,
             location_auto=loc_auto,
             deterioration=self._own_text(self.det_edit),

@@ -84,20 +84,46 @@ class SideElevationCanvas(QWidget):
         return sec.girder_height if sec.girder_height > 0 else 0.90
 
     def detect_component(self, x: float, y: float, w: float, h: float, girder_code: str = '') -> str:
-        """側視圖構件判讀：標註中心落在主梁高度範圍（世界座標 y＝0 為主梁底）時回傳主梁編號。
+        """側視圖構件判讀：防落（看得到者）、支承、橋台、橋墩優先，其次主梁；全橋外側另含橋面板端緣與護欄。
+
+        標註中心落在主梁高度範圍（世界座標 y＝0 為主梁底）時回傳主梁編號。
 
         指定單根主梁時回傳該主梁；全橋外側時依視圖方向取最外側主梁——左側視圖＝G1（例 1G1）、
-        右側視圖＝最後一根（例 1G5）。橋面板／護欄範圍或無主梁（實心版）回傳空字串。
+        右側視圖＝最後一根（例 1G5）。全橋模式的橋面板／護欄範圍、只看單根主梁時的梁頂以上回傳空字串。
         """
+        from ..core.component_pick import shape_at
         g_h = self._girder_h()
-        if g_h <= 0.02 or (y + h / 2.0) >= g_h:
+        cx, cz = x + w / 2.0, y + h / 2.0
+        hit = shape_at(self.support_shapes(girder_code), cx, cz)
+        if hit is not None:
+            return hit.code
+        if cz >= g_h:
+            if girder_code or self._plan is None or len(self._full_bridge_spans) >= 2:
+                return ''
+            edge = f'S{max(1, int(self._plan.span_index or 1))}-{"L" if self._side == "left" else "R"}'
+            deck_t = self._sec.deck_thickness if self._sec.deck_thickness > 0 else 0.25
+            return edge if cz < g_h + deck_t else f'{edge}護欄'
+        if g_h <= 0.02 or cz < 0:
             return ''
         if girder_code:
             return girder_code
+        return self.outer_girder_code()
+
+    def outer_girder_code(self) -> str:
+        """從本側看得到的最外側主梁編號。"""
         girders = sorted(getattr(self._plan, 'girders', None) or [], key=lambda g: g.center_x)
         if not girders:
             return ''
         return (girders[0] if self._side == 'left' else girders[-1]).code
+
+    def support_shapes(self, girder_code: str = '') -> list:
+        """兩端支承可點選的構件（橋台側面、帽梁、墩柱、支承、看得到的防落）；全橋模式不提供。"""
+        from ..core.component_pick import side_support_shapes
+        if len(self._full_bridge_spans) >= 2:
+            return []
+        return side_support_shapes(self._plan, self._side, girder_code=girder_code, girder_h=self._girder_h(),
+                                   abut=getattr(self, '_abut', None), abut_af_blocks=getattr(self, '_abut_af_blocks', []),
+                                   pier=getattr(self, '_pier', None))
 
     def set_models(self, sec: SectionModel, plan: DeckPlanModel):
         self._sec = sec

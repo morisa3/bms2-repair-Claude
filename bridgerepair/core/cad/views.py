@@ -530,7 +530,15 @@ def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: 
         for b in af_blocks:
             _rect(msp, ox + float(b.x_left), seat_y, float(b.x_right) - float(b.x_left),
                   min(float(b.height), cap), layer='3')
+            _anti_fall_tag(msp, f'{label[:2]}-{b.no}', ox + b.x_left, seat_y, b.x_right - b.x_left, min(float(b.height), cap), k)
     return girder_bot_y - break_y
+
+
+def _anti_fall_tag(msp, text: str, x: float, y: float, w: float, h: float, k: float):
+    """防落編號（A1-1、P1-2）：放得下寫在塊內，否則寫在上方。"""
+    th = 0.2 * k
+    inside = w >= th * 0.8 * len(text) and h >= th * 1.2
+    _add_text(msp, text, x + w / 2.0, y + h / 2.0 if inside else y + h + 0.6 * th, th, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
 
 
 ABUT_ELEV_SPAN_EXT_M = 1.4      # 橋台立面圖：跨徑側顯示的主梁長度（m，至少）
@@ -950,6 +958,8 @@ def _draw_pier_elevation(
         _rect_cut(msp, ox + br.center_x - br.width / 2.0, y_cap_top, br.width, br.height, x_max=xm, layer='4')
     for af in pier.anti_fall_blocks:
         _rect_cut(msp, ox + af.x_left, y_cap_top, af.x_right - af.x_left, af.height, x_max=xm, layer='3')
+        if xm is None or ox + af.x_right <= xm:
+            _anti_fall_tag(msp, f'P{pier_no}-{af.no}', ox + af.x_left, y_cap_top, af.x_right - af.x_left, af.height, k)
     if xm is not None:
         in_shaft = any(ox + sh.x_left < xm < ox + sh.x_right for sh in pier.shafts)
         _vbreak(msp, xm, y_foot_top if in_shaft else y_cap_bot, y_cap_top + 0.6, amp)

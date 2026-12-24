@@ -649,6 +649,49 @@ def plan_lower_text(parts) -> str:
     return '＋'.join('隔梁' if p == PART_DIAPHRAGM else p for p in parts) or PART_SLAB
 
 
+ABUT_GROUPS = ('A1橋台', 'A2橋台')      # 橋台缺失的輸出分組（橋台本體、橋台的防落與支承、靠橋台的端隔梁）
+_ABUT_CODE_RE = re.compile(r'^(A[12])(橋台|防落|支承)')
+
+
+def abut_group_of(ann, plan_model=None) -> str:
+    """標註所屬的橋台分組：A1橋台／A2橋台；不屬於橋台者為空字串。端隔梁需有該跨平面模型才能判斷是否靠橋台。"""
+    code = str(getattr(ann, 'component_code', '') or '').strip()
+    m = _ABUT_CODE_RE.match(code)
+    if m:
+        return f'{m[1]}橋台'
+    if ann.view != VIEW_PLAN or plan_model is None or not _DIAPHRAGM_CODE_RE.match(code) or ann.span_index != plan_model.span_index:
+        return ''
+    d = next((d for d in plan_model.diaphragms or [] if d.code == code and d.is_end), None)
+    if d is None:
+        return ''
+    support = str(plan_model.start_support if d.y_ratio <= 0.5 else plan_model.end_support)
+    return next((g for g in ABUT_GROUPS if support.startswith('橋台') and support.endswith(g[:2])), '')
+
+
+def refresh_abut_group(ann, plan_model=None) -> None:
+    """構件判讀後更新橋台分組；使用者指定的其他分組不動，離開橋台構件時取消。橫斷面以 A1／A2 圖面區分，不在此處理。"""
+    if ann.view not in (VIEW_PLAN, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
+        return
+    cur, new = ann.output_group.strip(), abut_group_of(ann, plan_model)
+    if new and cur in ('', '橋台', *ABUT_GROUPS):
+        ann.output_group = new
+    elif not new and cur in ABUT_GROUPS:
+        ann.output_group = ''
+
+
+def shown_group(view: str, group: str) -> str:
+    """輸出分組在備註視窗的顯示名稱：橋台立面圖的 A1／A2 寫成 A1橋台／A2橋台。"""
+    return f'{group}橋台' if view == VIEW_SECTION and group in SECTION_ABUT_GROUPS else group
+
+
+def stored_group(view: str, text: str) -> str:
+    """備註視窗輸入的輸出分組 → 存檔值；只寫 A1／A2 也視為橋台。"""
+    g = str(text or '').strip()
+    if view == VIEW_SECTION:
+        return g[:2] if g in ABUT_GROUPS else g
+    return f'{g}橋台' if g in SECTION_ABUT_GROUPS else g
+
+
 def plan_part_of(ann, parts) -> str:
     """下構平面圖標註屬於哪一張構件圖面：輸出分組已指定構件者優先，其次依構件編碼。"""
     if not parts:
@@ -804,11 +847,18 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
     """依修補框中心點自動判讀所屬平面構件編碼（橫隔梁 → 主梁 → 橋面板）。
 
     part＝目前的構件圖面：只在該構件中找，框在構件外時取最近的一個。
+    梁端以外（背牆、橋頭）為 A1橋台／A2橋台。
     """
     if plan_model is None:
         return ''
     cx = x + w / 2.0
     cy = y + h / 2.0
+    if not part:
+        for beyond, support in ((cy < float(plan_model.girder_y0_m or 0.0) - 1e-6, plan_model.start_support),
+                                (cy > float(plan_model.girder_y1_m or plan_model.span_length_m) + 1e-6, plan_model.end_support)):
+            g = next((g for g in ABUT_GROUPS if str(support).startswith('橋台') and str(support).endswith(g[:2])), '')
+            if beyond and g:
+                return g
 
     def gap(v: float, lo: float, hi: float) -> float:
         return max(lo - v, v - hi, 0.0)
@@ -842,6 +892,17 @@ def detect_plan_component(plan_model: DeckPlanModel | None, x: float, y: float, 
     if part == PART_SLAB and plan_model.slab_panels:
         return min(plan_model.slab_panels, key=lambda s: gap(cx, s.x0, s.x1) + gap(cy, s.y0_m, s.y1_m)).code
     return ''
+
+
+def detect_upper_component(plan_model: DeckPlanModel | None, x: float, w: float) -> str:
+    """上構平面圖：框中心在護欄寬度內＝S1-L護欄／S1-R護欄，其餘＝S1橋面。"""
+    if plan_model is None:
+        return ''
+    cx, s = x + w / 2.0, f'S{max(1, int(plan_model.span_index or 1))}'
+    rail = max(0.0, float(plan_model.railing_width_m or 0.0))
+    if cx <= rail:
+        return f'{s}-L護欄'
+    return f'{s}-R護欄' if cx >= float(plan_model.full_width_m or 0.0) - rail else f'{s}橋面'
 
 
 def dimension_chains(anns: list['DefectAnnotation'], ref_width_m: float, ref_height_m: float = 0.0) -> dict:
@@ -1103,8 +1164,10 @@ def shares_callout(a: 'DefectAnnotation', b: 'DefectAnnotation') -> bool:
     return a.span_index == b.span_index and home(a) == home(b) and callout_group_key(a) == callout_group_key(b)
 
 
-def synced_output_group(ann: 'DefectAnnotation', new: 'DefectAnnotation') -> str:
-    """備註同步時 ann 的輸出分組：平面圖與側視圖各自分組；單根主梁的分組不套到其他主梁。"""
+def synced_output_group(ann: 'DefectAnnotation', new: 'DefectAnnotation', plan_model=None) -> str:
+    """備註同步時 ann 的輸出分組：平面圖與側視圖各自分組；單根主梁、橋台的分組不套到其他構件。"""
+    if abut_group_of(ann, plan_model) != abut_group_of(new, plan_model):
+        return ann.output_group
     if (ann.view == VIEW_PLAN) != (new.view == VIEW_PLAN):
         return ann.output_group
     if is_girder_group(new.output_group) and ann.component_code.strip() != new.output_group.strip():
@@ -1409,7 +1472,7 @@ def mirror_annotation(
         if detected:
             comp = detected
 
-    return replace(
+    out = replace(
         ann,
         id=new_id,
         x=nx,
@@ -1426,6 +1489,8 @@ def mirror_annotation(
         leader_line={},
         leader_ok=[],           # 位置已改變，說明文字需重新確認
     )
+    refresh_abut_group(out, plan_model)
+    return out
 
 
 def flip_annotation_x(ann: DefectAnnotation, ref_width_m: float) -> None:

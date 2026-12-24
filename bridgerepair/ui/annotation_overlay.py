@@ -36,6 +36,8 @@ from ..core.annotations import (
     on_pier,
     DefectAnnotation,
     detect_plan_component,
+    detect_upper_component,
+    refresh_abut_group,
     plan_part_of,
     side_ann_tag,
     side_group_match,
@@ -216,6 +218,7 @@ class InteractiveAnnotationOverlay(QObject):
         self.reserved_tags: list[QRectF] = []   # 側視圖：已畫出的彎折側面標示，其他標示避開
         self._group_filter: str | None = None   # None=全部, ''=未分組, '1G2'=僅顯示該主梁/分組
         self._group_exclude: frozenset[str] = frozenset()   # 不顯示的分組（例 橫斷面未顯示橋台時排除 A1／A2）
+        self.below_m = 0.0                     # 原點以下仍有構件的深度（橋台立面圖：主梁底到地面）
         self.component_detector = None          # 非平面圖的構件自動判讀 callable(x, y, w, h) -> code
         self.snap_edges_provider = None         # 非平面圖的構件邊緣線提供者 callable() -> (x_edges, y_edges)
         self._active_snap_guides: tuple[float | None, float | None] = (None, None)  # 拖曳／縮放當下吸附到的 (x, y) 導引線
@@ -374,10 +377,9 @@ class InteractiveAnnotationOverlay(QObject):
     def view_kind(self, v: str):
         self._view_kind = v
 
-    @staticmethod
-    def _outer_margin(tf: WorldTransform) -> tuple[float, float]:
+    def _outer_margin(self, tf: WorldTransform) -> tuple[float, float]:
         """允許標註移出橋梁本體邊界外（如翼牆／橋頭木本植生）的世界座標容許外距 (m)。"""
-        return max(3.5, tf.max_x_m * 0.40), max(3.5, tf.max_y_m * 0.40)
+        return max(3.5, tf.max_x_m * 0.40), max(3.5, tf.max_y_m * 0.40, self.below_m + 0.5)
 
     def start_mirror_mode(self, *, keep_source: bool = True):
         """進入 CAD 兩點指定鏡像軸模式（點選 1、2 點並即時預覽鏡像結果，Esc 或右鍵取消）。"""
@@ -477,6 +479,10 @@ class InteractiveAnnotationOverlay(QObject):
             code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height, self._plan_part)
             if code:
                 ann.component_code = code
+                refresh_abut_group(ann, self._plan_model)
+            return
+        if ann.view == 'plan_upper':
+            ann.component_code = detect_upper_component(self._plan_model, ann.x, ann.width) or ann.component_code
             return
         if self.component_detector is not None and ann.view == self._view_kind:
             try:
@@ -485,6 +491,7 @@ class InteractiveAnnotationOverlay(QObject):
                 code = ''
             if code:
                 ann.component_code = code
+                refresh_abut_group(ann)
         ann.update_auto_side(tf.max_x_m)
 
     def _snap_line_point(self, pos: QPointF, *, ortho_from: tuple[float, float] | None = None,

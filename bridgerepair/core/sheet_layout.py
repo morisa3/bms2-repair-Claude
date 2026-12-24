@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .annotations import PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, side_out_group
+from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, side_out_group
 from .folders import BASIC, atomic_write_json
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -992,7 +992,7 @@ def output_groups_of(annotations) -> list[tuple[str, int, str]]:
 
 def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) -> str:
     """輸出分組圖面的圖名（依個人出圖習慣，例「橋面板修復平面示意圖」「P1橋墩修復立面示意圖」）。"""
-    s = f'S{max(1, ref)}' if span_count >= 2 and not is_girder_group(group) else ''      # 主梁編號 3G2 已含跨號
+    s = f'S{max(1, ref)}' if span_count >= 2 and not is_girder_group(group) and group not in ABUT_GROUPS else ''      # 橋台 A1／A2 不分跨；主梁編號 3G2 已含跨號
     if kind == BLOCK_PLAN_LOWER:
         return f'{s}{group}修復平面示意圖'
     if kind == BLOCK_PLAN_UPPER:

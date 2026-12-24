@@ -2555,14 +2555,14 @@ def test_v226_side_girder_code_span_labels_layout_list_and_compact_header(tmp_pa
     assert any('第 2 跨 P1→P2' in t for t in labels)
     assert any('第 3 跨 P2→A2' in t for t in labels)
 
-    # 2. 側視圖：主梁高度範圍內＝最外側主梁（左 G1、右 G5），橋面板／護欄範圍不判讀；指定主梁時用該主梁
+    # 2. 側視圖：主梁高度範圍內＝最外側主梁（左 G1、右 G5），橋面板／護欄範圍＝S2-L、S2-L護欄；指定主梁時用該主梁
     sd.span_box.setCurrentIndex(sd.span_box.findData(2))
     pump(10)
     left, right = sd.side_canvas, sd.side_canvas_right
     assert left._side == 'left' and right._side == 'right'
     assert left.detect_component(2.0, 0.2, 1.0, 0.4) == '2G1'
     assert right.detect_component(2.0, 0.2, 1.0, 0.4) == '2G5'
-    assert left.detect_component(2.0, 1.1, 1.0, 0.4) == ''
+    assert left.detect_component(2.0, 1.1, 1.0, 0.4) == 'S2-L護欄' and left.detect_component(2.0, 1.1, 1.0, 0.4, '2G3') == ''
     assert left.detect_component(2.0, 0.2, 1.0, 0.4, '2G3') == '2G3'
     from bridgerepair.ui.section_diagram import TAB_SIDE
     sd.show_tab(TAB_SIDE)
