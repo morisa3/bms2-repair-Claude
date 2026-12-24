@@ -246,6 +246,14 @@ def test_main_window_offline(tmp_path, profile):
         here = window.current
         other_bridge = next(b for b in window.bridges if window.folder_of(b) is None)
         window._run_zwcad_export(scale=100, layout_plan=sd.sheet_layout(), sheet_no=7, open_folder=False)
+        comp = sd.layout_composer                                               # v7.40 剛匯出的圖頁內容與預覽一致，改動後才提醒
+        comp.refresh_cad_preview()
+        assert comp._exported and [c.digest for c in comp._checks] == comp._exported and comp.page_state(0) != 'changed'
+        blk = sd.sheet_layout().blocks_on_page(0)[0]
+        blk.x += 0.5
+        comp.refresh_cad_preview()
+        assert comp._checks[0].digest != comp._exported[0]
+        blk.x -= 0.5
         with mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=True):
             rows = window.export_bridges([other_bridge, here])
         assert [r.state for r in rows][0] == cea.FAIL and rows[1].state in (cea.OK, cea.WARN)

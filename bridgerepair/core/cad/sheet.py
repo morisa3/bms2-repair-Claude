@@ -99,6 +99,7 @@ from .views import (
     detail_section_height,
 )
 from . import _state
+from .page_check import FRAME_OWNER
 
 
 def _dynamic_general_note(anns: list[DefectAnnotation]) -> str:
@@ -481,6 +482,9 @@ class _SheetBuilder:
     def build(self) -> dict:
         """依原本順序繪製全部區塊（順序影響 DXF 圖元先後，請勿任意調整）。"""
         # ── 繪製各頁標準圖框（S-1、S-1a…，對齊 乾淨圖框.dxf 79.4×55.4）──
+        _state.OWNERS.clear()
+        _state.IMAGES_OUT.clear()
+        self._own(FRAME_OWNER)
         _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no)
         # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
         _state.ANN_DRAWN.clear()
@@ -498,6 +502,7 @@ class _SheetBuilder:
         self.draw_abutment_elevations()
         self.draw_piers()
         self.draw_side_views()
+        self._own(None)
         self.draw_projection_lines()
         self.draw_cross_view_callouts()
         self.draw_notes()
@@ -515,10 +520,19 @@ class _SheetBuilder:
             'photo_issues': self.photo_issues,
         }
 
+    def _own(self, blk):
+        """之後畫進模型空間的圖元屬於 blk（排版區塊；None＝跨視圖共用），供跨圖面重疊檢查。"""
+        page = int(getattr(blk, 'page', -1))
+        _state.OWNERS.append((len(self.msp), getattr(blk, 'id', blk), page))
+
     def _place_image(self, src: Path, box: tuple[float, float, float, float]) -> bool:
         """另存出圖用照片副本並內嵌 IMAGE（img_dir=None 的預覽模式不放圖）。"""
         block_name, doc, img_dir, img_seq = self.block_name, self.doc, self.img_dir, self.img_seq
         msp, photo_issues, stamp = self.msp, self.photo_issues, self.stamp
+        try:
+            _state.IMAGES_OUT.append((_state.OWNERS[-1][2], src.name, src.stat().st_size))
+        except OSError:
+            pass
         if img_dir is None:
             return False
         img_seq[0] += 1
@@ -591,6 +605,7 @@ class _SheetBuilder:
         cross_skip_plan, doc, drawn_horiz_plans, excel_values = self.cross_skip_plan, self.doc, self.drawn_horiz_plans, self.excel_values
         full_w = self.full_w
         k, msp, scale, span_len = self.k, self.msp, self.scale, self.span_len
+        self._own(blk)
         bx, by = active_plan.block_model_origin(blk)
         rot = int(blk.rotation or 0) % 360
         cs = max(0.05, min(5.0, float(getattr(blk, 'custom_scale', 1.0) or 1.0)))
@@ -790,6 +805,7 @@ class _SheetBuilder:
         loc_img, msp = self.loc_img, self.msp
         blk_loc = active_plan.block_of(BLOCK_LOCATION)
         if include_location and (blk_loc is None or blk_loc.visible):
+            self._own(blk_loc)
             bx, by = active_plan.block_model_origin(blk_loc) if blk_loc else (3.60 * k, active_plan.sheet_height_m - 20.13 * k)
             loc_w = round(BASE_LOC_W_M * k, 2)
             loc_h = round(BASE_LOC_H_M * k, 2)
@@ -832,6 +848,7 @@ class _SheetBuilder:
                 if ph is None:
                     continue
                 used_files.add(str(ph.get('filename') or ''))
+                self._own(blk_ph)
                 bx, by = active_plan.block_model_origin(blk_ph)
                 pw = round(BASE_PHOTO_W_M * k, 2)
                 ph_h = round(BASE_PHOTO_H_M * k, 2)
@@ -871,6 +888,7 @@ class _SheetBuilder:
 
         # ── Zone 3b: 橋面板平面圖（下構：主梁＋橫隔梁，支援 0°/90°/180°/270° 旋轉與非等比縮放；預力 I 梁依構件分組切換 GBF／GTF）──
         if not active_plan.blocks_of(BLOCK_PLAN_LOWER):
+            self._own(None)
             fb_flange = infer_pci_flange_mode('', [a for a in anns if a.view == VIEW_PLAN and a.span_index == 1])
             fd_lo, off_lo = self._flow_for(None, False)
             _draw_deck_plan(msp, self._plan_of(1, pci_flange=fb_flange), 20.0 * k, active_plan.title_bar_h_m + 2.2 * k, anns, scale=scale, k=k,
@@ -1035,6 +1053,7 @@ class _SheetBuilder:
         k, scale, sec = self.k, self.scale, self.sec
         blk_sec = active_plan.block_of(BLOCK_SECTION)
         if blk_sec is None or blk_sec.visible:
+            self._own(blk_sec)
             bx, by = active_plan.block_model_origin(blk_sec) if blk_sec else (2.2 * k, active_plan.title_bar_h_m + 2.2 * k)
             self._place_scaled(
                 f'{block_name}-SECTION', blk_sec, bx + 1.2 * k, by + 1.6 * k,
@@ -1045,6 +1064,7 @@ class _SheetBuilder:
                 ),
             )
         for blk_sg in [b for b in active_plan.blocks_of(BLOCK_SECTION) if b.visible and b.group]:
+            self._own(blk_sg)
             bx, by = active_plan.block_model_origin(blk_sg)
             self._place_scaled(
                 f'{block_name}-SECTION{self._gid(blk_sg)}', blk_sg, bx + 1.2 * k, by + 1.6 * k,
@@ -1061,6 +1081,7 @@ class _SheetBuilder:
         sec = self.sec
         blk_det = active_plan.block_of(BLOCK_SECTION_DETAIL)
         if blk_det is not None and blk_det.visible:
+            self._own(blk_det)
             bx, by = active_plan.block_model_origin(blk_det)
             g_top = detail_section_height(sec) * DETAIL_MAG   # 主梁底到護欄頂（放大後）
             h_g_cm, h_s_cm = sync_detail_wrap_heights_cm(anns, active_plan.detail_h_girder_cm, active_plan.detail_h_slab_cm)
@@ -1083,6 +1104,7 @@ class _SheetBuilder:
             drawing = drawing_from_layout(d_key, sec, pm, active_plan, bends, annotation_slab_width(anns, pm))
             if drawing is None:
                 continue
+            self._own(blk)
             bx, by = active_plan.block_model_origin(blk)
             cs = max(0.2, min(5.0, float(blk.custom_scale or 1.0)))
             self._place_scaled(
@@ -1097,6 +1119,7 @@ class _SheetBuilder:
         blk_qt = active_plan.block_of(BLOCK_QTY_TABLE)
         if blk_qt is None or not blk_qt.visible:
             return
+        self._own(blk_qt)
         bx, by = active_plan.block_model_origin(blk_qt)
         self._place_scaled(
             f'{self.block_base}_QTY_TABLE', blk_qt, bx + 0.4 * k, by + 1.8 * k,
@@ -1120,6 +1143,7 @@ class _SheetBuilder:
                 ends = [d for d in pm_a.diaphragms if d.is_end]
                 d_h = max((d.height_m for d in ends), default=0.0) if ends else -1.0
                 cants = end_cantilever_diaphragms(pm_a, at_start=(a_no == 1))
+                self._own(blk_a)
                 bx, by = active_plan.block_model_origin(blk_a)
                 depth = abut.clearance + max(0.0, abut.break_h)
                 abut_anns = [a for a in anns if a.view == VIEW_SECTION and a.output_group == f'A{a_no}']
@@ -1150,6 +1174,7 @@ class _SheetBuilder:
             d_h = float(ends[0].height_m or 0.0) if ends else -1.0
             d_t = max(0.15, float(ends[0].thickness_m or 0.30)) if ends else 0.30
             min_x, _max_x, bot_y, _top_y = abutment_elevation_extent(abut)
+            self._own(blk_a)
             bx, by = active_plan.block_model_origin(blk_a)
             side = 3.4 * k if not abut.dim_flip else 2.0 * k
             _draw_abutment_elevation(msp, abut, bx + side - min_x * DETAIL_MAG, by + 2.2 * k - bot_y * DETAIL_MAG,
@@ -1165,9 +1190,11 @@ class _SheetBuilder:
         if pier is not None:
             pier_blocks = [b for kd in PIER_KINDS for b in active_plan.blocks_of(kd) if b.visible and b.ref_no < span_count]
             if not any(active_plan.blocks_of(kd) for kd in PIER_KINDS):
+                self._own(None)
                 _draw_pier_elevation(msp, pier, 36.0 * k + 1.2 * k, active_plan.title_bar_h_m + 3.6 * k, anns,
                                      scale=scale, k=k, flow_direction=flow_dir, ext_lines=ext_lines)
             for blk_pier in pier_blocks:
+                self._own(blk_pier)
                 bx, by = active_plan.block_model_origin(blk_pier)
                 self._place_scaled(
                     f'{block_name}-PIER_P{blk_pier.ref_no}{"B" if blk_pier.kind == BLOCK_PIER_BACK else ""}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
@@ -1185,6 +1212,7 @@ class _SheetBuilder:
         for kind, side in ((BLOCK_SIDE_LEFT, 'left'), (BLOCK_SIDE_RIGHT, 'right')):
             sv_key = VIEW_SIDE_LEFT if side == 'left' else VIEW_SIDE_RIGHT
             for blk_sd in self._visible_blocks(kind):
+                self._own(blk_sd)
                 bx, by = active_plan.block_model_origin(blk_sd)
                 sx, sy = bx + 2.4 * k, by + 2.8 * k
                 skip_s = cross_skip_side.get((blk_sd.page, blk_sd.ref_no, sv_key), set())
@@ -1289,6 +1317,7 @@ class _SheetBuilder:
         fit_notes_block(active_plan, 0, 0)
         blk_notes = active_plan.block_of(BLOCK_NOTES)
         if blk_notes is None or blk_notes.visible:
+            self._own(blk_notes)
             if blk_notes:
                 bx, by = active_plan.block_model_origin(blk_notes)
                 notes_w = blk_notes.width

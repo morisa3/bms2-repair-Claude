@@ -85,13 +85,15 @@ def used_images(data, plan: SheetLayoutPlan | None) -> list[Path]:
     return [p for p in out if p.is_file()]
 
 
-def record_export(folder: Path, dxf_path: Path, images: list[Path], options: dict | None = None) -> None:
+def record_export(folder: Path, dxf_path: Path, images: list[Path], options: dict | None = None,
+                  pages: list[str] | None = None) -> None:
     """匯出成功後記下當時的圖面內容與匯出設定（批次重新匯出時沿用）。"""
     atomic_write_json(Path(folder) / BASIC / STATE_FILE, {
         'exported_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'dxf': str(dxf_path),
         'options': options or {},
         'parts': drawing_parts(folder),
+        'pages': list(pages or []),
         'images': {str(p): _size(p) for p in images},
     })
 
@@ -99,6 +101,15 @@ def record_export(folder: Path, dxf_path: Path, images: list[Path], options: dic
 def last_export(folder: Path | None) -> dict:
     """上次匯出的紀錄（exported_at、options…）；6.10 以前匯出或從未匯出為空。"""
     return _read(Path(folder) / BASIC / STATE_FILE) if folder is not None else {}
+
+
+def exported_pages(folder: Path | None) -> list[str]:
+    """上次匯出時各圖頁的內容指紋；沒有紀錄，或匯出設定與排版預覽不同（另選比例、不含照片或位置圖）而無法比對時為空。"""
+    state = last_export(folder)
+    opt = state.get('options') or {}
+    if opt.get('scale') != opt.get('layout_scale') or not (opt.get('include_location', True) and opt.get('include_photos', True)):
+        return []
+    return [str(d) for d in state.get('pages') or []]
 
 
 def check(folder: Path | None) -> DxfStatus | None:

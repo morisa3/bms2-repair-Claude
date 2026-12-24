@@ -1,4 +1,4 @@
-"""匯出 DXF 前的檢查結果：沒有畫進任何圖面的缺失、超出圖框的文字、尚未儲存的基本資料。"""
+"""匯出 DXF 前的檢查結果：沒有畫進任何圖面的缺失、超出圖框的文字、跨圖面重疊、尚未儲存的基本資料。"""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QT
 from bridgefill.ui import theme
 from ..core.cad.callouts import auto_location_text
 from ..core.export_check import NO_TEXT, missing_annotations, missing_drawing_hint
+from ..core.sheet_layout import page_code
 from .annotation_list import drawing_name
 
 
@@ -21,30 +22,34 @@ def _location(ann, ref_width_of) -> str:
 @dataclass
 class ExportReport:
     missing: list = field(default_factory=list)     # [(標註, 原因)]
-    overflows: list[str] = field(default_factory=list)
-    layout: list[str] = field(default_factory=list)     # 圖塊重疊等預估問題：只隨其他問題一起列出
+    overflows: list = field(default_factory=list)   # [(頁, 問題)]，問題見 PageCheck.issues
+    overlaps: list = field(default_factory=list)    # 同上
     unsaved: bool = False
     ref_width_of: Callable[[str], float] = lambda _view: 0.0
 
     @property
     def needs_confirm(self) -> bool:
-        return bool(self.missing or self.overflows or self.unsaved)
+        return bool(self.missing or self.overflows or self.overlaps or self.unsaved)
 
 
 def build_report(anns, plan, doc, active, *, unsaved: bool = False, ref_width_of=lambda _view: 0.0) -> ExportReport:
     """doc、active：剛以目前內容建立的 DXF；漏畫與超框都依實際畫出的結果判斷。"""
     from ..core import cad_export
-    from ..core.sheet_layout import page_code
-    over = [f'{page_code(p)}：{o.get("label", "圖元")}{o.get("reason", "超出圖框")}'
-            for p in range(active.page_count) for o in cad_export.audit_dxf_page_overflows(doc, active, p)]
-    return ExportReport(missing_annotations(anns), over, plan.check_issues(), unsaved, ref_width_of)
+    over, lap = [], []
+    for p, chk in enumerate(cad_export.check_pages(doc, active)):
+        n = len(chk.overflows)
+        items = [(p, i) for i in chk.issues()]
+        over += items[:n]
+        lap += items[n:]
+    return ExportReport(missing_annotations(anns), over, lap, unsaved, ref_width_of)
 
 
 class ExportCheckDialog(QDialog):
     def __init__(self, report: ExportReport, parent=None):
         super().__init__(parent)
         self.setWindowTitle('匯出前檢查')
-        self.resize(640, 430)
+        self.resize(720, 460)
+        self.jump: tuple | None = None          # 要前往的 (頁, 問題)
         lay = QVBoxLayout(self)
         n = len(report.missing)
         head = QLabel(f'有 {n} 處缺失不會完整出現在圖面上，請確認是否要補勾選圖面。' if n else '匯出前請確認以下項目。')
@@ -60,8 +65,13 @@ class ExportCheckDialog(QDialog):
         self._section(f'沒有出圖的缺失（{n}）', [
             (f'{a.target_no or "（未編號）"}　{"缺引線說明" if why == NO_TEXT else "未畫出"}', _location(a, report.ref_width_of), missing_drawing_hint(a, why, drawing_name(a)))
             for a, why in report.missing])
-        self._section(f'文字或圖面超出圖框（{len(report.overflows)}）', [(t, '', '') for t in report.overflows])
-        self._section(f'圖塊重疊或超出範圍（{len(report.layout)}）', [(t, '', '') for t in report.layout])
+        for head_text, rows in (('文字或圖面超出圖框', report.overflows), ('不同圖面互相重疊', report.overlaps)):
+            self._section(f'{head_text}（{len(rows)}）', [(f'{page_code(p)}：{i["text"].removeprefix("CAD實測：")}', '', '') for p, i in rows], rows)
+        self.tree.itemDoubleClicked.connect(self._on_double_click)
+        if report.overflows or report.overlaps:
+            tip = QLabel('連點兩下超框或重疊的項目，可直接前往該圖頁修改。')
+            tip.setStyleSheet('color:#64748b;')
+            lay.addWidget(tip)
         self._section('基本資料尚未儲存', [('圖面會採用畫面上的數值，但總表還沒更新', '', '')] if report.unsaved else [])
         btns = QDialogButtonBox()
         self.back_btn = btns.addButton('返回修改', QDialogButtonBox.ButtonRole.RejectRole)
@@ -72,7 +82,13 @@ class ExportCheckDialog(QDialog):
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
 
-    def _section(self, title: str, rows: list[tuple[str, str, str]]):
+    def _on_double_click(self, item: QTreeWidgetItem, _col: int):
+        hit = item.data(0, Qt.ItemDataRole.UserRole)
+        if hit is not None:
+            self.jump = hit
+            self.reject()
+
+    def _section(self, title: str, rows: list[tuple[str, str, str]], hits: list | None = None):
         if not rows:
             return
         top = QTreeWidgetItem(self.tree, [title])
@@ -81,8 +97,10 @@ class ExportCheckDialog(QDialog):
         font.setBold(True)
         top.setFont(0, font)
         top.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        for r in rows:
+        for n, r in enumerate(rows):
             it = QTreeWidgetItem(top, list(r))
+            if hits:
+                it.setData(0, Qt.ItemDataRole.UserRole, hits[n])
             it.setToolTip(0, r[0])
             if not any(r[1:]):
                 it.setFirstColumnSpanned(True)

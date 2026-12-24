@@ -8,10 +8,11 @@
 """
 from __future__ import annotations
 
+from html import escape
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPen, QShortcut
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QIcon, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QSpinBox,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSplitter,
     QVBoxLayout,
@@ -112,6 +114,23 @@ STANDARD_RATIOS = (50, 75, 100, 150, 200, 300)
 MIN_BLOCK_SCALE = 0.2         # DXF 縮放下限
 NTS_KINDS = (BLOCK_LOCAL_DETAIL, BLOCK_SECTION_DETAIL, BLOCK_QTY_TABLE)
 
+# 圖頁燈號：狀態 → (顏色, 說明)
+PAGE_BAD, PAGE_CHANGED, PAGE_OK, PAGE_WAIT, PAGE_EMPTY = 'bad', 'changed', 'ok', 'wait', 'empty'
+_LIGHTS = {PAGE_BAD: ('#dc2626', '有重疊或超出圖框'), PAGE_CHANGED: ('#f59e0b', '內容與上次匯出的 DXF 不同，需重新匯出'),
+           PAGE_OK: ('#16a34a', '沒有重疊或超出圖框'), PAGE_WAIT: ('#94a3b8', '檢查中…'), PAGE_EMPTY: ('#cbd5e1', '尚未插入圖面')}
+
+
+def _light_icon(state: str) -> QIcon:
+    pm = QPixmap(28, 28)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(_LIGHTS[state][0]))
+    p.drawEllipse(5, 5, 18, 18)
+    p.end()
+    return QIcon(pm)
+
 
 class SheetLayoutCanvas(QWidget):
     """單頁工程圖框互動拖曳畫布（Y 軸向上，原點為圖框左下角）。"""
@@ -146,6 +165,8 @@ class SheetLayoutCanvas(QWidget):
         self._drag_start_m = (0.0, 0.0)
         self._drag_delta_m = (0.0, 0.0)
         self._ghost: tuple | None = None            # 拖曳中（或等候重繪）的文字位置
+        self._measured_bad: set[str] | None = None  # 實際檢查有問題的圖塊；None＝沒有實測結果，改用預估外框
+        self._focus: list[tuple] = []               # 從問題清單點過來的位置（圖頁座標）
 
     def set_cad_preview(self, image: QImage | None, overflows: list[dict] | None = None, *, enabled: bool = False,
                         callouts: list[dict] | None = None):
@@ -153,6 +174,14 @@ class SheetLayoutCanvas(QWidget):
         self._cad_overflows = list(overflows or [])
         self._live_cad_enabled = bool(enabled and image is not None and not image.isNull())
         self.set_callouts(callouts if self._live_cad_enabled else None)
+        self.update()
+
+    def set_measured_bad(self, ids: set[str] | None):
+        self._measured_bad = ids
+        self.update()
+
+    def set_focus_rects(self, rects: list[tuple]):
+        self._focus = list(rects)
         self.update()
 
     def set_callouts(self, callouts: list[dict] | None):
@@ -226,6 +255,8 @@ class SheetLayoutCanvas(QWidget):
         return QRectF(p_tl.x(), p_tl.y(), bw * px_per_m, bh * px_per_m)
 
     def _bad_block_ids(self) -> set[str]:
+        if self._measured_bad is not None:
+            return self._measured_bad
         bad: set[str] = set()
         vis = self._plan.blocks_on_page(self._page)
         for b in vis:
@@ -256,6 +287,7 @@ class SheetLayoutCanvas(QWidget):
         self._paint_frames(p, rect, st)
         self._paint_blocks(p, rect, st)
         self._paint_cad_overflows(p, rect, st)
+        self._paint_focus(p, st)
         self._paint_callout_handles(p, st)
         self._paint_hint(p, rect, st)
 
@@ -449,14 +481,16 @@ class SheetLayoutCanvas(QWidget):
         has_live_cad, px_per_m, sheet_rect = st.has_live_cad, st.px_per_m, st.sheet_rect
         # 真實 CAD bbox 越界／壓框／壓到技師圖記警示紅框（由 audit_dxf_page_overflows 實測回報）
         if has_live_cad and self._cad_overflows:
-            for ov in self._cad_overflows:
-                ox0, oy0, ox1, oy1 = ov.get('rect') or (0, 0, 0, 0)
+            for ov, first, rect_m in [(ov, n == 0, r) for ov in self._cad_overflows for n, r in enumerate(ov.get('rects') or [ov['rect']])]:
+                ox0, oy0, ox1, oy1 = rect_m
                 ot_tl = self._model_to_screen(ox0, oy1, sheet_rect, px_per_m)
                 ot_br = self._model_to_screen(ox1, oy0, sheet_rect, px_per_m)
                 ovr = QRectF(ot_tl, ot_br).normalized().adjusted(-2, -2, 2, 2)
                 p.fillRect(ovr, QColor(220, 38, 38, 52))
                 p.setPen(QPen(QColor('#dc2626'), 2.0, Qt.PenStyle.SolidLine))
                 p.drawRect(ovr)
+                if not first:                   # 同一項的其他位置只畫框
+                    continue
                 warn_txt = f'⚠ {ov.get("reason") or "超界"}'
                 wf = QFont('Microsoft JhengHei', 7.0, QFont.Weight.Bold)
                 wfm = QFontMetricsF(wf)
@@ -469,6 +503,15 @@ class SheetLayoutCanvas(QWidget):
                 p.setPen(QColor('#ffffff'))
                 p.setFont(wf)
                 p.drawText(wpill, Qt.AlignmentFlag.AlignCenter, warn_txt)
+
+    def _paint_focus(self, p, st):
+        """從問題清單點過來的位置：外圍加粗框，點一下畫布即消失。"""
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for x0, y0, x1, y1 in self._focus:
+            box = QRectF(self._model_to_screen(x0, y1, st.sheet_rect, st.px_per_m),
+                         self._model_to_screen(x1, y0, st.sheet_rect, st.px_per_m)).adjusted(-8, -8, 8, 8)
+            p.setPen(QPen(QColor('#f59e0b'), 3.5))
+            p.drawRoundedRect(box, 6.0, 6.0)
 
     def _paint_callout_handles(self, p, st):
         """滑鼠移到引線文字上時顯示可拖曳外框；拖曳中顯示放開後的位置。"""
@@ -502,6 +545,7 @@ class SheetLayoutCanvas(QWidget):
         return None
 
     def mousePressEvent(self, event: QMouseEvent):
+        self.set_focus_rects([])
         if event.button() == Qt.MouseButton.RightButton:
             pos = event.position()
             rec = self._callout_at(pos)
@@ -639,6 +683,11 @@ class SheetLayoutComposer(QWidget):
         self._out_groups: list[tuple[str, int, str]] = []
         self._cad_source: dict | None = None
         self._cad_overflows: list[dict] = []
+        self._checks: list | None = None            # 各頁實測結果（cad_export.PageCheck）；None＝未開實圖預覽，改用預估
+        self._stale = False                         # 內容剛改過、實測結果還沒更新
+        self._issues: list[tuple[int, dict]] = []   # 狀態列列出的問題 [(頁, 問題)]
+        self._exported: list[str] = []              # 上次匯出時各頁的內容指紋
+        self._light_icons = {st: _light_icon(st) for st in _LIGHTS}
         self._cad_timer = QTimer(self)
         self._cad_timer.setSingleShot(True)
         self._cad_timer.setInterval(180)
@@ -789,7 +838,7 @@ class SheetLayoutComposer(QWidget):
 
         sl.addWidget(_head('① 出圖數量（圖頁）'))
         self.page_list = QListWidget()
-        self.page_list.setMaximumHeight(96)
+        self.page_list.setMaximumHeight(116)
         self.page_list.currentRowChanged.connect(self._on_page_row_changed)
         sl.addWidget(self.page_list)
         pr = QHBoxLayout()
@@ -858,6 +907,8 @@ class SheetLayoutComposer(QWidget):
         sf_lay.setContentsMargins(8, 3, 8, 3)
         self.status_lbl = QLabel('請選擇橋梁檢視出圖排版預覽')
         self.status_lbl.setWordWrap(True)
+        self.status_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.status_lbl.linkActivated.connect(self._on_issue_link)
         sf_lay.addWidget(self.status_lbl)
         right.addWidget(self.status_frame)
 
@@ -1025,12 +1076,12 @@ class SheetLayoutComposer(QWidget):
     def refresh_theme(self):
         self.canvas.update()
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
-            self._schedule_cad_preview(delay_ms=30)
+            self._schedule_cad_preview(delay_ms=30, changed=False)
 
     def showEvent(self, event):
         super().showEvent(event)
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
-            self._schedule_cad_preview(delay_ms=40)
+            self._schedule_cad_preview(delay_ms=40, changed=self._checks is None)
 
     def set_cad_preview_source(
         self,
@@ -1083,14 +1134,20 @@ class SheetLayoutComposer(QWidget):
         else:
             self._schedule_cad_preview()
 
-    def _schedule_cad_preview(self, delay_ms: int = 180):
+    def _schedule_cad_preview(self, delay_ms: int = 180, *, changed: bool = True):
         if self.canvas._ghost is None:          # 圖面即將重畫，舊的文字位置不再可拖曳
             self.canvas.set_callouts(None)
         if not self.live_cad_chk.isChecked() or self._cad_source is None:
             return
         if not self.isVisible():
+            if changed and self._checks is not None:
+                self._checks = None             # 顯示時會重新檢查
+                self._refresh_status()
             return
         self._cad_timer.start(max(20, int(delay_ms)))
+        if changed and not self._stale:
+            self._stale = True
+            self._refresh_status()
 
     def _on_cad_preview_timer(self):
         if self.isVisible():
@@ -1101,19 +1158,19 @@ class SheetLayoutComposer(QWidget):
         if on:
             self.refresh_cad_preview()
         else:
-            self._cad_overflows = []
+            self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
             self._refresh_status()
 
     def refresh_cad_preview(self) -> list[dict]:
         """立即於記憶體內建立真實 DXF、渲染目前圖頁實圖並以 ezdxf.bbox 檢核文字壓框與引線切邊。"""
         if not self.live_cad_chk.isChecked() or self._cad_source is None:
-            self._cad_overflows = []
+            self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
             self._refresh_status()
             return []
         try:
-            from ..core import cad_export
+            from ..core import cad_export, dxf_status
             from .cad_preview_render import render_dxf_page_image
 
             src = self._cad_source
@@ -1133,15 +1190,17 @@ class SheetLayoutComposer(QWidget):
                 include_photos=True,
                 layout_plan=self._plan,
             )
-            overflows = cad_export.audit_dxf_page_overflows(doc, active, self._page)
+            checks = cad_export.check_pages(doc, active)
+            cur = checks[min(self._page, len(checks) - 1)]
             cw = max(900, min(1600, int(self.canvas.width() * 1.35) if self.canvas.width() > 200 else 1200))
             ch = max(620, int(round(cw * (active.sheet_height_m / max(1.0, active.sheet_width_m)))))
             img = render_dxf_page_image(doc, active, self._page, cw, ch, dark=theme.is_dark())
-            self._cad_overflows = overflows
-            self.canvas.set_cad_preview(img, overflows, enabled=(img is not None),
+            self._cad_overflows, self._checks, self._stale = cur.overflows, checks, False
+            self._exported = dxf_status.exported_pages(getattr(src.get('data'), 'folder', None))
+            self.canvas.set_cad_preview(img, cur.overflows + cur.overlaps, enabled=(img is not None),
                                         callouts=cad_export.page_callouts(active, self._page))
         except Exception:
-            self._cad_overflows = []
+            self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
         self._refresh_status()
         return list(self._cad_overflows)
@@ -1449,17 +1508,90 @@ class SheetLayoutComposer(QWidget):
         self._schedule_cad_preview()
         self.layout_changed.emit(self._plan)
 
+    # ------------------------------------------------------------ 圖頁檢查與燈號
+    def _page_issues(self, i: int) -> list[dict]:
+        """該頁問題 [{text, rects, blocks}]；有實測結果時用實測，否則用圖塊預估外框。"""
+        if self._checks is not None:
+            return self._checks[i].issues() if i < len(self._checks) else []
+        tag = page_code(i)
+        return [{'text': t.removeprefix(tag), 'rects': [], 'blocks': ()} for t in page_issues(self._plan, i)]
+
+    def _is_waiting(self, i: int) -> bool:
+        return self._stale and (self._checks is None or i == self._page or len(self._checks) != self._plan.page_count)
+
+    def page_state(self, i: int) -> str:
+        if not self._plan.blocks_on_page(i):
+            return PAGE_EMPTY
+        if self._is_waiting(i):
+            return PAGE_WAIT
+        if self._page_issues(i):
+            return PAGE_BAD
+        if self._checks is not None and i < len(self._checks) and self._exported and self._checks[i].digest not in self._exported[i:i + 1]:
+            return PAGE_CHANGED
+        return PAGE_OK
+
     def _page_row_text(self, i: int) -> str:
-        n = len(self._plan.blocks_on_page(i))
-        return f'{page_code(i)}　{n} 張圖面'
+        n, state = len(self._plan.blocks_on_page(i)), self.page_state(i)
+        tail = {PAGE_BAD: f'　⚠ {len(self._page_issues(i))} 項', PAGE_CHANGED: '　需重新匯出', PAGE_WAIT: '　檢查中…'}.get(state, '')
+        return f'{page_code(i)}　{n} 張圖面{tail}'
+
+    def _page_row_tip(self, i: int) -> str:
+        state = self.page_state(i)
+        if state == PAGE_BAD:
+            est = '' if self._checks is not None else '（依預估外框，開啟「CAD 實圖預覽」可依實際圖面檢查）'
+            return f'{_LIGHTS[state][1]}{est}\n' + '\n'.join(f'・{x["text"]}' for x in self._page_issues(i))
+        return _LIGHTS[state][1]
+
+    def refresh_page_lights(self):
+        """重讀上次匯出的內容紀錄並更新圖頁燈號（匯出後呼叫）。"""
+        from ..core import dxf_status
+        self._exported = dxf_status.exported_pages(getattr((self._cad_source or {}).get('data'), 'folder', None))
+        self._update_page_rows()
+
+    def _update_page_rows(self):
+        self.page_list.blockSignals(True)
+        for i in range(self.page_list.count()):
+            it = self.page_list.item(i)
+            it.setText(self._page_row_text(i))
+            it.setIcon(self._light_icons[self.page_state(i)])
+            it.setToolTip(self._page_row_tip(i))
+        self.page_list.blockSignals(False)
+
+    def focus_issue(self, page: int, issue: dict):
+        """前往問題所在的圖頁，選取相關圖塊並框出位置。"""
+        if page != self._page:
+            self._select_page(page)
+        bid = next((b for b in issue.get('blocks') or () if any(x.id == b for x in self._plan.blocks)), '')
+        if bid:
+            self._selected_id = bid
+            self.canvas.set_selected_id(bid)
+            self._sync_block_inspector()
+        rects = list(issue.get('rects') or [])
+        self.canvas.set_focus_rects(rects)
+        if rects and self.canvas_zoom.zoom() > 1.0:
+            x0, y0, x1, y1 = rects[0]
+            c = self.canvas._model_to_screen((x0 + x1) / 2.0, (y0 + y1) / 2.0, *self.canvas._compute_transform(QRectF(self.canvas.rect())))
+            vp = self.canvas_zoom.viewport()
+            self.canvas_zoom.ensureVisible(int(self.canvas.x() + c.x()), int(self.canvas.y() + c.y()), vp.width() // 3, vp.height() // 3)
+
+    def _on_issue_link(self, href: str):
+        if href == 'more':
+            menu = QMenu(self)
+            for page, issue in self._issues:
+                menu.addAction(f'{page_code(page)}　{issue["text"]}'.replace('&', '&&')).triggered.connect(
+                    lambda _c=False, p=page, i=issue: self.focus_issue(p, i))
+            menu.exec(self.status_lbl.mapToGlobal(self.status_lbl.rect().bottomLeft()))
+        elif href.isdigit() and int(href) < len(self._issues):
+            self.focus_issue(*self._issues[int(href)])
 
     def _rebuild_page_combos(self):
         self.page_list.blockSignals(True)
         self.page_list.clear()
         for i in range(max(1, self._plan.page_count)):
-            self.page_list.addItem(QListWidgetItem(self._page_row_text(i)))
+            self.page_list.addItem(QListWidgetItem(page_code(i)))
         self.page_list.setCurrentRow(min(self._page, self.page_list.count() - 1))
         self.page_list.blockSignals(False)
+        self._update_page_rows()
         self.remove_page_btn.setEnabled(self._plan.page_count > 1)
         box = self.block_page_box
         box.blockSignals(True)
@@ -1501,7 +1633,7 @@ class SheetLayoutComposer(QWidget):
         self._sync_block_inspector()
         self._refresh_confirm_label()
         self._refresh_status()
-        self._schedule_cad_preview(delay_ms=30)
+        self._schedule_cad_preview(delay_ms=30, changed=False)
 
     def _on_page_row_changed(self, row: int):
         if self._syncing or row < 0:
@@ -1610,22 +1742,29 @@ class SheetLayoutComposer(QWidget):
             self._syncing = False
 
     def _refresh_status(self):
-        issues = list(self._plan.check_issues())
         p_tag = page_code(self._page)
-        for ov in self._cad_overflows:
-            issues.append(f'{p_tag} CAD實測：{ov.get("label", "圖元")}{ov.get("reason", "超界")}')
+        order = sorted(range(max(1, self._plan.page_count)), key=lambda i: i != self._page)      # 目前圖頁的問題列在最前面
+        self._issues = [(i, x) for i in order if not self._is_waiting(i) for x in self._page_issues(i)]
+        waiting = self._is_waiting(self._page)
+        live = self._checks is not None or waiting
+        self.canvas.set_measured_bad({b for i, x in self._issues if i == self._page for b in x['blocks']} if live else None)
+        self._update_page_rows()
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
-        if issues:
+        if waiting and not self._issues:
+            self.status_frame.setStyleSheet('QFrame{background:#f1f5f9; border:1px solid #94a3b8; border-radius:4px;}')
+            self.status_lbl.setStyleSheet('color:#475569; font-weight:bold; font-size:9pt; border:none;')
+            self.status_lbl.setText('圖面更新中，正在重新檢查重疊與超框…')
+        elif self._issues:
             self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
             self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
-            shown = '；'.join(issues[:3])
-            more = f'（另有 {len(issues) - 3} 項）' if len(issues) > 3 else ''
-            self.status_lbl.setText(f'⚠ {shown}{more} — 可拖曳、旋轉 90°、縮放比例或調整引線位置')
+            shown = '；'.join(f'<a href="{n}" style="color:#b91c1c;">{page_code(i)} {escape(x["text"])}</a>' for n, (i, x) in enumerate(self._issues[:3]))
+            more = f'　<a href="more" style="color:#b91c1c;">全部 {len(self._issues)} 項…</a>' if len(self._issues) > 3 else ''
+            self.status_lbl.setText(f'⚠ {shown}{more} — 點選項目可前往該處')
         else:
             self.status_frame.setStyleSheet('QFrame{background:#e7f6ea; border:1px solid #2e7d32; border-radius:4px;}')
             self.status_lbl.setStyleSheet('color:#166534; font-weight:bold; font-size:9pt; border:none;')
             ph_cnt = sum(1 for b in self._plan.blocks if b.kind == BLOCK_PHOTO and b.visible)
-            cad_ok = 'CAD 實圖無壓框／切邊' if self.canvas._live_cad_enabled else '排版空間充足'
+            cad_ok = 'CAD 實圖無壓框／切邊／重疊' if self.canvas._live_cad_enabled else '排版空間充足'
             self.status_lbl.setText(
                 f'✓ {cad_ok}｜目前 {p_tag}（共 {self._plan.page_count} 頁）｜'
                 f'比例 1:{self._plan.scale} 標準圖框 {sw:.1f}×{sh:.1f}m｜入圖照片 {ph_cnt} 張'

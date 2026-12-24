@@ -23,7 +23,21 @@ from ..workspace import BridgeData
 from . import _state
 from .constants import FRAME_LAYER, IMAGE_SUBDIR, LEGACY_ATTACH_SCR_NAME, NORTH_LAYER, PHOTO_LAYER, TEMPLATE_SCR_NAME
 from .primitives import _lisp_str, _wc_escape, frame_insert_point
+from .page_check import collect_pages, owner_at, page_digests, page_overlaps
 from .sheet import _build_dxf_document
+
+
+@dataclass
+class PageCheck:
+    """一張圖頁的檢查結果；每筆問題有 label、reason、rect、blocks（重疊另有 text、rects）。"""
+    overflows: list[dict]
+    overlaps: list[dict]
+    digest: str
+
+    def issues(self) -> list[dict]:
+        """[{text, rects, blocks}]，超框在前。"""
+        return ([{'text': f'CAD實測：{o["label"]}{o["reason"]}', 'rects': [o['rect']], 'blocks': o['blocks']} for o in self.overflows]
+                + [{'text': o['text'], 'rects': o['rects'], 'blocks': o['blocks']} for o in self.overlaps])
 
 
 @dataclass
@@ -42,6 +56,7 @@ class ExportResult:
     block_name: str = ''
     photo_issues: dict = field(default_factory=dict)   # 檔名 → 原始照片格式問題（已於出圖副本中修正）
     backup_export_dir: Path | None = None              # 設定維修資料夾時同步備份於程式端工作資料夾的路徑
+    page_checks: list[PageCheck] = field(default_factory=list)
     stale_images: list[Path] = field(default_factory=list)   # 刪不掉的舊照片副本（多為 CAD 開啟中占用）
 
 
@@ -164,28 +179,12 @@ def page_callouts(layout_plan: SheetLayoutPlan, page: int) -> list[dict]:
     return out
 
 
-def audit_dxf_page_overflows(
-    doc,
-    layout_plan: SheetLayoutPlan,
-    page: int,
-) -> list[dict]:
-    """以 ezdxf.bbox ＋ 標楷體 MTEXT 實算外接框檢核指定圖頁的真實文字壓框、引線切邊與技師圖記碰撞。
-
-    回傳清單每筆為：{'kind': 'text'|'leader'|'geometry', 'label': str, 'reason': str, 'rect': (x0, y0, x1, y1)}
-    座標為相對於該頁左下角 (0, 0) 之模型空間公尺座標。
-    """
+def _entity_boxes(doc) -> list[tuple[str, str, tuple, str | None]]:
+    """圖面各圖元的 (種類, 名稱, 模型空間外接框, 圖塊 id)，供各頁超框檢核共用。"""
     from ezdxf import bbox as _ezbbox
 
-    k = layout_plan.k
-    pox, poy = layout_plan.model_origin_of_page(page)
-    sh = layout_plan.sheet_height_m
-    dx0, dy0, dx1, dy1 = layout_plan.draw_rect
-    sx0, sy0, sx1, sy1 = layout_plan.pe_seal_rect
-    tol = 0.20 * k
-
-    raw_hits: list[dict] = []
-    msp = doc.modelspace()
-    for e in msp:
+    out = []
+    for i, e in enumerate(doc.modelspace()):
         layer = str(getattr(e.dxf, 'layer', '') or '')
         if layer in (FRAME_LAYER, 'TXT', PHOTO_LAYER, NORTH_LAYER):
             continue
@@ -223,7 +222,33 @@ def audit_dxf_page_overflows(
                 label = '旋轉／縮放圖說'
         if box is None:
             continue
+        out.append((kind, label, box, owner_at(i)[0]))
+    return out
 
+
+def audit_dxf_page_overflows(
+    doc,
+    layout_plan: SheetLayoutPlan,
+    page: int,
+) -> list[dict]:
+    """以 ezdxf.bbox ＋ 標楷體 MTEXT 實算外接框檢核指定圖頁的真實文字壓框、引線切邊與技師圖記碰撞。
+
+    回傳清單每筆為：{'kind': 'text'|'leader'|'geometry', 'label': str, 'reason': str, 'rect': (x0, y0, x1, y1)}
+    座標為相對於該頁左下角 (0, 0) 之模型空間公尺座標。
+    """
+    return _page_overflows(_entity_boxes(doc), layout_plan, page)
+
+
+def _page_overflows(boxes, layout_plan: SheetLayoutPlan, page: int) -> list[dict]:
+    k = layout_plan.k
+    pox, poy = layout_plan.model_origin_of_page(page)
+    sh = layout_plan.sheet_height_m
+    dx0, dy0, dx1, dy1 = layout_plan.draw_rect
+    sx0, sy0, sx1, sy1 = layout_plan.pe_seal_rect
+    tol = 0.20 * k
+
+    raw_hits: list[dict] = []
+    for kind, label, box, bid in boxes:
         # 僅納入屬於本頁的實體（Y 中心位於本頁範圍內）
         cy_m = (box[1] + box[3]) / 2.0
         if cy_m < poy - 4.0 * k or cy_m > poy + sh + 4.0 * k:
@@ -248,6 +273,7 @@ def audit_dxf_page_overflows(
                 'label': label,
                 'reason': '、'.join(reasons),
                 'rect': (round(lx0, 2), round(ly0, 2), round(lx1, 2), round(ly1, 2)),
+                'blocks': (bid,) if bid else (),
             })
 
     # 合併同類型且相鄰／重疊的警示框，避免單一越界圖元洗版
@@ -262,11 +288,19 @@ def audit_dxf_page_overflows(
             mx0, my0, mx1, my1 = m['rect']
             if x0 <= mx1 + pad_m and x1 >= mx0 - pad_m and y0 <= my1 + pad_m and y1 >= my0 - pad_m:
                 m['rect'] = (min(mx0, x0), min(my0, y0), max(mx1, x1), max(my1, y1))
+                m['blocks'] = tuple(dict.fromkeys((*m['blocks'], *h['blocks'])))
                 joined = True
                 break
         if not joined:
             merged.append(h)
     return merged
+
+
+def check_pages(doc, layout_plan: SheetLayoutPlan) -> list[PageCheck]:
+    """依實際畫出的 DXF 檢查每一頁：超出圖框、跨圖面重疊與內容指紋。須緊接在建立該 DXF 之後呼叫。"""
+    boxes, pages = _entity_boxes(doc), collect_pages(doc, layout_plan)
+    overlaps, digests = page_overlaps(pages, layout_plan), page_digests(pages)
+    return [PageCheck(_page_overflows(boxes, layout_plan, p), overlaps[p], digests[p]) for p in range(len(pages))]
 
 
 def export_zwcad_package(
@@ -310,6 +344,7 @@ def export_zwcad_package(
     )
     doc = st['doc']
     active_plan = st['active_plan']
+    page_checks = check_pages(doc, active_plan)
     scale = st['scale']
     sheet_no = st['sheet_no']
     block_base = st['block_base']
@@ -448,5 +483,6 @@ def export_zwcad_package(
         block_name=block_name,
         photo_issues=photo_issues,
         backup_export_dir=backup_dir,
+        page_checks=page_checks,
         stale_images=stale_images,
     )

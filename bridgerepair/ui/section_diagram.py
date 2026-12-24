@@ -1689,6 +1689,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def sync_sheet_layout_photos(self, photos: list[dict], *, emit: bool = True):
         self.layout_composer.sync_photos(photos, emit=emit)
 
+    def show_layout_issue(self, page: int, issue: dict):
+        """切到出圖排版頁並標出指定問題的位置。"""
+        self.diagram_tabs.setCurrentIndex(TAB_LAYOUT)
+        self.layout_composer.focus_issue(page, issue)
+
     def sheet_layout(self) -> SheetLayoutPlan:
         return self.layout_composer.plan()
 

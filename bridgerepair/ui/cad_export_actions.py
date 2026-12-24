@@ -229,7 +229,7 @@ class CadExportActionsMixin:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
 
     def _confirm_export(self, *, scale: int, layout_plan, include_location: bool = True, include_photos: bool = True) -> bool:
-        """匯出前檢查：有漏畫的缺失、超框文字或未儲存的基本資料時列出，由使用者決定是否繼續。"""
+        """匯出前檢查：有漏畫的缺失、超框、跨圖面重疊或未儲存的基本資料時列出，由使用者決定是否繼續。"""
         from ..core import cad_export
         from .export_check_dialog import ExportCheckDialog, build_report
         sd = self.overview_panel.section_diagram
@@ -249,7 +249,13 @@ class CadExportActionsMixin:
             return True
         finally:
             QApplication.restoreOverrideCursor()
-        return not report.needs_confirm or bool(ExportCheckDialog(report, self).exec())
+        if not report.needs_confirm:
+            return True
+        dlg = ExportCheckDialog(report, self)
+        ok = bool(dlg.exec())
+        if not ok and dlg.jump is not None:
+            sd.show_layout_issue(*dlg.jump)
+        return ok
 
     def _export_current(self, *, scale: int, include_location: bool = True, include_photos: bool = True,
                         layout_plan=None, sheet_no: int | None = None):
@@ -299,9 +305,10 @@ class CadExportActionsMixin:
                 'include_location': include_location,
                 'include_photos': include_photos,
                 'sheet_no': sheet_no if sheet_no != cad_export.default_sheet_no(folder) else None,   # 只記手動改過的欄位
-            })
+            }, [c.digest for c in res.page_checks])
         except OSError as err:
             self.log(f'⚠ 無法記錄本次匯出內容，DXF 更新提醒可能不準：{err}')
+        self.overview_panel.section_diagram.layout_composer.refresh_page_lights()
         self.schedule_dxf_check()
         for name, issues in (res.photo_issues or {}).items():
             self.log(f'⚠ 照片 {name}：{"、".join(issues)}（出圖副本已自動修正；可在 05.otherPic 按「📐 統一出圖格式」修正原檔）')
@@ -430,9 +437,10 @@ class CadExportActionsMixin:
         row.export_dir = res.export_dir
         row.notes.append(f'1:{res.scale}，{res.page_count} 頁，標註 {res.annotation_count} 處，照片 {res.photo_count} 張')
         from ..core.export_check import missing_annotations
+        from ..core.sheet_layout import page_code
         lost = missing_annotations(diagram.annotations())
         warnings = [f'{len(lost)} 處缺失沒有出現在圖面：{"、".join(dict.fromkeys(a.target_no or "未編號" for a, _w in lost))}'] if lost else []
-        warnings += list(plan.check_issues()) if plan is not None else []
+        warnings += [f'{page_code(p, res.sheet_no)} {i["text"].removeprefix("CAD實測：")}' for p, c in enumerate(res.page_checks) for i in c.issues()]
         if res.stale_images:
             warnings.append(f'{len(res.stale_images)} 張舊照片被 CAD 占用，關閉圖檔後自動清除')
         row.notes += [f'⚠ {w}' for w in warnings]

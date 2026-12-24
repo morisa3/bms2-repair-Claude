@@ -101,11 +101,13 @@ from .cad.sheet import (  # noqa: F401
 )
 from .cad.package import (  # noqa: F401
     ExportResult,
+    PageCheck,
     _image_fix_lisp,
     _mtext_box_model,
     _scr_path,
     _write_scr_text,
     audit_dxf_page_overflows,
+    check_pages,
     page_callouts,
     export_zwcad_package,
 )
