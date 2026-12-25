@@ -38,6 +38,11 @@ def page_filter(doc, page: int):
     return lambda e: id(e) not in others
 
 
+def page_photos(page: int) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """最近一次建立的 DXF 在該頁的位置圖與照片 [(原檔路徑, 模型空間的框)]。"""
+    return [(path, box) for p, path, box in _state.PHOTOS_OUT if p == page]
+
+
 def _text_box(e) -> tuple[str, tuple[float, float, float, float]] | None:
     """文字的外接框（依標楷體字寬估算，不受電腦字型影響）；四邊略內縮，貼齊不算重疊。"""
     if e.dxftype() == 'MTEXT':
@@ -45,7 +50,7 @@ def _text_box(e) -> tuple[str, tuple[float, float, float, float]] | None:
         h, width = float(e.dxf.char_height or 0.45), float(e.dxf.get('width', 0.0) or 0.0)
         longest = max((sum(_char_w(c) for c in ln.rstrip()) for ln in text.split('\n')), default=0.0) * h * 0.9
         w = min(width, longest) if width > 0.05 else longest
-        th = mtext_height(text, h, width if width > 0.05 else longest + h)
+        th = mtext_height(text, h, width if width > 0.05 else 1e9)
         ap = int(e.dxf.get('attachment_point', 1) or 1)
         fx, fy = ((ap - 1) % 3) / 2.0, 1.0 - ((ap - 1) // 3) / 2.0
         p, rot = e.dxf.insert, e.get_rotation()

@@ -164,6 +164,8 @@ class LayoutBlock:
     # 側視圖（跨長）與直式平面、斷面、橋墩圖（橋寬）出圖時實測的 (圖形寬, 左右固定留白)（m）；
     # 沒有引線說明的圖不必預留右側文字寬度，只會比 width 小
     fit: tuple[float, float] | None = field(default=None, compare=False, repr=False)
+    # 數量統計表出圖時實測的圖紙高度（m）：列數多或文字換行時往上增高；不存檔
+    fit_h: float | None = field(default=None, compare=False, repr=False)
 
     def effective_size(self) -> tuple[float, float]:
         """套用個別縮放與非等比倍率，旋轉 90° 或 270° 時寬高互換。"""
@@ -175,6 +177,8 @@ class LayoutBlock:
         if int(self.rotation) % 180 == 90:
             # width 含右側引線說明的預留寬度，轉成橫式會變成上方一大塊空白，故有實測值時以實測為準
             return h, round(self.flat[0] * cs * sx + self.flat[1], 2) if self.flat else w
+        if self.fit_h:
+            h = self.fit_h
         if self.fit:
             w = min(w, round(self.fit[0] * cs * sx + self.fit[1], 2))
         return w, h

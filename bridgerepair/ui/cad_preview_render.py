@@ -7,8 +7,11 @@
 """
 from __future__ import annotations
 
+import os
+from functools import lru_cache
+
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter
 from PySide6.QtWidgets import QGraphicsScene
 
 from ..core.sheet_layout import SheetLayoutPlan
@@ -59,11 +62,37 @@ def _lighten_for_dark_bg(hex_color: str) -> str:
     return hex_color
 
 
+@lru_cache(maxsize=48)
+def _photo(path: str, _mtime: float, _size: int) -> QImage | None:
+    from ..core.cad_photos import load_thumbnail
+    try:
+        im = load_thumbnail(path)
+    except Exception:  # noqa: BLE001  損壞或不支援的格式：預覽留空框
+        return None
+    return QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format.Format_RGB888).copy()
+
+
+def _load_photos(photos) -> list[tuple[QImage, QRectF]]:
+    """[(影像, 模型空間範圍)]，與 DXF 相同等比置中於框內。"""
+    from ..core.cad_photos import fit_in_box
+    out = []
+    for path, (bx, by, bw, bh) in photos or ():
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        img = _photo(path, st.st_mtime, st.st_size)
+        if img is not None:
+            dx, dy, w, h = fit_in_box(img.width(), img.height(), bw, bh)
+            out.append((img, QRectF(bx + dx, by + dy, w, h)))
+    return out
+
+
 class PageScene:
     """一張圖頁的向量圖面：畫一次 DXF 後，可依任何大小、任何範圍重複輸出，放大檢視仍清晰。"""
 
-    def __init__(self, scene: QGraphicsScene, source: QRectF, background: str):
-        self._scene, self._source, self._bg = scene, source, background
+    def __init__(self, scene: QGraphicsScene, source: QRectF, background: str, photos: list[tuple[QImage, QRectF]] = ()):
+        self._scene, self._source, self._bg, self._photos = scene, source, background, list(photos)
 
     def render(self, w_px: int, h_px: int, part: QRectF | None = None) -> QImage:
         """part＝要輸出的範圍（整張圖紙為 0～1，y 由上往下）；預設整張。"""
@@ -73,6 +102,17 @@ class PageScene:
         img.fill(QColor(self._bg))
         p = QPainter(img)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        # 照片在最底層，框線、指北針與文字畫在上面
+        sx, sy = img.width() / (part.width() * src.width()), img.height() / (part.height() * src.height())
+        left, top = src.x() + part.x() * src.width(), src.y() + (1.0 - part.y()) * src.height()
+        for photo, box in self._photos:
+            to = QRectF((box.x() - left) * sx, (top - box.y() - box.height()) * sy, box.width() * sx, box.height() * sy)
+            if not to.intersects(QRectF(0.0, 0.0, img.width(), img.height())):
+                continue
+            if to.width() < photo.width():      # 縮小時先平滑縮圖，避免鋸齒
+                photo = photo.scaled(max(1, round(to.width())), max(1, round(to.height())), Qt.AspectRatioMode.IgnoreAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+            p.drawImage(to, photo)
         # PyQtBackend 以 DXF 原生 Y 軸向上建立 scene；先垂直翻轉畫家座標，圖紙底部才會對應圖片底部
         p.translate(0.0, float(img.height()))
         p.scale(1.0, -1.0)
@@ -86,8 +126,8 @@ class PageScene:
         return img
 
 
-def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool = False, only=None) -> PageScene | None:
-    """建立指定圖頁的向量圖面（失敗時回傳 None）。only＝篩選函式，略過其他圖頁的圖元以加快速度。"""
+def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool = False, only=None, photos=None) -> PageScene | None:
+    """建立指定圖頁的向量圖面（失敗時回傳 None）。only＝篩選函式，略過其他圖頁的圖元以加快速度；photos＝cad_export.page_photos()。"""
     try:
         from ezdxf.addons.drawing import Frontend, RenderContext
         from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
@@ -122,9 +162,11 @@ def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool
         scene = QGraphicsScene()
         backend = PyQtBackend(scene=scene)
         Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace(), filter_func=only)
+        scene.setBackgroundBrush(QBrush(Qt.BrushStyle.NoBrush))         # 底色與照片由 PageScene.render 先畫
 
         pox, poy = layout_plan.model_origin_of_page(page)
-        return PageScene(scene, QRectF(pox, poy, max(1.0, float(layout_plan.sheet_width_m)), max(1.0, float(layout_plan.sheet_height_m))), bg_hex)
+        return PageScene(scene, QRectF(pox, poy, max(1.0, float(layout_plan.sheet_width_m)), max(1.0, float(layout_plan.sheet_height_m))), bg_hex,
+                         _load_photos(photos))
     except Exception:
         return None
 

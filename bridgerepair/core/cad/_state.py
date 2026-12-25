@@ -9,6 +9,7 @@ ANN_TEXT: set[str] = set()   # 本次匯出已寫出引線說明文字的缺失 
 CALLOUTS_OUT: list[dict] = []  # 本次匯出每一則引線說明的位置與換算基準（排版頁直接拖曳用；見 callouts.record_callout）
 OWNERS: list[tuple[int, str | None, int]] = []  # 本次匯出各段圖元屬於哪個圖塊 (起始序號, 圖塊 id, 頁)，見 page_check.owner_at
 IMAGES_OUT: list[tuple[int, str, int]] = []     # 本次匯出用到的圖片 (頁, 檔名, 位元組數)
+PHOTOS_OUT: list[tuple[int, str, tuple[float, float, float, float]]] = []  # 本次匯出的圖片 (頁, 原檔路徑, 框)，供預覽貼圖
 ACTIVE_PAGE_BOUNDS: tuple[float, float, float, float] | None = None
 ACTIVE_SEAL_BOX: tuple[float, float, float, float] | None = None
 ACTIVE_SKIP_KEYS: set[str] = set()

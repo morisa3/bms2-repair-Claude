@@ -1285,7 +1285,8 @@ class SheetLayoutComposer(QWidget):
             cur = checks[min(self._page, len(checks) - 1)]
             cw = max(900, min(1600, int(self.canvas.width() * 1.35) if self.canvas.width() > 200 else 1200))
             ch = max(620, int(round(cw * (active.sheet_height_m / max(1.0, active.sheet_width_m)))))
-            scene = build_page_scene(doc, active, self._page, dark=theme.is_dark(), only=cad_export.page_filter(doc, self._page))
+            scene = build_page_scene(doc, active, self._page, dark=theme.is_dark(), only=cad_export.page_filter(doc, self._page),
+                                     photos=cad_export.page_photos(self._page))
             img = scene.render(cw, ch) if scene is not None else None
             self._cad_overflows, self._checks, self._stale = cur.overflows, checks, False
             self._exported = dxf_status.exported_pages(getattr(src.get('data'), 'folder', None))
@@ -1441,10 +1442,10 @@ class SheetLayoutComposer(QWidget):
             return
         kind, target, current = step
         if kind == LAYOUT:
-            measured = {b.id: (b.flat, b.fit) for b in self._plan.blocks}
+            measured = {b.id: (b.flat, b.fit, b.fit_h) for b in self._plan.blocks}
             plan = SheetLayoutPlan.from_dict({**self._plan.to_dict(), **target})
             for b in plan.blocks:
-                b.flat, b.fit = measured.get(b.id, (b.flat, b.fit))
+                b.flat, b.fit, b.fit_h = measured.get(b.id, (b.flat, b.fit, b.fit_h))
             sync_photo_blocks(plan, self._context.get('photos') or [])
             moved = set(changed_blocks(target, current))
             pages = [b.page for b in plan.blocks if b.id in moved and b.visible] or [b['page'] for b in current['blocks'] if b['id'] in moved]

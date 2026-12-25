@@ -484,6 +484,7 @@ class _SheetBuilder:
         # ── 繪製各頁標準圖框（S-1、S-1a…，對齊 乾淨圖框.dxf 79.4×55.4）──
         _state.OWNERS.clear()
         _state.IMAGES_OUT.clear()
+        _state.PHOTOS_OUT.clear()
         self._note_from = []
         self._own(FRAME_OWNER)
         _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no)
@@ -529,13 +530,14 @@ class _SheetBuilder:
         self._note_from.append((blk, len(_state.CALLOUTS_OUT)))
 
     def _place_image(self, src: Path, box: tuple[float, float, float, float]) -> bool:
-        """另存出圖用照片副本並內嵌 IMAGE（img_dir=None 的預覽模式不放圖）。"""
+        """另存出圖用照片副本並內嵌 IMAGE（img_dir=None 的預覽模式只記下位置，由畫面貼縮圖）。"""
         block_name, doc, img_dir, img_seq = self.block_name, self.doc, self.img_dir, self.img_seq
         msp, photo_issues, stamp = self.msp, self.photo_issues, self.stamp
         try:
             _state.IMAGES_OUT.append((_state.OWNERS[-1][2], src.name, src.stat().st_size))
         except OSError:
             pass
+        _state.PHOTOS_OUT.append((_state.OWNERS[-1][2], str(src), box))
         if img_dir is None:
             return False
         img_seq[0] += 1
@@ -1124,13 +1126,15 @@ class _SheetBuilder:
             return
         self._own(blk_qt)
         bx, by = active_plan.block_model_origin(blk_qt)
+        cs, size = max(0.2, min(5.0, float(blk_qt.custom_scale or 1.0))), []
         self._place_scaled(
             f'{self.block_base}_QTY_TABLE', blk_qt, bx + 0.4 * k, by + 1.8 * k,
-            lambda t, ox, oy, kt: _draw_qty_table(
+            lambda t, ox, oy, kt: size.append(_draw_qty_table(
                 t, anns, ox, oy, width_m=max(18.0 * k, blk_qt.width - 0.8 * k), k=kt,
                 title=self._title_for(blk_qt),
-            ),
+            )),
         )
+        blk_qt.fit_h = round(max(blk_qt.height * cs, 1.8 * k + size[0][1] * cs + 0.4 * k), 2)
 
     def draw_abutment_sections(self):
         """Zone 4b：A1／A2 橋台端橫斷面（含橋台、頭尾橫隔梁、支承、防落與截斷線）。"""

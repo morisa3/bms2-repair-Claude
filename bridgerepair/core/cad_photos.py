@@ -100,6 +100,17 @@ def save_normalized(src: Path | str, dest: Path | str, *, max_side: int = CAD_MA
     return im.size
 
 
+def load_thumbnail(src: Path | str, max_side: int = 1000):
+    """預覽用縮圖（PIL RGB，已依 EXIF 轉正）；無法讀取時拋出例外。"""
+    from PIL import Image, ImageOps
+
+    with Image.open(src) as im:
+        im.draft('RGB', (max_side, max_side))       # JPEG 直接以較低解析度解碼
+        out = _flatten(ImageOps.exif_transpose(im)).convert('RGB')
+    out.thumbnail((max_side, max_side))
+    return out
+
+
 def cad_copy_name(index: int, src: Path, stamp: str) -> str:
     ext = '.png' if src.suffix.lower() == '.png' else '.jpg'
     return f'{stamp}_{index:02d}_{src.stem}{ext}'

@@ -1,9 +1,9 @@
 """各圖面的 DXF 繪製：全橋橫斷面、修復局部示意圖、橋台斷面、上／下構平面、橋墩立面與側視圖。"""
 from __future__ import annotations
 
-
-from types import SimpleNamespace
+import re
 from dataclasses import replace
+from types import SimpleNamespace
 
 from ezdxf.enums import TextEntityAlignment
 
@@ -67,6 +67,7 @@ from ..sheet_layout import (
 from ..leader_layout import local_dims_pos
 from .constants import STRUCT_LAYER
 from .primitives import _add_mtext, _add_text, _clip_seg_x, _cm, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_vdim, _hbreak, _rect, _rect_cut, _vbreak, _wrap_cjk_text
+from ..sheet_layout import _char_w
 from .callouts import _draw_annotations_in_view
 from . import _state
 
@@ -1379,6 +1380,47 @@ def _draw_side_elevation(
     return span_l, (y_rtop - oy)
 
 
+def _cell_lines(text: str, char_h: float, width: float) -> list[str]:
+    """表格儲存格換行：英數代號（No.12、1G1~2.2L）不拆開，單一代號仍超過欄寬時才逐字斷；標點不落在行首。
+
+    中文字型在 CAD 的實際寬度略大於估算，寬度以 1/1.2 計，避免壓到格線。
+    """
+    limit = width / 1.2
+
+    def measure(t: str) -> float:
+        return sum(_char_w(c) for c in t) * char_h
+
+    out, cur = [], ''
+    for tok in re.findall(r'[!-~]+|.', ' '.join(str(text).split())):
+        if cur and measure(cur + tok) > limit and tok not in '、，。；）':
+            out.append(cur.rstrip())
+            cur = ''
+            if tok == ' ':
+                continue
+        while len(tok) > 1 and measure(tok) > limit:
+            n = next(i for i in range(len(tok), 0, -1) if i == 1 or measure(tok[:i]) <= limit)
+            out.append(tok[:n])
+            tok = tok[n:]
+        cur += tok
+    return [*out, cur]
+
+
+_QTY_FRACS = (0.07, 0.14, 0.43, 0.08, 0.11, 0.17)       # 項次 | 編號 | 維修工項 | 單位 | 數量 | 維修位置／備註
+
+
+def _qty_layout(cells: list[tuple], tw: float, th: float, k: float) -> tuple[tuple, list[list[list[str]]], list[float]]:
+    """(欄寬比例, 各格文字行, 各列高)：編號、工項、位置三欄依內容分配寬度，取總高最小者；不需換行時維持預設。"""
+    best = None
+    for no_w in (0.14, 0.11, 0.18):
+        for item_w in (0.43, 0.38, 0.33, 0.28, 0.23):
+            fr = (0.07, no_w, item_w, 0.08, 0.11, round(0.74 - no_w - item_w, 2))
+            lines = [[_cell_lines(v, th, tw * f - 0.5 * k) for v, f in zip(row, fr)] for row in cells]
+            heights = [max(1.25 * k, max(len(c) for c in row) * th * 1.67 + 0.55 * k) for row in lines]
+            if best is None or sum(heights) < best[0] - 1e-6:
+                best = (sum(heights), fr, lines, heights)
+    return best[1:] if best else (_QTY_FRACS, [], [])
+
+
 def _draw_qty_table(
     msp,
     anns: list[DefectAnnotation],
@@ -1389,19 +1431,18 @@ def _draw_qty_table(
     k: float = 1.0,
     title: str = '',
 ) -> tuple[float, float]:
-    """繪製工程用「維修數量統計表」DXF 表格（依工法分列統計，含項次／編號／維修工項／單位／數量／備註）。"""
+    """繪製工程用「維修數量統計表」DXF 表格（依工法分列統計；內容完整列出，過長時自動換行並加高該列）。"""
     from ..qty_table import build_repair_qty_rows
 
     rows = build_repair_qty_rows(anns)
     tw = max(18.0 * k, float(width_m or 28.0 * k))
-    row_h = 1.25 * k
-    hdr_h = 1.45 * k
-    n_rows = max(1, len(rows))
-    tot_h = hdr_h + n_rows * row_h
+    hdr_h, th = 1.45 * k, 0.36 * k
+    cells = [(str(r.index), r.nos_text, r.item_name, r.unit, r.qty_text, r.locations_text) for r in rows]
+    fracs, lines, heights = _qty_layout(cells, tw, th, k)
+    heights = heights or [1.25 * k]
+    tot_h = hdr_h + sum(heights)
     top_y = oy + tot_h
 
-    # 欄寬比例：項次 | 編號 | 維修工項 | 單位 | 數量 | 備註
-    fracs = (0.07, 0.14, 0.43, 0.08, 0.11, 0.17)
     col_xs = [ox]
     for f in fracs:
         col_xs.append(col_xs[-1] + tw * f)
@@ -1410,8 +1451,8 @@ def _draw_qty_table(
     # 外框與水平／垂直分隔線
     _rect(msp, ox, oy, tw, tot_h, layer='2')
     msp.add_line((ox, top_y - hdr_h), (ox + tw, top_y - hdr_h), dxfattribs={'layer': '2'})
-    for r_i in range(1, n_rows):
-        yr = top_y - hdr_h - r_i * row_h
+    row_tops = [top_y - hdr_h - sum(heights[:i]) for i in range(len(heights))]
+    for yr in row_tops[1:]:
         msp.add_line((ox, yr), (ox + tw, yr), dxfattribs={'layer': '4'})
     for cx in col_xs[1:-1]:
         msp.add_line((cx, oy), (cx, top_y), dxfattribs={'layer': '4'})
@@ -1423,20 +1464,18 @@ def _draw_qty_table(
                   align=TextEntityAlignment.MIDDLE_CENTER)
 
     if not rows:
-        _add_text(msp, '（尚無缺失標註）', ox + tw / 2.0, oy + row_h / 2.0, 0.38 * k, layer='TEXT',
+        _add_text(msp, '（尚無缺失標註）', ox + tw / 2.0, oy + heights[0] / 2.0, 0.38 * k, layer='TEXT',
                   align=TextEntityAlignment.MIDDLE_CENTER)
     else:
-        for ri, row in enumerate(rows):
-            yc = top_y - hdr_h - (ri + 0.5) * row_h
-            vals = (str(row.index), row.nos_text, row.item_name, row.unit, row.qty_text, row.locations_text)
-            for ci, v in enumerate(vals):
-                if ci in (2, 5):
-                    _add_text(msp, v[:26], col_xs[ci] + 0.25 * k, yc, 0.36 * k, layer='TEXT',
-                              align=TextEntityAlignment.MIDDLE_LEFT)
+        for row, y0, h in zip(lines, row_tops, heights):
+            for ci, cell in enumerate(row):
+                left = ci in (2, 5)
+                x = col_xs[ci] + 0.25 * k if left else (col_xs[ci] + col_xs[ci + 1]) / 2.0
+                if len(cell) == 1:
+                    _add_text(msp, cell[0], x, y0 - h / 2.0, th, layer='TEXT',
+                              align=TextEntityAlignment.MIDDLE_LEFT if left else TextEntityAlignment.MIDDLE_CENTER)
                 else:
-                    mx = (col_xs[ci] + col_xs[ci + 1]) / 2.0
-                    _add_text(msp, v[:14], mx, yc, 0.36 * k, layer='TEXT',
-                              align=TextEntityAlignment.MIDDLE_CENTER)
+                    _add_mtext(msp, '\n'.join(cell), x, y0 - h / 2.0, th, layer='TEXT', attachment_point=4 if left else 5)
 
     _draw_drawing_title(msp, title or '維修數量統計表', 'N.T.S.', ox + tw / 2.0, oy - 1.35 * k, k)
     return tw, tot_h

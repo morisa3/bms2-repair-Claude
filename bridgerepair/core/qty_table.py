@@ -50,7 +50,7 @@ class QtyTableRow:
 
     @property
     def locations_text(self) -> str:
-        return '、'.join(self.locations[:4]) + ('…' if len(self.locations) > 4 else '') if self.locations else ''
+        return '、'.join(self.locations)
 
 
 def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[QtyTableRow]:
