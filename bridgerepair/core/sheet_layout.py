@@ -76,6 +76,7 @@ BLOCK_ABUT_ELEV = 'abut_elev'       # 橋台立面圖（縱向剖面；ref 1＝A
 BLOCK_SECTION_DETAIL = 'section_detail'   # 主梁、橋面板修復示意圖（橫斷面局部：護欄＋懸臂＋第一根主梁，右側截斷）
 BLOCK_LOCAL_DETAIL = 'local_detail'       # 局部彎折斷面圖（ref 1~5：中隔梁／護欄／橋面板懸臂端／主梁／端隔梁）
 BLOCK_QTY_TABLE = 'qty_table'             # 維修數量統計表圖
+QTY_TABLE_W = 17.0                        # 統計表圖塊寬度（m @1:100）
 LOCAL_DETAIL_SPECS: tuple[tuple[int, str, str], ...] = (
     # ref 沿用舊檔區塊 id（1＝原「橫隔梁」→中隔梁），順序＝畫面與清單排列
     (4, 'detail_girder_sides', '主梁橫斷面修補示意圖'),
@@ -153,6 +154,7 @@ class LayoutBlock:
     visible: bool = True
     rotation: int = 0             # 0 / 90 / 180 / 270 度（逆時針）
     photo_filename: str = ''      # kind == 'photo' 時對應 05.otherPic 檔名
+    photo_no_label: bool = False  # 照片標題指定不標 No.x
     ref: int = 0                  # 跨號（平面圖／側視圖：S1..Sn）或墩號（橋墩立面：P1..Pn-1）；0＝第 1 個
     group: str = ''               # 輸出分組（同一張圖依缺失標註的「輸出分組」重複出圖；空白＝預設圖面）
     custom_scale: float = 1.0     # 單一圖說個別縮放倍率（1.0＝依本頁比例；可個別放大／縮小）
@@ -202,6 +204,8 @@ class LayoutBlock:
         }
         if self.photo_filename:
             d['photo_filename'] = self.photo_filename
+        if self.photo_no_label:
+            d['photo_no_label'] = True
         if self.ref:
             d['ref'] = int(self.ref)
         if self.group:
@@ -243,6 +247,7 @@ class LayoutBlock:
             visible=bool(raw.get('visible', True)),
             rotation=rot,
             photo_filename=str(raw.get('photo_filename') or ''),
+            photo_no_label=bool(raw.get('photo_no_label')),
             ref=max(0, int(raw.get('ref') or 0)),
             group=group,
             custom_scale=max(0.05, min(5.0, float(raw.get('custom_scale') or 1.0))),
@@ -598,6 +603,15 @@ def _default_photo_slot(
     return x0, y0, pw, ph
 
 
+def rename_photo_blocks(plan: SheetLayoutPlan, names: dict[str, str]) -> int:
+    """照片改名後，排版框跟著原本那張照片（一次換完，01→02、02→03 這類連續改名才不會錯位）。回傳更新數。"""
+    low = {k.lower(): v for k, v in names.items()}
+    hit = [b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename.lower() in low]
+    for b in hit:
+        b.photo_filename = low[b.photo_filename.lower()]
+    return len(hit)
+
+
 def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
     """當 05.otherPic 照片新增、刪除或更名時，即時同步排版中的獨立照片區塊（保留已拖曳位置）；新照片不自動插入。"""
     k = plan.k
@@ -622,7 +636,7 @@ def sync_photo_blocks(plan: SheetLayoutPlan, photos: list[dict]) -> bool:
         elif idx < len(old_photos) and old_photos[idx].photo_filename not in {str(p.get('filename') or '') for p in photos}:
             # 同數量改名情境：沿用原位置並更新檔名與標題
             blk = old_photos[idx]
-            blk.photo_filename = fn
+            blk.photo_filename, blk.photo_no_label = fn, False
             blk.label = lbl
             new_photo_blocks.append(blk)
         else:
@@ -1174,7 +1188,7 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
     if kind == BLOCK_LOCAL_DETAIL:     # 局部斷面圖（N.T.S.，依框自動取倍率）
         return round(11.0 * k, 2), round(9.6 * k, 2)
     if kind == BLOCK_QTY_TABLE:        # 維修數量統計表圖
-        return round(28.0 * k, 2), round(9.5 * k, 2)
+        return round(QTY_TABLE_W * k, 2), round(9.5 * k, 2)
     return round(10.0 * k, 2), round(8.0 * k, 2)
 
 

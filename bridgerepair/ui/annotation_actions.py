@@ -861,17 +861,36 @@ class AnnotationActionsMixin:
                 menu.addAction('↶ 復原 (Ctrl+Z)', self.undo_annotations)
         menu.exec(global_pos)
 
-    def rename_photo_refs(self, old_name: str, new_name: str) -> int:
-        """05.otherPic 照片更名後，同步更新各缺失的照片關聯（否則出圖時手動對應的 No.x 會失效）。回傳更新筆數。"""
-        old_l = str(old_name or '').strip().lower()
-        new_name = str(new_name or '').strip()
-        if not old_l or not new_name or old_l == new_name.lower():
-            return 0
+    def set_photo_links(self, links: dict):
+        """照片對應編號視窗的結果 {檔名: 'auto'｜'off'｜[No.x…]}：重設這些照片與各缺失的關聯。"""
+        from .photo_link_dialog import without_photo
+        photos = self._layout_photos()
+        names = [str(p.get('filename') or '') for p in photos]
+        anns = list(self._annotations)
+        for p in photos:
+            fn = str(p.get('filename') or '')
+            if fn not in links:
+                continue
+            anns = without_photo(anns, p, names)
+            if isinstance(links[fn], list):
+                anns = [replace(a, photo_refs=[*(a.photo_refs or ()), fn]) if a.target_no.strip() in links[fn] else a for a in anns]
+        if anns != self._annotations:
+            self._push_undo()
+            self._annotations = anns
+            self._sync_overlays()
+            self.annotations_changed.emit(list(self._annotations))
+
+    def rename_photo_refs(self, names: dict[str, str]) -> int:
+        """05.otherPic 照片更名 {舊檔名: 新檔名} 後，同步更新各缺失的照片關聯。回傳更新筆數。
+
+        整批一次換完：01→02、02→03 這類連續改名逐張處理會把同一筆關聯連換兩次。
+        """
+        low = {str(k).strip().lower(): str(v).strip() for k, v in names.items() if str(v).strip()}
         changed = 0
         updated: list[DefectAnnotation] = []
         for a in self._annotations:
             refs = list(a.photo_refs or ())
-            new_refs = list(dict.fromkeys(new_name if r.strip().lower() == old_l else r for r in refs))
+            new_refs = list(dict.fromkeys(low.get(r.strip().lower(), r) for r in refs))
             if new_refs != refs:
                 a = replace(a, photo_refs=new_refs)
                 changed += 1
@@ -1140,7 +1159,7 @@ class AnnotationActionsMixin:
         ann = replace(
             src, id=next_annotation_id(self._annotations), view=v, x=round(x, 2), y=round(sz, 2), width=round(sw, 2), height=round(sh, 2),
             side='', wrap_left_m=0.0, wrap_right_m=0.0, location_text='', output_group=self._side_girder_code(), note='',
-            area_override_m2=0.0, area_formula='', shape_box=[], shape_poly=[], photo_refs=list(src.photo_refs or ()),
+            area_override_m2=0.0, area_formula='', shape_box=[], shape_poly=[], photo_refs=[],      # 關聯留在來源；之後改編號才不會一張照片對到兩個編號
         )
         ann.update_auto_side(ref_w)
         self._annotations.append(ann)
@@ -1223,7 +1242,6 @@ class AnnotationActionsMixin:
             leader_dx=src.leader_dx,
             leader_dy=src.leader_dy,
             leader_h=dict(src.leader_h),
-            photo_refs=list(src.photo_refs or ()),
             depth_m=src.depth_m,
         )
         self._annotations.append(ann)

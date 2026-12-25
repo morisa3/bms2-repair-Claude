@@ -610,7 +610,7 @@ class ShortcutPhotoExplorer(QWidget):
     sync_toggled = Signal(bool)          # 同步鎖定本橋 開／關
     shortcut_activated = Signal(str)  # 點進 .lnk 捷徑時發送捷徑檔案路徑（可用於提示對應橋梁）
     detach_toggled = Signal()         # 切換「拆到副螢幕（獨立視窗）」／「收回主視窗」
-    photo_renamed = Signal(str, str)  # (舊檔案路徑, 新檔案路徑)
+    photos_renamed = Signal(list)     # [(舊檔案路徑, 新檔案路徑)]，同一批改名一次送出
     photo_deleted = Signal(str)       # 已刪除的 05.otherPic 照片路徑
 
     _DUMMY_ROLE = Qt.ItemDataRole.UserRole + 10
@@ -1420,8 +1420,7 @@ class ShortcutPhotoExplorer(QWidget):
             except ValueError:
                 img_pos = ''
             self.caption.setText(f'{img_pos}{cur_p.name}\n{cur_p.parent}')
-        for old_p, new_p in mapping.items():
-            self.photo_renamed.emit(str(old_p), str(new_p))
+        self.photos_renamed.emit([(str(o), str(n)) for o, n in mapping.items()])
         self._update_nav_buttons()
 
     def rename_photo(self, row: int, new_stem: str) -> Path:

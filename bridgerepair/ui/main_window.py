@@ -493,7 +493,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.own_explorer.shortcut_activated.connect(self._on_explorer_shortcut_activated)
         self.own_explorer.detach_toggled.connect(self.toggle_own_photos_detached)
         self.own_explorer.rename_positions = lambda: position_tags(self.overview_panel.section_diagram.annotations())
-        self.own_explorer.photo_renamed.connect(self._on_other_photo_renamed)
+        self.own_explorer.photos_renamed.connect(self._on_other_photos_renamed)
         self.own_explorer.photo_deleted.connect(self._on_other_photo_deleted)
 
         # 自行拍攝照片分頁容器：page 0 嵌於主視窗、page 1 拆出至副螢幕時的提示頁
@@ -685,11 +685,13 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.refresh_sheet_layout_photos()
         theme.show_toast(self, f'✓ 已複製至 05.otherPic：{name}', kind='success')
 
-    def _on_other_photo_renamed(self, old_p: str, new_p: str):
+    def _on_other_photos_renamed(self, pairs: list):
         self.schedule_dxf_check()
-        self.log(f'照片更名：{Path(old_p).name} → {Path(new_p).name}')
-        if self.data is not None and _same_dir(Path(new_p).parent, self.data.other_photos):
-            n = self.overview_panel.rename_photo_refs(Path(old_p).name, Path(new_p).name)
+        for old_p, new_p in pairs:
+            self.log(f'照片更名：{Path(old_p).name} → {Path(new_p).name}')
+        if self.data is not None:
+            names = {Path(o).name: Path(n).name for o, n in pairs if _same_dir(Path(n).parent, self.data.other_photos)}
+            n = self.overview_panel.rename_photo_refs(names) if names else 0
             if n:
                 self.log(f'已同步更新 {n} 筆缺失的照片關聯')
         self.overview_panel.refresh_sheet_layout_photos()

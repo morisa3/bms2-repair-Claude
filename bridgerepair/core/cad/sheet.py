@@ -74,6 +74,7 @@ from ..sheet_layout import (
     BLOCK_ABUT_ELEV,
     BLOCK_LOCAL_DETAIL,
     BLOCK_QTY_TABLE,
+    QTY_TABLE_W,
     BLOCK_SECTION_ABUT,
     BLOCK_SECTION_DETAIL,
     DEFAULT_SIDE_BREAK_M,
@@ -90,7 +91,7 @@ from ..sheet_layout import (
 )
 from ..workspace import BridgeData, collect_other_photos
 
-from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES, _BASIC_PHOTO_KW, _DEFECT_PHOTO_KW
+from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES
 from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
@@ -100,6 +101,7 @@ from .views import (
 )
 from . import _state
 from .page_check import FRAME_OWNER
+from .photo_match import format_cad_photo_caption
 
 
 def _dynamic_general_note(anns: list[DefectAnnotation]) -> str:
@@ -138,128 +140,6 @@ def _dynamic_general_note(anns: list[DefectAnnotation]) -> str:
         f'  2.本橋鋼筋外露維修構件為{joined}，請承包商若於該構件之未標註位置發現劣化，也麻煩一併修繕。\n'
         '  3.除另有註明外，平面及斷面尺寸單位為cm，高程及里程為m。'
     )
-
-
-def _photo_ref_key(val: str) -> str:
-    """照片關聯比對鍵：去路徑、%%U 與副檔名，底線／連續空白視為一個空白，正規化全半形與異體字（版→板），忽略大小寫。"""
-    import unicodedata
-    t = unicodedata.normalize('NFKC', str(val or '').strip())
-    if '/' in t or '\\' in t:
-        t = Path(t).name
-    if t.upper().startswith('%%U'):
-        t = t[3:].strip()
-    t = re.sub(r'\.(jpg|jpeg|png|bmp|webp|tif|tiff|mpo)$', '', t, flags=re.IGNORECASE)
-    t = t.replace('版', '板')
-    return re.sub(r'[_\-\s]+', ' ', t).strip().lower()
-
-
-def _photo_ref_stem_key(val: str) -> str:
-    """比對鍵進階版：額外去除開頭排序編號（01. / 02_）與舊 No.x，避免照片重新編號後失去關聯。"""
-    k = _photo_ref_key(val)
-    k = re.sub(r'^\d{1,3}\s*[.、)）]?\s*', '', k).strip()
-    k = re.sub(r'^no\.\s*\d+\s*', '', k, flags=re.IGNORECASE).strip()
-    return k
-
-
-def _linked_photo_nos(nos_order: list[str], by_no: dict[str, list[DefectAnnotation]],
-                      keys: set[str], stem_keys: set[str], filename: str) -> list[str]:
-    """備註彈窗「帶入」手動關聯此照片的缺失編號（依編號順序；同一照片可關聯多個編號）。"""
-    fn_l = str(filename or '').strip().lower()
-    linked: list[str] = []
-    for no in nos_order:
-        for a in by_no[no]:
-            refs = getattr(a, 'photo_refs', None) or ()
-            if any(
-                (fn_l and Path(ref.strip()).name.lower() == Path(fn_l).name)
-                or _photo_ref_key(ref) in keys
-                or (stem_keys and _photo_ref_stem_key(ref) in stem_keys and len(_photo_ref_stem_key(ref)) >= 2)
-                for ref in refs
-            ):
-                linked.append(no)
-                break
-    return linked
-
-
-def format_cad_photo_caption(raw_caption: str, anns: list[DefectAnnotation], filename: str = '') -> str:
-    """格式化 CAD 照片標題：去除檔名前端排序編號（01. 02.…），多缺失時依對應缺失冠上 No.1／No.2（基本照與單一缺失不標 No.x）。
-
-    filename：照片檔名（05.otherPic 內），用於比對備註彈窗手動帶入的照片關聯（最優先）。
-    """
-    s = str(raw_caption or '').strip()
-    if s.upper().startswith('%%U'):
-        s = s[3:].strip()
-    # 移除檔名開頭的排序編號（如 01. / 02_ / 03- / 04、）；標題由檔名底線轉空白而來時，「01_」會變成「01 」
-    clean = re.sub(r'^\s*\d{1,3}\s*[.\-_、)）]\s*', '', s).strip() or s
-    if clean == s and re.match(r'^\d{1,3}_', str(filename or '').strip()):
-        clean = re.sub(r'^\d{1,3}\s+', '', s).strip() or s
-    if not clean:
-        return ''
-    # 統計本橋獨立缺失編號數
-    nos_order: list[str] = []
-    by_no: dict[str, list[DefectAnnotation]] = {}
-    for a in (anns or []):
-        no = (a.target_no or '').strip()
-        if not no:
-            continue
-        if no not in by_no:
-            nos_order.append(no)
-            by_no[no] = []
-        by_no[no].append(a)
-    # 僅單一缺失（或無缺失）不標註 No.1／No.2
-    if len(nos_order) <= 1:
-        clean_no_prefix = re.sub(r'^\s*No\.\s*\d+\s*', '', clean, flags=re.IGNORECASE).strip()
-        return f'%%U{clean_no_prefix or clean}'
-    # 最優先：備註彈窗「帶入」已明確關聯之照片（檔名或標題；隨缺失編號 No.x 即時變動，蓋過檔名內的舊 No.x）
-    keys = {k for k in (_photo_ref_key(s), _photo_ref_key(clean), _photo_ref_key(filename)) if k}
-    stem_keys = {k for k in (_photo_ref_stem_key(s), _photo_ref_stem_key(clean), _photo_ref_stem_key(filename)) if k}
-    linked = _linked_photo_nos(nos_order, by_no, keys, stem_keys, filename)
-    if linked:
-        body = re.sub(r'^\s*No\.\s*\d+\s*', '', clean, flags=re.IGNORECASE).strip() or clean
-        return f'%%U{"、".join(linked)} {body}'
-    # 若標題本身已含 No.x，直接保留
-    if re.match(r'^\s*No\.\s*\d+', clean, flags=re.IGNORECASE):
-        return f'%%U{clean}'
-    # 橋梁基本現況照（不含任何劣化關鍵字且無構件編號）不加 No.x
-    clean_norm = clean.replace('版', '板')
-    _code_pat = r'(?:\d+[GDS]\d+(?:-\d+)?|S\d+-[LR][A-Z0-9]*|(?<![A-Z0-9])[AP]\d+(?![A-Z0-9]))'
-    clean_codes = set(re.findall(_code_pat, clean_norm.upper()))
-    if (not clean_codes) and any(k in clean_norm for k in _BASIC_PHOTO_KW) and not any(k in clean_norm for k in _DEFECT_PHOTO_KW):
-        return f'%%U{clean}'
-    # 依各缺失群組的維修位置／構件編號（1G1、1D1、1S1、A1、A2、P1、S1-L…）／構件詞／劣化類型比對最佳 No.x
-    _member_kw = ('主梁', '橫隔梁', '隔梁', '橋面板', '護欄', '欄杆', '橋台', '橋墩', '帽梁', '伸縮縫', '排水孔', '洩水孔', '路面')
-    best_no = ''
-    best_score = 0
-    for no in nos_order:
-        score = 0
-        locs = list(dict.fromkeys(a.custom_location.replace('版', '板') for a in by_no[no] if a.custom_location.strip()))
-        comps = list(dict.fromkeys((a.component_code or '').strip().replace('版', '板') for a in by_no[no] if (a.component_code or '').strip()))
-        pool_parts = list(locs) + list(comps)
-        for a in by_no[no]:
-            det, meth = a.texts()
-            pool_parts.extend([det.replace('版', '板'), meth.replace('版', '板'), a.repair_type.replace('版', '板')])
-        pool = ' '.join(pool_parts)
-        group_codes = set(re.findall(_code_pat, pool.upper()))
-        for loc in locs:
-            if len(loc) >= 2 and loc in clean_norm:
-                score += 120
-        for comp in comps:
-            if len(comp) >= 2 and comp in clean_norm:
-                score += 80
-        shared_codes = clean_codes & group_codes
-        if shared_codes:
-            score += 90 * len(shared_codes)
-        for mk in _member_kw:
-            if mk in clean_norm and mk in pool:
-                score += 25
-        for kw in _DEFECT_PHOTO_KW:
-            if kw in clean_norm and kw in pool:
-                score += 10
-        if score > best_score:
-            best_score = score
-            best_no = no
-    if best_no and best_score > 0:
-        return f'%%U{best_no} {clean}'
-    return f'%%U{clean}'
 
 
 def _embed_image(doc, msp, src: Path, dest: Path, box: tuple[float, float, float, float], def_name: str) -> bool:
@@ -842,7 +722,7 @@ class _SheetBuilder:
         photo_blocks = active_plan.blocks_of(BLOCK_PHOTO)
         if include_photos and photos:
             photos_by_fn = {str(p.get('filename') or ''): p for p in photos}
-            used_files: set[str] = set()
+            used_files = {b.photo_filename for b in photo_blocks}       # 找不到檔案的框，不可拿其他框的照片來補
             for idx, blk_ph in enumerate(photo_blocks):
                 if not blk_ph.visible:
                     continue
@@ -861,7 +741,8 @@ class _SheetBuilder:
                 py = by + max(0.0, blk_ph.height - ph_h)
                 _rect(msp, px, py, pw, ph_h, layer='1')
                 raw_cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
-                cap = format_cad_photo_caption(raw_cap, anns, str(ph.get('filename') or ''))
+                cap = format_cad_photo_caption(raw_cap, anns, str(ph.get('filename') or ''), list(photos_by_fn),
+                                               no_label=blk_ph.photo_no_label)
                 # 依照片框寬度 pw 靠左對齊（attachment_point=1）自動斷行，黃色字高 0.60*k
                 _add_mtext(msp, cap, px, py - 0.25 * k, 0.60 * k, layer='2',
                            width=max(4.0 * k, pw), attachment_point=1, wrap_cjk=True)
@@ -1127,10 +1008,12 @@ class _SheetBuilder:
         self._own(blk_qt)
         bx, by = active_plan.block_model_origin(blk_qt)
         cs, size = max(0.2, min(5.0, float(blk_qt.custom_scale or 1.0))), []
+        tw = max(10.0 * k, min(QTY_TABLE_W * k, blk_qt.width) - 0.8 * k)
+        blk_qt.fit = (tw + 0.8 * k, 0.0)            # 舊排版的框較寬，縮到表格實際寬度
         self._place_scaled(
             f'{self.block_base}_QTY_TABLE', blk_qt, bx + 0.4 * k, by + 1.8 * k,
             lambda t, ox, oy, kt: size.append(_draw_qty_table(
-                t, anns, ox, oy, width_m=max(18.0 * k, blk_qt.width - 0.8 * k), k=kt,
+                t, anns, ox, oy, width_m=tw, k=kt,
                 title=self._title_for(blk_qt),
             )),
         )

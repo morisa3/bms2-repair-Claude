@@ -1,4 +1,4 @@
-"""v7.60：數量統計表內容完整列出並換行、排版預覽顯示照片。"""
+"""v7.60：數量統計表自動換行（v7.70 起只列項次、工法、數量）、排版預覽顯示照片。"""
 from __future__ import annotations
 
 import re
@@ -12,14 +12,16 @@ from .test_v740 import _plan
 from bridgerepair.core import cad_export, dxf_status
 from bridgerepair.core import sheet_layout as sl
 from bridgerepair.core.cad.views import _cell_lines
+from bridgerepair.core.qty_table import build_repair_qty_rows
 from bridgerepair.core.sheet_layout import _char_w
 
 
-def _many(n=12):
+def _many(n=9):
     out = []
     for i in range(n):
         a = _ann(f'a{i}', 'plan', 1 + i % 6, 2 + i, f'No.{i + 1}')
-        a.location_text = f'{i + 1}G{i % 5 + 1}~{0.7 + i:.1f}L~{2.2 + i:.1f}L、第{i + 1}跨橋面板'
+        a.method = f'第{i % 3 + 1}種工法：' + '敲除鬆動混凝土後除銹並以高強度無收縮水泥砂漿修補' * (i % 3 + 1) + '，詳圖ST-9a'
+        a.location_text = f'{i + 1}G{i % 5 + 1}'
         out.append(a)
     return out
 
@@ -41,13 +43,14 @@ def test_table_keeps_all_text_inside_cells(kw):
     b, ents, doc, active = _table(anns, **kw)
     texts = [e.plain_text() for e in ents if e.dxftype() in ('TEXT', 'MTEXT')]
     joined = re.sub(r'\s', '', ''.join(texts))
-    for a in anns:
-        assert a.target_no in joined and a.custom_location in joined
-    assert '…' not in joined
+    rows = build_repair_qty_rows(anns)
+    assert len(rows) == 3 and all(r.item_name in joined and f'{r.qty_text}{r.unit}' in joined for r in rows)
+    assert '項次' in joined and '維修工法' in joined and '數量計算' in joined
+    assert 'No.' not in joined and '1G1' not in joined and '…' not in joined      # 只統計數量
     # 各欄文字不跨越直線
     from bridgerepair.core.cad.page_check import _text_box
     lines = [e for e in ents if e.dxftype() == 'LINE' and abs(e.dxf.start.x - e.dxf.end.x) < 1e-6]
-    assert len(lines) == 5
+    assert len(lines) == 2
     y_lo, y_hi = sorted((lines[0].dxf.start.y, lines[0].dxf.end.y))
     for e in ents:
         if e.dxftype() in ('TEXT', 'MTEXT'):
@@ -59,13 +62,12 @@ def test_table_keeps_all_text_inside_cells(kw):
     assert not cad_export.check_pages(doc, active)[0].overflows
 
 
-def test_short_table_unchanged():
-    a = _ann('a', 'plan', 2, 5, 'No.1')
-    a.location_text = '1G1'
-    b, ents, *_ = _table([a])
+def test_old_wide_block_shrinks_to_table():
+    b, ents, *_ = _table([_ann('a', 'plan', 2, 5, 'No.1')], width=28.0)
+    assert b.effective_size()[0] == sl.QTY_TABLE_W
     assert b.effective_size()[1] == b.height
-    xs = sorted(round((e.dxf.start.x - 3.4) / (b.width - 0.8), 2) for e in ents if e.dxftype() == 'LINE' and e.dxf.start.x == e.dxf.end.x)
-    assert xs == [0.07, 0.21, 0.64, 0.72, 0.83]
+    xs = sorted(round((e.dxf.start.x - 3.4) / (sl.QTY_TABLE_W - 0.8), 2) for e in ents if e.dxftype() == 'LINE' and e.dxf.start.x == e.dxf.end.x)
+    assert xs == [0.12, 0.72]
 
 
 def test_cell_breaks_overlong_word():
@@ -75,7 +77,7 @@ def test_cell_breaks_overlong_word():
 
 
 def test_table_marked_for_reexport():
-    assert dxf_status.DRAW_REVISIONS[sl.BLOCK_QTY_TABLE] == 2
+    assert dxf_status.DRAW_REVISIONS[sl.BLOCK_QTY_TABLE] == 3
 
 
 def test_preview_shows_photos(tmp_path):

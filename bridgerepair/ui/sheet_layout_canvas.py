@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import PLAN_PARTS, plan_flow_key
+from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
 from ..core.leader_layout import AUTO_SIDE
 from ..core.snap_guides import snap
@@ -89,6 +90,7 @@ from ..core.sheet_layout import (
     unconfirm_page,
     fit_notes_block,
     page_code,
+    rename_photo_blocks,
     sync_photo_blocks,
 )
 from bridgefill.ui import theme
@@ -755,6 +757,7 @@ class SheetLayoutComposer(QWidget):
     refresh_photos_requested = Signal()
     detail_text_requested = Signal(str)  # 編輯局部斷面圖文字（圖面鍵）
     leaders_moved = Signal(object)       # 引線文字位置 [{ids, horiz, side, dx, dy, pin, done}]
+    photo_links_changed = Signal(object) # 照片對應編號 {檔名: 'auto'｜'off'｜[No.x…]}
     leaders_restored = Signal(object)    # 復原／重做引線文字位置 {標註 id: 欄位}
 
     def __init__(self, parent=None):
@@ -846,6 +849,11 @@ class SheetLayoutComposer(QWidget):
         self.rearrange_photos_btn.setToolTip('依預設照片網格重新排列本頁所有照片（補齊照片後一鍵消除重疊，不動本頁其他圖面）')
         self.rearrange_photos_btn.clicked.connect(self.rearrange_current_page_photos)
         top.addWidget(self.rearrange_photos_btn)
+
+        self.photo_links_btn = QPushButton('🔗 照片編號')
+        self.photo_links_btn.setToolTip('檢視並指定每張照片對應的缺失編號（No.x）')
+        self.photo_links_btn.clicked.connect(lambda: self.open_photo_links())
+        top.addWidget(self.photo_links_btn)
 
         self.notes_btn = QPushButton('✏ 編輯說明')
         self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
@@ -1374,6 +1382,36 @@ class SheetLayoutComposer(QWidget):
         self._rebase_history(new_bridge=self._history_bridge != bridge_name)
         self._history_bridge = bridge_name
 
+    def rename_photos(self, names: dict[str, str]):
+        """照片改名：排版框（含復原基準）跟著原本那張照片；清單由之後的 sync_photos 更新。"""
+        rename_photo_blocks(self._plan, names)
+
+    def _photo_matches(self) -> list:
+        anns = (self._cad_source or {}).get('annotations') or []
+        return photo_match.plan_photo_matches(self._plan, self._context.get('photos') or [], anns)
+
+    def unsure_photos(self) -> list[tuple[int, str]]:
+        return photo_match.unsure_photos(self._plan, self._context.get('photos') or [], (self._cad_source or {}).get('annotations') or [])
+
+    def open_photo_links(self, filename: str = ''):
+        from .photo_link_dialog import PhotoLinkDialog
+        dlg = PhotoLinkDialog(self._photo_matches(), (self._cad_source or {}).get('annotations') or [], select=filename, parent=self)
+        if dlg.exec():
+            self.apply_photo_links(dlg.choices())
+
+    def apply_photo_links(self, links: dict):
+        if not links:
+            return
+        for b in self._plan.blocks:
+            if b.kind == BLOCK_PHOTO and b.photo_filename in links:
+                b.photo_no_label = links[b.photo_filename] == 'off'
+                if b.visible:
+                    self._mark_page_changed(b.page)
+        self.photo_links_changed.emit(links)
+        self._refresh_status()
+        self._schedule_cad_preview()
+        self.layout_changed.emit(self._plan)
+
     def sync_photos(self, photos: list[dict], *, emit: bool = True):
         """即時同步 05.otherPic 照片清單（更名／增刪照片後立即反映到排版框）。"""
         self._context['photos'] = list(photos)
@@ -1877,6 +1915,9 @@ class SheetLayoutComposer(QWidget):
         live = self._checks is not None or waiting
         self.canvas.set_measured_bad({b for i, x in self._issues if i == self._page for b in x['blocks']} if live else None)
         self._update_page_rows()
+        n = len(self.unsure_photos())
+        self.photo_links_btn.setText(f'🔗 照片編號（{n} 張待確認）' if n else '🔗 照片編號')
+        self.photo_links_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;' + ('color:#b91c1c; font-weight:bold;}' if n else '}'))
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
         if waiting and not self._issues:
             self.status_frame.setStyleSheet('QFrame{background:#f1f5f9; border:1px solid #94a3b8; border-radius:4px;}')
@@ -2165,6 +2206,7 @@ class SheetLayoutComposer(QWidget):
                 act.setChecked(pb.isChecked())
                 act.setEnabled(pb.isEnabled())
         if blk.kind == BLOCK_PHOTO:
+            menu.addAction('🔗 對應缺失編號…', lambda: self.open_photo_links(blk.photo_filename))
             swm = menu.addMenu('📷 與相鄰照片互換')
             swm.addAction('⬅ 與左側照片互換', lambda: self.swap_selected_photo('left'))
             swm.addAction('➡ 與右側照片互換', lambda: self.swap_selected_photo('right'))

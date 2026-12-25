@@ -40,34 +40,23 @@ class QtyTableRow:
     qty: float
     qty_text: str
     count: int
-    nos: list[str]
-    locations: list[str]
-    note: str = ''
-
-    @property
-    def nos_text(self) -> str:
-        return '、'.join(self.nos) if self.nos else '-'
-
-    @property
-    def locations_text(self) -> str:
-        return '、'.join(self.locations)
 
 
 def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[QtyTableRow]:
-    """將本橋所有缺失標註依（種類、維修工法、計價單位）彙整為工程數量統計表列。
+    """將本橋所有缺失標註依（維修工法、計價單位）彙整為工程數量統計表列。
 
-    - 同種類不同工法（如一般鋼筋外露修補 vs UHPC 修補）分列計算。
+    - 不同工法（如一般鋼筋外露修補 vs UHPC 修補）分列計算；工法相同者不分劣化種類合併成一列。
     - 體積（m³）先以完整小數加總再四捨五入至小數第 2 位，與引線算式一致。
     """
-    buckets: dict[tuple[str, str, str], dict] = {}
-    order: list[tuple[str, str, str]] = []
+    buckets: dict[tuple[str, str], dict] = {}
+    order: list[tuple[str, str]] = []
     for a in (annotations or []):
         rtype = normalize_repair_type(a.repair_type)
         _det, meth = a.texts()
         item_name = clean_method_label(meth) or rtype
         u_raw = a.unit if a.unit in _UNIT_DISPLAY else unit_of(rtype)
         u_disp = _UNIT_DISPLAY.get(u_raw, u_raw)
-        key = (rtype, item_name, u_raw)
+        key = (item_name, u_raw)
         if key not in buckets:
             order.append(key)
             buckets[key] = {
@@ -77,8 +66,6 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
                 'u_disp': u_disp,
                 'qty_sum': 0.0,
                 'count': 0,
-                'nos': [],
-                'locs': [],
             }
         b = buckets[key]
         if u_raw == UNIT_M3:
@@ -86,12 +73,6 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
         else:
             b['qty_sum'] += float(a.quantity)
         b['count'] += 1
-        no = (a.target_no or '').strip()
-        if no and no not in b['nos']:
-            b['nos'].append(no)
-        loc = (a.custom_location or a.component_code or '').strip().replace('\n', ' ')
-        if loc and loc not in b['locs']:
-            b['locs'].append(loc)
 
     rows: list[QtyTableRow] = []
     for idx, key in enumerate(order, 1):
@@ -114,15 +95,5 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
             qty=qty,
             qty_text=qty_txt,
             count=b['count'],
-            nos=b['nos'],
-            locations=b['locs'],
         ))
     return rows
-
-
-def qty_table_dimensions(row_count: int, k: float = 1.0) -> tuple[float, float]:
-    """維修數量統計表在模型空間中的建議寬高 (w_m, h_m)。"""
-    n = max(1, int(row_count))
-    w = round(28.0 * k, 2)
-    h = round((2.4 + n * 1.25 + 2.2) * k, 2)
-    return w, h

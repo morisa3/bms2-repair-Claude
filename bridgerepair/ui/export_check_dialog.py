@@ -25,11 +25,12 @@ class ExportReport:
     overflows: list = field(default_factory=list)   # [(頁, 問題)]，問題見 PageCheck.issues
     overlaps: list = field(default_factory=list)    # 同上
     unsaved: bool = False
+    photos: list = field(default_factory=list)      # 無法判斷編號的照片 [(頁, 檔名)]
     ref_width_of: Callable[[str], float] = lambda _view: 0.0
 
     @property
     def needs_confirm(self) -> bool:
-        return bool(self.missing or self.overflows or self.overlaps or self.unsaved)
+        return bool(self.missing or self.overflows or self.overlaps or self.photos or self.unsaved)
 
 
 def build_report(anns, plan, doc, active, *, unsaved: bool = False, ref_width_of=lambda _view: 0.0) -> ExportReport:
@@ -41,7 +42,7 @@ def build_report(anns, plan, doc, active, *, unsaved: bool = False, ref_width_of
         items = [(p, i) for i in chk.issues()]
         over += items[:n]
         lap += items[n:]
-    return ExportReport(missing_annotations(anns), over, lap, unsaved, ref_width_of)
+    return ExportReport(missing_annotations(anns), over, lap, unsaved, ref_width_of=ref_width_of)
 
 
 class ExportCheckDialog(QDialog):
@@ -72,6 +73,8 @@ class ExportCheckDialog(QDialog):
             tip = QLabel('連點兩下超框或重疊的項目，可直接前往該圖頁修改。')
             tip.setStyleSheet('color:#64748b;')
             lay.addWidget(tip)
+        self._section(f'照片沒有對應編號（{len(report.photos)}）— 到出圖排版按「🔗 照片編號」指定',
+                      [(f'{page_code(p)}：{fn}', '', '') for p, fn in report.photos])
         self._section('基本資料尚未儲存', [('圖面會採用畫面上的數值，但總表還沒更新', '', '')] if report.unsaved else [])
         btns = QDialogButtonBox()
         self.back_btn = btns.addButton('返回修改', QDialogButtonBox.ButtonRole.RejectRole)

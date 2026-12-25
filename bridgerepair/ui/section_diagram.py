@@ -767,6 +767,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.layout_composer.detail_text_requested.connect(self.edit_detail_text)
         self.layout_composer.leaders_moved.connect(self._on_layout_leaders_moved)
         self.layout_composer.leaders_restored.connect(self._restore_leaders)
+        self.layout_composer.photo_links_changed.connect(self.set_photo_links)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
         self.layout_composer.refresh_photos_requested.connect(self.layout_refresh_photos_requested)
         self.diagram_tabs.addTab(self.layout_composer, '📄 出圖排版預覽')

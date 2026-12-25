@@ -786,7 +786,7 @@ def test_shortcut_explorer_rename_single_and_batch(tmp_path):
     assert len(explorer.files) == 3
 
     renamed_events: list[tuple[str, str]] = []
-    explorer.photo_renamed.connect(lambda o, n: renamed_events.append((o, n)))
+    explorer.photos_renamed.connect(renamed_events.extend)
 
     # 1. 單張改名（自動保留 .JPG 副檔名並就地刷新清單與預覽標題）
     explorer.list.setCurrentRow(0)
@@ -1721,10 +1721,10 @@ def test_photo_rename_updates_annotation_photo_links(tmp_path):
     ])
     emitted = []
     panel.annotations_changed.connect(lambda anns: emitted.append(anns))
-    assert panel.rename_photo_refs('img_01.JPG', '03_S1G1剝落.jpg') == 1
+    assert panel.rename_photo_refs({'img_01.JPG': '03_S1G1剝落.jpg'}) == 1
     refs = {a.id: a.photo_refs for a in emitted[-1]}
     assert refs == {'a': ['03_S1G1剝落.jpg', 'x.jpg'], 'b': ['y.jpg']}
-    assert panel.rename_photo_refs('nothing.jpg', 'z.jpg') == 0 and len(emitted) == 1
+    assert panel.rename_photo_refs({'nothing.jpg': 'z.jpg'}) == 0 and len(emitted) == 1
     panel.deleteLater()
 
 

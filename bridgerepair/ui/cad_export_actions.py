@@ -244,6 +244,7 @@ class CadExportActionsMixin:
                 extension_lines=sd.extension_lines(), include_location=include_location, include_photos=include_photos, layout_plan=layout_plan)
             report = build_report(anns, layout_plan, doc, active, unsaved=bool(self.overview_panel._dirty),
                                   ref_width_of=sd._ref_width_for_view)
+            report.photos = sd.layout_composer.unsure_photos() if include_photos else []
         except Exception as err:  # noqa: BLE001  檢查失敗不擋匯出，由正式匯出回報真正的錯誤
             self.log(f'⚠ 匯出前檢查未完成：{err}')
             return True

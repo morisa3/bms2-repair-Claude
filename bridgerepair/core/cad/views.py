@@ -62,6 +62,7 @@ from ..section import (
 from ..sheet_layout import (
     DETAIL_MAG,
     CALLOUT_TEXT_H,
+    QTY_TABLE_W,
 )
 
 from ..leader_layout import local_dims_pos
@@ -1405,20 +1406,7 @@ def _cell_lines(text: str, char_h: float, width: float) -> list[str]:
     return [*out, cur]
 
 
-_QTY_FRACS = (0.07, 0.14, 0.43, 0.08, 0.11, 0.17)       # 項次 | 編號 | 維修工項 | 單位 | 數量 | 維修位置／備註
-
-
-def _qty_layout(cells: list[tuple], tw: float, th: float, k: float) -> tuple[tuple, list[list[list[str]]], list[float]]:
-    """(欄寬比例, 各格文字行, 各列高)：編號、工項、位置三欄依內容分配寬度，取總高最小者；不需換行時維持預設。"""
-    best = None
-    for no_w in (0.14, 0.11, 0.18):
-        for item_w in (0.43, 0.38, 0.33, 0.28, 0.23):
-            fr = (0.07, no_w, item_w, 0.08, 0.11, round(0.74 - no_w - item_w, 2))
-            lines = [[_cell_lines(v, th, tw * f - 0.5 * k) for v, f in zip(row, fr)] for row in cells]
-            heights = [max(1.25 * k, max(len(c) for c in row) * th * 1.67 + 0.55 * k) for row in lines]
-            if best is None or sum(heights) < best[0] - 1e-6:
-                best = (sum(heights), fr, lines, heights)
-    return best[1:] if best else (_QTY_FRACS, [], [])
+_QTY_FRACS = (0.12, 0.60, 0.28)       # 項次 | 維修工法 | 數量計算
 
 
 def _draw_qty_table(
@@ -1427,24 +1415,24 @@ def _draw_qty_table(
     ox: float,
     oy: float,
     *,
-    width_m: float = 28.0,
+    width_m: float = QTY_TABLE_W - 0.8,
     k: float = 1.0,
     title: str = '',
 ) -> tuple[float, float]:
-    """繪製工程用「維修數量統計表」DXF 表格（依工法分列統計；內容完整列出，過長時自動換行並加高該列）。"""
+    """繪製「維修數量統計表」DXF 表格：項次、維修工法、數量計算（工法過長時自動換行並加高該列）。"""
     from ..qty_table import build_repair_qty_rows
 
     rows = build_repair_qty_rows(anns)
-    tw = max(18.0 * k, float(width_m or 28.0 * k))
+    tw = float(width_m)
     hdr_h, th = 1.45 * k, 0.36 * k
-    cells = [(str(r.index), r.nos_text, r.item_name, r.unit, r.qty_text, r.locations_text) for r in rows]
-    fracs, lines, heights = _qty_layout(cells, tw, th, k)
-    heights = heights or [1.25 * k]
+    lines = [[_cell_lines(v, th, tw * f - 0.5 * k) for v, f in zip((str(r.index), r.item_name, f'{r.qty_text} {r.unit}'), _QTY_FRACS)]
+             for r in rows]
+    heights = [max(1.25 * k, max(len(c) for c in row) * th * 1.67 + 0.55 * k) for row in lines] or [1.25 * k]
     tot_h = hdr_h + sum(heights)
     top_y = oy + tot_h
 
     col_xs = [ox]
-    for f in fracs:
+    for f in _QTY_FRACS:
         col_xs.append(col_xs[-1] + tw * f)
     col_xs[-1] = ox + tw
 
@@ -1457,7 +1445,7 @@ def _draw_qty_table(
     for cx in col_xs[1:-1]:
         msp.add_line((cx, oy), (cx, top_y), dxfattribs={'layer': '4'})
 
-    headers = ('項次', '編號', '維修工項', '單位', '數量', '維修位置／備註')
+    headers = ('項次', '維修工法', '數量計算')
     for ci, h_txt in enumerate(headers):
         mx = (col_xs[ci] + col_xs[ci + 1]) / 2.0
         _add_text(msp, h_txt, mx, top_y - hdr_h / 2.0, 0.42 * k, layer='TEXT',
@@ -1469,7 +1457,7 @@ def _draw_qty_table(
     else:
         for row, y0, h in zip(lines, row_tops, heights):
             for ci, cell in enumerate(row):
-                left = ci in (2, 5)
+                left = ci == 1
                 x = col_xs[ci] + 0.25 * k if left else (col_xs[ci] + col_xs[ci + 1]) / 2.0
                 if len(cell) == 1:
                     _add_text(msp, cell[0], x, y0 - h / 2.0, th, layer='TEXT',
