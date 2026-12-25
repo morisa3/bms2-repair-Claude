@@ -1250,22 +1250,26 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
         blk = next((b for b in plan.blocks if b.kind == BLOCK_PHOTO and b.photo_filename == item.photo_filename), None)
     else:
         blk = find_block(plan, item.kind, item.ref, item.out_group)
-    if blk is not None:
-        moved = blk.page != page or not blk.visible
-        if rotation is not None and not blk.visible and blk.kind in ROTATABLE_KINDS:
-            blk.rotation = rotation
-        blk.page = page
-        blk.visible = True
-        if moved:
-            blk.x, blk.y = _free_spot(plan, page, *blk.effective_size(), ignore_id=blk.id)
-        unconfirm_page(plan, page)
-        return blk
     w, h = block_size_for(
         item.kind, k=plan.k, full_width_m=ctx.get('full_width_m', 8.5), span_length_m=ctx.get('span_length_m', 15.0),
         girder_height_m=ctx.get('girder_height_m', 1.0), pier_height_m=ctx.get('pier_height_m', 3.5),
         clearance_m=ctx.get('clearance_m'), callout_kinds=ctx.get('callout_kinds') or (),
         span_count=ctx.get('span_count', 1),
     )
+    if blk is not None:
+        moved = blk.page != page or not blk.visible
+        if rotation is not None and not blk.visible and blk.kind in ROTATABLE_KINDS:
+            blk.rotation = rotation
+        if not blk.visible:                     # 建立時還沒有缺失的圖塊，補上引線說明的預留寬度
+            blk.fit = None
+            if item.kind in (ctx.get('callout_kinds') or ()):
+                blk.width = max(blk.width, w)
+        blk.page = page
+        blk.visible = True
+        if moved:
+            blk.x, blk.y = _free_spot(plan, page, *blk.effective_size(), ignore_id=blk.id)
+        unconfirm_page(plan, page)
+        return blk
     init_sy = 1.0
     if item.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL) and h > 45.0 * plan.k:
         init_sy = round(max(0.05, min(1.0, (42.0 * plan.k) / max(1.0, h))), 2)
@@ -1279,6 +1283,27 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
     plan.blocks.append(blk)
     unconfirm_page(plan, page)
     return blk
+
+
+def place_drawings(plan: SheetLayoutPlan, items: list[DrawingItem], page: int, *, context: dict | None = None, rotation_of=None) -> list[int]:
+    """依序插入多張圖面：先放指定圖頁，放不下（會壓到其他圖面）時接著放到新增的圖頁。回傳新增的頁索引。"""
+    pages, added = [page], []
+
+    def crowded(blk: LayoutBlock) -> bool:
+        w, h = blk.effective_size()
+        return any(blk.x < o.x + ow and blk.x + w > o.x and blk.y < o.y + oh and blk.y + h > o.y
+                   for o in plan.blocks_on_page(blk.page) if o is not blk for ow, oh in (o.effective_size(),))
+
+    for item in items:
+        rot = rotation_of(item) if rotation_of else None
+        for p in pages:
+            if not crowded(place_drawing(plan, item, p, context=context, rotation=rot)):
+                break
+        else:
+            added.append(add_sheet_page(plan))
+            pages.append(added[-1])
+            place_drawing(plan, item, added[-1], context=context, rotation=rot)
+    return added
 
 
 def remove_drawing(plan: SheetLayoutPlan, item: DrawingItem) -> bool:

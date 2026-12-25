@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
+from ..core.drawing_marks import drawing_marks, numbers_text
 from ..core.leader_layout import AUTO_SIDE
 from ..core.snap_guides import snap
 from ..core.layout_history import LAYOUT, LayoutHistory, changed_blocks, layout_state
@@ -84,6 +85,7 @@ from ..core.sheet_layout import (
     layout_at_scale,
     page_issues,
     place_drawing,
+    place_drawings,
     remove_drawing,
     remove_sheet_page,
     span_group_label,
@@ -961,6 +963,12 @@ class SheetLayoutComposer(QWidget):
         hint.setWordWrap(True)
         hint.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
         sl.addWidget(hint)
+        self.place_missing_btn = QPushButton()
+        self.place_missing_btn.setToolTip('把還沒出圖的缺失所在圖面一次插入目前圖頁，放不下時接續放到新增的圖頁')
+        self.place_missing_btn.setStyleSheet('QPushButton{color:#b91c1c; font-weight:bold; padding:3px 7px;}')
+        self.place_missing_btn.clicked.connect(self.place_missing_drawings)
+        self.place_missing_btn.hide()
+        sl.addWidget(self.place_missing_btn)
         self.drawing_list = QListWidget()
         self.drawing_list.setStyleSheet('QListWidget{font-size:10pt;} QListWidget::item{padding:4px 2px;}')
         self.drawing_list.setSpacing(1)
@@ -1225,6 +1233,8 @@ class SheetLayoutComposer(QWidget):
                 self._cad_source['flow_plans'] = flow_plans
             if extension_lines is not None:
                 self._cad_source['extension_lines'] = list(extension_lines)
+        if annotations is not None and self._plan is not None:
+            self._rebuild_list_quietly()             # 缺失增刪或改編號後更新清單標示
         if callout_kinds is not None:
             self._context['callout_kinds'] = tuple(callout_kinds)
             self.canvas._callout_kinds = tuple(callout_kinds)
@@ -1570,26 +1580,36 @@ class SheetLayoutComposer(QWidget):
         last_group = None
         catalog = self._catalog()
         folded = self._folded_groups(catalog)
+        self._marks = marks = self._drawing_marks(catalog)
         for item in catalog:
             if item.group != last_group:
                 last_group = item.group
                 n = sum(item_placement(self._plan, x) is not None for x in catalog if x.group == last_group)
-                head = QListWidgetItem(f'{"▸" if last_group in folded else "▾"} {last_group}{f"　已插入 {n}" if n else ""}')
+                rows = [marks[x.key] for x in catalog if x.group == last_group and x.key in marks]
+                miss = {a.id for m in rows for a in m.missing}
+                total = {a.id for m in rows for a in m.text}
+                note = f'　{len(miss)} 處未出圖' if miss else f'　缺失 {len(total)} 處' if total else ''
+                head = QListWidgetItem(f'{"▸" if last_group in folded else "▾"} {last_group}{note}{f"　已插入 {n}" if n else ""}')
                 head.setData(_GROUP_ROLE, last_group)
                 f = head.font()
                 f.setBold(True)
                 head.setFont(f)
                 head.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                head.setForeground(QColor('#475569'))
+                head.setForeground(QColor(self._missing_color() if miss else '#475569'))
                 lst.addItem(head)
             on_page = item_placement(self._plan, item)
             suffix = '' if on_page in (None, cur) else f'（在 {page_code(on_page)}）'
-            it = QListWidgetItem(f'  {item.title}{suffix}')
+            mark = marks.get(item.key)
+            it = QListWidgetItem(f'  {item.title}{self._mark_text(mark, on_page is not None)}{suffix}')
             # 不交給 Qt 處理勾選框點擊，改由整列點一下切換（_on_drawing_item_clicked），避免只能點小方框
             it.setFlags(Qt.ItemFlag.ItemIsEnabled)
             it.setCheckState(Qt.CheckState.Checked if on_page == cur else Qt.CheckState.Unchecked)
             if suffix:
                 it.setForeground(QColor('#94a3b8'))
+            if mark is not None:
+                it.setToolTip(self._mark_tip(mark, on_page is not None))
+                if mark.missing:
+                    it.setForeground(QColor(self._missing_color()))
             it.setData(Qt.ItemDataRole.UserRole, item.key)
             it.setData(_GROUP_ROLE, item.group)
             lst.addItem(it)
@@ -1599,6 +1619,56 @@ class SheetLayoutComposer(QWidget):
         lst.blockSignals(False)
         self.step2_lbl.setText(f'② 選擇要插入 {page_code(cur)} 的圖面')
         self.fold_btn.setText('全部展開' if folded else '全部收合')
+        n = sum(bool(m.missing) for m in marks.values())
+        self.place_missing_btn.setVisible(n > 0)
+        self.place_missing_btn.setText(f'＋ 勾選有缺失但未出圖的圖面（{n} 張）')
+
+    def _drawing_marks(self, catalog) -> dict:
+        if self._plan is None:
+            return {}
+        return drawing_marks(catalog, self._plan, (self._cad_source or {}).get('annotations') or [],
+                             span_count=int(self._context.get('span_count') or 1), parts=tuple(getattr(self, '_plan_parts', ())))
+
+    @staticmethod
+    def _missing_color() -> str:
+        return '#f87171' if theme.is_dark() else '#b91c1c'
+
+    @staticmethod
+    def _mark_text(mark, placed: bool) -> str:
+        """●＝說明寫在這張（或建議勾選）；○＝說明在其他圖面，這張是另一種選擇或只畫範圍。"""
+        if mark is None:
+            return ''
+        if mark.missing:
+            return f'　● {numbers_text(mark.missing)} 未出圖'
+        if mark.text:
+            return f'　{"●" if placed else "○"} {numbers_text(mark.text)}'
+        return f'　○ {numbers_text(mark.area)} 僅範圍' if mark.area else ''
+
+    @staticmethod
+    def _mark_tip(mark, placed: bool) -> str:
+        def rows(anns):
+            return [f'{a.target_no or "未編號"}　{" ".join((a.location_text or a.component_code).split())}　{a.texts()[0]}' for a in anns[:12]] + (
+                [f'…共 {len(anns)} 處'] if len(anns) > 12 else [])
+        head = '這張圖面的缺失' if placed else '這些缺失也可以改放這張圖面'
+        out = []
+        for title, anns in (('尚未出圖，請勾選這張圖面', mark.missing), (head, [a for a in mark.text if a not in mark.missing]),
+                            ('只畫範圍，說明寫在下構平面圖', mark.area)):
+            if anns:
+                out += [f'【{title}】', *rows(anns)]
+        return '\n'.join(out)
+
+    def place_missing_drawings(self):
+        """一次插入所有「有缺失但未出圖」的圖面。"""
+        catalog = self._catalog()
+        marks = self._drawing_marks(catalog)
+        items = [x for x in catalog if x.key in marks and marks[x.key].missing]
+        if not items:
+            return
+        added = place_drawings(self._plan, items, self._page, context=self._context, rotation_of=self._drawn_rotation)
+        for x in items:
+            self._folds[x.group] = False
+        self._after_page_content_changed()
+        theme.show_toast(self.window(), f'✓ 已插入 {len(items)} 張圖面' + (f'，並新增 {len(added)} 張圖頁' if added else ''), kind='success')
 
     def _folded_groups(self, catalog) -> set[str]:
         """收合的分類。三跨以上時預設只展開目前圖頁用到的橋跨（都沒有則第 1 跨），手動展開／收合者優先。"""
