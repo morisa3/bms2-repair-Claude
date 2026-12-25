@@ -63,6 +63,9 @@ class RowDescriptor:
     is_end: bool = False
 
 
+BAY_MIN_GAP_M = 0.02      # 梁間淨距小於此值視為緊貼（例：並排箱型梁）
+
+
 @dataclass
 class BayDescriptor:
     """橫向格位（左懸臂、各相鄰主梁之間、擴建縫兩側獨立懸臂、右懸臂）。"""
@@ -792,7 +795,8 @@ def compute_deck_plan_model(
         gy0=gy0, gy1=gy1, glen=glen, end_w=end_w, mid_w=mid_w, dh=dh, cant_tip=cant_tip)
 
     # ── 橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...）──
-    slab_panels = _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si)
+    slab_panels = _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si,
+                                    closed={b.bay_id for b in d_bays if b.width < BAY_MIN_GAP_M})
 
     joints_x: list[tuple[float, float]] = []
     if sec.is_widened:
@@ -902,8 +906,11 @@ def _plan_diaphragm_rows(spec, bays, bay_map, girders, *, enabled, row_count, si
                 ))
     return active_rows, diaphragms, row_y_list
 
-def _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si):
-    """橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...），以橫隔梁排位置切分。"""
+def _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si, closed=frozenset()):
+    """橋面板分帶與編碼（圖 3.2-2：1S1-1, 1S1-2, 1S2-1, 1S2-2 ...），以橫隔梁排位置切分。
+
+    closed＝主梁緊貼、看不到橋面板的格位，不編號；其他格位的編號不變。
+    """
     slab_panels: list[PlanSlabPanel] = []
     interior_bays = [b for b in bays if not b.is_cantilever and not b.is_joint_gap]
     if not girders or not interior_bays:
@@ -924,7 +931,7 @@ def _plan_slab_panels(bays, full_w, girders, gy0, gy1, row_y_list, si):
         y_cuts.append(gy1)
         for band_i in range(len(y_cuts) - 1):
             y0, y1 = y_cuts[band_i], y_cuts[band_i + 1]
-            for b in interior_bays:
+            for b in (b for b in interior_bays if b.bay_id not in closed):
                 slab_panels.append(PlanSlabPanel(
                     code=f'{si}S{band_i + 1}-{b.bay_index}',
                     band_index=band_i + 1,
@@ -951,6 +958,6 @@ def _deck_plan_note(active_rows, diaphragms, enabled, end_sup, girders, si, slab
             f'第 {si} 跨（{start_sup}→{end_sup}，L={fmt_num(span_len, 2)}m）｜'
             f'{len(active_rows)} 排隔梁（間距約 {fmt_num(sp_m, 2)}m）：梁間 {in_cnt} 處'
             + (f' ＋ 懸臂 {cant_cnt} 處' if cant_cnt else '')
-            + f'｜橋面板 {len(slab_panels)} 區'
+            + (f'｜橋面板 {len(slab_panels)} 區' if slab_panels else '')
         )
     return note

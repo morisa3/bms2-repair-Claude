@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import pytest
 
-from .test_v480 import BRIDGE
+from .test_v480 import BRIDGE as _BASE
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
 from bridgerepair.core.annotations import DefectAnnotation, plan_group_parts, plan_part_pairs
 
+BRIDGE = {**_BASE, 'girder_spacing': '2.2'}      # 梁間要有間隙才有橋孔編號
 PAIRS = ['主梁＋橫隔梁', '主梁＋橋面板', '橫隔梁＋橋面板']
 
 
