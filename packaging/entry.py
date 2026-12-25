@@ -54,6 +54,7 @@ def self_test():
     from PySide6.QtWebEngineWidgets import QWebEngineView      # 必須在建立 QApplication 之前匯入
     from PySide6.QtWidgets import QApplication
     import bridgerepair.ui.main_window  # noqa: F401
+    import freetype  # noqa: F401  排版預覽的標楷體需要，漏包時不會報錯只會缺筆畫
     app = QApplication.instance() or QApplication(sys.argv[:1])
     view = QWebEngineView()
     result = {'ok': False}

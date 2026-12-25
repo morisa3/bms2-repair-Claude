@@ -12,9 +12,12 @@ from functools import lru_cache
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter
-from PySide6.QtWidgets import QGraphicsScene
+from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene
 
 from ..core.sheet_layout import SheetLayoutPlan
+from . import cad_fonts
+
+_TEXT_TYPES = ('TEXT', 'MTEXT', 'ATTRIB', 'ATTDEF')
 
 
 def _darken_for_white_paper(hex_color: str) -> str:
@@ -159,8 +162,21 @@ def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool
             color_policy=ColorPolicy.COLOR,
             min_lineweight=0.14,
         )
+        cad_fonts.install()
+
+        class _Backend(PyQtBackend):
+            def set_item_data(self, item, entity_handle):
+                super().set_item_data(item, entity_handle)
+                if isinstance(item, QGraphicsPathItem) and self.current_entity is not None and self.current_entity.dxftype() in _TEXT_TYPES:
+                    path = item.path()                          # 字形筆畫會互相交疊，交疊處要填滿（預設的奇偶規則會挖空）
+                    path.setFillRule(Qt.FillRule.WindingFill)
+                    item.setPath(path)
+                    pen = item.pen()
+                    pen.setWidthF(0.35)                         # 外框線只略為加深；太粗會讓小字的筆畫糊在一起
+                    item.setPen(pen)
+
         scene = QGraphicsScene()
-        backend = PyQtBackend(scene=scene)
+        backend = _Backend(scene=scene)
         Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace(), filter_func=only)
         scene.setBackgroundBrush(QBrush(Qt.BrushStyle.NoBrush))         # 底色與照片由 PageScene.render 先畫
 

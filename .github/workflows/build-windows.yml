@@ -39,6 +39,7 @@ jobs:
             --collect-submodules bridgefill `
             --collect-submodules bridgerepair `
             --collect-data docx `
+            --collect-binaries freetype `
             packaging/entry.py
 
       - name: 自我測試（內嵌瀏覽器能啟動）
