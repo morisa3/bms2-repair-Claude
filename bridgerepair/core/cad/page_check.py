@@ -32,6 +32,12 @@ def owner_at(index: int) -> tuple[str | None, int]:
     return _state.OWNERS[i][1:] if i >= 0 else (None, -1)
 
 
+def page_filter(doc, page: int):
+    """繪製指定圖頁時的篩選函式：略過確定屬於其他圖頁的圖元。"""
+    others = {id(e) for i, e in enumerate(doc.modelspace()) if owner_at(i)[1] not in (-1, page)}
+    return lambda e: id(e) not in others
+
+
 def _text_box(e) -> tuple[str, tuple[float, float, float, float]] | None:
     """文字的外接框（依標楷體字寬估算，不受電腦字型影響）；四邊略內縮，貼齊不算重疊。"""
     if e.dxftype() == 'MTEXT':

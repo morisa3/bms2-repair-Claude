@@ -99,6 +99,7 @@ from .cad.sheet import (  # noqa: F401
     build_preview_dxf_doc,
     format_cad_photo_caption,
 )
+from .cad.page_check import page_filter  # noqa: F401
 from .cad.package import (  # noqa: F401
     ExportResult,
     PageCheck,

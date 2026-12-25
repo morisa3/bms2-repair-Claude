@@ -59,18 +59,35 @@ def _lighten_for_dark_bg(hex_color: str) -> str:
     return hex_color
 
 
-def render_dxf_page_image(
-    doc,
-    layout_plan: SheetLayoutPlan,
-    page: int,
-    width_px: int,
-    height_px: int,
-    *,
-    dark: bool = False,
-) -> QImage | None:
-    """將 DXF 指定圖頁精準渲染成 width_px × height_px 的 QImage（失敗時安全回傳 None）。"""
-    w_px = max(120, min(2400, int(width_px)))
-    h_px = max(80, min(1800, int(height_px)))
+class PageScene:
+    """一張圖頁的向量圖面：畫一次 DXF 後，可依任何大小、任何範圍重複輸出，放大檢視仍清晰。"""
+
+    def __init__(self, scene: QGraphicsScene, source: QRectF, background: str):
+        self._scene, self._source, self._bg = scene, source, background
+
+    def render(self, w_px: int, h_px: int, part: QRectF | None = None) -> QImage:
+        """part＝要輸出的範圍（整張圖紙為 0～1，y 由上往下）；預設整張。"""
+        part = part or QRectF(0.0, 0.0, 1.0, 1.0)
+        src = self._source
+        img = QImage(max(1, w_px), max(1, h_px), QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(QColor(self._bg))
+        p = QPainter(img)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        # PyQtBackend 以 DXF 原生 Y 軸向上建立 scene；先垂直翻轉畫家座標，圖紙底部才會對應圖片底部
+        p.translate(0.0, float(img.height()))
+        p.scale(1.0, -1.0)
+        self._scene.render(
+            p, QRectF(0.0, 0.0, float(img.width()), float(img.height())),
+            QRectF(src.x() + part.x() * src.width(), src.y() + (1.0 - part.y() - part.height()) * src.height(),
+                   part.width() * src.width(), part.height() * src.height()),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+        )
+        p.end()
+        return img
+
+
+def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool = False, only=None) -> PageScene | None:
+    """建立指定圖頁的向量圖面（失敗時回傳 None）。only＝篩選函式，略過其他圖頁的圖元以加快速度。"""
     try:
         from ezdxf.addons.drawing import Frontend, RenderContext
         from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
@@ -104,29 +121,17 @@ def render_dxf_page_image(
         )
         scene = QGraphicsScene()
         backend = PyQtBackend(scene=scene)
-        Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace())
-
-        img = QImage(w_px, h_px, QImage.Format.Format_ARGB32)
-        img.fill(QColor(bg_hex))
+        Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace(), filter_func=only)
 
         pox, poy = layout_plan.model_origin_of_page(page)
-        sw = max(1.0, float(layout_plan.sheet_width_m))
-        sh = max(1.0, float(layout_plan.sheet_height_m))
-
-        p = QPainter(img)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        # PyQtBackend 以 DXF 原生 Y 軸向上建立 scene；先垂直翻轉畫家座標，讓 scene.render 將
-        # (pox, poy) 精準對應圖片底部 (0, h_px)、(pox+sw, poy+sh) 精準對應圖片頂部 (w_px, 0)
-        p.translate(0.0, float(h_px))
-        p.scale(1.0, -1.0)
-        scene.render(
-            p,
-            QRectF(0.0, 0.0, float(w_px), float(h_px)),
-            QRectF(pox, poy, sw, sh),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-        )
-        p.end()
-        return img
+        return PageScene(scene, QRectF(pox, poy, max(1.0, float(layout_plan.sheet_width_m)), max(1.0, float(layout_plan.sheet_height_m))), bg_hex)
     except Exception:
         return None
+
+
+def render_dxf_page_image(doc, layout_plan: SheetLayoutPlan, page: int, width_px: int, height_px: int, *, dark: bool = False) -> QImage | None:
+    """將 DXF 指定圖頁輸出成圖片（失敗時安全回傳 None）。"""
+    scene = build_page_scene(doc, layout_plan, page, dark=dark)
+    if scene is None:
+        return None
+    return scene.render(max(120, min(4800, int(width_px))), max(80, min(3600, int(height_px))))

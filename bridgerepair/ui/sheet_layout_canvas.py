@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from html import escape
+from time import perf_counter
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.cad.callouts import callout_offsets, callout_rect_at
 from ..core.leader_layout import AUTO_SIDE
+from ..core.snap_guides import snap
 from ..core.layout_history import LAYOUT, LayoutHistory, changed_blocks, layout_state
 from ..core.sheet_layout import (
     BLOCK_LOCATION,
@@ -83,6 +85,7 @@ from ..core.sheet_layout import (
     place_drawing,
     remove_drawing,
     remove_sheet_page,
+    span_group_label,
     unconfirm_page,
     fit_notes_block,
     page_code,
@@ -118,6 +121,9 @@ NTS_KINDS = (BLOCK_LOCAL_DETAIL, BLOCK_SECTION_DETAIL, BLOCK_QTY_TABLE)
 PAGE_BAD, PAGE_CHANGED, PAGE_OK, PAGE_WAIT, PAGE_EMPTY = 'bad', 'changed', 'ok', 'wait', 'empty'
 _LIGHTS = {PAGE_BAD: ('#dc2626', '有重疊或超出圖框'), PAGE_CHANGED: ('#f59e0b', '內容與上次匯出的 DXF 不同，需重新匯出'),
            PAGE_OK: ('#16a34a', '沒有重疊或超出圖框'), PAGE_WAIT: ('#94a3b8', '檢查中…'), PAGE_EMPTY: ('#cbd5e1', '尚未插入圖面')}
+
+
+_GROUP_ROLE = Qt.ItemDataRole.UserRole + 1       # 圖面清單各列所屬分類
 
 
 def _light_icon(state: str) -> QIcon:
@@ -156,7 +162,14 @@ class SheetLayoutCanvas(QWidget):
         self._drag_offset_m = (0.0, 0.0)
         self._sheet_rect = QRectF(20.0, 20.0, 400.0, 280.0)
         self._px_per_m = 5.0
-        self._cad_image: QImage | None = None
+        self._cad_image: QImage | None = None       # 整張圖頁（重繪期間的底圖）
+        self._cad_scene = None                      # 向量圖面（cad_preview_render.PageScene），依螢幕像素重繪
+        self._tile: tuple | None = None             # (鍵, 影像)：目前看得到的範圍，與螢幕像素 1:1
+        self._tile_cost = 0.0                       # 上次重繪秒數；太久時縮放、捲動停下來才重繪
+        self._tile_timer = QTimer(self)
+        self._tile_timer.setSingleShot(True)
+        self._tile_timer.setInterval(120)
+        self._tile_timer.timeout.connect(self._render_tile_now)
         self._cad_overflows: list[dict] = []
         self._live_cad_enabled: bool = False
         self._callouts: list[dict] = []             # 本頁可拖曳的引線說明（rect 為圖頁座標）
@@ -165,12 +178,14 @@ class SheetLayoutCanvas(QWidget):
         self._drag_start_m = (0.0, 0.0)
         self._drag_delta_m = (0.0, 0.0)
         self._ghost: tuple | None = None            # 拖曳中（或等候重繪）的文字位置
+        self._guides: list[tuple] = []              # 拖曳中的對齊輔助線（圖頁座標）
         self._measured_bad: set[str] | None = None  # 實際檢查有問題的圖塊；None＝沒有實測結果，改用預估外框
         self._focus: list[tuple] = []               # 從問題清單點過來的位置（圖頁座標）
 
     def set_cad_preview(self, image: QImage | None, overflows: list[dict] | None = None, *, enabled: bool = False,
-                        callouts: list[dict] | None = None):
+                        callouts: list[dict] | None = None, scene=None):
         self._cad_image = image
+        self._cad_scene, self._tile = scene, None
         self._cad_overflows = list(overflows or [])
         self._live_cad_enabled = bool(enabled and image is not None and not image.isNull())
         self.set_callouts(callouts if self._live_cad_enabled else None)
@@ -195,6 +210,17 @@ class SheetLayoutCanvas(QWidget):
         return next((c for c in reversed(self._callouts)
                      if c['rect'][0] - pad <= mx <= c['rect'][2] + pad and c['rect'][1] - pad <= my <= c['rect'][3] + pad), None)
 
+    def _snap_tol(self) -> float:
+        """吸附距離：畫面約 7 像素，且不超過圖紙 0.8 m（1:100）。"""
+        return min(7.0 / max(self._px_per_m, 1e-6), 0.8 * self._plan.k)
+
+    def _snap_block(self, blk: LayoutBlock, x: float, y: float) -> tuple[float | None, float | None]:
+        """與同頁其他圖塊或圖框中心對齊後的座標；沒有可對齊者為 None。"""
+        rect = lambda b, bx, by: (bx, by, bx + b.effective_size()[0], by + b.effective_size()[1])  # noqa: E731
+        others = [rect(b, b.x, b.y) for b in self._plan.blocks_on_page(self._page) if b.id != blk.id]
+        dx, dy, self._guides = snap(rect(blk, x, y), others, self._snap_tol(), frame=self._plan.draw_rect)
+        return None if dx is None else x + dx, None if dy is None else y + dy
+
     def _move_callout_to(self, pos: QPointF, fine: bool):
         """更新拖曳中的文字位置：限制在黃色內框與可偏移範圍內。"""
         rec = self._drag_callout
@@ -207,7 +233,14 @@ class SheetLayoutCanvas(QWidget):
         dx = max(fx0 + m - x0, min(dx, fx1 - m - x1)) if x1 - x0 < fx1 - fx0 - 2 * m else dx
         dy = max(fy0 + m - y0, min(dy, fy1 - m - y1)) if y1 - y0 < fy1 - fy0 - 2 * m else dy
         self._drag_delta_m = (dx, dy)
+        self._guides = []
+        if not fine:
+            sx, sy, guides = snap((x0 + dx, y0 + dy, x1 + dx, y1 + dy), [c['rect'] for c in self._callouts if c is not rec], self._snap_tol(), text=True)
+            dx, dy = dx + (sx or 0.0), dy + (sy or 0.0)
+            self._drag_delta_m, self._guides = (dx, dy), guides
         self._ghost = callout_rect_at(rec, *callout_offsets(rec, dx, dy))
+        if self._guides and max(abs(a - b - d) for a, b, d in zip(self._ghost[:2], (x0, y0), (dx, dy))) > 0.02:
+            self._guides = []                   # 超出可偏移範圍，實際沒有對齊
         self.update()
 
     def set_plan(self, plan: SheetLayoutPlan, *, page: int = 0, bridge_name: str = '', selected_id: str = ''):
@@ -288,6 +321,7 @@ class SheetLayoutCanvas(QWidget):
         self._paint_blocks(p, rect, st)
         self._paint_cad_overflows(p, rect, st)
         self._paint_focus(p, st)
+        self._paint_guides(p, st)
         self._paint_callout_handles(p, st)
         self._paint_hint(p, rect, st)
 
@@ -314,7 +348,7 @@ class SheetLayoutCanvas(QWidget):
         tbh = self._plan.draw_rect[1]   # 標題欄上緣＝黃色內框下緣
 
         if has_live_cad:
-            p.drawImage(sheet_rect, self._cad_image)
+            self._paint_live_image(p, sheet_rect)
         else:
             p.fillRect(sheet_rect, paper)
             step = max(2.0, 5.0 * self._plan.k)
@@ -350,6 +384,46 @@ class SheetLayoutCanvas(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(sheet_rect)
         st.dark, st.has_live_cad, st.px_per_m, st.rf, st.sheet_rect = dark, has_live_cad, px_per_m, rf, sheet_rect
+
+    def _tile_key(self, sheet_rect: QRectF) -> tuple:
+        """要重繪的範圍（畫布座標）與解析度；捲動時多留一圈，小幅移動不必重繪。"""
+        ratio = self.devicePixelRatioF()
+        view = self.visibleRegion().boundingRect()
+        if self._tile is not None:
+            old = self._tile[0]
+            if old[0] == ratio and old[1] == sheet_rect and old[2].contains(view & sheet_rect.toAlignedRect()):
+                return old
+        return ratio, QRectF(sheet_rect), view.adjusted(-160, -120, 160, 120) & sheet_rect.toAlignedRect()
+
+    def _paint_live_image(self, p, sheet_rect: QRectF):
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.drawImage(sheet_rect, self._cad_image)
+        if self._cad_scene is None or p.device() is not self and not self.isVisible():
+            return
+        key = self._tile_key(sheet_rect)
+        if key[2].isEmpty():
+            return
+        if self._tile is None or self._tile[0] != key:
+            if self._tile_cost > 0.08 and self._tile is not None:
+                self._tile_timer.start()
+                return
+            self._render_tile(key)
+        p.drawImage(QRectF(key[2]), self._tile[1])
+
+    def _render_tile(self, key: tuple):
+        ratio, sheet, area = key
+        t = perf_counter()
+        part = QRectF((area.x() - sheet.x()) / sheet.width(), (area.y() - sheet.y()) / sheet.height(),
+                      area.width() / sheet.width(), area.height() / sheet.height())
+        self._tile = (key, self._cad_scene.render(round(area.width() * ratio), round(area.height() * ratio), part))
+        self._tile_cost = perf_counter() - t
+
+    def _render_tile_now(self):
+        if self._cad_scene is not None:
+            key = self._tile_key(self._sheet_rect)
+            if not key[2].isEmpty():
+                self._render_tile(key)
+                self.update()
 
     def _paint_frames(self, p, rect, st):
         """黃色內框（可繪圖範圍）與右下角技師圖記避讓區。"""
@@ -513,6 +587,11 @@ class SheetLayoutCanvas(QWidget):
             p.setPen(QPen(QColor('#f59e0b'), 3.5))
             p.drawRoundedRect(box, 6.0, 6.0)
 
+    def _paint_guides(self, p, st):
+        p.setPen(QPen(QColor('#db2777'), 1.3, Qt.PenStyle.DashLine))
+        for x0, y0, x1, y1 in self._guides:
+            p.drawLine(self._model_to_screen(x0, y0, st.sheet_rect, st.px_per_m), self._model_to_screen(x1, y1, st.sheet_rect, st.px_per_m))
+
     def _paint_callout_handles(self, p, st):
         """滑鼠移到引線文字上時顯示可拖曳外框；拖曳中顯示放開後的位置。"""
         rec = self._drag_callout or self._hover_callout
@@ -534,7 +613,7 @@ class SheetLayoutCanvas(QWidget):
         p.drawText(
             QRectF(sheet_rect.left(), rf.top() + 2, sheet_rect.width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            f'拖曳區塊調整位置（對齊 0.5m・按 Alt 精調 0.1m）｜引線文字可直接拖曳｜鎖定於黃色內框 '
+            f'拖曳區塊調整位置（靠近其他圖塊自動對齊・按 Alt 精調不吸附）｜引線文字可直接拖曳｜鎖定於黃色內框 '
             f'{self._plan.draw_rect[2] - self._plan.draw_rect[0]:.1f} × {self._plan.draw_rect[3] - self._plan.draw_rect[1]:.1f} m',
         )
 
@@ -593,10 +672,12 @@ class SheetLayoutCanvas(QWidget):
             if blk is None:
                 return
             mx, my = self._screen_to_model(pos)
-            step = max(0.05, (0.1 if (event.modifiers() & Qt.KeyboardModifier.AltModifier) else 0.5) * self._plan.k)
-            nx = round((mx - self._drag_offset_m[0]) / step) * step
-            ny = round((my - self._drag_offset_m[1]) / step) * step
-            blk.x, blk.y = self._plan.clamp_into_frame(blk, nx, ny)
+            fine = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            step = max(0.05, (0.1 if fine else 0.5) * self._plan.k)
+            rx, ry = self._plan.clamp_into_frame(blk, mx - self._drag_offset_m[0], my - self._drag_offset_m[1])
+            self._guides = []
+            sx, sy = (None, None) if fine else self._snap_block(blk, rx, ry)
+            blk.x, blk.y = self._plan.clamp_into_frame(blk, round(rx / step) * step if sx is None else sx, round(ry / step) * step if sy is None else sy)
             self.update()
             self.layout_changed.emit()
             return
@@ -627,6 +708,9 @@ class SheetLayoutCanvas(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent):
+        if self._guides:
+            self._guides = []
+            self.update()
         if event.button() == Qt.MouseButton.LeftButton and self._drag_callout is not None:
             rec, (dx, dy) = self._drag_callout, self._drag_delta_m
             self._drag_callout = None
@@ -687,6 +771,7 @@ class SheetLayoutComposer(QWidget):
         self._stale = False                         # 內容剛改過、實測結果還沒更新
         self._issues: list[tuple[int, dict]] = []   # 狀態列列出的問題 [(頁, 問題)]
         self._exported: list[str] = []              # 上次匯出時各頁的內容指紋
+        self._folds: dict[str, bool] = {}           # 使用者手動展開／收合的分類（True＝收合）；其餘自動決定
         self._light_icons = {st: _light_icon(st) for st in _LIGHTS}
         self._cad_timer = QTimer(self)
         self._cad_timer.setSingleShot(True)
@@ -857,8 +942,14 @@ class SheetLayoutComposer(QWidget):
         sl.addLayout(pr)
 
         self.step2_lbl = _head('② 選擇要插入的圖面')
-        sl.addWidget(self.step2_lbl)
-        hint = QLabel('點一下整列即可勾選／取消（放到目前圖頁）；已在其他圖頁的圖面勾選後會移過來。')
+        s2 = QHBoxLayout()
+        s2.addWidget(self.step2_lbl, 1)
+        self.fold_btn = QPushButton('全部展開')
+        self.fold_btn.setStyleSheet('QPushButton{padding:1px 7px; min-width:0px; font-size:8.5pt;}')
+        self.fold_btn.clicked.connect(self._toggle_all_groups)
+        s2.addWidget(self.fold_btn)
+        sl.addLayout(s2)
+        hint = QLabel('點一下整列即可勾選／取消（放到目前圖頁），點分類標題可收合；已在其他圖頁的圖面勾選後會移過來。')
         hint.setWordWrap(True)
         hint.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
         sl.addWidget(hint)
@@ -1171,7 +1262,7 @@ class SheetLayoutComposer(QWidget):
             return []
         try:
             from ..core import cad_export, dxf_status
-            from .cad_preview_render import render_dxf_page_image
+            from .cad_preview_render import build_page_scene
 
             src = self._cad_source
             doc, active = cad_export.build_preview_dxf_doc(
@@ -1194,11 +1285,12 @@ class SheetLayoutComposer(QWidget):
             cur = checks[min(self._page, len(checks) - 1)]
             cw = max(900, min(1600, int(self.canvas.width() * 1.35) if self.canvas.width() > 200 else 1200))
             ch = max(620, int(round(cw * (active.sheet_height_m / max(1.0, active.sheet_width_m)))))
-            img = render_dxf_page_image(doc, active, self._page, cw, ch, dark=theme.is_dark())
+            scene = build_page_scene(doc, active, self._page, dark=theme.is_dark(), only=cad_export.page_filter(doc, self._page))
+            img = scene.render(cw, ch) if scene is not None else None
             self._cad_overflows, self._checks, self._stale = cur.overflows, checks, False
             self._exported = dxf_status.exported_pages(getattr(src.get('data'), 'folder', None))
             self.canvas.set_cad_preview(img, cur.overflows + cur.overlaps, enabled=(img is not None),
-                                        callouts=cad_export.page_callouts(active, self._page))
+                                        callouts=cad_export.page_callouts(active, self._page), scene=scene)
         except Exception:
             self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
@@ -1220,6 +1312,8 @@ class SheetLayoutComposer(QWidget):
         saved_plan: SheetLayoutPlan | None = None,
         callout_kinds=(),
     ):
+        if bridge_name != self._bridge_name:
+            self._folds = {}
         self._bridge_name = bridge_name
         photo_list = list(photos) if photos is not None else [
             {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
@@ -1435,10 +1529,14 @@ class SheetLayoutComposer(QWidget):
         lst.clear()
         cur = self._page
         last_group = None
-        for item in self._catalog():
+        catalog = self._catalog()
+        folded = self._folded_groups(catalog)
+        for item in catalog:
             if item.group != last_group:
                 last_group = item.group
-                head = QListWidgetItem(item.group)
+                n = sum(item_placement(self._plan, x) is not None for x in catalog if x.group == last_group)
+                head = QListWidgetItem(f'{"▸" if last_group in folded else "▾"} {last_group}{f"　已插入 {n}" if n else ""}')
+                head.setData(_GROUP_ROLE, last_group)
                 f = head.font()
                 f.setBold(True)
                 head.setFont(f)
@@ -1454,19 +1552,48 @@ class SheetLayoutComposer(QWidget):
             if suffix:
                 it.setForeground(QColor('#94a3b8'))
             it.setData(Qt.ItemDataRole.UserRole, item.key)
+            it.setData(_GROUP_ROLE, item.group)
             lst.addItem(it)
+            it.setHidden(item.group in folded)
         lst.doItemsLayout()                    # 先排好才有捲動範圍，停留在原本的位置
         lst.verticalScrollBar().setValue(scroll)
         lst.blockSignals(False)
         self.step2_lbl.setText(f'② 選擇要插入 {page_code(cur)} 的圖面')
+        self.fold_btn.setText('全部展開' if folded else '全部收合')
+
+    def _folded_groups(self, catalog) -> set[str]:
+        """收合的分類。三跨以上時預設只展開目前圖頁用到的橋跨（都沒有則第 1 跨），手動展開／收合者優先。"""
+        spans = [span_group_label(i, n) for n in (max(1, int(self._context.get('span_count') or 1)),) for i in range(1, n + 1)]
+        auto: set[str] = set()
+        if len(spans) >= 3:
+            used = {x.group for x in catalog if x.group in spans and item_placement(self._plan, x) == self._page}
+            auto = set(spans) - (used or {spans[0]})
+        return {g for g in {x.group for x in catalog} if self._folds.get(g, g in auto)}
+
+    def _toggle_all_groups(self):
+        catalog = self._catalog()
+        fold = not self._folded_groups(catalog)
+        self._folds = {x.group: fold for x in catalog}
+        self._rebuild_list_quietly()
+
+    def _rebuild_list_quietly(self):
+        was, self._syncing = self._syncing, True
+        try:
+            self._rebuild_drawing_list()
+        finally:
+            self._syncing = was
 
     def _item_by_key(self, key: str) -> DrawingItem | None:
         return next((x for x in self._catalog() if x.key == key), None)
 
     def _on_drawing_item_clicked(self, it: QListWidgetItem):
-        """點一下圖面清單整列（含文字）即切換勾選；分類標題列不動作。"""
+        """點一下圖面清單整列（含文字）即切換勾選；點分類標題列則展開／收合。"""
+        group = str(it.data(_GROUP_ROLE) or '')
         if not it.data(Qt.ItemDataRole.UserRole):
+            self._folds[group] = not it.text().startswith('▸')
+            self._rebuild_list_quietly()
             return
+        self._folds[group] = False              # 正在勾選的分類維持展開
         it.setCheckState(Qt.CheckState.Unchecked if it.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked)
 
     def _on_drawing_item_changed(self, it: QListWidgetItem):

@@ -484,6 +484,7 @@ class _SheetBuilder:
         # ── 繪製各頁標準圖框（S-1、S-1a…，對齊 乾淨圖框.dxf 79.4×55.4）──
         _state.OWNERS.clear()
         _state.IMAGES_OUT.clear()
+        self._note_from = []
         self._own(FRAME_OWNER)
         _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no)
         # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
@@ -507,6 +508,7 @@ class _SheetBuilder:
         self.draw_cross_view_callouts()
         self.draw_notes()
         self.draw_qty_table()
+        self._fit_note_blocks()
         return {
             'doc': self.doc,
             'active_plan': self.active_plan,
@@ -524,6 +526,7 @@ class _SheetBuilder:
         """之後畫進模型空間的圖元屬於 blk（排版區塊；None＝跨視圖共用），供跨圖面重疊檢查。"""
         page = int(getattr(blk, 'page', -1))
         _state.OWNERS.append((len(self.msp), getattr(blk, 'id', blk), page))
+        self._note_from.append((blk, len(_state.CALLOUTS_OUT)))
 
     def _place_image(self, src: Path, box: tuple[float, float, float, float]) -> bool:
         """另存出圖用照片副本並內嵌 IMAGE（img_dir=None 的預覽模式不放圖）。"""
@@ -1186,6 +1189,7 @@ class _SheetBuilder:
         """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2… 的正面與背面）。"""
         active_plan, anns, block_name, ext_lines = self.active_plan, self.anns, self.block_name, self.ext_lines
         flow_dir, k, msp, pier = self.flow_dir, self.k, self.msp, self.pier
+        girders = [(float(g.get('center_x_m') or 0.0), str(g['label'])) for g in self.sec.flat_girders_cad() if g.get('label')]
         scale, span_count = self.scale, self.span_count
         if pier is not None:
             pier_blocks = [b for kd in PIER_KINDS for b in active_plan.blocks_of(kd) if b.visible and b.ref_no < span_count]
@@ -1200,7 +1204,7 @@ class _SheetBuilder:
                     f'{block_name}-PIER_P{blk_pier.ref_no}{"B" if blk_pier.kind == BLOCK_PIER_BACK else ""}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
                     lambda target, ox, oy, kk, _b=blk_pier: _draw_pier_elevation(
                         target, pier, ox, oy, self._anns_for(_b), scale=self._tag_scale(_b), k=kk,
-                        pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
+                        pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, girders=girders, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
                     ),
                 )
 
@@ -1252,6 +1256,24 @@ class _SheetBuilder:
                     self._fit_side_block(blk_sd, pm_sd, cs_sd, (sx, sy) if abs(cs_sd - 1.0) < 1e-4 else (0.0, 0.0), texts)
                 finally:
                     self._clear_page_ctx()
+
+    def _fit_note_blocks(self):
+        """直式平面圖、橫斷面與橋墩立面的外框寬度：沒有引線說明就不留右側文字空間，有說明則包到文字右緣。"""
+        k = self.k
+        ends = [n for _b, n in self._note_from[1:]] + [len(_state.CALLOUTS_OUT)]
+        for (blk, start), end in zip(self._note_from, ends):
+            kind = getattr(blk, 'kind', '')
+            plan = kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
+            if not (plan or kind == BLOCK_SECTION or kind in PIER_KINDS) or int(blk.rotation or 0) % 180 == 90:
+                continue
+            bx, by = self.active_plan.block_model_origin(blk)
+            body = self.full_w * float(blk.custom_scale or 1.0) * float(blk.scale_x or 1.0)
+            right, top = body + (3.6 if plan else 3.2) * k, blk.effective_size()[1]
+            for rec in _state.CALLOUTS_OUT[start:end]:
+                _x0, y0, x1, y1 = rec['rect']
+                if y1 > by and y0 < by + top:
+                    right = max(right, x1 - bx + 0.3 * k)
+            blk.fit = (self.full_w, round(right - body, 2))
 
     def _fit_side_block(self, blk, pm, cs: float, origin, texts):
         """側視圖外框寬度：圖形＋兩側留白；有引線說明時包到文字右緣（超出圖塊上下範圍者不計）。"""

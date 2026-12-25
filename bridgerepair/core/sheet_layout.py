@@ -161,7 +161,8 @@ class LayoutBlock:
     custom_title: str = ''        # 使用者自訂圖面標題（空白＝使用系統預設圖名）
     # 橫式平面圖出圖時實測的 (橋寬, 橋面上下方固定留白)（m）；不存檔，未實測時以 width 估算
     flat: tuple[float, float] | None = field(default=None, compare=False, repr=False)
-    # 側視圖出圖時實測的 (跨長, 左右固定留白)（m）；沒有引線說明的圖不必預留右側文字寬度，只會比 width 小
+    # 側視圖（跨長）與直式平面、斷面、橋墩圖（橋寬）出圖時實測的 (圖形寬, 左右固定留白)（m）；
+    # 沒有引線說明的圖不必預留右側文字寬度，只會比 width 小
     fit: tuple[float, float] | None = field(default=None, compare=False, repr=False)
 
     def effective_size(self) -> tuple[float, float]:

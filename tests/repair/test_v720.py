@@ -181,7 +181,7 @@ def test_undo_covers_block_drag_arrange_and_reset(diagram):
     blk = c.plan().block_of(sl.BLOCK_PLAN_LOWER)
     start = (blk.x, blk.y)
     _drag(c.canvas, (blk.x + 0.5, blk.y + 0.5), (6.0, 4.0))
-    assert (blk.x, blk.y) == pytest.approx((start[0] + 6, start[1] + 4), abs=0.5)
+    assert (blk.x, blk.y) == pytest.approx((start[0] + 6, start[1] + 4), abs=0.8)
     after = (blk.x, blk.y)
     c.auto_reflow()
     assert not any(b.kind == sl.BLOCK_PLAN_LOWER and b.visible for b in c.plan().blocks)

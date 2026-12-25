@@ -12,10 +12,13 @@ from pathlib import Path
 
 from .annotations import ANNOTATIONS_FILE
 from .folders import BASIC, atomic_write_json
-from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, SHEET_LAYOUT_FILE, SheetLayoutPlan
+from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_PIER, BLOCK_PIER_BACK, SHEET_LAYOUT_FILE, SheetLayoutPlan
 from .workspace import CAD_FILE, META, REPAIR_EXPORT_SUBDIR, REPAIR_FOLDER_KEY
 
 STATE_FILE = 'export_state.json'
+
+# 各種圖面的畫法版本：改了某種圖面的 DXF 畫法、舊圖應重新匯出時加 1（未列者為 1）
+DRAW_REVISIONS = {BLOCK_PIER: 2, BLOCK_PIER_BACK: 2}      # 7.50 橋墩立面圖加上主梁編號
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,7 @@ def record_export(folder: Path, dxf_path: Path, images: list[Path], options: dic
         'options': options or {},
         'parts': drawing_parts(folder),
         'pages': list(pages or []),
+        'draw_revisions': DRAW_REVISIONS,
         'images': {str(p): _size(p) for p in images},
     })
 
@@ -126,6 +130,10 @@ def check(folder: Path | None) -> DxfStatus | None:
     if any(Path(p).parent.is_dir() and _size(Path(p)) != size for p, size in (state.get('images') or {}).items()):
         changed.append('照片或位置圖')
     if not changed:
+        old = state.get('draw_revisions') or {}
+        kinds = {b.get('kind') for b in _read(base / SHEET_LAYOUT_FILE).get('blocks') or [] if b.get('visible', True)}
+        if any(k in kinds and int(old.get(k, 1)) != rev for k, rev in DRAW_REVISIONS.items()):
+            return DxfStatus(True, f'程式更新後圖面畫法已變更（上次匯出 {state.get("exported_at", "")}）')
         return None
     return DxfStatus(True, f'{"、".join(changed)}在匯出後已變更（上次匯出 {state.get("exported_at", "")}）')
 

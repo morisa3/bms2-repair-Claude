@@ -43,4 +43,4 @@ def test_scaled_vertical_and_saved_blocks():
     b.rotation = 0
     assert b.effective_size()[0] == pytest.approx(b.width * 0.5, abs=0.01)
     v, before, _ = _block(0, {})
-    assert v.flat is None and v.effective_size() == before
+    assert v.flat is None and before[0] - 13 < v.effective_size()[0] <= before[0] and v.effective_size()[1] == before[1]

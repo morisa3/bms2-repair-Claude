@@ -41,7 +41,7 @@ from ..abutment import (
 )
 from ..local_detail import DetailDrawing, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_side_af_spans, pier_side_half, side_view_face
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_face_info, pier_side_af_spans, pier_side_half, side_view_face
 from ..section import (
     girder_pci_spec,
     pci_end_edge,
@@ -920,6 +920,7 @@ def _draw_pier_elevation(
     title: str = '',
     flow_direction: str = FLOW_NONE,
     ext_lines: list[ExtensionLine] | None = None,
+    girders: list[tuple[float, str]] | None = None,
 ) -> tuple[float, float]:
     """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號；back＝背面，左右對調）。"""
     if back:
@@ -977,10 +978,23 @@ def _draw_pier_elevation(
         _vbreak(msp, xm, y_foot_top if in_shaft else y_cap_bot, y_cap_top + 0.6, amp)
         full_w = min(full_w, pier.break_v_m)
 
+    # 支承上方標示對應橋跨的主梁編號（正面 2G1…、背面 3G1…），與製圖區一致
+    dim_y = y_cap_top + 0.8 * k
+    span = pier_face_info(pier_no, back, pier.pier_count + 1)[0]
+    marks = sorted(((pier.full_width_m - x) if back else x, f'{span}{lbl}') for x, lbl in girders or [])
+    if marks:
+        gap = min((b[0] - a[0] for a, b in zip(marks, marks[1:])), default=9.0)
+        th = max(0.12 * k, min(0.30 * k, 0.9 * gap / (0.62 * max(len(m[1]) for m in marks))))
+        y_tag = y_cap_top + max([b.height for b in pier.bearings] + [a.height for a in pier.anti_fall_blocks], default=0.0) + 0.1 * k
+        for x, lbl in marks:
+            if xm is None or ox + x < xm - 0.3 * k:
+                _add_text(msp, lbl, ox + x, y_tag, th, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
+        dim_y = max(dim_y, y_tag + th + 0.25 * k)
+
     # 尺寸標註（cm）
     if xm is None:
         _draw_hdim(msp, ox + pier.cap_x_left, ox + pier.cap_x_left + pier.cap_width_m,
-                   y_cap_top + 0.8 * k, f'{int(round(pier.cap_width_m * 100))}', ext_y=y_cap_top, k=k)
+                   dim_y, f'{int(round(pier.cap_width_m * 100))}', ext_y=y_cap_top, k=k)
     _draw_vdim(msp, ox + full_w + 0.8 * k, y_foot_top, y_cap_bot,
                f'{int(round(pier_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 

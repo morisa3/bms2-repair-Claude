@@ -126,6 +126,5 @@ class Settings:
         self.shortcut_periods = clean_periods(self.shortcut_periods if periods is None else periods, self.shortcut_roots)
 
     def save(self, path: Path = SETTINGS_FILE):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding='utf-8')
+        from ..core.folders import atomic_write_json
+        atomic_write_json(path, asdict(self))
