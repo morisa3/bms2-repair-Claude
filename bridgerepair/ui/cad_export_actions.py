@@ -258,6 +258,20 @@ class CadExportActionsMixin:
             sd.show_layout_issue(*dlg.jump)
         return ok
 
+    def _fix_export_photos(self, layout_plan) -> list[Path]:
+        """出圖前直接修正 05.otherPic 內要入圖、格式會影響 CAD 貼圖的照片（不備份）；原始現場照片與位置圖不動。"""
+        from ..core import cad_photos, dxf_status
+        from .photo_viewer import _cache_remove_path
+        if self.data is None:
+            return []
+        root = Path(self.data.other_photos)
+        fixed, _failed = cad_photos.fix_before_export(p for p in dxf_status.used_images(self.data, layout_plan) if Path(p).parent == root)
+        for p in fixed:
+            _cache_remove_path(str(p))
+        if fixed:
+            self.log(f'已自動修正 {len(fixed)} 張入圖照片的格式（解析度資訊／方向）')
+        return fixed
+
     def _export_current(self, *, scale: int, include_location: bool = True, include_photos: bool = True,
                         layout_plan=None, sheet_no: int | None = None):
         """匯出目前橋梁並記錄（單座與批次共用），失敗時拋出例外。"""
@@ -266,6 +280,7 @@ class CadExportActionsMixin:
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
             raise OSError('無法建立本橋工作資料夾。')
+        fixed = self._fix_export_photos(layout_plan) if include_photos else []
         merged_vals = dict(self.current.values)
         for k, v in self.overview_panel.current_form_values().items():
             if v:
@@ -309,10 +324,13 @@ class CadExportActionsMixin:
             }, [c.digest for c in res.page_checks])
         except OSError as err:
             self.log(f'⚠ 無法記錄本次匯出內容，DXF 更新提醒可能不準：{err}')
-        self.overview_panel.section_diagram.layout_composer.refresh_page_lights()
+        composer = self.overview_panel.section_diagram.layout_composer
+        composer.refresh_page_lights()
+        if fixed:
+            composer._schedule_cad_preview()        # 照片檔已改寫，重新比對圖頁內容
         self.schedule_dxf_check()
         for name, issues in (res.photo_issues or {}).items():
-            self.log(f'⚠ 照片 {name}：{"、".join(issues)}（出圖副本已自動修正；可在 05.otherPic 按「📐 統一出圖格式」修正原檔）')
+            self.log(f'⚠ 照片 {name}：{"、".join(issues)}（DXF 使用的副本已修正，不影響出圖）')
 
         self.log(
             f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，圖框欄位 S-{res.sheet_no}，'

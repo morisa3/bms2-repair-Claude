@@ -125,6 +125,27 @@ def fit_in_box(img_w: int, img_h: int, box_w: float, box_h: float) -> tuple[floa
     return (box_w - w) / 2.0, (box_h - h) / 2.0, w, h
 
 
+def fix_before_export(paths) -> tuple[list[Path], list[Path]]:
+    """出圖前就地修正會讓 CAD 貼圖大小不一的照片（檔頭解析度、EXIF 方向），不備份；格式正常者不動。
+
+    只可用於 05.otherPic 的入圖副本。回傳 (已修正, 無法修正)；無法修正者不影響出圖（DXF 用的副本另行修正）。
+    """
+    fixed: list[Path] = []
+    failed: list[Path] = []
+    for p in dict.fromkeys(Path(x) for x in paths):
+        if not p.is_file() or not inspect_photo(p).get('issues'):
+            continue
+        try:
+            if p.suffix.lower() not in ('.jpg', '.jpeg', '.png'):
+                raise ValueError(p.suffix)
+            save_normalized(p, p, max_side=STANDARD_MAX_SIDE)
+            fixed.append(p)
+        except Exception:  # noqa: BLE001  唯讀、被占用或損壞：保留原檔
+            p.with_name(p.stem + '.tmp' + p.suffix).unlink(missing_ok=True)
+            failed.append(p)
+    return fixed, failed
+
+
 def standardize_in_place(paths: list[Path], backup_dir: Path | str) -> list[Path]:
     """就地把照片統一為出圖格式（原檔先備份到 backup_dir/時間戳記/），回傳成功轉換的檔案。"""
     stamp = time.strftime('%Y%m%d_%H%M%S')
