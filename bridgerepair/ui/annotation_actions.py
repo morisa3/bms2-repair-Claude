@@ -1231,7 +1231,7 @@ class AnnotationActionsMixin:
             repair_type=src.repair_type,
             unit=src.unit,
             note=src.note,
-            location_text=src.custom_location,
+            location_text=src.custom_location_raw,
             deterioration=src.deterioration,
             method=src.method,
             output_group=src.output_group,

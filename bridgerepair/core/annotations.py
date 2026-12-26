@@ -488,6 +488,11 @@ class DefectAnnotation:
         txt = self.location_text.strip()
         return '' if self.location_auto and squash(txt) == self.location_auto else txt
 
+    @property
+    def custom_location_raw(self) -> str:
+        """自訂的維修位置，含開頭斷句。"""
+        return trim_location(self.location_text) if self.custom_location else ''
+
     def texts(self) -> tuple[str, str]:
         """引線說明的 (劣化類型, 維修工法)：有自訂用自訂，否則依種類預設。"""
         rtype = normalize_repair_type(self.repair_type)
@@ -675,6 +680,13 @@ def _load_leader_h(raw) -> dict:
                                         ('dim_v', ('left', 'right'))) if raw.get(k) in ok}
     out.update({k: _round2(_float(raw[k])) for k in ('dx', 'dy') if raw.get(k)})
     return out
+
+
+def trim_location(text: str) -> str:
+    """維修位置文字去頭尾空白，但保留開頭的斷句（「維修位置:」後另起一行）。"""
+    raw = str(text or '')
+    t = raw.strip()
+    return f'\n{t}' if t and '\n' in raw[:len(raw) - len(raw.lstrip())] else t
 
 
 def squash(text: str) -> str:
@@ -1583,7 +1595,7 @@ def mirror_annotation(
         side=side,
         target_no=ann.target_no if new_target_no is None else new_target_no,
         component_code=comp,
-        location_text=_flip_location_text(ann.custom_location, axis),
+        location_text=_flip_location_text(ann.custom_location_raw, axis),
         location_auto='',
         wrap_left_m=wl,
         wrap_right_m=wr,

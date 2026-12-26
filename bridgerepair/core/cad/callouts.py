@@ -30,6 +30,7 @@ from ..annotations import (
     normalize_repair_type,
     side_note_on_plan,
     squash,
+    trim_location,
 )
 from ..diaphragm import DeckPlanModel
 from ..leader_layout import is_pinned, AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, line_value, local_dims_pos, manual_route, stack_callouts
@@ -283,7 +284,7 @@ def group_location_text(group: list[DefectAnnotation], ref_width_m: float, *, sa
     kept = next((a.callout_loc for a in group if a.callout_loc
                  and 2 * len(ids & set(a.callout_loc['ids'])) > len(a.callout_loc['ids'])), None) if saved else None
     if kept:
-        text = kept['text'].strip()
+        text = trim_location(kept['text'])
         if squash(text) != kept['base']:
             return '、'.join([text, *(loc for loc in member_locations(group, ref_width_m)
                                       if loc not in kept['codes'] and not _mentions(text, loc))])
@@ -297,9 +298,10 @@ def group_location_text(group: list[DefectAnnotation], ref_width_m: float, *, sa
             if loc and not _mentions(''.join(custom), loc):
                 custom.append(loc)
     # 自動文字加斷句：內容仍符合目前位置才沿用，否則改用新的自動文字
-    broken = next((a.location_text.strip() for a in group if a.location_auto and a.location_auto == squash(auto)
+    broken = next((trim_location(a.location_text) for a in group if a.location_auto and a.location_auto == squash(auto)
                    and not a.custom_location), '')
-    return '、'.join(custom) or broken or auto
+    lead = '\n' if any(a.custom_location_raw.startswith('\n') for a in group) else ''
+    return lead + '、'.join(custom) if custom else broken or auto
 
 
 def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> str:
@@ -964,7 +966,7 @@ def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str
     """依 S-1~S-6(斗六).dxf 標準格式產出缺失引線說明文字（單筆；說明區明細用）。"""
     no = ann.target_no or ann.id
     if ann.location_text.strip():
-        loc_line = f'維修位置:{ann.location_text.strip()}'
+        loc_line = f'維修位置:{trim_location(ann.location_text)}'
     else:
         loc = ann.component_code or _VIEW_FALLBACK.get(ann.view, '主梁／上構')
         loc_line = f'維修位置:{loc}（{ann.position_tag(ref_width_m)}）'

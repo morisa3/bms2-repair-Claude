@@ -55,6 +55,7 @@ from ..core.annotations import (
     side_note_on_plan,
     side_notes_for_plan,
     squash,
+    trim_location,
     unit_of,
 )
 
@@ -246,7 +247,7 @@ class AnnotationNoteDialog(QDialog):
         self._auto_loc = ''                # 目前自動帶入的維修位置
         self._whole: dict = {}             # 維修位置欄是整則引線的文字（含側面缺失的群組）時：該群組的 ids 與 codes
         self._auto_filled: set = set()     # 內容仍為自動帶入、使用者未改過的欄位
-        self.loc_edit = _BreakableTextEdit(ann.custom_location, height=56)
+        self.loc_edit = _BreakableTextEdit(ann.custom_location_raw, height=56)
         self.loc_edit.setToolTip('自動帶入目前標註（合併者含全部）的維修位置，可直接修改或斷句。\n'
                                  '沒改文字（含只加斷句）時，標註移動後位置仍自動更新；清空則恢復自動')
         self.loc_edit.setPlaceholderText(ann.component_code or '例 S1、S2橋面板-中間（可按 Enter 斷句）')
@@ -556,8 +557,13 @@ class AnnotationNoteDialog(QDialog):
         side = side_note_on_plan(ann)
         ref = self._callout_ref_w(ann)
         # 側面缺失與其他筆併成一則引線：欄位是整則引線的位置，不是這一筆的位置
-        if len(group) > 1 and (side or any(a.callout_loc for a in group)):
+        # 單獨一筆的側面缺失，位置本身只能寫成一行；有斷句時同樣存成引線的文字
+        if (side or any(a.callout_loc for a in group)) and (
+                len(group) > 1 or '\n' in trim_location(self.loc_edit.text()) or self._orig.callout_loc):
             self._whole = {'ids': [a.id for a in group], 'codes': member_locations(group, ref)}
+            if len(group) == 1:              # 比對基準用這一筆原本存的位置，不是正在編輯的文字
+                group = self._group_of(self.result_annotation())
+                self._whole['codes'] = member_locations(group, ref)
             loc = group_location_text(group, ref, saved=False)
         else:
             self._whole = {}
@@ -565,20 +571,21 @@ class AnnotationNoteDialog(QDialog):
         rtype = normalize_repair_type(self.kind_box.currentData())
         det, meth = default_deterioration(rtype), default_method(rtype)
         peers = [a for a in group if a.id != ann.id]
-        orig_loc = self._orig.location_text.strip()
+        orig_loc = trim_location(self._orig.location_text)
         shown = {
             # 首次開啟：已存的斷句仍符合目前位置者沿用；同群組其他標註有自訂文字者帶入該文字（與引線說明一致）
             'loc': (orig_loc if orig_loc and squash(orig_loc) == squash(loc) else '')
-                   or ('' if side else next((a.custom_location for a in peers if a.custom_location and not a.from_side), '')),
+                   or ('' if side else next((a.custom_location_raw for a in peers if a.custom_location and not a.from_side), '')),
             'det': next((a.deterioration.strip() for a in peers if a.deterioration.strip()), ''),
             'meth': next((a.method.strip() for a in peers if a.method.strip()), ''),
         }
         if self._whole:
-            text = group_location_text([self._orig if a.id == ann.id and not a.from_side else a for a in group], ref)
+            text = group_location_text([a if a.id != ann.id else replace(a, callout_loc=self._orig.callout_loc) if a.from_side else self._orig
+                                        for a in group], ref)
             shown['loc'] = text if text != loc else ''
         self._auto_loc = loc
         for name, edit, auto in (('loc', self.loc_edit, loc), ('det', self.det_edit, det), ('meth', self.meth_edit, meth)):
-            cur = new = edit.text().strip()
+            cur = new = trim_location(edit.text()) if name == 'loc' else edit.text().strip()
             if init and (not cur or (name == 'loc' and self._whole)):
                 new = shown[name] or auto
                 if not shown[name]:
@@ -596,7 +603,7 @@ class AnnotationNoteDialog(QDialog):
             own = self._orig
             stale = holds_group_location(own, self._ref_w)
             return ('', '') if stale else (own.location_text, own.location_auto)
-        txt = self.loc_edit.text().strip()
+        txt = trim_location(self.loc_edit.text())
         if not self._auto_loc or squash(txt) != squash(self._auto_loc):
             return txt, ''
         if txt == self._auto_loc or side_note_on_plan(self._orig):
@@ -607,7 +614,7 @@ class AnnotationNoteDialog(QDialog):
         """整則引線的維修位置（callout_loc）；與自動文字相同＝空字典。欄位只屬於單筆標註時為 None。"""
         if not self._whole:
             return None
-        txt = self.loc_edit.text().strip()
+        txt = trim_location(self.loc_edit.text())
         if not txt or txt == self._auto_loc:
             return {}
         return {'text': txt, 'base': squash(self._auto_loc), **self._whole}
