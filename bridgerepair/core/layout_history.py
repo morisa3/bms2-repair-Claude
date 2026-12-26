@@ -7,7 +7,7 @@ from dataclasses import dataclass
 LAYOUT, LEADERS = 'layout', 'leaders'
 LIMIT = 60
 MERGE_SECONDS = 1.0         # 連續微調同一批圖塊（方向鍵、數值框）在此間隔內併成一步
-FIELDS = ('scale', 'page_count', 'blocks', 'notes_text', 'confirmed_pages', 'detail_h_girder_cm', 'detail_h_slab_cm', 'detail_texts')
+FIELDS = ('owner', 'scale', 'page_count', 'blocks', 'notes_text', 'confirmed_pages', 'detail_h_girder_cm', 'detail_h_slab_cm', 'detail_texts')
 
 
 def layout_state(plan) -> dict:

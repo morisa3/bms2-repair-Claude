@@ -30,6 +30,7 @@ from ..core.diaphragm import compute_deck_plan_model, format_diaphragm_spec
 from ..core.abutment import abutment_anti_fall, compute_abutment_model, format_abutment_spec, plan_support_kwargs
 from ..core.pier import compute_pier_model, format_pier_spec, parse_clearance_m
 from ..core.repair_list import BridgeRow
+from ..core.layout_owner import owner_key
 from ..core.sheet_layout import callout_block_kinds
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
@@ -1569,6 +1570,10 @@ class OverviewPanel(QWidget):
             if fv:
                 merged_vals[fk] = fv
         anns = self.section_diagram.annotations()
+        known = str(self._text_of_key('spans') or self._current_bridge.values.get('spans') or '').strip()
+        self.section_diagram.layout_composer.set_owner_context(
+            owner_key(self._current_bridge.sheet, self._current_bridge.name),
+            [owner_key(b.sheet, b.name) for b in self._bridges], spans if known else 0)
         self.section_diagram.set_sheet_layout_context(
             bridge_name=self._current_bridge.name,
             full_width_m=float(sec.full_width or 8.5),

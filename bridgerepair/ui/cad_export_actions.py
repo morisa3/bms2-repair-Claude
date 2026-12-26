@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 
 from ..core import folders, workspace
+from ..core.layout_owner import find_foreign, owner_key
+from ..core.sheet_layout import load_sheet_layout
 from .batch_export_dialog import FAIL, OK, WARN, BatchExportDialog, BatchResultDialog, BatchRow
 from .batch_export_dialog import summary as batch_summary
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
@@ -86,6 +88,10 @@ class CadExportActionsMixin:
         """即時將出圖排版配置寫入 01.brigdeFEdata\\sheet_layout.json。"""
         if self.current is None or plan is None or self._loading_bridge:
             return
+        composer = self.overview_panel.section_diagram.layout_composer
+        if plan is composer.plan() and composer.owner() not in ('', owner_key(self.current.sheet, self.current.name)):
+            self.log(f'⚠ 未存檔：畫面上的排版屬於「{composer.owner()}」，不是目前的「{self.current.name}」')
+            return
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
             return
@@ -93,6 +99,18 @@ class CadExportActionsMixin:
         if self.data is not None:
             self.data.sheet_layout = plan
         self.schedule_dxf_check()
+
+    def _backup_layout(self) -> bool:
+        """清除混入內容或重設排版前，把目前的標註與排版留成一份舊版；備份不成就不動。"""
+        from ..core import history
+        if self.current is None or self.data is None:
+            return False
+        try:
+            history.keep(self.data.folder, history.read_current(self.data.folder))
+        except OSError as err:
+            QMessageBox.warning(self, '出圖排版', f'無法備份目前的排版，未做任何變更：{err}')
+            return False
+        return True
 
     def save_bridge_diagram_state(self):
         """手動儲存本橋目前的製圖區按鈕狀態（橫向90°、圖層、跨號、護欄等）、標註、水流與排版設定。"""
@@ -147,23 +165,38 @@ class CadExportActionsMixin:
         targets = list(self.bridges) if self._dxf_check_all else [self.current] if self.current else []
         self._dxf_check_all = False
         jobs = [(b.key, self.folder_of(b)) for b in targets]
+        owners = {b.key: owner_key(b.sheet, b.name) for b in self.bridges} if len(targets) > 1 else {}
         if not jobs:
             return
         self._dxf_checking = True
-        threading.Thread(target=self._run_dxf_check, args=(jobs,), daemon=True).start()
+        threading.Thread(target=self._run_dxf_check, args=(jobs, owners), daemon=True).start()
 
-    def _run_dxf_check(self, jobs: list):
+    def _run_dxf_check(self, jobs: list, owners: dict):
         from ..core import dxf_status
-        out = {}
+        out, foreign = {}, []
         for key, folder in jobs:
             try:
                 out[key] = dxf_status.check(folder)
             except Exception:  # noqa: BLE001  單座橋資料異常不影響其他橋
                 out[key] = None
+            try:
+                if owners and folder is not None and (plan := load_sheet_layout(folder)) is not None:
+                    spans = dxf_status.saved_span_count(folder)
+                    if find_foreign(plan, owners[key], owners.values(), spans) is not None:
+                        foreign.append(owners[key].split('｜')[-1])
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.dxf_status_ready.emit(out)
+            if owners:
+                self.foreign_layouts_ready.emit(foreign)
         except RuntimeError:                    # 檢查途中視窗已關閉
             pass
+
+    def _on_foreign_layouts(self, names: list):
+        if names and names != self._foreign_names:
+            self.log(f'⚠ {len(names)} 座橋的出圖排版可能混入別座橋的內容，請到該橋的「出圖排版預覽」處理：{"、".join(names)}')
+        self._foreign_names = names
 
     def _on_dxf_status(self, status: dict):
         self._dxf_checking = False
@@ -229,7 +262,7 @@ class CadExportActionsMixin:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.export_dir)))
 
     def _confirm_export(self, *, scale: int, layout_plan, include_location: bool = True, include_photos: bool = True) -> bool:
-        """匯出前檢查：有漏畫的缺失、超框、跨圖面重疊或未儲存的基本資料時列出，由使用者決定是否繼續。"""
+        """匯出前檢查：有混入別座橋的內容、漏畫的缺失、超框、跨圖面重疊或未儲存的基本資料時列出，由使用者決定是否繼續。"""
         from ..core import cad_export
         from .export_check_dialog import ExportCheckDialog, build_report
         sd = self.overview_panel.section_diagram
@@ -245,6 +278,8 @@ class CadExportActionsMixin:
             report = build_report(anns, layout_plan, doc, active, unsaved=bool(self.overview_panel._dirty),
                                   ref_width_of=sd._ref_width_for_view)
             report.photos = sd.layout_composer.unsure_photos() if include_photos else []
+            foreign = sd.layout_composer.foreign() if layout_plan is not None else None
+            report.foreign = foreign.text() if foreign is not None else ''
         except Exception as err:  # noqa: BLE001  檢查失敗不擋匯出，由正式匯出回報真正的錯誤
             self.log(f'⚠ 匯出前檢查未完成：{err}')
             return True
@@ -460,6 +495,8 @@ class CadExportActionsMixin:
         lost = missing_annotations(diagram.annotations())
         warnings = [f'{len(lost)} 處缺失沒有出現在圖面：{"、".join(dict.fromkeys(a.target_no or "未編號" for a, _w in lost))}'] if lost else []
         warnings += [f'{page_code(p, res.sheet_no)} {i["text"].removeprefix("CAD實測：")}' for p, c in enumerate(res.page_checks) for i in c.issues()]
+        if (foreign := diagram.layout_composer.foreign()) is not None:
+            warnings.insert(0, f'可能混入別座橋的內容：{foreign.text()}')
         if res.stale_images:
             warnings.append(f'{len(res.stale_images)} 張舊照片被 CAD 占用，關閉圖檔後自動清除')
         row.notes += [f'⚠ {w}' for w in warnings]

@@ -764,6 +764,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.layout_composer = SheetLayoutComposer()
         self.layout_composer.plan_rotation_of = self._plan_rotation_of
         self.layout_composer.layout_changed.connect(self._on_sheet_layout_changed_internal)
+        self.layout_composer.detail_settings_replaced.connect(self._load_local_detail_settings)
         self.layout_composer.detail_text_requested.connect(self.edit_detail_text)
         self.layout_composer.leaders_moved.connect(self._on_layout_leaders_moved)
         self.layout_composer.leaders_restored.connect(self._restore_leaders)

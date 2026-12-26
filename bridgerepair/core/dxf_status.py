@@ -52,6 +52,7 @@ def layout_digest(raw: dict) -> str:
     """排版檔中影響圖面的內容。"""
     layout = SheetLayoutPlan.from_dict(raw).to_dict() if raw else {}
     layout.pop('confirmed_pages', None)
+    layout.pop('owner', None)
     if layout:
         # 載入時會自動補上未採用的照片（隱藏）並重編 id、label，這些都不影響圖面
         layout['blocks'] = sorted(
@@ -67,6 +68,14 @@ def drawing_parts(folder: Path) -> dict[str, str]:
     return {'標註': annotation_digest(_read(base / ANNOTATIONS_FILE)),
             '出圖排版': layout_digest(_read(base / SHEET_LAYOUT_FILE)),
             '橋梁尺寸': _digest({k: v for k, v in dims.items() if v not in ('', None)})}
+
+
+def saved_span_count(folder: Path) -> int:
+    """cad.json 記錄的跨數；沒有資料為 0。"""
+    try:
+        return max(0, int(float((_read(Path(folder) / BASIC / CAD_FILE).get('dimensions') or {}).get('spans') or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _size(path: Path) -> int:

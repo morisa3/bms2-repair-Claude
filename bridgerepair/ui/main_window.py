@@ -65,6 +65,7 @@ def _same_dir(a: Path, b: Path) -> bool:
 
 
 class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
+    foreign_layouts_ready = Signal(list)       # 背景檢查：排版疑似混入別座橋內容的橋
     dxf_status_ready = Signal(object)          # 背景檢查完成 {橋梁 key: DxfStatus 或 None}
 
     def __init__(self, settings: Settings | None = None, profile=None, start_url=SITE):
@@ -96,6 +97,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._dxf_timer.setInterval(400)
         self._dxf_timer.timeout.connect(self._start_dxf_check)
         self.dxf_status_ready.connect(self._on_dxf_status)
+        self._foreign_names: list[str] = []
+        self.foreign_layouts_ready.connect(self._on_foreign_layouts)
         self._detached_compare_win: SecondaryWindow | None = None
         self._second_win: SecondaryWindow | None = None      # 副螢幕視窗（比對資料、照片挑選共用）
         self._second_geom = None
@@ -454,6 +457,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
         self.overview_panel.batch_export_requested.connect(self.batch_export_dialog)
         self.overview_panel.cover_sheet_requested.connect(self.cover_sheet_dialog)
+        self.overview_panel.section_diagram.layout_composer.backup_layout = self._backup_layout
         self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
         self.overview_panel.save_diagram_state_requested.connect(self.save_bridge_diagram_state)

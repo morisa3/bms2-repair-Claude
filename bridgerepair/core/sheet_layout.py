@@ -276,6 +276,7 @@ class SheetLayoutPlan:
     detail_texts: dict[str, dict] = field(default_factory=dict)      # 自訂的圖名、註解、構件名稱 {圖面鍵: {title, note, note_base, labels}}
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
     section_show_railing: bool = True                    # 橫斷面圖（含 A1／A2 橋台）是否繪製橋護欄
+    owner: str = ''                                      # 所屬橋梁「工作表｜橋名」（見 layout_owner；空白＝舊檔或尚未確認）
     side_break_m: float = DEFAULT_SIDE_BREAK_M           # 側視圖水平折斷線：主梁底以下顯示深度（m；0＝不截斷，畫至地面）
 
     def detail_bend(self, key: str) -> int:
@@ -420,6 +421,7 @@ class SheetLayoutPlan:
     def to_dict(self) -> dict:
         return {
             'schema': 'bridgerepair.sheet_layout/2',
+            **({'owner': self.owner} if self.owner else {}),
             'scale': int(self.scale),
             'page_count': int(self.page_count),
             'sheet_width_m': self.sheet_width_m,
@@ -455,7 +457,7 @@ class SheetLayoutPlan:
                     conf.append(int(x))
             except (TypeError, ValueError):
                 continue
-        return cls(scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''),
+        return cls(owner=str(raw.get('owner') or ''), scale=sc, page_count=pc, blocks=blocks, notes_text=str(raw.get('notes_text') or ''),
                    confirmed_pages=sorted(set(conf)),
                    detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
                    detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM),

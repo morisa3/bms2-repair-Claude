@@ -11,6 +11,9 @@ user_data/
 workspace/
 output/
 
+# 待維修橋梁總表（專案資料）
+/sheet/
+
 # 維修規則只保留預設版本（v3）；個人金鑰與本機設定檔不納入版控
 templates/rules/*.xlsx
 templates/rules/*.xlsm

@@ -1,4 +1,4 @@
-"""匯出 DXF 前的檢查結果：沒有畫進任何圖面的缺失、超出圖框的文字、跨圖面重疊、尚未儲存的基本資料。"""
+"""匯出 DXF 前的檢查結果：混入別座橋的內容、沒有畫進任何圖面的缺失、超出圖框的文字、跨圖面重疊、尚未儲存的基本資料。"""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -26,11 +26,12 @@ class ExportReport:
     overlaps: list = field(default_factory=list)    # 同上
     unsaved: bool = False
     photos: list = field(default_factory=list)      # 無法判斷編號的照片 [(頁, 檔名)]
+    foreign: str = ''                               # 疑似混入的別座橋內容
     ref_width_of: Callable[[str], float] = lambda _view: 0.0
 
     @property
     def needs_confirm(self) -> bool:
-        return bool(self.missing or self.overflows or self.overlaps or self.photos or self.unsaved)
+        return bool(self.foreign or self.missing or self.overflows or self.overlaps or self.photos or self.unsaved)
 
 
 def build_report(anns, plan, doc, active, *, unsaved: bool = False, ref_width_of=lambda _view: 0.0) -> ExportReport:
@@ -63,6 +64,7 @@ class ExportCheckDialog(QDialog):
         for i, w in enumerate((200, 170, 230)):
             self.tree.setColumnWidth(i, w)
         lay.addWidget(self.tree, 1)
+        self._section('排版可能混入別座橋的內容 — 到出圖排版上方的黃色提醒處理', [(report.foreign, '', '')] if report.foreign else [])
         self._section(f'沒有出圖的缺失（{n}）', [
             (f'{a.target_no or "（未編號）"}　{"缺引線說明" if why == NO_TEXT else "未畫出"}', _location(a, report.ref_width_of), missing_drawing_hint(a, why, drawing_name(a)))
             for a, why in report.missing])

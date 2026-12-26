@@ -41,6 +41,7 @@ from ..core.drawing_marks import drawing_marks, numbers_text
 from ..core.leader_layout import AUTO_SIDE
 from ..core.snap_guides import snap
 from ..core.layout_history import LAYOUT, LayoutHistory, changed_blocks, layout_state
+from ..core.layout_owner import ForeignLayout, clean_foreign, find_foreign
 from ..core.sheet_layout import (
     BLOCK_LOCATION,
     BLOCK_NOTES,
@@ -757,6 +758,7 @@ class SheetLayoutComposer(QWidget):
     layout_changed = Signal(object)     # SheetLayoutPlan
     export_requested = Signal(object)   # SheetLayoutPlan
     refresh_photos_requested = Signal()
+    detail_settings_replaced = Signal(object)    # 局部斷面設定隨排版一起被取代，製圖區需重新讀取
     detail_text_requested = Signal(str)  # 編輯局部斷面圖文字（圖面鍵）
     leaders_moved = Signal(object)       # 引線文字位置 [{ids, horiz, side, dx, dy, pin, done}]
     photo_links_changed = Signal(object) # 照片對應編號 {檔名: 'auto'｜'off'｜[No.x…]}
@@ -819,12 +821,84 @@ class SheetLayoutComposer(QWidget):
         body.setStretchFactor(1, 1)
         body.setSizes([300, 1200])
 
+        self._build_foreign_bar(right)
         self._build_status_and_canvas(right)
 
         self._build_block_inspector(right)
 
         self._rebuild_page_combos()
         self._refresh_status()
+
+    def _build_foreign_bar(self, right):
+        """排版疑似混入別座橋的內容時顯示的提醒列。"""
+        self._owner, self._others, self._owner_spans = '', (), 0
+        self._foreign: ForeignLayout | None = None
+        self.backup_layout = None           # 清除或重設前先備份（由主視窗提供）
+        self.foreign_bar = QFrame()
+        self.foreign_bar.setObjectName('ForeignBar')
+        self.foreign_bar.setStyleSheet('#ForeignBar{background:#fef3c7; border:1px solid #d97706; border-radius:4px;}')
+        lay = QVBoxLayout(self.foreign_bar)
+        lay.setContentsMargins(8, 6, 8, 6)
+        self.foreign_lbl = QLabel()
+        self.foreign_lbl.setWordWrap(True)
+        self.foreign_lbl.setStyleSheet('color:#78350f; border:none; background:transparent;')
+        lay.addWidget(self.foreign_lbl)
+        row = QHBoxLayout()
+        for text, tip, mode in (
+            ('只清除混入內容', '移除別座橋的圖名、不適用的說明項目與空白圖頁，其他圖塊位置不動', 'clean'),
+            ('重設成空白排版', '回到只有位置圖的一張圖頁，說明與局部斷面設定也恢復預設', 'reset'),
+            ('是這座橋的，保留', '確認內容正確，之後不再提醒', 'keep'),
+        ):
+            b = QPushButton(text)
+            b.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
+            b.setToolTip(tip + ('' if mode == 'keep' else '（會先備份，可由「先前版本」還原）'))
+            b.clicked.connect(lambda _c=False, m=mode: self.resolve_foreign(m))
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.foreign_bar.hide()
+        right.addWidget(self.foreign_bar)
+
+    def set_owner_context(self, owner: str, others, span_count: int = 0):
+        """目前橋梁「工作表｜橋名」、總表其他橋與跨數（0＝未填）；換橋時立即清掉前一座橋的實圖。"""
+        if owner != self._owner:
+            self._cad_timer.stop()
+            self._cad_overflows, self._checks, self._stale = [], None, False
+            self.canvas.set_cad_preview(None, [], enabled=False)
+        self._owner, self._others, self._owner_spans = owner, tuple(others), int(span_count or 0)
+
+    def owner(self) -> str:
+        return self._owner
+
+    def foreign(self) -> ForeignLayout | None:
+        """目前排版中疑似別座橋的內容（使用者尚未處理）。"""
+        return self._foreign
+
+    def _check_owner(self):
+        self._foreign = find_foreign(self._plan, self._owner, self._others, self._owner_spans)
+        if self._foreign is None and self._owner:
+            self._plan.owner = self._owner
+        self.foreign_bar.setVisible(self._foreign is not None)
+        if self._foreign is not None:
+            who = f'「{"、".join(self._foreign.bridges)}」' if self._foreign.bridges else '別座橋'
+            self.foreign_lbl.setText(f'⚠ 這份排版可能混入{who}的內容。{self._foreign.text()}')
+
+    def resolve_foreign(self, mode: str):
+        """處理混入的內容：clean＝只清除混入部分、reset＝空白排版、keep＝確認是本橋的。"""
+        if self._foreign is None:
+            return
+        if mode != 'keep' and self.backup_layout is not None and not self.backup_layout():
+            return
+        plan = self._plan
+        if mode == 'clean':
+            clean_foreign(plan, self._foreign, self._owner, self._owner_spans)
+        elif mode == 'reset':
+            plan = build_initial_layout(**self._context, scale=plan.scale)
+            self._page = 0
+        plan.owner = self._owner
+        self.set_plan(plan, emit=False)
+        self.detail_settings_replaced.emit(plan)
+        self.layout_changed.emit(plan)
 
     def _build_top_toolbar(self, root):
         """上方工具列：比例、重掃照片、編輯說明、恢復預設排版、CAD 實圖預覽、縮放與匯出。"""
@@ -1436,6 +1510,7 @@ class SheetLayoutComposer(QWidget):
 
     def set_plan(self, plan: SheetLayoutPlan, *, emit: bool = False):
         self._plan = plan
+        self._check_owner()
         fit_notes_block(plan, int(self._context.get('annotation_count', 0) or 0))
         self._page = max(0, min(self._page, max(0, plan.page_count - 1)))
         self._syncing = True
