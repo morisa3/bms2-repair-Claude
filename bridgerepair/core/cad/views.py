@@ -1338,7 +1338,7 @@ def _draw_side_elevation(
         _draw_vdim(msp, dim_x, y_dtop, y_rtop, f'護欄{int(round(rail_h * 100))}', ext_x=gx0, k=k, right=False)
     _draw_vdim(msp, dim_x, y_dbot, y_dtop, f'板厚{int(round(deck_t * 100))}', ext_x=gx0, k=k, right=False)
     if g_h > 0.02:
-        _draw_vdim(msp, dim_x, y_gbot, y_dbot, f'{int(round(g_h * 100))}', ext_x=gx0, k=k, right=False)
+        _draw_vdim(msp, dim_x, y_gbot, y_dbot, f'梁高{int(round(g_h * 100))}', ext_x=gx0, k=k, right=False)
 
     # 側視缺失標註與延伸線段（原點為左下角主梁底 (ox, y_gbot)；標註 x 的起點在圖面右端，水平鏡像）
     target_view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .annotations import ANNOTATIONS_FILE
 from .folders import BASIC, atomic_write_json
-from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_PIER, BLOCK_PIER_BACK, BLOCK_QTY_TABLE, SHEET_LAYOUT_FILE, SheetLayoutPlan
+from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_PIER, BLOCK_PIER_BACK, BLOCK_QTY_TABLE, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, SHEET_LAYOUT_FILE, SheetLayoutPlan
 from .workspace import CAD_FILE, META, REPAIR_EXPORT_SUBDIR, REPAIR_FOLDER_KEY
 
 STATE_FILE = 'export_state.json'
@@ -20,6 +20,7 @@ STATE_FILE = 'export_state.json'
 # 各種圖面的畫法版本：改了某種圖面的 DXF 畫法、舊圖應重新匯出時加 1（未列者為 1）
 DRAW_REVISIONS = {BLOCK_PIER: 2, BLOCK_PIER_BACK: 2,       # 7.50 橋墩立面圖加上主梁編號
                   BLOCK_QTY_TABLE: 3,                      # 7.70 數量統計表改為項次、工法、數量
+                  BLOCK_SIDE_LEFT: 2, BLOCK_SIDE_RIGHT: 2, # 8.10 側視圖主梁高標示「梁高」
                   BLOCK_PHOTO: 2}                          # 7.70 照片標題的缺失編號重新判斷
 
 

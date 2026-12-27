@@ -139,6 +139,26 @@ def page_code(page_index: int, sheet_no: int = 1) -> str:
     return f'S-{n}{suffix}'
 
 
+def _load_tweaks(raw) -> dict[str, dict]:
+    out = {}
+    for key, v in (raw.items() if isinstance(raw, dict) else ()):
+        if not isinstance(v, dict):
+            continue
+        item = {}
+        for axis in ('dx', 'dy'):
+            try:
+                val = round(max(-200.0, min(200.0, float(v.get(axis) or 0.0))), 3)
+            except (TypeError, ValueError):
+                continue
+            if val:
+                item[axis] = val
+        if str(v.get('text') or '').strip():
+            item.update(text=str(v['text']), base=str(v.get('base') or ''))
+        if item:
+            out[str(key)] = item
+    return out
+
+
 @dataclass
 class LayoutBlock:
     """單一可拖曳出圖區塊（左下角座標 x, y 相對於該頁圖框左下角，單位 m）。"""
@@ -161,6 +181,7 @@ class LayoutBlock:
     scale_x: float = 1.0          # 非等比寬度倍率（平面圖長橋用，不等於 scale_y 時圖名自動標 N.T.S.）
     scale_y: float = 1.0          # 非等比長度倍率（平面圖長橋用）
     custom_title: str = ''        # 使用者自訂圖面標題（空白＝使用系統預設圖名）
+    tweaks: dict[str, dict] = field(default_factory=dict)   # 圖塊內文字與圖形的位移、斷句（見 cad/tweaks）
     # 橫式平面圖出圖時實測的 (橋寬, 橋面上下方固定留白)（m）；不存檔，未實測時以 width 估算
     flat: tuple[float, float] | None = field(default=None, compare=False, repr=False)
     # 側視圖（跨長）與直式平面、斷面、橋墩圖（橋寬）出圖時實測的 (圖形寬, 左右固定留白)（m）；
@@ -218,7 +239,13 @@ class LayoutBlock:
             d['scale_y'] = round(float(self.scale_y), 3)
         if self.custom_title.strip():
             d['custom_title'] = self.custom_title.strip()
+        if self.tweaks:
+            d['tweaks'] = {k: dict(v) for k, v in self.tweaks.items()}
         return d
+
+    def set_tweak(self, key: str, **values):
+        """更新一項微調；位移歸零且沒有斷句時移除。"""
+        self.tweaks = _load_tweaks({**self.tweaks, key: {**self.tweaks.get(key, {}), **values}})
 
     @property
     def ref_no(self) -> int:
@@ -254,6 +281,7 @@ class LayoutBlock:
             scale_x=max(0.05, min(5.0, float(raw.get('scale_x') or 1.0))),
             scale_y=max(0.05, min(5.0, float(raw.get('scale_y') or 1.0))),
             custom_title=str(raw.get('custom_title') or '').strip(),
+            tweaks=_load_tweaks(raw.get('tweaks')),
         )
 
 

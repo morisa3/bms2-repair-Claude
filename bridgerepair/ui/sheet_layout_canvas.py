@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
+from ..core.cad.tweaks import can_tweak
 from ..core.drawing_marks import drawing_marks, numbers_text
 from ..core.leader_layout import AUTO_SIDE
 from ..core.snap_guides import snap
@@ -153,6 +155,11 @@ class SheetLayoutCanvas(QWidget):
     drag_finished = Signal()
     callout_moved = Signal(object, float, float)   # (引線說明紀錄, 圖紙座標位移)
     callout_context_menu = Signal(object, object)  # (QPoint global_pos, 引線說明紀錄)
+    callout_edit_requested = Signal(object)        # 連點引線說明：調整斷句
+    element_moved = Signal(str, float, float)      # 微調圖塊內容：(項目鍵, 圖紙座標位移)
+    element_edit_requested = Signal(str)
+    element_context_menu = Signal(object, str)     # (QPoint global_pos, 項目鍵；空白＝圖塊空白處)
+    tweak_finished = Signal()                      # 點到圖塊外或按 Esc，結束微調
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -185,6 +192,11 @@ class SheetLayoutCanvas(QWidget):
         self._ghost: tuple | None = None            # 拖曳中（或等候重繪）的文字位置
         self._guides: list[tuple] = []              # 拖曳中的對齊輔助線（圖頁座標）
         self._measured_bad: set[str] | None = None  # 實際檢查有問題的圖塊；None＝沒有實測結果，改用預估外框
+        self._edit_id = ''                          # 正在微調內容的圖塊
+        self._elements: list[dict] = []             # 該圖塊可拖曳的文字與圖形（rect 為圖頁座標）
+        self._element = ''                          # 選取的項目鍵
+        self._hover_element = ''
+        self._drag_element: dict | None = None
         self._focus: list[tuple] = []               # 從問題清單點過來的位置（圖頁座標）
 
     def set_cad_preview(self, image: QImage | None, overflows: list[dict] | None = None, *, enabled: bool = False,
@@ -214,6 +226,68 @@ class SheetLayoutCanvas(QWidget):
         pad = 3.0 / max(self._px_per_m, 1e-6)
         return next((c for c in reversed(self._callouts)
                      if c['rect'][0] - pad <= mx <= c['rect'][2] + pad and c['rect'][1] - pad <= my <= c['rect'][3] + pad), None)
+
+    # ------------------------------------------------------------ 微調圖塊內容
+    def set_edit_block(self, block_id: str):
+        self._edit_id, self._elements, self._element, self._hover_element, self._drag_element = block_id, [], '', '', None
+        self._ghost = None
+        self.update()
+
+    def edit_block_id(self) -> str:
+        return self._edit_id
+
+    def set_elements(self, elements: list[dict]):
+        if self._drag_element is not None:
+            return
+        self._elements, self._ghost = list(elements), None
+        self.update()
+
+    def element(self, key: str) -> dict | None:
+        return next((e for e in self._elements if e['key'] == key), None)
+
+    def _element_at(self, pos: QPointF) -> dict | None:
+        """滑鼠下的文字（小的優先）；沒有文字但仍在圖塊內時為整個圖形。"""
+        mx, my = self._screen_to_model(pos)
+        pad = 3.0 / max(self._px_per_m, 1e-6)
+        hits = [e for e in self._elements if e['key'] != 'graphic' and e['rect'][0] - pad <= mx <= e['rect'][2] + pad
+                and e['rect'][1] - pad <= my <= e['rect'][3] + pad]
+        if hits:
+            return min(hits, key=lambda e: (e['rect'][2] - e['rect'][0]) * (e['rect'][3] - e['rect'][1]))
+        g = self.element('graphic')
+        return g if g and g['rect'][0] - pad <= mx <= g['rect'][2] + pad and g['rect'][1] - pad <= my <= g['rect'][3] + pad else None
+
+    def _clamp_element(self, e: dict, dx: float, dy: float) -> tuple[float, float]:
+        """不拖出黃色內框（原本就超出者只能往內）。"""
+        (x0, y0, x1, y1), (fx0, fy0, fx1, fy1) = e['rect'], self._plan.draw_rect
+        return (max(min(0.0, fx0 - x0), min(dx, max(0.0, fx1 - x1))), max(min(0.0, fy0 - y0), min(dy, max(0.0, fy1 - y1))))
+
+    def _shift_element(self, e: dict, dx: float, dy: float):
+        x0, y0, x1, y1 = e['rect']
+        e['rect'] = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+        self._ghost = e['rect']
+        self.update()
+        self.element_moved.emit(e['key'], dx, dy)
+
+    def _paint_elements(self, p, st):
+        blk = next((b for b in self._plan.blocks_on_page(self._page) if b.id == self._edit_id), None)
+        if blk is None:
+            return
+        box = self._block_screen_rect(blk, st.sheet_rect, st.px_per_m)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor('#ea580c'), 2.4))
+        p.drawRoundedRect(box, 3.0, 3.0)
+        for e in self._elements:
+            on = e['key'] in (self._element, self._hover_element)
+            if e['key'] == 'graphic' and not on:
+                continue
+            x0, y0, x1, y1 = e['rect']
+            r = QRectF(self._model_to_screen(x0, y1, st.sheet_rect, st.px_per_m), self._model_to_screen(x1, y0, st.sheet_rect, st.px_per_m)).adjusted(-2, -2, 2, 2)
+            c = QColor('#ea580c')
+            c.setAlpha(255 if on else 110)
+            p.setPen(QPen(c, 1.6 if on else 0.9, Qt.PenStyle.SolidLine if e['key'] == self._element else Qt.PenStyle.DashLine))
+            p.setBrush(QColor(234, 88, 12, 30 if on and e['key'] != 'graphic' else 0))
+            p.drawRect(r)
+        p.setBrush(Qt.BrushStyle.NoBrush)
 
     def _snap_tol(self) -> float:
         """吸附距離：畫面約 7 像素，且不超過圖紙 0.8 m（1:100）。"""
@@ -254,6 +328,8 @@ class SheetLayoutCanvas(QWidget):
         self._bridge_name = bridge_name
         if selected_id:
             self._selected_id = selected_id
+        if self._edit_id and not any(b.id == self._edit_id for b in plan.blocks_on_page(self._page)):
+            self.tweak_finished.emit()
         self.update()
 
     def set_page(self, page: int):
@@ -327,6 +403,7 @@ class SheetLayoutCanvas(QWidget):
         self._paint_cad_overflows(p, rect, st)
         self._paint_focus(p, st)
         self._paint_guides(p, st)
+        self._paint_elements(p, st)
         self._paint_callout_handles(p, st)
         self._paint_hint(p, rect, st)
 
@@ -618,7 +695,8 @@ class SheetLayoutCanvas(QWidget):
         p.drawText(
             QRectF(sheet_rect.left(), rf.top() + 2, sheet_rect.width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            f'拖曳區塊調整位置（靠近其他圖塊自動對齊・按 Alt 精調不吸附）｜引線文字可直接拖曳｜鎖定於黃色內框 '
+            '微調圖塊內容：拖曳文字或圖形・方向鍵微移（Alt 更細）・連點文字調整斷句・右鍵恢復・點圖塊外或按 Esc 結束' if self._edit_id else
+            f'拖曳區塊調整位置（靠近其他圖塊自動對齊・按 Alt 精調不吸附）｜引線文字可直接拖曳、連點調整斷句｜鎖定於黃色內框 '
             f'{self._plan.draw_rect[2] - self._plan.draw_rect[0]:.1f} × {self._plan.draw_rect[3] - self._plan.draw_rect[1]:.1f} m',
         )
 
@@ -637,6 +715,12 @@ class SheetLayoutCanvas(QWidget):
                 self.callout_context_menu.emit(event.globalPosition().toPoint(), rec)
                 return
             hit = self._hit_test(pos)
+            el = self._element_at(pos) if self._edit_id else None
+            if el is not None or (self._edit_id and hit is not None and hit.id == self._edit_id):
+                self._element = el['key'] if el else ''
+                self.update()
+                self.element_context_menu.emit(event.globalPosition().toPoint(), self._element)
+                return
             if hit is not None:
                 self._selected_id = hit.id
                 self.block_selected.emit(hit.id)
@@ -653,6 +737,19 @@ class SheetLayoutCanvas(QWidget):
             self.setCursor(Qt.CursorShape.SizeAllCursor)
             return
         hit = self._hit_test(pos)
+        if self._edit_id:
+            el = self._element_at(pos)
+            if el is not None:
+                self._drag_element, self._element = el, el['key']
+                self._drag_start_m, self._drag_delta_m = self._screen_to_model(pos), (0.0, 0.0)
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+                self.update()
+                return
+            if hit is not None and hit.id == self._edit_id:
+                self._element = ''
+                self.update()
+                return
+            self.tweak_finished.emit()
         if hit is not None:
             self._selected_id = hit.id
             self._dragging_id = hit.id
@@ -671,6 +768,14 @@ class SheetLayoutCanvas(QWidget):
         pos = event.position()
         if self._drag_callout is not None:
             self._move_callout_to(pos, bool(event.modifiers() & Qt.KeyboardModifier.AltModifier))
+            return
+        if self._drag_element is not None:
+            step = (0.01 if event.modifiers() & Qt.KeyboardModifier.AltModifier else 0.1) * self._plan.k
+            dx, dy = (round((v - o) / step) * step for v, o in zip(self._screen_to_model(pos), self._drag_start_m))
+            self._drag_delta_m = dx, dy = self._clamp_element(self._drag_element, dx, dy)
+            x0, y0, x1, y1 = self._drag_element['rect']
+            self._ghost = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+            self.update()
             return
         if self._dragging_id:
             blk = next((b for b in self._plan.blocks if b.id == self._dragging_id), None)
@@ -692,7 +797,16 @@ class SheetLayoutCanvas(QWidget):
             self.update()
         if rec is not None:
             self.setCursor(Qt.CursorShape.SizeAllCursor)
-            self.setToolTip('拖曳移動引線文字（按 Alt 精調）；製圖區同步更新\n按右鍵可恢復預設位置')
+            self.setToolTip('拖曳移動引線文字（按 Alt 精調）；製圖區同步更新\n連點兩下調整斷句；按右鍵可恢復預設位置')
+            return
+        if self._edit_id:
+            el = self._element_at(pos)
+            key = el['key'] if el else ''
+            if key != self._hover_element:
+                self._hover_element = key
+                self.update()
+            self.setCursor(Qt.CursorShape.SizeAllCursor if el else Qt.CursorShape.ArrowCursor)
+            self.setToolTip('' if el is None else '拖曳移動整個圖形（圖名與註解不動）' if key == 'graphic' else '拖曳移動文字；連點兩下調整斷句')
             return
         hit = self._hit_test(pos)
         self.setCursor(Qt.CursorShape.OpenHandCursor if hit is not None else Qt.CursorShape.ArrowCursor)
@@ -704,7 +818,18 @@ class SheetLayoutCanvas(QWidget):
             self.setToolTip('')
 
     def mouseDoubleClickEvent(self, event: QMouseEvent):
-        hit = self._hit_test(event.position()) if event.button() == Qt.MouseButton.LeftButton else None
+        left = event.button() == Qt.MouseButton.LeftButton
+        rec = self._callout_at(event.position()) if left else None
+        el = self._element_at(event.position()) if left and self._edit_id and rec is None else None
+        if rec is not None or el is not None:
+            self._dragging_id, self._drag_callout, self._drag_element, self._ghost = '', None, None, None
+            event.accept()
+            if rec is not None:
+                self.callout_edit_requested.emit(rec)
+            elif el['key'] != 'graphic':
+                self.element_edit_requested.emit(el['key'])
+            return
+        hit = self._hit_test(event.position()) if left else None
         if hit is None:
             super().mouseDoubleClickEvent(event)
             return
@@ -726,6 +851,13 @@ class SheetLayoutCanvas(QWidget):
                 self._ghost = None
             self.update()
             return
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_element is not None:
+            el, (dx, dy) = self._drag_element, self._drag_delta_m
+            self._drag_element, self._ghost = None, None
+            if abs(dx) + abs(dy) > 1e-6:
+                self._shift_element(el, dx, dy)
+            self.update()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._dragging_id:
             self._dragging_id = ''
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._hit_test(event.position()) else Qt.CursorShape.ArrowCursor)
@@ -735,6 +867,20 @@ class SheetLayoutCanvas(QWidget):
     def keyPressEvent(self, event: QKeyEvent):
         """支援以 ↑↓←→ 方向鍵微調已選取圖塊位置（預設 0.5m，按住 Alt/Shift 精調 0.1m）。"""
         key = event.key()
+        if self._edit_id and key == Qt.Key.Key_Escape:
+            self.tweak_finished.emit()
+            event.accept()
+            return
+        el = self.element(self._element) if self._edit_id else None
+        move = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}.get(key)
+        if self._edit_id and move:
+            if el is not None:
+                step = (0.02 if event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier) else 0.1) * self._plan.k
+                dx, dy = self._clamp_element(el, move[0] * step, move[1] * step)
+                if dx or dy:
+                    self._shift_element(el, dx, dy)
+            event.accept()
+            return
         if self._selected_id and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
             blk = next((b for b in self._plan.blocks if b.id == self._selected_id and b.visible and b.page == self._page), None)
             if blk is not None:
@@ -862,6 +1008,7 @@ class SheetLayoutComposer(QWidget):
     def set_owner_context(self, owner: str, others, span_count: int = 0):
         """目前橋梁「工作表｜橋名」、總表其他橋與跨數（0＝未填）；換橋時立即清掉前一座橋的實圖。"""
         if owner != self._owner:
+            self.set_tweaking(False)
             self._cad_timer.stop()
             self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
@@ -1146,6 +1293,11 @@ class SheetLayoutComposer(QWidget):
         self.canvas.drag_finished.connect(self._record_history)
         self.canvas.callout_moved.connect(self._on_callout_moved)
         self.canvas.callout_context_menu.connect(self._show_callout_menu)
+        self.canvas.callout_edit_requested.connect(self.edit_callout_breaks)
+        self.canvas.element_moved.connect(self._on_element_moved)
+        self.canvas.element_edit_requested.connect(self.edit_element_breaks)
+        self.canvas.element_context_menu.connect(self._show_element_menu)
+        self.canvas.tweak_finished.connect(lambda: self.set_tweaking(False))
         self.canvas_zoom = ZoomArea(self.canvas)
         self.canvas_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
         self.zoom_out_btn.clicked.connect(self.canvas_zoom.zoom_out)
@@ -1193,6 +1345,13 @@ class SheetLayoutComposer(QWidget):
         self.rotate_btn.setToolTip('旋轉平面圖方向（0° → 90° → 180° → 270°），方便橫向或直向排版')
         self.rotate_btn.clicked.connect(self.rotate_selected_block)
         bl.addWidget(self.rotate_btn)
+
+        self.tweak_btn = QPushButton('✥ 微調內容')
+        self.tweak_btn.setCheckable(True)
+        self.tweak_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;} QPushButton:checked{background:#ea580c; color:white;}')
+        self.tweak_btn.setToolTip('移動選取圖塊裡的文字與圖形，或連點文字調整斷句（需開啟 CAD 實圖預覽）')
+        self.tweak_btn.toggled.connect(self.set_tweaking)
+        bl.addWidget(self.tweak_btn)
 
         self.visible_chk = QCheckBox('出圖')
         self.visible_chk.setChecked(True)
@@ -1341,6 +1500,7 @@ class SheetLayoutComposer(QWidget):
         if on:
             self.refresh_cad_preview()
         else:
+            self.set_tweaking(False)
             self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
             self._refresh_status()
@@ -1384,6 +1544,8 @@ class SheetLayoutComposer(QWidget):
             self._exported = dxf_status.exported_pages(getattr(src.get('data'), 'folder', None))
             self.canvas.set_cad_preview(img, cur.overflows + cur.overlaps, enabled=(img is not None),
                                         callouts=cad_export.page_callouts(active, self._page), scene=scene)
+            if self.canvas.edit_block_id():
+                self.canvas.set_elements(cad_export.page_elements(doc, active, self.canvas.edit_block_id()))
         except Exception:
             self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
@@ -1407,6 +1569,7 @@ class SheetLayoutComposer(QWidget):
     ):
         if bridge_name != self._bridge_name:
             self._folds = {}
+            self.set_tweaking(False)
         self._bridge_name = bridge_name
         photo_list = list(photos) if photos is not None else [
             {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
@@ -1602,9 +1765,92 @@ class SheetLayoutComposer(QWidget):
         self.leaders_moved.emit([{'ids': c['ids'], 'horiz': c['horiz'], 'side': AUTO_SIDE if c['horiz'] else 'right',
                                   'dx': 0.0, 'dy': 0.0, 'pin': False, 'done': False} for c in recs])
 
+    # ------------------------------------------------------------ 微調圖塊內容
+    def set_tweaking(self, on: bool):
+        """進入或結束「微調內容」：拖曳選取圖塊裡的文字與圖形。"""
+        blk = self._selected_block()
+        on = bool(on and can_tweak(blk) and blk.visible and blk.page == self._page)
+        self.tweak_btn.blockSignals(True)
+        self.tweak_btn.setChecked(on)
+        self.tweak_btn.blockSignals(False)
+        if on == bool(self.canvas.edit_block_id()) and (not on or self.canvas.edit_block_id() == blk.id):
+            return
+        self.canvas.set_edit_block(blk.id if on else '')
+        if on:
+            self.canvas.setFocus()
+            if self.live_cad_chk.isChecked():
+                self.refresh_cad_preview()
+            else:
+                self.live_cad_chk.setChecked(True)      # 需要實圖才看得到內容；開啟時即重畫
+
+    def _tweak_changed(self, blk: LayoutBlock):
+        self._mark_page_changed(blk.page)
+        self._refresh_status()
+        self._schedule_cad_preview()
+        self.layout_changed.emit(self._plan)
+
+    def _edit_block(self) -> LayoutBlock | None:
+        return next((b for b in self._plan.blocks if b.id == self.canvas.edit_block_id()), None)
+
+    def _on_element_moved(self, key: str, dx: float, dy: float):
+        blk = self._edit_block()
+        if blk is None:
+            return
+        old = blk.tweaks.get(key, {})
+        blk.set_tweak(key, dx=float(old.get('dx') or 0.0) + dx / self._plan.k, dy=float(old.get('dy') or 0.0) + dy / self._plan.k)
+        self._tweak_changed(blk)
+
+    def _ask_breaks(self, text: str, auto: str, hint: str = '') -> str | None:
+        from .text_break_dialog import TextBreakDialog
+        dlg = TextBreakDialog(text, auto, hint=hint, parent=self)
+        return dlg.text() if dlg.exec() else None
+
+    def edit_element_breaks(self, key: str):
+        blk, el = self._edit_block(), self.canvas.element(key)
+        if blk is None or el is None or not el['text']:
+            return
+        new = self._ask_breaks(el['text'], el['base'], '圖名、註解的內容請用「編輯文字」或下方「圖名」欄修改。' if key == 'title' or key.startswith('note') else '')
+        if new is None:
+            return
+        blk.set_tweak(key, text=new, base=el['base'] if new else '')
+        self._tweak_changed(blk)
+
+    def edit_callout_breaks(self, rec: dict):
+        blk = next((b for b in self._plan.blocks if b.id == rec.get('blk')), None)
+        if blk is None:
+            QMessageBox.information(self, '調整斷句', '這則引線由平面圖與側視圖合併標註，無法在這裡調整斷句，請在備註視窗的各欄位內換行。')
+            return
+        key = f'c:{rec["key"]}'
+        new = self._ask_breaks(rec['text'], rec['auto'], '內容請在製圖區的備註視窗修改；之後內容有變時，只有該欄位恢復自動斷行。')
+        if new is None:
+            return
+        blk.set_tweak(key, text=new, base=rec['base'] if new else '')
+        self._tweak_changed(blk)
+
+    def reset_tweaks(self, blk: LayoutBlock, key: str = ''):
+        """恢復一項或整張圖的內容（位移與斷句）。"""
+        blk.tweaks = {k: v for k, v in blk.tweaks.items() if key and k != key}
+        self._tweak_changed(blk)
+
+    def _show_element_menu(self, global_pos, key: str):
+        from PySide6.QtWidgets import QMenu
+        blk = self._edit_block()
+        if blk is None:
+            return
+        menu = QMenu(self)
+        if key and key != 'graphic':
+            menu.addAction('↵ 調整斷句…', lambda: self.edit_element_breaks(key))
+        if key in blk.tweaks:
+            menu.addAction('↺ 圖形恢復預設位置' if key == 'graphic' else '↺ 這段文字恢復預設', lambda: self.reset_tweaks(blk, key))
+        if blk.tweaks:
+            menu.addAction('↺ 整張圖的內容恢復預設', lambda: self.reset_tweaks(blk))
+        menu.addAction('✓ 結束微調', lambda: self.set_tweaking(False))
+        menu.exec(global_pos)
+
     def _show_callout_menu(self, global_pos, rec: dict):
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
+        menu.addAction('↵ 調整斷句…', lambda: self.edit_callout_breaks(rec))
         menu.addAction('↺ 這則引線文字恢復預設位置', lambda: self._reset_callouts([rec]))
         menu.addAction('↺ 這張圖的引線文字全部恢復預設位置',
                        lambda: self._reset_callouts([c for c in self.canvas._callouts if c['batch'] == rec['batch']]))
@@ -1999,6 +2245,8 @@ class SheetLayoutComposer(QWidget):
 
     def _sync_block_inspector(self):
         blk = self._selected_block()
+        if self.canvas.edit_block_id() and self.canvas.edit_block_id() != self._selected_id:
+            self.set_tweaking(False)
         self._syncing = True
         try:
             has = blk is not None
@@ -2007,6 +2255,7 @@ class SheetLayoutComposer(QWidget):
             can_rot = bool(blk is not None and blk.kind in ROTATABLE_KINDS)
             can_scale = bool(blk is not None and blk.kind not in (BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_NOTES))
             self.rotate_btn.setEnabled(can_rot)
+            self.tweak_btn.setEnabled(can_tweak(blk) and blk.visible)
             self.rotate_btn.setText(f'↻ 旋轉 ({blk.rotation}°)' if can_rot else '↻ 旋轉 90°')
             self.block_scale_spin.setEnabled(can_scale)
             self.block_title_edit.setEnabled(can_scale)
@@ -2333,6 +2582,8 @@ class SheetLayoutComposer(QWidget):
         key = self._detail_key(next((b for b in self._plan.blocks if b.id == block_id), None))
         if key:
             self.detail_text_requested.emit(key)
+        else:
+            self.set_tweaking(True)
 
     def _show_block_context_menu(self, global_pos, block_id: str):
         from PySide6.QtWidgets import QMenu
@@ -2360,6 +2611,10 @@ class SheetLayoutComposer(QWidget):
             menu.addAction('📐 重排本頁照片（預設網格）', self.rearrange_current_page_photos)
         if key := self._detail_key(blk):
             menu.addAction('✏ 編輯文字（圖名、註解、構件名稱）', lambda: self.detail_text_requested.emit(key))
+        if can_tweak(blk):
+            menu.addAction('✥ 微調內容（移動文字與圖形、斷句）', lambda: self.set_tweaking(True))
+            if blk.tweaks:
+                menu.addAction('↺ 圖塊內容恢復預設', lambda: self.reset_tweaks(blk))
         if blk.kind in ROTATABLE_KINDS:
             menu.addAction(f'↻ 旋轉 90°（目前 {blk.rotation}°）', self.rotate_selected_block)
         menu.addSeparator()

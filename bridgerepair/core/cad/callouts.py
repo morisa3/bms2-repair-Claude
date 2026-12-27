@@ -40,6 +40,7 @@ from ..sheet_layout import (
     mtext_height,
 )
 
+from .tweaks import BrokenText, callout_text
 from .primitives import _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_dot, _rect
 from . import _state
 
@@ -124,11 +125,26 @@ def wrap_callout_for_cad(text: str, char_h: float, width: float) -> str:
     """CAD MTEXT 用：依字寬先斷好行（無空白的長算式 CAD 不會自動換行；中文長行先斷好，排版預覽與 CAD 才會一致）。"""
     def measure(s: str) -> float:
         return sum(_char_w(c) for c in s) * char_h
+    if isinstance(text, BrokenText):        # 排版頁斷好的行照用，只有內容改過的欄位重新斷行
+        return BrokenText('\n'.join(
+            '\n'.join(wrap_text_lines(wrap_formula_lines(ln, width, measure), width, measure)) if i in text.loose else ln
+            for i, ln in enumerate(text.split('\n'))))
     return '\n'.join(wrap_text_lines(wrap_formula_lines(text, width, measure), width, measure))
 
 
 def _callout_height(text: str, char_h: float, width: float) -> float:
-    return mtext_height(wrap_callout_for_cad(text, char_h, width), char_h, width)
+    return mtext_height(wrap_callout_for_cad(text, char_h, width), char_h, 1e9 if isinstance(text, BrokenText) else width)
+
+
+def _add_callout(msp, body: str, x: float, y: float, th: float, tw: float):
+    """寫出引線說明；排版頁斷好的行不再由 CAD 依寬度折行。"""
+    mt = _add_mtext(msp, body, x, y, th, layer='2', width=0.0 if isinstance(body, BrokenText) else tw)
+    _state.CALLOUT_HANDLES.add(mt.dxf.handle)
+
+
+def _body_width(body: str, th: float, tw: float, k: float) -> float:
+    w = max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k
+    return w if isinstance(body, BrokenText) else min(tw, w)
 
 
 def _ann_key(ann: DefectAnnotation) -> str:
@@ -597,9 +613,9 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         side = g[0].leader_side
         if side not in (AUTO_SIDE, 'top'):
             continue
-        txt = format_group_callout(g, ref_width_m)
+        txt = callout_text(key, format_group_callout(g, ref_width_m))
         body = wrap_callout_for_cad(txt, th, tw)
-        w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
+        w = _body_width(body, th, tw, k)
         h = _callout_height(txt, th, tw) + pad
         xs = [c[0] for c in centers[key]]
         info[key] = (body, h, w)
@@ -623,7 +639,7 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         down = stack_callouts(spill, lo, hi, gap)
         for key, (x, y) in down.items():
             rail = low - y
-            _add_mtext(msp, info[key][0], x, rail - pad, th, layer='2', width=tw)
+            _add_callout(msp, info[key][0], x, rail - pad, th, tw)
             rec(key, 'bottom', x, rail - pad)
             _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail - pad - th / 2.0, th, k,
                                  line=lines[key])
@@ -631,7 +647,7 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         rail = base + y
         if extents is not None:
             extents.append((x, x + info[key][2], rail + info[key][1]))
-        _add_mtext(msp, info[key][0], x, rail + info[key][1], th, layer='2', width=tw)
+        _add_callout(msp, info[key][0], x, rail + info[key][1], th, tw)
         rec(key, 'top', x, rail + info[key][1])
         _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail + info[key][1] - th / 2.0, th, k,
                              line=lines[key])
@@ -683,7 +699,7 @@ def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th
                 tw_s = max(7.0 * k, (bx1 - 0.35 * k) - ltx_s)
                 if ltx_s + tw_s > bx1 - 0.35 * k:
                     ltx_s = max(bx0 + 0.35 * k, (bx1 - 0.35 * k) - tw_s)
-            txt_s = format_group_callout(filtered[key], ref_width_m)
+            txt_s = callout_text(key, format_group_callout(filtered[key], ref_width_m))
             bh_s = _callout_height(txt_s, th, tw_s)
             want_r = tops[key] + 0.6 * k + ldy
             t_t = (want_r + th / 2.0) if (idx == 0 and abs(ldy) > 1e-4) else min(want_r + th / 2.0, sim_top)
@@ -710,7 +726,7 @@ def _place_callout_left(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, t
         if ltx < bx0 + 0.35 * k:
             ltx = bx0 + 0.35 * k
             tw = max(6.5 * k, min(tw, bx1 - 0.35 * k - ltx))
-    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
+    _add_callout(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, tw)
     if manual:
         return t_top, rail_y, tw, ltx
     x_min = min(c[0] for c in pts)
@@ -735,7 +751,7 @@ def _place_callout_top(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th
     if bounds is not None:
         t_top = min(t_top, bounds[3] - 0.35 * k)
     rail_y = top + 0.7 * k + ldy
-    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
+    _add_callout(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, tw)
     if manual:
         return t_top, rail_y, tw, ltx
     x_min = min(c[0] for c in pts)
@@ -762,9 +778,9 @@ def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k,
     t_top = bot_y
     rail_y = bot_y + 0.3 * k
     body = wrap_callout_for_cad(txt, th, tw)
-    _add_mtext(msp, body, ltx, t_top, th, layer='2', width=tw)
+    _add_callout(msp, body, ltx, t_top, th, tw)
     if routed:
-        w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
+        w = _body_width(body, th, tw, k)
         _draw_routed_leaders(msp, anchors or pts, trunk, ltx, w, body, rail_y, t_top - th / 2.0, th, k, line=line)
         return t_top, rail_y, tw, ltx
     if manual:
@@ -791,7 +807,7 @@ def _place_callout_right(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, 
         if t_top - bh < min_bot:
             t_top = min(by1 - 0.35 * k, min_bot + bh)
         rail_y = t_top - th / 2.0
-    _add_mtext(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, layer='2', width=tw)
+    _add_callout(msp, wrap_callout_for_cad(txt, th, tw), ltx, t_top, th, tw)
     if manual:
         return t_top, rail_y, tw, ltx
     x_min = min(c[0] for c in pts)
@@ -887,10 +903,13 @@ def _draw_callout_groups(
     bounds = _state.ACTIVE_PAGE_BOUNDS
     seal = _state.ACTIVE_SEAL_BOX
 
-    def record(key, side, at, used_w, bh, stacked_top=True, placed_pts=None):
+    def record(key, side, at, used_w, bh, stacked_top=True, placed_pts=None, wrap_w=base_tw):
         record_callout(members[key], horiz=pos_horiz, batch=batch, side=side, at=at, used_w=used_w, height=bh, pts=centers[key],
                        top=tops[key], bh=bh, text_x=text_x, base_tw=base_tw, k=k, stacked_top=stacked_top,
                        limit=LIMIT_H if stack else LIMIT_V, placed_pts=placed_pts)
+        raw = format_group_callout(members[key], ref_width_m)
+        _state.CALLOUTS_OUT[-1].update(blk=_state.ACTIVE_BLOCK, key=key, base=raw, text=str(wrap_callout_for_cad(callout_text(key, raw), th, wrap_w)),
+                                       auto=wrap_callout_for_cad(raw, th, wrap_w))
 
     if stack:
         done = _draw_stacked_callouts(msp, filtered, centers, tops, ref_width_m, k=k, th=th, tw=base_tw, stack=stack, bounds=bounds,
@@ -909,7 +928,8 @@ def _draw_callout_groups(
     for idx, key in enumerate(order):
         group = filtered[key]
         lead = group[0]
-        txt = format_group_callout(group, ref_width_m)
+        raw = format_group_callout(group, ref_width_m)
+        txt = callout_text(key, raw)
         lside = lead.leader_side or 'right'
         ldx, ldy = _leader_offset(lead, k, LIMIT_H if stack else LIMIT_V)
         tw = base_tw
@@ -944,7 +964,7 @@ def _draw_callout_groups(
                                   ldy=ldy, k=k, th=th, tx=tx, gap=gap, bounds=bounds, seal=seal, manual=manual, **extra)
         if manual:
             body = wrap_callout_for_cad(txt, th, tw)
-            w = min(tw, max(sum(_char_w(c) for c in ln) * th for ln in body.split('\n')) + 0.2 * k)
+            w = _body_width(body, th, tw, k)
             title_y = t_top - th / 2.0
             _draw_routed_leaders(msp, anchors[key], trunk, ltx, w, body, rail_y, title_y, th, k,
                                  line=(rail_y if lines[key][0] is None else lines[key][0], lines[key][1]))
@@ -955,7 +975,7 @@ def _draw_callout_groups(
                 _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
 
         used = max((sum(_char_w(c) for c in ln) * th for ln in wrap_callout_for_cad(txt, th, tw).split('\n')), default=0.0)
-        record(key, lside if lside in _CALLOUT_PLACERS else 'right', (ltx, t_top), used, _callout_height(txt, th, tw), stacked_top=False, placed_pts=pts)
+        record(key, lside if lside in _CALLOUT_PLACERS else 'right', (ltx, t_top), used, _callout_height(txt, th, tw), stacked_top=False, placed_pts=pts, wrap_w=tw)
         if _state.ACTIVE_TEXT_OUT is not None:
             _state.ACTIVE_TEXT_OUT.append((ltx, t_top - _callout_height(txt, th, tw), ltx + used, t_top))
         if lside == 'right' and not fixed:

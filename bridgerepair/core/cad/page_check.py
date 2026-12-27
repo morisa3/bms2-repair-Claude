@@ -43,8 +43,8 @@ def page_photos(page: int) -> list[tuple[str, tuple[float, float, float, float]]
     return [(path, box) for p, path, box in _state.PHOTOS_OUT if p == page]
 
 
-def _text_box(e) -> tuple[str, tuple[float, float, float, float]] | None:
-    """文字的外接框（依標楷體字寬估算，不受電腦字型影響）；四邊略內縮，貼齊不算重疊。"""
+def _text_box(e, size: tuple[float, float] | None = None) -> tuple[str, tuple[float, float, float, float]] | None:
+    """文字的外接框（依標楷體字寬估算，不受電腦字型影響；size＝另外量好的寬高）；四邊略內縮，貼齊不算重疊。"""
     if e.dxftype() == 'MTEXT':
         text = e.plain_text().strip('\n')
         h, width = float(e.dxf.char_height or 0.45), float(e.dxf.get('width', 0.0) or 0.0)
@@ -65,6 +65,8 @@ def _text_box(e) -> tuple[str, tuple[float, float, float, float]] | None:
         rot = float(e.dxf.get('rotation', 0.0) or 0.0)
     if not text.strip():
         return None
+    if size is not None:
+        w, th = size
     m = 0.12 * h
     x0, y0 = -fx * w + m, -fy * th + m
     x1, y1 = x0 + w - 2 * m, y0 + th - 2 * m
@@ -151,6 +153,9 @@ def _bbox(ink: _Ink) -> tuple[float, float, float, float] | None:
         return None
     a = np.concatenate(parts)
     return (float(a[:, [0, 2]].min()), float(a[:, [1, 3]].min()), float(a[:, [0, 2]].max()), float(a[:, [1, 3]].max()))
+
+
+bbox_of = _bbox
 
 
 def _rect_rect(a: np.ndarray, b: np.ndarray, tol: float) -> list[tuple[int, int, tuple]]:

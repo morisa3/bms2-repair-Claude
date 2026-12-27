@@ -100,6 +100,7 @@ from .cad.sheet import (  # noqa: F401
     format_cad_photo_caption,
 )
 from .cad.page_check import page_filter, page_photos  # noqa: F401
+from .cad.tweaks import GRAPHIC, can_tweak, page_elements  # noqa: F401
 from .cad.package import (  # noqa: F401
     ExportResult,
     PageCheck,

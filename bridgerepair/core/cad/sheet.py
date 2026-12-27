@@ -92,6 +92,7 @@ from ..sheet_layout import (
 from ..workspace import BridgeData, collect_other_photos
 
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES
+from .tweaks import apply_tweaks
 from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
@@ -372,6 +373,7 @@ class _SheetBuilder:
         _state.ANN_DRAWN.clear()
         _state.ANN_TEXT.clear()
         _state.CALLOUTS_OUT.clear()
+        _state.CALLOUT_HANDLES.clear()
         self.draw_location()
         self.draw_photos()
         self._detect_cross_view_keys()
@@ -390,6 +392,7 @@ class _SheetBuilder:
         self.draw_notes()
         self.draw_qty_table()
         self._fit_note_blocks()
+        apply_tweaks(self.doc, self.active_plan, self._linked_blocks())
         return {
             'doc': self.doc,
             'active_plan': self.active_plan,
@@ -407,6 +410,7 @@ class _SheetBuilder:
         """之後畫進模型空間的圖元屬於 blk（排版區塊；None＝跨視圖共用），供跨圖面重疊檢查。"""
         page = int(getattr(blk, 'page', -1))
         _state.OWNERS.append((len(self.msp), getattr(blk, 'id', blk), page))
+        _state.ACTIVE_BLOCK, _state.ACTIVE_BREAKS = getattr(blk, 'id', None), getattr(blk, 'tweaks', None) or {}
         self._note_from.append((blk, len(_state.CALLOUTS_OUT)))
 
     def _place_image(self, src: Path, box: tuple[float, float, float, float]) -> bool:
@@ -1143,6 +1147,12 @@ class _SheetBuilder:
                     self._fit_side_block(blk_sd, pm_sd, cs_sd, (sx, sy) if abs(cs_sd - 1.0) < 1e-4 else (0.0, 0.0), texts)
                 finally:
                     self._clear_page_ctx()
+
+    def _linked_blocks(self) -> set[str]:
+        """橫式平面圖與同頁對齊的側視圖：共用投影線與引線，圖形不能單獨移動。"""
+        plans = [b for kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER) for b in self._visible_blocks(kind) if int(b.rotation or 0) % 180 == 90]
+        sides = [b for kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT) for b in self._visible_blocks(kind)]
+        return {i.id for a in plans for b in sides if a.page == b.page and a.ref_no == b.ref_no and abs(a.x - b.x) <= 0.6 for i in (a, b)}
 
     def _fit_note_blocks(self):
         """直式平面圖、橫斷面與橋墩立面的外框寬度：沒有引線說明就不留右側文字空間，有說明則包到文字右緣。"""
