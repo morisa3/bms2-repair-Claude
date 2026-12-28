@@ -554,7 +554,6 @@ class CadExportActionsMixin:
         chk_photos = QCheckBox('包含 05.otherPic 照片與底線標題（照片直接放進 DXF，依框等比置中）')
         chk_photos.setChecked(True)
         chk_open = QCheckBox('匯出完成後自動開啟 cad_export 資料夾')
-        chk_open.setChecked(True)
         for chk in (chk_loc, chk_photos, chk_open):
             form.addRow('', chk)
         lay.addLayout(form)

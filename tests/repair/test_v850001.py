@@ -65,3 +65,34 @@ def test_new_abutment_drawing_uses_its_own_clearance():
     c.set_abutment_depth(2.0)
     assert tall - size() == pytest.approx(7.0)
     c.deleteLater()
+
+
+def test_abutment_box_width_follows_the_notes():
+    """v8.50.002：橋台立面圖的寬度包到引線說明右緣；沒有說明時只包圖形。"""
+    from bridgerepair.core.cad import _state
+    ctx = {'callout_kinds': (sl.BLOCK_SECTION_ABUT,)}
+    ann = DefectAnnotation(id='a', view='section', x=6, y=0.2, width=0.6, height=0.6, target_no='No.3', output_group='A2', method='清理')
+    _lay, b, _a = _place(sl.BLOCK_SECTION_ABUT, 2, ctx, anns=[ann])
+    rec = _state.CALLOUTS_OUT[0]
+    assert b.effective_size()[0] == pytest.approx(rec['rect'][2] - b.x + 0.3, abs=0.02) and b.effective_size()[0] < b.width - 1
+    _lay, b, _a = _place(sl.BLOCK_SECTION_ABUT, 2, ctx)
+    assert b.effective_size()[0] == pytest.approx(9 + 3.2)
+
+
+def test_export_dialog_does_not_open_folder_by_default(monkeypatch):
+    pytest.importorskip('PySide6.QtWidgets')
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QWidget
+
+    from bridgerepair.ui.cad_export_actions import CadExportActionsMixin
+    QApplication.instance() or QApplication([])
+    seen = {}
+
+    class Win(CadExportActionsMixin, QWidget):
+        current, data = SimpleNamespace(name='橋'), None
+        overview_panel = SimpleNamespace(section_diagram=SimpleNamespace(sheet_layout=lambda: None))
+
+    monkeypatch.setattr(QDialog, 'exec', lambda dlg: seen.update({c.text(): c.isChecked() for c in dlg.findChildren(QCheckBox)}) or 0)
+    Win().export_zwcad_dialog()
+    assert [on for t, on in seen.items() if '自動開啟' in t] == [False] and sum(seen.values()) == 2

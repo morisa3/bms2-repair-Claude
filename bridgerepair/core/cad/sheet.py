@@ -1179,17 +1179,18 @@ class _SheetBuilder:
         return {i.id for a in plans for b in sides if a.page == b.page and a.ref_no == b.ref_no and abs(a.x - b.x) <= 0.6 for i in (a, b)}
 
     def _fit_note_blocks(self):
-        """直式平面圖、橫斷面與橋墩立面的外框寬度：沒有引線說明就不留右側文字空間，有說明則包到文字右緣。"""
+        """直式平面圖、橫斷面、橋台與橋墩立面的外框寬度：沒有引線說明就不留右側文字空間，有說明則包到文字右緣。"""
         k = self.k
         ends = [n for _b, n in self._note_from[1:]] + [len(_state.CALLOUTS_OUT)]
         for (blk, start), end in zip(self._note_from, ends):
             kind = getattr(blk, 'kind', '')
             plan = kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
-            if not (plan or kind == BLOCK_SECTION or kind in PIER_KINDS) or int(blk.rotation or 0) % 180 == 90:
+            if not (plan or kind in (BLOCK_SECTION, BLOCK_SECTION_ABUT) or kind in PIER_KINDS) or int(blk.rotation or 0) % 180 == 90:
                 continue
             bx, by = self.active_plan.block_model_origin(blk)
             body = self.full_w * float(blk.custom_scale or 1.0) * float(blk.scale_x or 1.0)
-            right, top = body + (3.6 if plan else 3.2) * k, blk.effective_size()[1]
+            drawn = self.full_w if kind == BLOCK_SECTION_ABUT else body         # 橋台立面圖不隨單塊比例縮放
+            right, top = drawn + (3.6 if plan else 3.2) * k, blk.effective_size()[1]
             for rec in _state.CALLOUTS_OUT[start:end]:
                 _x0, y0, x1, y1 = rec['rect']
                 if y1 > by and y0 < by + top:
