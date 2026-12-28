@@ -30,20 +30,26 @@ def border(left='thin', right='thin', top='thin', bottom='thin') -> Border:
     return Border(left=s(left), right=s(right), top=s(top), bottom=s(bottom))
 
 
+BUDGET_BASE = Font(name='Arial', size=12, family=2)
+LIST_BASE = Font(name='新細明體', size=12, charset=136, family=1)
 GRID, NONE = border(), border('', '', '', '')
 
 
 class Book:
     """包一層 openpyxl：put() 寫值與樣式，公式可附計算結果。"""
 
-    def __init__(self):
+    def __init__(self, base: Font):
+        """base＝活頁簿預設字型。欄寬以它的字寬為單位，須與北港四派相同，相同欄寬印出來才會一樣寬。"""
         self.wb = Workbook()
         self.wb.remove(self.wb.active)
+        self.wb._fonts[0] = base
+        self.wb._named_styles['Normal'].font = base
         self.cached: dict[str, dict[str, object]] = {}
         self._styles: dict = {}
 
     def sheet(self, title: str):
         ws = self.wb.create_sheet(title)
+        ws.sheet_format.defaultRowHeight = 16.5
         self.cached[ws.title] = {}
         return ws
 

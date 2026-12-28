@@ -119,6 +119,14 @@ def test_limit_is_not_the_award_amount(project, tmp_path):
     assert m.Project.from_dict(raw).cap == 1_000_000 and m.Project.from_dict({**raw, 'limit': 500_000}).limit == 0
 
 
+def test_column_widths_use_the_same_base_font_as_the_old_books(project, tmp_path):
+    for path, name in ((wb.export_budget(tmp_path / 'b', project, [('甲橋', budget())]), 'Arial'), (wb.export_lists(tmp_path / 'l', project, [('甲橋', budget())]), '新細明體')):
+        with zipfile.ZipFile(path) as z:
+            styles = z.read('xl/styles.xml').decode()
+        first = load_workbook(path)._fonts[0]
+        assert (first.name, first.sz) == (name, 12) and 'Calibri' not in styles
+
+
 def test_macro_workbook(project, tmp_path):
     vba, vml = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1fake', '計算表自動分頁 統計表自動分頁 DeleteLine'
     old = tmp_path / 'old.xlsm'

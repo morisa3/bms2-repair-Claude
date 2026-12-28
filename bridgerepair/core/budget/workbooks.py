@@ -9,7 +9,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 from .contract import round_half
 from .model import DAYS, SELF_ITEMS, SELF_STEP, BridgeBudget, Project, Row, build_scope, common_assumed, compute, evaluate, expr_text, normal_expr, row_amount
-from .xlsx_tools import GRID, NONE, NUM, NUM1, Book, border, chinese_amount
+from .xlsx_tools import BUDGET_BASE, GRID, LIST_BASE, NONE, NUM, NUM1, Book, border, chinese_amount
 
 S_TOTAL, S_STAT, S_CALC, S_ITEMS, S_COST = '總派工額', '數量統計', '數量計算', '合約項目與金額', '總經費'
 CN = '一二三四五六七八九十'
@@ -43,7 +43,7 @@ def _sheet_title(name: str, used: set[str]) -> str:
     return title
 
 
-def _page(ws, *, area: str, titles: str | None = None, landscape=False, paper=9, margins=(0.39, 0.39, 0.63, 0.79), scale=None):
+def _page(ws, *, area: str, titles: str | None = None, landscape=False, paper=9, margins=(0.39, 0.39, 0.63, 0.79), scale=None, fit=False):
     ws.print_area = area
     if titles:
         ws.print_title_rows = titles
@@ -51,6 +51,9 @@ def _page(ws, *, area: str, titles: str | None = None, landscape=False, paper=9,
     ws.page_setup.paperSize = paper
     if scale:
         ws.page_setup.scale = scale
+    if fit:                                     # 縮放到一頁寬，高度不限
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
     m = ws.page_margins
     m.left, m.right, m.top, m.bottom, m.header, m.footer = (*margins, 0.31, 0.51)
     ws.print_options.horizontalCentered = True
@@ -66,7 +69,7 @@ def export_budget(path: Path | str, project: Project, bridges: list[tuple[str, B
     c = project.contract
     if not c.items:
         raise ValueError('尚未匯入契約')
-    book, t = Book(), compute(project, [b for _n, b in bridges])
+    book, t = Book(BUDGET_BASE), compute(project, [b for _n, b in bridges])
     book.wb.code_name = 'ThisWorkbook'
     total, detail, stat, calc = (book.sheet(n) for n in (S_TOTAL, detail_name(project), S_STAT, S_CALC))
     for ws, code in ((total, '工作表3'), (detail, '工作表4'), (stat, '工作表1'), (calc, '工作表2')):
@@ -87,6 +90,12 @@ def export_budget(path: Path | str, project: Project, bridges: list[tuple[str, B
     buttons = {S_STAT: [('自動分頁', '統計表自動分頁', (6, 0, 7, 1)), ('刪除格線', 'DeleteLine', (6, 1, 7, 2))],
                S_CALC: [('自動分頁', '計算表自動分頁', (8, 0, 10, 1)), ('刪除格線', 'DeleteLine', (8, 1, 10, 2))]}
     return book.save(Path(path).with_suffix('.xlsm' if vba is not None else '.xlsx'), vba, buttons)
+
+
+def _name_height(name: str) -> float:
+    """派工金額表的列高：依名稱在該欄（約 22 個全形字）需要幾行。"""
+    lines = -(-sum(1 if ch.isascii() else 2 for ch in name) // 43)
+    return {1: 15.75, 2: 28.5}.get(lines, 13.5 * lines + 1.5)
 
 
 def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int:
@@ -115,6 +124,8 @@ def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int
         book.put(ws, f'A{r}', name, h='center', shrink=True, **small)
         for col in 'BCDEF':
             book.put(ws, f'{col}{r}', text if col == 'B' else None, h='left', shrink=True, **small)
+        ws.row_dimensions[r].height = 15.75
+    ws.row_dimensions[7].height = 15.75
     for col, name in zip('ABCDEF', ('項 次', '項  目  及  說  明', '單 位', '數 量', '單 價', '概估價格')):
         book.put(ws, f'{col}7', name, h='center', shrink=True, **small)
     line(8, '壹', '發包工作費')
@@ -126,7 +137,7 @@ def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int
             r = row_of[i.no]
             q = t.qty.get(i.no, 0.0)
             line(r, i.no.rsplit('.', 1)[-1], i.name, i.unit, f'={S_STAT}!E{6 + n + gi}', i.price, f'=ROUND(D{r}*E{r},0)',
-                 (q, None, round_half(q * i.price)), h=28.5 if len(i.name) <= 34 else 42)
+                 (q, None, round_half(q * i.price)), h=_name_height(i.name))
             n += 1
         r += 1
         refs[no] = r
@@ -136,7 +147,7 @@ def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int
     for x in c.percents:
         name = re.sub(r'\d+(?:\.\d+)?%', rate(p.rate(x.no)), x.name)
         base = '+'.join(f'F{refs[s]}' for s in x.scope if s in refs) or '0'
-        line(r, x.no, name, '式', 1, f'=ROUND(({base})*{rate(p.rate(x.no))},0)', f'=ROUND(D{r}*E{r},0)', (None, t.percents[x.no], t.percents[x.no]), h=28.5)
+        line(r, x.no, name, '式', 1, f'=ROUND(({base})*{rate(p.rate(x.no))},0)', f'=ROUND(D{r}*E{r},0)', (None, t.percents[x.no], t.percents[x.no]), h=_name_height(name))
         refs[x.no] = r
         r += 1
     sum_row = r
@@ -154,7 +165,7 @@ def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int
              'design': (f'({rate(s["design"])}，超過500萬部分{rate(s["design_over"])})', step('design'))}
     for k, (kind, no, name) in enumerate(SELF_ITEMS):
         rr, v = r + 2 + k, t.selfs[kind]
-        line(rr, no, name + forms[kind][0], '式', 1, forms[kind][1], f'=ROUND(D{rr}*E{rr},0)', (None, v, v), h=28.5)
+        line(rr, no, name + forms[kind][0], '式', 1, forms[kind][1], f'=ROUND(D{rr}*E{rr},0)', (None, v, v), h=_name_height(name + forms[kind][0]))
     line(r + 6, '', '總價(總計)', amount=f'=F{r}+SUM(F{r + 2}:F{r + 5})', results=(None, None, t.total), center=True, h=18)
     _page(ws, area=f'A1:F{sum_row}', titles='1:7')
     ws.oddHeader.right.text = '第&P頁,共&N頁'
@@ -164,7 +175,7 @@ def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int
 
 def _budget_stat(book: Book, ws, p: Project, t, bridges, calc_end: int, macros: bool, detail: str):
     c, d = p.contract, p.stat_digits
-    for col, w in zip('ABCDEFG', (4.6, 58, 15, 3.1, 8.6, 4, 31)):
+    for col, w in zip('ABCDEFG', (4.1, 60.8, 12.8, 3.1, 7.6, 3.1, 31.1)):
         ws.column_dimensions[col].width = w
     for r, text, res, size, bold, h, height in ((1, p.agency, None, 18, True, 'center', 25.5), (2, f"=\"工程名稱：\"&'{detail}'!B5", f'工程名稱：{_title(p)}', 12, False, 'left', None),
                                                 (3, '工 程 數 量 統 計 表', None, 18, True, 'center', 26.25)):
@@ -180,7 +191,7 @@ def _budget_stat(book: Book, ws, p: Project, t, bridges, calc_end: int, macros: 
     mid = lambda col: border('medium' if col == 'A' else 'thin', 'medium' if col == 'F' else 'thin')  # noqa: E731
     r = 4
     head = lambda r, text: [book.put(ws, f'{col}{r}', text if col == 'A' else None, size=11, bold=True,  # noqa: E731
-                                     box=border('medium' if col == 'A' else '', 'medium' if col == 'F' else '')) for col in 'ABCDEF']
+                                     box=border('medium' if col == 'A' else '', 'medium' if col == 'F' else '', 'medium')) for col in 'ABCDEF']
     head(4, '壹、發包工作費')
     r = 5
     names, qtys = f'{S_CALC}!$B$5:$B${calc_end}', f'{S_CALC}!$E$5:$E${calc_end}'
@@ -204,7 +215,7 @@ def _budget_stat(book: Book, ws, p: Project, t, bridges, calc_end: int, macros: 
 
 def _budget_calc(book: Book, ws, p: Project, bridges, detail: str, last: int, macros: bool, blank_blocks: int) -> int:
     c = p.contract
-    for col, w in zip('ABCDEFGHIJKL', (4.4, 39.8, 23.6, 2.8, 9.5, 5.1, 3, 3, 10.8, 13, 13, 26)):
+    for col, w in zip('ABCDEFGHIJKL', (3.8, 39.8, 23.6, 2.8, 7.6, 5.1, 3, 3, 10.8, 10.8, 13, 26.2)):
         ws.column_dimensions[col].width = w
     for r, text, res, size, h, height in ((1, p.agency, None, 18, 'center', 25.5), (2, '工 程 數 量 計 算 表', None, 18, 'center', 25.5),
                                           (3, f'="工程名稱："&{detail}!B5', f'工程名稱：{_title(p)}', 12, 'left', 17.25)):
@@ -260,7 +271,7 @@ def _budget_calc(book: Book, ws, p: Project, bridges, detail: str, last: int, ma
 
 
 def _budget_total(book: Book, ws, p: Project, t, bridges, detail: str, sum_row: int):
-    for col, w in zip('ABC', (30, 22.8, 34)):
+    for col, w in zip('ABC', (22.8, 22.8, 27.7)):
         ws.column_dimensions[col].width = w
     agency = p.agency if len(p.agency) > 6 else '　'.join(p.agency)
     for r, text, size, h, height in ((1, agency, 16, 'center', 21), (2, f'工程名稱：{_title(p)}', 14, 'left', 39.75), (3, f'施工地點：{p.place}', 14, 'left', 19.5),
@@ -278,7 +289,7 @@ def _budget_total(book: Book, ws, p: Project, t, bridges, detail: str, sum_row: 
         book.put(ws, f'C{r}', note, h=h, wrap=True, box=border('thin', 'medium', 'thin', bottom))
         ws.row_dimensions[r].height = height
 
-    tall = lambda text: max(23.1, 17 * -(-len(text) // 15) + 6)  # noqa: E731
+    tall = lambda text: max(23.1, 17 * -(-len(text) // 13) + 6)  # noqa: E731
     line(8, '項目', '總價', '備註', h='center')
     amount = f'={p.limit}*{p.limit_times}' if p.limit_times > 1 else p.limit
     line(9, '契約金額(派工金額上限)', amount if p.limit else None, '含後續擴充' if p.limit and p.limit_times > 1 else '', p.cap, bold=True)
@@ -306,7 +317,7 @@ def export_lists(path: Path | str, project: Project, bridges: list[tuple[str, Br
     c = project.contract
     if not c.items:
         raise ValueError('尚未匯入契約')
-    book, used = Book(), {S_COST, S_ITEMS}
+    book, used = Book(LIST_BASE), {S_COST, S_ITEMS}
     cost, items = book.sheet(S_COST), book.sheet(S_ITEMS)
     last = _item_sheet(book, items, project)
     blocks = [(n, b, False) for n, b in bridges] + [(f'橋名{k + 1}', BridgeBudget(assumed=common_assumed(project)), True) for k in range(blank_sheets)]
@@ -322,7 +333,7 @@ def export_lists(path: Path | str, project: Project, bridges: list[tuple[str, Br
 
 
 def _item_sheet(book: Book, ws, p: Project) -> int:
-    for col, w in zip('ABCD', (11, 62, 7, 12)):
+    for col, w in zip('ABCD', (11, 52, 6, 11)):
         ws.column_dimensions[col].width = w
     small = dict(size=10, box=GRID)
     for r, a, b in ((1, '工程名稱', p.title), (2, '契約檔案', p.contract.source)):
@@ -335,14 +346,14 @@ def _item_sheet(book: Book, ws, p: Project) -> int:
             book.put(ws, f'{col}{r}', v, h=h, wrap=col == 'B', fmt='#,##0' if col == 'D' else None, **small)
     ws.freeze_panes = 'A4'
     last = 3 + len(p.contract.items)
-    _page(ws, area=f'A1:D{last}', titles='3:3')
+    _page(ws, area=f'A1:D{last}', titles='3:3', fit=True)
     return last
 
 
 def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: int, blank: bool) -> tuple[int, int, int, int]:
     """回傳 (維修小計, 假設小計, 合計, 工期) 的列號。"""
     c = p.contract
-    for col, w in zip('ABCDEFGHIJ', (9, 23.75, 26, 60, 8.4, 6.75, 11.4, 10, 13, 12.5)):
+    for col, w in zip('ABCDEFGHIJ', (9, 23.75, 26, 55, 8.4, 6.75, 11.4, 9, 11.8, 11)):
         ws.column_dimensions[col].width = w
     book.put(ws, 'A1', f'地點：{b.place}')
     book.put(ws, 'A2', f'橋名：{name}')
@@ -411,9 +422,7 @@ def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: in
         pick.add(f'B{r_sub1 + 2}:B{r_sub2 - 1}')
     if pick.sqref:
         ws.add_data_validation(pick)
-    _page(ws, area=f'A1:J{r_days + 1}', titles='1:3', landscape=True, paper=8, margins=(0.71, 0.71, 0.75, 0.75))
-    ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    _page(ws, area=f'A1:J{r_days + 1}', titles='1:3', landscape=True, paper=8, margins=(0.71, 0.71, 0.75, 0.75), fit=True)
     return r_sub1, r_sub2, r_sub2 + 1, r_days
 
 
@@ -440,7 +449,7 @@ def _cost_sheet(book: Book, ws, p: Project, sums: list):
     for col in 'ABCDEFG':
         k = 'DEF'.find(col)
         book.put(ws, f'{col}{r}', '合計' if col == 'B' else f'=SUM({col}2:{col}{r - 1})' if k >= 0 else None, tot[k] if k >= 0 else None, bold=True, fmt='#,##0_ ', box=GRID)
-    _page(ws, area=f'A1:G{r}', titles='1:2')
+    _page(ws, area=f'A1:G{r}', titles='1:2', fit=True)
 
 
 # ------------------------------------------------------------ 讀回假設工程 Excel
