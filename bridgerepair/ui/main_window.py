@@ -457,6 +457,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
         self.overview_panel.batch_export_requested.connect(self.batch_export_dialog)
         self.overview_panel.cover_sheet_requested.connect(self.cover_sheet_dialog)
+        self.overview_panel.budget_requested.connect(self.budget_dialog)
         self.overview_panel.section_diagram.layout_composer.backup_layout = self._backup_layout
         self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)

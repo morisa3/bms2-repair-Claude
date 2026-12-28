@@ -427,6 +427,7 @@ class OverviewPanel(QWidget):
     save_diagram_state_requested = Signal()
     batch_export_requested = Signal()        # 批次重新匯出 DXF
     cover_sheet_requested = Signal()         # A-0 封面與 A-1 圖目錄
+    budget_requested = Signal()              # 預算書編制
     export_layout_requested = Signal(object)
 
     def __init__(self, parent=None):
@@ -765,6 +766,11 @@ class OverviewPanel(QWidget):
         self.cover_btn.setToolTip('產生 A-0 封面（維修橋梁位置表）與 A-1 圖目錄；可先在清單以 Ctrl／Shift 多選要列入的橋')
         self.cover_btn.clicked.connect(self.cover_sheet_requested)
         export_row.addWidget(self.cover_btn)
+        self.budget_btn = QPushButton('預算書編制…')
+        self.budget_btn.setStyleSheet(self.batch_export_btn.styleSheet())
+        self.budget_btn.setToolTip('匯入契約單價、填寫各橋維修工項與假設工程，匯出預算書與假設工程 Excel，並附進圖說')
+        self.budget_btn.clicked.connect(self.budget_requested)
+        export_row.addWidget(self.budget_btn)
 
         self.bridge_list = QListWidget()
         self.bridge_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)

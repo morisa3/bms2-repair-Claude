@@ -162,6 +162,8 @@ def build_row(bridge, folder: Path | None) -> CoverRow:
             cad[k] = cad.get(k) or head.get(k, '')
         plan = load_sheet_layout(folder)
         pages = max(1, plan.page_count) if plan is not None else 1
+        from .budget.drawing import table_for_folder, table_page_count
+        pages += table_page_count(plan or SheetLayoutPlan(), table_for_folder(folder, bridge.name))
         last = last_export(folder)
         if last:
             exported = int((last.get('options') or {}).get('sheet_no') or default_sheet_no(folder))

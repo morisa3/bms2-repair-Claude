@@ -1,0 +1,350 @@
+"""各橋工項與派工設定：存檔、算式計算、金額加總。
+
+契約與派工設定存在工作表資料夾（預算書.json），各橋的工項存在該橋 01.brigdeFEdata\\預算.json。
+"""
+from __future__ import annotations
+
+import ast
+import json
+import operator
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from ..folders import BASIC, atomic_write_json
+from .contract import Contract, Item, round_half
+
+PROJECT_FILE = '預算書.json'
+BRIDGE_FILE = '預算.json'
+DAYS = '工期'                       # 算式中的工期代號，例 8*工期
+DEFAULT_NOTE = '說明：依據維修項目及其各階段分項作業所需時間，預計{工期}天可完成，以不超過總工期為基準，依可作業之天候及現況環境條件做調整。'
+# 假設工程常用組合（工項名稱關鍵字, 數量算式）；契約沒有的工項自動略過
+DEFAULT_ASSUMED = (
+    ('交通維持，交通錐，高70cm，含連桿，租用', '20'), ('交通維持，施工警告燈號，支架式，租用', '2'), ('旗手', '工期'),
+    ('交通維持，活動型拒馬，租用', '2'), ('交通維持，LED交維警示車，租用', '工期'), ('小型貨車，總重3~3.9t，租用', '8*工期'),
+    ('吊卡車，15米-噸，租用', '16'), ('工程告示牌及工地標誌，移動式工程告示牌，鋁質，長120x寬75cm，租用', '1'),
+    ('職業安全衛生，一般器材，安全衛生告示牌，租用', '1'), ('品質管理，試驗規範及標準，水泥墁料方塊試驗法', '1'),
+)
+SELF_RATES = {'sampling': 10.0, 'air': 0.3, 'manage': 3.0, 'manage_over': 1.5, 'design': 8.925, 'design_over': 8.5}
+SELF_STEP = 5_000_000               # 工程管理費、委託設計監造費的分級金額
+
+
+# ------------------------------------------------------------ 算式
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def normal_expr(text) -> str:
+    """全形符號改半形；開頭的等號（自 Excel 貼上）去掉。"""
+    s = str(text if text is not None else '').strip().lstrip('=＝')
+    return s.translate(str.maketrans('（）×＊÷／＋－．０１２３４５６７８９', '()**//+-.0123456789')).replace('x', '*').replace('X', '*').replace(' ', '')
+
+
+def expr_text(text, days: float = 0) -> str:
+    """寫進 Excel 或圖說的算式：工期換成天數。"""
+    return normal_expr(text).replace(DAYS, f'{days:g}')
+
+
+def evaluate(text, days: float = 0) -> float | None:
+    """計算只含四則運算與括號的算式；空白或寫錯時回傳 None。"""
+    s = expr_text(text, days)
+    if not s or len(s) > 2000 or not re.fullmatch(r'[0-9.+\-*/()]+', s) or '**' in s or '//' in s:
+        return None
+
+    def run(n):
+        if isinstance(n, ast.Constant):
+            return float(n.value)
+        if isinstance(n, ast.BinOp):
+            return _OPS[type(n.op)](run(n.left), run(n.right))
+        if isinstance(n, ast.UnaryOp):
+            return _OPS[type(n.op)](run(n.operand))
+        raise ValueError(s)
+
+    try:
+        return run(ast.parse(s, mode='eval').body)
+    except (SyntaxError, ValueError, KeyError, ZeroDivisionError, OverflowError, RecursionError, TypeError):
+        return None
+
+
+# ------------------------------------------------------------ 資料
+@dataclass
+class Row:
+    """一列工項；編號、構件、劣化說明空白＝延續上一列的缺失。"""
+    item: str = ''
+    expr: str = ''
+    no: str = ''
+    component: str = ''
+    deterioration: str = ''
+    drawing: str = ''
+
+    def qty(self, days: float) -> float | None:
+        v = evaluate(self.expr, days)
+        return None if v is None else round_half(v, 2)
+
+    @property
+    def empty(self) -> bool:
+        return not any(str(v).strip() for v in asdict(self).values())
+
+
+def _rows(raw) -> list[Row]:
+    known = Row.__dataclass_fields__
+    return [Row(**{k: str(v or '') for k, v in r.items() if k in known}) for r in raw or [] if isinstance(r, dict)]
+
+
+@dataclass
+class BridgeBudget:
+    place: str = ''
+    clearance: str = ''
+    days: float = 0
+    note: str = ''                  # 空白＝使用派工設定的說明文字
+    in_drawing: bool = True
+    direct: list[Row] = field(default_factory=list)
+    assumed: list[Row] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return all(r.empty for r in (*self.direct, *self.assumed))
+
+    def rows(self) -> list[Row]:
+        return [r for r in (*self.direct, *self.assumed) if r.item.strip()]
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        for k in ('direct', 'assumed'):
+            d[k] = [{f: v for f, v in r.items() if v} for r in d[k] if any(r.values())]
+        return d
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> 'BridgeBudget':
+        try:
+            days = max(0.0, float(raw.get('days') or 0))
+        except (TypeError, ValueError):
+            days = 0.0
+        return cls(str(raw.get('place') or ''), str(raw.get('clearance') or ''), days, str(raw.get('note') or ''),
+                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('assumed')))
+
+
+@dataclass
+class Project:
+    contract: Contract = field(default_factory=Contract)
+    agency: str = '雲林縣政府'
+    title: str = ''
+    place: str = '如派工單'
+    dispatch: str = '第一次派工'
+    limit: int = 0                                          # 契約金額（派工金額上限）
+    previous: list[dict] = field(default_factory=list)      # 歷次派工 {name, amount, note}
+    rates: dict[str, float] = field(default_factory=dict)   # 改過的契約比率 {八: 1.0}
+    self_rates: dict[str, float] = field(default_factory=lambda: dict(SELF_RATES))
+    stat_digits: int = 1                                    # 數量統計的小數位數（北港四派為 1）
+    note: str = DEFAULT_NOTE
+    assumed: list[Row] = field(default_factory=lambda: [Row(n, e) for n, e in DEFAULT_ASSUMED])
+    checked: list[str] | None = None                        # 列入本次派工的橋；None＝尚未選過
+
+    def rate(self, no: str) -> float:
+        base = next((p.rate for p in self.contract.percents if p.no == no), 0.0)
+        return float(self.rates.get(no, base))
+
+    def use_contract(self, c: Contract):
+        old = self.contract
+        if not self.title or self.title == old.title:
+            self.title = c.title
+        if not self.limit or self.limit == old.total:
+            self.limit = c.total
+        self.contract, self.rates = c, {}
+
+    def to_dict(self) -> dict:
+        return {'schema': 'bridgerepair.budget/1', **asdict(self), 'contract': self.contract.to_dict()}
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> 'Project':
+        p = cls(contract=Contract.from_dict(raw.get('contract') or {}))
+        for k in ('agency', 'title', 'place', 'dispatch', 'note'):
+            if k in raw:
+                setattr(p, k, str(raw[k]))
+        p.limit = _int(raw.get('limit'))
+        p.stat_digits = min(3, max(0, _int(raw.get('stat_digits', 1))))
+        p.previous = [{'name': str(d.get('name') or ''), 'amount': _int(d.get('amount')), 'note': str(d.get('note') or '')}
+                      for d in raw.get('previous') or [] if isinstance(d, dict)]
+        p.rates = {str(k): float(v) for k, v in (raw.get('rates') or {}).items()}
+        p.self_rates = {**SELF_RATES, **{k: float(v) for k, v in (raw.get('self_rates') or {}).items() if k in SELF_RATES}}
+        if 'assumed' in raw:
+            p.assumed = _rows(raw['assumed'])
+        if isinstance(raw.get('checked'), list):
+            p.checked = [str(k) for k in raw['checked']]
+        return p
+
+
+def _int(v) -> int:
+    try:
+        return int(round_half(float(str(v or 0).replace(',', ''))))
+    except ValueError:
+        return 0
+
+
+def _read(path: Path) -> dict | None:
+    """沒有檔案回傳 None；檔案損壞丟出 ValueError，避免當成空白後被蓋掉。"""
+    if not path.is_file():
+        return None
+    raw = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(raw, dict):
+        raise ValueError(f'{path.name} 內容不正確')
+    return raw
+
+
+def load_project(sheet_dir: Path | str) -> Project:
+    raw = _read(Path(sheet_dir) / PROJECT_FILE)
+    return Project.from_dict(raw) if raw else Project()
+
+
+def save_project(sheet_dir: Path | str, project: Project) -> Path:
+    return atomic_write_json(Path(sheet_dir) / PROJECT_FILE, project.to_dict())
+
+
+def load_bridge(folder: Path | str) -> BridgeBudget:
+    raw = _read(Path(folder) / BASIC / BRIDGE_FILE)
+    return BridgeBudget.from_dict(raw) if raw else BridgeBudget()
+
+
+def save_bridge(folder: Path | str, budget: BridgeBudget) -> Path:
+    return atomic_write_json(Path(folder) / BASIC / BRIDGE_FILE, {'schema': 'bridgerepair.budget-bridge/1', **budget.to_dict()})
+
+
+# ------------------------------------------------------------ 計算
+def row_amount(row: Row, days: float, contract: Contract) -> int:
+    """單列複價＝數量（2 位小數）×契約單價，四捨五入到元；沒有對應工項或數量時為 0。"""
+    item, qty = contract.find(row.item), row.qty(days)
+    return int(round_half(qty * item.price)) if item is not None and qty is not None else 0
+
+
+def bridge_totals(b: BridgeBudget, contract: Contract) -> tuple[int, int]:
+    """(維修工項小計, 假設工程小計)。"""
+    return tuple(sum(row_amount(r, b.days, contract) for r in rows) for rows in (b.direct, b.assumed))
+
+
+def bridge_issues(b: BridgeBudget, contract: Contract) -> list[str]:
+    out = []
+    for title, rows in (('維修工項', b.direct), ('假設工程', b.assumed)):
+        for i, r in enumerate(rows, 1):
+            if r.empty:
+                continue
+            if not r.item.strip():
+                out.append(f'{title}第 {i} 列沒有選工項')
+            elif contract.find(r.item) is None:
+                out.append(f'{title}第 {i} 列「{r.item}」不在契約工項內，不計價')
+            elif r.qty(b.days) is None:
+                out.append(f'{title}第 {i} 列「{r.item}」數量空白或算式無法計算')
+            elif not r.qty(b.days):
+                out.append(f'{title}第 {i} 列「{r.item}」數量為 0')
+    if not b.days and any(DAYS in r.expr for r in b.rows()):
+        out.append('算式用到工期，但工期還沒填')
+    return out
+
+
+@dataclass
+class Totals:
+    """派工金額表的各項結果。"""
+    qty: dict[str, float] = field(default_factory=dict)          # {工項項次: 數量統計}
+    groups: dict[str, int] = field(default_factory=dict)         # {一: 小計}
+    percents: dict[str, int] = field(default_factory=dict)       # {五: 金額}
+    contract_work: int = 0                                       # 發包工作費合計
+    build: int = 0                                               # 建造費用（不含利潤、保險、營業稅）
+    selfs: dict[str, int] = field(default_factory=dict)
+    total: int = 0
+
+    @property
+    def balance_base(self) -> int:
+        return self.contract_work
+
+
+SELF_ITEMS = (('sampling', '一', '機關及監造單位材料抽驗費'), ('air', '二', '空氣汙染防制費'), ('manage', '三', '工程管理費'), ('design', '四', '委託設計監造費'))
+
+
+def build_scope(project: Project) -> list[str]:
+    """建造費用包含的類別：各類工項加上環保、品管費，不含利潤、保險與營業稅。"""
+    c = project.contract
+    return [g[0] for g in c.groups] + [p.no for p in c.percents if not re.search('利潤|保險|稅', p.name)]
+
+
+def compute(project: Project, bridges: list[BridgeBudget]) -> Totals:
+    c, t, raw = project.contract, Totals(), {}
+    for b in bridges:
+        for r in b.rows():
+            item, q = c.find(r.item), r.qty(b.days)
+            if item is not None and q is not None:
+                raw[item.no] = raw.get(item.no, 0.0) + q
+    t.qty = {no: round_half(v, project.stat_digits) for no, v in raw.items()}
+    t.groups = {g[0]: 0 for g in c.groups}
+    for i in c.items:
+        if i.no in t.qty:
+            t.groups[i.group] += int(round_half(t.qty[i.no] * i.price))
+    amounts = dict(t.groups)
+    for p in c.percents:
+        t.percents[p.no] = amounts[p.no] = int(round_half(sum(amounts.get(s, 0) for s in p.scope) * project.rate(p.no) / 100))
+    t.contract_work = sum(amounts.values())
+    t.build = sum(amounts.get(k, 0) for k in build_scope(project))
+    r, low, high = project.self_rates, min(t.build, SELF_STEP), max(t.build - SELF_STEP, 0)
+    first = c.groups[0][0] if c.groups else ''
+    t.selfs = {'sampling': int(round_half(amounts.get(c.test_group, 0) * r['sampling'] / 100)), 'air': int(round_half(amounts.get(first, 0) * r['air'] / 100)),
+               **{k: int(round_half((low * r[k] + high * r[f'{k}_over']) / 100)) for k in ('manage', 'design')}}
+    t.total = t.contract_work + sum(t.selfs.values())
+    return t
+
+
+# ------------------------------------------------------------ 帶入
+def match_item(contract: Contract, method: str) -> Item | None:
+    """維修工法文字 → 契約工項：同名，或其中一方是另一方的開頭（取重疊最長者）；都不符合為 None。"""
+    from ..qty_table import clean_method_label
+    from .contract import key
+    k = key(clean_method_label(method))
+    if not k:
+        return None
+    if (hit := contract.find(k)) is not None:
+        return hit
+    found = [i for i in contract.items if len(n := key(i.name)) >= 6 and (n.startswith(k) or k.startswith(n))]
+    return max(found, key=lambda i: min(len(key(i.name)), len(k)), default=None)
+
+
+def _annotation_expr(a, unit: str) -> str:
+    """標註的數量算式：長×寬（×深）算得出計價數量時寫成算式，有展開或轉折的寫數量。"""
+    want = round_half(a.volume_raw if unit == 'M3' else a.quantity, 2)
+    if unit in ('M2', 'M3'):
+        text = '*'.join(f'{v:.4g}' for v in ((a.width, a.height) if unit == 'M2' else (a.width, a.height, a.depth_m)))
+        if (v := evaluate(text)) is not None and round_half(v, 2) == want:
+            return text
+    return f'{want:g}'
+
+
+def rows_from_annotations(anns: list, contract: Contract, location=None) -> list[Row]:
+    """圖面標註 → 維修工項列；同編號、同工法合併成一列（算式相加）。
+
+    契約單位與標註單位不同（例如以座計價）時數量留白，由使用者填寫。
+    """
+    from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
+    units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
+    out: dict[tuple, Row] = {}
+    for a in anns:
+        det, method = a.texts()
+        item, no = match_item(contract, method), re.sub(r'^No\.?\s*', '', str(a.target_no or ''), flags=re.I)
+        unit = units.get(a.unit or unit_of(a.repair_type), '')
+        qty = '' if item is not None and unit != item.unit.upper() else _annotation_expr(a, unit)
+        where = location(a) if location else ''
+        k = (no or a.id, method)
+        if k in out:
+            r = out[k]
+            r.expr = '+'.join(t for t in (r.expr, qty) if t)
+            if where and where not in r.component.split('、'):
+                r.component = '、'.join(t for t in (r.component, where) if t)
+            continue
+        m = re.search(r'詳圖\s*([A-Za-z]+-[0-9A-Za-z]+)', method)
+        out[k] = Row(item.name if item is not None else '', qty, no, where, det, m[1] if m else '')
+    rows, last = [], None
+    for (no, _m), r in out.items():
+        if no == last:                      # 同一缺失的第二種工法：不重複列出編號與位置
+            r.no = r.component = r.deterioration = ''
+        rows.append(r)
+        last = no
+    return rows
+
+
+def common_assumed(project: Project) -> list[Row]:
+    """常用組合中契約有的工項。"""
+    return [Row(i.name, r.expr) for r in project.assumed if (i := project.contract.find(r.item)) is not None]

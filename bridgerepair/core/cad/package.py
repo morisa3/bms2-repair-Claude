@@ -326,8 +326,12 @@ def export_zwcad_package(
     layout_plan: SheetLayoutPlan | None = None,
     sheet_no: int | None = None,
     sheets_per_dwg: int = 0,
+    list_table=None,
 ) -> ExportResult:
-    """一鍵匯出 ZWCAD 標準版／AutoCAD 素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。"""
+    """一鍵匯出 ZWCAD 標準版／AutoCAD 素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。
+
+    list_table＝維修一覽表（budget.drawing.ListTable），接在示意圖最後一頁之後。
+    """
     export_dir = Path(export_dir)
     export_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime('%Y%m%d%H%M%S')
@@ -352,6 +356,10 @@ def export_zwcad_package(
     page_checks = check_pages(doc, active_plan)
     scale = st['scale']
     sheet_no = st['sheet_no']
+    total_pages = max(1, active_plan.page_count)
+    if list_table is not None:
+        from ..budget.drawing import draw_table_pages
+        total_pages += draw_table_pages(doc.modelspace(), active_plan, list_table, total_pages, sheet_no)
     block_base = st['block_base']
     block_name = st['block_name']
     photos = st['photos']
@@ -379,7 +387,7 @@ def export_zwcad_package(
     )
     # 清除目標欄各頁標題欄「圖名」與「圖號」既有殘留文字，避免與新匯入標題重疊
     clear_title_lisps: list[str] = []
-    for p_idx in range(max(1, active_plan.page_count)):
+    for p_idx in range(total_pages):
         py_off = -p_idx * BASE_PAGE_STEP_Y_M
         # 圖名格與圖號圓圈框選範圍（相對範本 1:100 座標）
         boxes = (
@@ -430,8 +438,8 @@ def export_zwcad_package(
     _write_scr_text(template_scr, tpl_lines)
 
     first_page = page_code(0, sheet_no)
-    last_page = page_code(max(0, active_plan.page_count - 1), sheet_no)
-    page_desc = first_page if active_plan.page_count <= 1 else f'{first_page} ~ {last_page}（共 {active_plan.page_count} 頁）'
+    last_page = page_code(total_pages - 1, sheet_no)
+    page_desc = first_page if total_pages <= 1 else f'{first_page} ~ {last_page}（共 {total_pages} 頁）'
     issue_lines = ''.join(f'  ・{n}：{"、".join(v)}\r\n' for n, v in photo_issues.items())
     readme_text = (
         f'【{bridge_name} — ZWCAD／AutoCAD 匯入說明（比例 1:{scale}，圖頁 {page_desc}）】\r\n'
@@ -484,7 +492,7 @@ def export_zwcad_package(
         photo_count=len(photos),
         annotation_count=len(anns),
         has_location=loc_img is not None,
-        page_count=max(1, active_plan.page_count),
+        page_count=total_pages,
         sheet_no=sheet_no,
         block_name=block_name,
         photo_issues=photo_issues,

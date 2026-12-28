@@ -16,6 +16,8 @@ def _own_repair_types_file(tmp_path_factory, monkeypatch):
     """缺失樣態設定檔改用暫存位置，不讀寫使用者自己的 user_data。"""
     from bridgerepair.core import repair_type_store
     monkeypatch.setattr(repair_type_store, 'OPTIONS_FILE', tmp_path_factory.mktemp('types') / 'repair_types.json')
+    from bridgerepair.core.budget import xlsx_tools
+    monkeypatch.setattr(xlsx_tools, 'MACRO_FILE', tmp_path_factory.mktemp('macros') / 'budget_macros.bin')
 
 
 @pytest.fixture(autouse=True)
