@@ -472,7 +472,7 @@ def _draw_cross_section(
     return full_w, (top_y - oy + below)
 
 
-def _align_side_dims(dims: list, left: float, right: float, k: float):
+def _align_side_dims(dims: list, left: float, right: float, k: float, step: float = 0.7):
     """斷面兩側外的垂直尺寸（板厚、梁高、護欄與缺失尺寸）排在同一條線上；範圍或數字會重疊者才往外一層。"""
     used: dict[tuple, list] = {}
     for d in dims:
@@ -484,7 +484,7 @@ def _align_side_dims(dims: list, left: float, right: float, k: float):
                   for o in used.get((side, tier), ())):
             tier += 1
         used.setdefault((side, tier), []).append(d)
-        v = (left if side < 0 else right) + side * (0.6 + 0.7 * tier) * k
+        v = (left if side < 0 else right) + side * (0.6 + step * tier) * k
         if abs(v - d.v) > 1e-9:
             d.move_to(v)
             d.v = v
@@ -941,6 +941,7 @@ def _draw_pier_elevation(
     flow_direction: str = FLOW_NONE,
     ext_lines: list[ExtensionLine] | None = None,
     girders: list[tuple[float, str]] | None = None,
+    diaphragm_tags: list[tuple[float, float, str]] | None = None,
 ) -> tuple[float, float]:
     """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號；back＝背面，左右對調）。"""
     if back:
@@ -958,6 +959,7 @@ def _draw_pier_elevation(
         foot_h = 0.0
     xm = (ox + pier.break_v_m) if pier.break_v_on else None
     amp = 0.12 * k
+    first_dim = len(_state.DIMS)
 
     y_foot_top = oy + foot_h
     y_cap_bot = y_foot_top + draw_pier_h
@@ -1009,7 +1011,21 @@ def _draw_pier_elevation(
         for x, lbl in marks:
             if xm is None or ox + x < xm - 0.3 * k:
                 _add_text(msp, lbl, ox + x, y_tag, th, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
-        dim_y = max(dim_y, y_tag + th + 0.25 * k)
+        top = y_tag + th
+        # 該側頭尾橫隔梁編號：標在梁間，放不下時全部改放上一排
+        fw = pier.full_width_m
+        tags = [((fw - (x0 + x1) / 2.0) if back else (x0 + x1) / 2.0, abs(x1 - x0), code) for x0, x1, code in diaphragm_tags or []]
+        tags = [t for t in tags if xm is None or ox + t[0] < xm - 0.3 * k]
+        if tags:
+            half = 0.31 * th * max(len(m[1]) for m in marks)
+            fit = min(2.0 * (min(abs(cx - x) for x, _l in marks) - half) / (0.62 * len(code) + 0.4) for cx, _w, code in tags)
+            row = fit >= 0.7 * th
+            size = min(th, fit) if row else max(0.12 * k, min(th, *(0.9 * w / (0.62 * len(code)) for _c, w, code in tags)))
+            y_row = y_tag if row else top + 0.1 * k
+            for cx, _w, code in tags:
+                _add_text(msp, code, ox + cx, y_row, size, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
+            top = max(top, y_row + size)
+        dim_y = max(dim_y, top + 0.25 * k)
 
     # 尺寸標註（cm）
     if xm is None:
@@ -1019,7 +1035,7 @@ def _draw_pier_elevation(
                f'{int(round(pier_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 
     # 水流方向（上游側／下游側）
-    _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, y_cap_top - oy, k=k, mode='elevation')
+    _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, max(y_cap_top, dim_y - 0.8 * k) - oy, k=k, mode='elevation')
 
     # 鋼筋外露標註與延伸線段
     pier_exts = [ln for ln in (ext_lines or []) if ln.view == view and on_pier(ln, pier_no, pier.pier_count)]
@@ -1027,6 +1043,7 @@ def _draw_pier_elevation(
         msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy, full_w,
         k=k, ref_height_m=y_cap_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
     )
+    _align_side_dims(_state.DIMS[first_dim:], ox + min(0.0, pier.cap_x_left), ox + full_w, k, step=0.55)
 
     _draw_drawing_title(msp, title or f'P{pier_no}橋墩立面圖({"背面" if back else "正面"}) ({pier.pier_type})', f'1:{scale}',
                         ox + full_w / 2.0, oy - 1.2 * k, k)

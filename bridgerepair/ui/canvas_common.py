@@ -5,8 +5,8 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 
 from ..core.annotations import (
-    FLOW_B2T, FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
-    normalize_flow_direction,
+    FLOW_L2R, FLOW_NONE, FLOW_R2L,
+    normalize_flow_direction, rotate_flow_direction,
 )
 
 
@@ -75,22 +75,7 @@ def draw_flow_direction(
     if mode == 'elevation' and fd not in (FLOW_L2R, FLOW_R2L):
         return None
 
-    eff_fd = fd
-    rdeg = int(rot_deg or (90 if rotated_90 else 0)) % 360
-    if rdeg == 90:
-        eff_fd = {
-            FLOW_L2R: FLOW_B2T,
-            FLOW_R2L: FLOW_T2B,
-            FLOW_T2B: FLOW_L2R,
-            FLOW_B2T: FLOW_R2L,
-        }.get(fd, fd)
-    elif rdeg == 270:
-        eff_fd = {
-            FLOW_L2R: FLOW_T2B,
-            FLOW_R2L: FLOW_B2T,
-            FLOW_T2B: FLOW_R2L,
-            FLOW_B2T: FLOW_L2R,
-        }.get(fd, fd)
+    eff_fd = rotate_flow_direction(fd, int(rot_deg or (90 if rotated_90 else 0)) % 360)
 
     dx, dy = float(offset[0] or 0.0), float(offset[1] or 0.0)
     cross_lbl = str(crossover or '').strip()

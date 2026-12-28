@@ -4,7 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..core.annotations import (
@@ -335,6 +335,26 @@ class PierElevationCanvas(QWidget):
             p.setPen(QColor('#1e40af'))
             p.drawText(QRectF(gx0 - 10, g_top, gw_px + 20, max(12.0, gh * scale)),
                        Qt.AlignmentFlag.AlignCenter, str(g.get('label') or ''))
+        # 頭尾橫隔梁編號：置中於梁間看得到的範圍（懸臂隔梁偏上，避開斜邊）
+        if self._diaph_h >= 0 and girder_h > 0:
+            d_c = min(girder_h, self._diaph_h if self._diaph_h > 0 else girder_h)
+            spans = [(float(g['center_x_m']) - float(g.get('width_m') or 0.35) / 2.0,
+                      float(g['center_x_m']) + float(g.get('width_m') or 0.35) / 2.0) for g in girders]
+            fnt = QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold)
+            p.setPen(QColor('#92400e'))
+            for x0, x1, code in self._diaph_tags:
+                for gl, gr in spans:
+                    if gl <= x0 < gr:
+                        x0 = gr
+                    if gl < x1 <= gr:
+                        x1 = gl
+                cant = not spans or (x0 + x1) / 2.0 < spans[0][0] or (x0 + x1) / 2.0 > spans[-1][1]
+                fnt.setPointSizeF(7.4)
+                need = QFontMetricsF(fnt).horizontalAdvance(code)
+                fnt.setPointSizeF(max(4.5, min(7.4, 7.4 * (x1 - x0) * scale / max(1.0, need))))
+                p.setFont(fnt)
+                cy = y_deck_bot + d_c * scale * (0.28 if cant else 0.5)
+                p.drawText(QRectF(px((x0 + x1) / 2.0) - 60, cy - 8, 120, 16), Qt.AlignmentFlag.AlignCenter, code)
         st.af_cap_h, st.cut_px = af_cap_h, cut_px
         self._af_cap_h, self._girder_h_world = af_cap_h, girder_h        # 點選構件／自動判讀用
 

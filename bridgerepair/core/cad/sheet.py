@@ -12,11 +12,7 @@ from ezdxf.enums import TextEntityAlignment
 
 from ..annotations import (
     PLAN_PARTS, plan_group_parts, plan_lower_text, plan_part_of, plan_parts_for,
-    FLOW_B2T,
-    FLOW_L2R,
     FLOW_NONE,
-    FLOW_R2L,
-    FLOW_T2B,
     VIEW_PLAN,
     side_group_match,
     side_out_group,
@@ -34,6 +30,7 @@ from ..annotations import (
     normalize_plan_flows,
     plan_flow_key,
     plan_flow_of,
+    rotate_flow_direction,
     normalize_repair_type,
     sync_detail_wrap_heights_cm,
 )
@@ -49,7 +46,7 @@ from ..diaphragm import (
     end_diaphragm_tags,
     infer_pci_flange_mode,
 )
-from ..pier import PierModel, compute_pier_model, parse_clearance_m
+from ..pier import PierModel, compute_pier_model, parse_clearance_m, pier_face_info
 from ..section import (
     compute_section_model,
     layout_girder_height,
@@ -597,12 +594,7 @@ class _SheetBuilder:
                 text_top = max((t for x0, x1, t in above if x0 < cx + body_w / 2.0 and x1 > cx - body_w / 2.0), default=deck_top)
                 blk.flat = (pm_fw, round(4.0 * k + max(0.6 * k, text_top - deck_top + 0.3 * k), 2))
             cur_fd, flow_off = self._flow_for(blk, blk.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL))
-            if rot == 90:
-                rot_fd = {FLOW_L2R: FLOW_B2T, FLOW_R2L: FLOW_T2B, FLOW_T2B: FLOW_L2R, FLOW_B2T: FLOW_R2L}.get(cur_fd, cur_fd)
-            elif rot == 270:
-                rot_fd = {FLOW_L2R: FLOW_T2B, FLOW_R2L: FLOW_B2T, FLOW_T2B: FLOW_R2L, FLOW_B2T: FLOW_L2R}.get(cur_fd, cur_fd)
-            else:
-                rot_fd = cur_fd
+            rot_fd = rotate_flow_direction(cur_fd, rot)
             _draw_flow_arrow_dxf(msp, rot_fd, cx - body_w / 2.0, cy - body_h / 2.0, body_w, body_h,
                                  k=k, mode='plan_rot90' if rot % 180 == 90 else 'plan',
                                  crossover=str(excel_values.get('crossover') or '').strip(),
@@ -1115,11 +1107,14 @@ class _SheetBuilder:
             for blk_pier in pier_blocks:
                 self._own(blk_pier)
                 bx, by = active_plan.block_model_origin(blk_pier)
+                back = blk_pier.kind == BLOCK_PIER_BACK
+                tags = end_diaphragm_tags(self._plan_of(pier_face_info(blk_pier.ref_no, back, span_count)[0]), at_start=back)
                 self._place_scaled(
                     f'{block_name}-PIER_P{blk_pier.ref_no}{"B" if blk_pier.kind == BLOCK_PIER_BACK else ""}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
-                    lambda target, ox, oy, kk, _b=blk_pier: _draw_pier_elevation(
+                    lambda target, ox, oy, kk, _b=blk_pier, _t=tags: _draw_pier_elevation(
                         target, pier, ox, oy, self._anns_for(_b), scale=self._tag_scale(_b), k=kk,
                         pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, girders=girders, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
+                        diaphragm_tags=_t,
                     ),
                 )
 

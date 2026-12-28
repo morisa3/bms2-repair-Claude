@@ -72,9 +72,10 @@ def test_each_plan_keeps_its_own_flow(sd, tmp_path):
     _pick(sd, an.FLOW_L2R)
     sd._on_plan_flow_dragged(0.1, -0.2)
     _show(sd, 2, 'lower:主梁')
-    _pick(sd, an.FLOW_R2L)
+    assert sd.flow_dir_box.findData(an.FLOW_R2L) < 0               # 8.80：方向與其他圖面一致
+    _pick(sd, an.FLOW_L2R)
     assert sd.plan_canvas.flow_offset_rel() == (0.0, 0.0)          # 拖曳位置也不互相影響
-    want = {(0, 'upper'): an.FLOW_L2R, (2, 'lower:主梁'): an.FLOW_R2L}
+    want = {(0, 'upper'): an.FLOW_L2R, (2, 'lower:主梁'): an.FLOW_L2R}
     assert _shown(sd) == want
     # 存檔後重開：平面圖不變，橋墩／側視圖不會跟著出現水流
     folder = folders.ensure(tmp_path / '01.橋')

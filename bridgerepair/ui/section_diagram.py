@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
-    FLOW_CHOICES, FLOW_NONE,
+    FLOW_CHOICES, FLOW_L2R, FLOW_NONE, FLOW_R2L, mirror_flow_direction, rotate_flow_direction,
     PIER_VIEWS, PLAN_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction, normalize_plan_flows, plan_flow_key, plan_flow_of,
-    SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_wrap_strips, wrap_side_labels, wrap_strip_tag,
+    SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_flow_tag, side_wrap_strips, wrap_side_labels, wrap_strip_tag,
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
@@ -48,6 +48,7 @@ from .cross_section_canvas import (
 )
 from .annotation_actions import AnnotationActionsMixin
 
+_FLOW_ALL, _FLOW_CLEAR = '#all', '#none'       # 水流選單的動作項目（不是方向）
 TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT = range(7)
 
 
@@ -158,7 +159,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.flow_dir_box = WheelSafeCombo()
         for fval, flbl in FLOW_CHOICES:
             self.flow_dir_box.addItem(flbl, fval)
-        self.flow_dir_box.setToolTip('標註水流方向：平面圖每張圖（圖層×跨別）各自獨立，只改目前顯示的這張；橫斷面、橋墩立面與側視圖共用一個設定。同步匯出 DXF')
         self.flow_dir_box.currentIndexChanged.connect(self._on_flow_dir_changed)
         self.annotate_btn = QPushButton('✏️ 缺失標註')
         self.annotate_btn.setCheckable(True)
@@ -1387,6 +1387,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.pier_canvas.set_models(self._pier_sec, pier, diaphragm_h_m=float(ends[0].height_m) if ends else -1.0,
                                     cant_diaphs=[(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants],
                                     diaphragm_tags=end_diaphragm_tags(plan, at_start=back))
+        self._sync_flow_widgets()       # 正面、背面看到的左右相反
 
     def set_pier_model(self, sec: SectionModel, pier: PierModel, *, plan_of=None):
         """plan_of(跨號)：取得該跨平面模型（橋墩正／背面分屬前後兩跨）。"""
@@ -1519,6 +1520,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.bridge_canvas.set_abutment(abut, getattr(self, '_abut_af_blocks', []), d_h,
                                         [(d.x0, d.x1, d.tip_at_left, d.tip_m) for d in cants],
                                         diaphragm_tags=end_diaphragm_tags(pm, at_start=at_start), abut_label=end)
+        self._sync_flow_widgets()       # A1、A2 看到的左右相反，選單文字跟著換
 
     def _refresh_section_wraps(self):
         """端隔梁正／背面的 90° 轉折同步到橋台立面圖（A1 看到背面、A2 看到正面）。"""
@@ -2066,21 +2068,85 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         """依目前分頁與平面圖（圖層×跨別）同步轉向、水流下拉選單與各畫布的水流顯示。"""
         if not all(hasattr(self, k) for k in ('plan_layer_box', 'plan_canvas', 'bridge_canvas', 'pier_canvas', 'side_canvas')):
             return
-        in_plan = self.diagram_tabs.currentIndex() == TAB_PLAN
         self._sync_plan_rotation()
         plan_fd, plan_off = self._current_plan_flow()
         elev_fd = self._flow_direction
-        box_fd = plan_fd if in_plan else elev_fd
-        if hasattr(self, 'flow_dir_box'):
-            idx = max(0, self.flow_dir_box.findData(box_fd))
-            if self.flow_dir_box.currentIndex() != idx:
-                self.flow_dir_box.blockSignals(True)
-                self.flow_dir_box.setCurrentIndex(idx)
-                self.flow_dir_box.blockSignals(False)
+        self._refresh_flow_box()
         self.plan_canvas.set_flow_direction(plan_fd)
         self.plan_canvas.set_flow_offset_rel(plan_off)
         for c in (self.bridge_canvas, self.pier_canvas, self.side_canvas, self.side_canvas_right, self.plan_side_canvas):
             c.set_flow_direction(elev_fd)
+
+    def _drawn_flows(self) -> dict[str, str]:
+        """各圖面目前的水流方向 {圖面鍵: 方向}（空白＝未標示）：每張平面圖，加上立面與側視圖共用的 'elevation'。"""
+        spans = max(1, int(getattr(self._plan_model, 'span_count', 1) or 1))
+        out = {'elevation': self._flow_direction}
+        for i in range(self.plan_layer_box.count()):
+            d = str(self.plan_layer_box.itemData(i) or 'lower')
+            upper, part = d == 'upper', d.split(':', 1)[1] if ':' in d else ''
+            for n in range(0 if spans > 1 else 1, spans + 1):
+                key = plan_flow_key(upper, part, n)
+                out[key] = plan_flow_of(self._plan_flows, key, self._flow_direction_upper if upper else self._flow_direction_lower)[0]
+        return out
+
+    def _flow_as_seen(self, fd: str) -> str:
+        """選單文字用：目前畫面上看到的方向（平面圖計入轉向；A1 橋台、橋墩背面左右相反）。"""
+        tab = self.diagram_tabs.currentIndex()
+        if tab == TAB_PLAN:
+            return rotate_flow_direction(fd, int(self.plan_rot_box.currentData() or 0))
+        if tab == TAB_SECTION and self.bridge_canvas.is_mirrored or tab == TAB_PIER and self.pier_is_back():
+            return mirror_flow_direction(fd)
+        return fd
+
+    def _refresh_flow_box(self):
+        """水流選單：任一圖面選過方向後，其他圖面只能選「未標示」或同一個方向（文字依目前畫面看到的方向）。"""
+        tab = self.diagram_tabs.currentIndex()
+        in_plan = tab == TAB_PLAN
+        flows = self._drawn_flows()
+        cur = self._current_plan_flow()[0] if in_plan else self._flow_direction
+        others = {fd for key, fd in flows.items() if fd and key != (self._plan_flow_key() if in_plan else 'elevation')}
+        names = dict(FLOW_CHOICES)
+        across = (FLOW_L2R, FLOW_R2L)
+        items = []
+        for fd in names:
+            seen = self._flow_as_seen(fd)
+            if fd and fd != cur and (fd not in others if others else not in_plan and fd not in across):
+                continue
+            if fd and not in_plan and fd not in across:
+                text = '水流：沿橋軸方向（立面圖、側視圖不標示）'
+            elif fd and tab in (TAB_SIDE, TAB_GIRDER_SIDE):
+                text = f'水流：左側視圖{side_flow_tag(fd, "left")}／右側視圖{side_flow_tag(fd, "right")}'
+            else:
+                text = names[seen]
+            items.append((list(names).index(seen), text, fd))
+        items = [i[1:] for i in sorted(items)]
+        if cur and any(fd != cur for fd in flows.values()):
+            items.append(('⇉ 全部圖面都標示這個方向', _FLOW_ALL))
+        if cur or others:
+            items.append(('✕ 全部圖面取消標示（可重新選方向）', _FLOW_CLEAR))
+        box = self.flow_dir_box
+        tip = '標註水流方向，同步匯出 DXF。每張平面圖可各自決定要不要標示；橫斷面、橋墩立面與側視圖共用一個設定。'
+        if len(others | ({cur} if cur else set())) > 1:
+            tip += '\n⚠ 目前各圖面的方向不一致：切到方向正確的圖面，選「全部圖面都標示這個方向」即可統一。'
+        elif others:
+            tip += '\n其他圖面已選過方向，這裡只能選同一個方向；要改方向請先選「全部圖面取消標示」。'
+        box.setToolTip(tip)
+        box.blockSignals(True)
+        if [(box.itemText(i), box.itemData(i)) for i in range(box.count())] != items:
+            box.clear()
+            for text, fd in items:
+                box.addItem(text, fd)
+        box.setCurrentIndex(max(0, box.findData(cur)))
+        box.blockSignals(False)
+
+    def set_all_flows(self, flow_dir: str):
+        """所有圖面一起標示同一個方向，或一起取消（空白）；各圖拖曳過的位置保留。"""
+        fd = normalize_flow_direction(flow_dir)
+        self._flow_direction = self._flow_direction_upper = self._flow_direction_lower = fd
+        for v in self._plan_flows.values():
+            v['dir'] = fd
+        self._sync_flow_widgets()
+        self.annotations_changed.emit(list(self._annotations))
 
     def plan_flows(self) -> dict[str, dict]:
         return normalize_plan_flows(self._plan_flows)
@@ -2141,6 +2207,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _on_flow_dir_changed(self, _idx: int):
         fd = str(self.flow_dir_box.currentData() or FLOW_NONE)
+        if fd == _FLOW_CLEAR:
+            return self.set_all_flows(FLOW_NONE)
+        if fd == _FLOW_ALL:
+            return self.set_all_flows(self._current_plan_flow()[0] if self.diagram_tabs.currentIndex() == TAB_PLAN else self._flow_direction)
         self.set_flow_direction(fd, emit=True, scope='auto')
 
     def _active_overlay(self) -> InteractiveAnnotationOverlay | None:

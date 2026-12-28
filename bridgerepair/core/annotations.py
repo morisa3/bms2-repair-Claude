@@ -1649,6 +1649,12 @@ def mirror_flow_direction(fd: str) -> str:
     return {FLOW_L2R: FLOW_R2L, FLOW_R2L: FLOW_L2R}.get(fd, fd)
 
 
+def rotate_flow_direction(fd: str, deg: int) -> str:
+    """平面圖轉 90°／270° 後看到的水流方向（存檔一律以直式為準）。"""
+    order = (FLOW_L2R, FLOW_B2T, FLOW_R2L, FLOW_T2B)            # 逆時針每 90°
+    return order[(order.index(fd) + int(deg or 0) // 90) % 4] if fd in order else fd
+
+
 def on_pier(item, pier_no: int, pier_count: int) -> bool:
     """橋墩圖標註／延伸線是否屬於第 pier_no 墩；墩號超出現有墩數者（舊版沿用跨號 S3…）歸到最後一墩。"""
     n = max(1, int(getattr(item, 'span_index', 1) or 1))
