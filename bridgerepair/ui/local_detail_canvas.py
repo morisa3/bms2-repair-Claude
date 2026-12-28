@@ -21,6 +21,8 @@ class LocalDetailCanvas(QWidget):
     """已勾選的局部斷面圖；rail_segment_clicked＝點選護欄線段（線段 id）。"""
 
     rail_segment_clicked = Signal(str)
+    text_moved = Signal(str, str, float, float)        # 拖曳文字：(圖面鍵, 文字代號, 偏移 x, y)；單位為斷面的 m
+    text_reset_requested = Signal(str, str)             # 文字恢復預設位置：(圖面鍵, 文字代號；空白＝整張圖)
     text_edit_requested = Signal(str)      # 連點兩下圖面：編輯圖名、註解、構件名稱（圖面鍵）
 
     def __init__(self, parent=None):
@@ -29,13 +31,18 @@ class LocalDetailCanvas(QWidget):
         self._hits: list[tuple[str, QPointF, QPointF]] = []
         self._cards: list[tuple[str, QRect]] = []
         self._hover = ''
+        self._offsets: dict[str, dict[str, tuple[float, float]]] = {}      # 各圖文字偏移 {圖面鍵: {文字代號: (x, y)}}（m）
+        self._texts: list[tuple[str, str, QRectF, float]] = []              # 畫出的文字 (圖面鍵, 文字代號, 範圍, px/m)
+        self._hover_text: tuple[str, str] | None = None
+        self._drag: dict | None = None
         self._pending: set[str] = set()       # 已點選、待確認的護欄線段
         self.setMinimumHeight(240)
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-    def set_drawings(self, drawings: list[DetailDrawing]):
-        self._drawings = list(drawings)
+    def set_drawings(self, drawings: list[DetailDrawing], offsets: dict | None = None):
+        self._drawings, self._offsets = list(drawings), {k: dict(v) for k, v in (offsets or {}).items()}
+        self._drag = None
         self._fit_min_height()
         self.update()
 
@@ -74,15 +81,21 @@ class LocalDetailCanvas(QWidget):
         return best
 
     def mouseMoveEvent(self, event):
+        if self._drag is not None:
+            self._drag_to(event.position())
+            event.accept()
+            return
         sid = self._segment_at(event.position())
-        if sid != self._hover:
-            self._hover = sid
-            self.setCursor(Qt.CursorShape.PointingHandCursor if sid else Qt.CursorShape.ArrowCursor)
+        hit = None if sid else self._text_at(event.position())
+        text = hit[:2] if hit else None
+        if sid != self._hover or text != self._hover_text:
+            self._hover, self._hover_text = sid, text
+            self.setCursor(Qt.CursorShape.PointingHandCursor if sid else Qt.CursorShape.SizeAllCursor if text else Qt.CursorShape.ArrowCursor)
             self.update()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
-        self._hover = ''
+        self._hover, self._hover_text = '', None
         self.update()
         super().leaveEvent(event)
 
@@ -92,12 +105,59 @@ class LocalDetailCanvas(QWidget):
             self.rail_segment_clicked.emit(sid)
             event.accept()
             return
+        hit = self._text_at(event.position()) if event.button() == Qt.MouseButton.LeftButton else None
+        if hit is not None:
+            key, tkey, box, sc = hit
+            self._drag = {'key': key, 'text': tkey, 'box': QRectF(box), 'sc': sc, 'start': event.position(), 'moved': False,
+                          'from': self._offsets.get(key, {}).get(tkey, (0.0, 0.0))}
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def _text_at(self, pos: QPointF):
+        return next((t for t in reversed(self._texts) if t[2].adjusted(-3, -3, 3, 3).contains(pos)), None)
+
+    def _drag_to(self, pos: QPointF):
+        """更新拖曳中的文字位置，文字留在圖卡內。"""
+        g = self._drag
+        d = pos - g['start']
+        if not g['moved'] and abs(d.x()) + abs(d.y()) < 4:
+            return
+        g['moved'] = True
+        card, box = next(QRectF(c) for k, c in self._cards if k == g['key']), g['box']
+        dx = max(card.left() + 2 - box.left(), min(card.right() - 2 - box.right(), d.x()))
+        dy = max(card.top() + 2 - box.top(), min(card.bottom() - 2 - box.bottom(), d.y()))
+        self._offsets.setdefault(g['key'], {})[g['text']] = (g['from'][0] + dx / g['sc'], g['from'][1] - dy / g['sc'])
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        g, self._drag = self._drag, None
+        if g is not None:
+            if g['moved']:
+                self.text_moved.emit(g['key'], g['text'], *self._offsets[g['key']][g['text']])
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        from PySide6.QtWidgets import QMenu
+        pos = QPointF(event.pos())
+        hit = self._text_at(pos)
+        key = hit[0] if hit else next((k for k, r in self._cards if r.contains(event.pos())), '')
+        own = self._offsets.get(key) or {}
+        if not own:
+            return
+        menu = QMenu(self)
+        if hit and hit[1] in own:
+            menu.addAction('↺ 這段文字恢復預設位置', lambda: self.text_reset_requested.emit(key, hit[1]))
+        menu.addAction('↺ 這張圖的文字全部恢復預設位置', lambda: self.text_reset_requested.emit(key, ''))
+        menu.exec(event.globalPos())
 
     def mouseDoubleClickEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton or self._segment_at(event.position()):
             self.mousePressEvent(event)         # 連點護欄線段＝點兩次
             return
+        self._drag = None
         key = next((k for k, r in self._cards if r.contains(event.position().toPoint())), '')
         if key:
             self.text_edit_requested.emit(key)
@@ -106,6 +166,9 @@ class LocalDetailCanvas(QWidget):
     def event(self, ev):
         if ev.type() == QEvent.Type.ToolTip and self._segment_at(QPointF(ev.pos())):
             QToolTip.showText(ev.globalPos(), '點一下選取／取消這一段（可多選），再按上方「確認範圍」畫上剖面線', self)
+            return True
+        if ev.type() == QEvent.Type.ToolTip and self._text_at(QPointF(ev.pos())):
+            QToolTip.showText(ev.globalPos(), '拖曳移動文字，出圖位置同步；連點兩下編輯文字，按右鍵可恢復預設位置', self)
             return True
         return super().event(ev)
 
@@ -118,7 +181,7 @@ class LocalDetailCanvas(QWidget):
         p.end()
 
     def render_to(self, p: QPainter, rect: QRect):
-        self._hits, self._cards = [], []
+        self._hits, self._cards, self._texts = [], [], []
         p.fillRect(rect, _BG)
         p.setPen(QPen(_BORDER, 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -189,12 +252,31 @@ class LocalDetailCanvas(QWidget):
             p.drawPolygon(pts)
         self._paint_breaks(p, d, P)
         self._paint_segments(p, d, P)
-        self._paint_dims(p, d, P, P(x0, y0), P(x1, y1))
+        hkeys, vkeys, lkeys = d.text_keys()
+        own = self._offsets.get(d.key, {})
+
+        def shift(key: str) -> QPointF:
+            mx, my = own.get(key, (0.0, 0.0))
+            return QPointF(mx * sc, -my * sc)
+
+        def placed(key: str, box: QRectF):
+            self._texts.append((d.key, key, box, sc))
+            if self._hover_text == (d.key, key) or (self._drag and (self._drag['key'], self._drag['text']) == (d.key, key)):
+                p.save()
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor('#ea580c'), 1.0, Qt.PenStyle.DashLine))
+                p.drawRect(box.adjusted(-3, -2, 3, 2))
+                p.restore()
+        self._paint_dims(p, d, P, P(x0, y0), P(x1, y1), hkeys, vkeys, shift, placed)
         p.setFont(QFont('Microsoft JhengHei', 8.0))
         p.setPen(QColor('#0f2c4c'))
-        for lx, ly, txt in d.labels:
-            q = P(lx, ly)
-            p.drawText(QRectF(q.x() - 60, q.y() - 20, 120, 40), Qt.AlignmentFlag.AlignCenter, txt)
+        fm = p.fontMetrics()
+        for key, (lx, ly, txt) in zip(lkeys, d.labels):
+            q = P(lx, ly) + shift(key)
+            size = fm.size(0, txt)
+            box = QRectF(q.x() - size.width() / 2.0, q.y() - size.height() / 2.0, size.width(), size.height())
+            p.drawText(box.adjusted(-10, -10, 10, 10), Qt.AlignmentFlag.AlignCenter, txt)
+            placed(key, box)
         p.restore()
 
     @staticmethod
@@ -229,7 +311,7 @@ class LocalDetailCanvas(QWidget):
                 p.drawEllipse(P(*q), 2.4, 2.4)
 
     @staticmethod
-    def _paint_dims(p: QPainter, d: DetailDrawing, P, low: QPointF, high: QPointF):
+    def _paint_dims(p: QPainter, d: DetailDrawing, P, low: QPointF, high: QPointF, hkeys, vkeys, shift, placed):
         p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
         fm = p.fontMetrics()
 
@@ -237,7 +319,7 @@ class LocalDetailCanvas(QWidget):
             p.drawLine(QPointF(x - 3, y + 3), QPointF(x + 3, y - 3))
 
         p.setBrush(Qt.BrushStyle.NoBrush)
-        for a, b, edge, tier, up, txt in d.hdims:
+        for key, (a, b, edge, tier, up, txt) in zip(hkeys, d.hdims):
             pa, pb = P(a, edge), P(b, edge)
             y = (high.y() - _GAP - tier * _TIER) if up else (low.y() + _GAP + tier * _TIER)
             p.setPen(QPen(QColor('#cbd5e1'), 0.9))
@@ -249,8 +331,10 @@ class LocalDetailCanvas(QWidget):
             tick(pb.x(), y)
             cx = (pa.x() + pb.x()) / 2.0
             w = fm.horizontalAdvance(txt)
-            p.drawText(QPointF(cx - w / 2.0, y - 3 if up else y + fm.ascent() + 1), txt)
-        for a, b, edge, tier, txt in d.vdims:
+            at = QPointF(cx - w / 2.0, y - 3 if up else y + fm.ascent() + 1) + shift(key)
+            p.drawText(at, txt)
+            placed(key, QRectF(at.x(), at.y() - fm.ascent(), w, fm.height()))
+        for key, (a, b, edge, tier, txt) in zip(vkeys, d.vdims):
             pa, pb = P(edge, a), P(edge, b)
             x = low.x() - _GAP - tier * _TIER
             p.setPen(QPen(QColor('#cbd5e1'), 0.9))
@@ -261,7 +345,9 @@ class LocalDetailCanvas(QWidget):
             tick(x, pa.y())
             tick(x, pb.y())
             p.save()
-            p.translate(x - 3, (pa.y() + pb.y()) / 2.0)
+            at, w = QPointF(x - 3, (pa.y() + pb.y()) / 2.0) + shift(key), fm.horizontalAdvance(txt)
+            p.translate(at)
             p.rotate(-90)
-            p.drawText(QPointF(-fm.horizontalAdvance(txt) / 2.0, 0), txt)
+            p.drawText(QPointF(-w / 2.0, 0), txt)
             p.restore()
+            placed(key, QRectF(at.x() - fm.ascent(), at.y() - w / 2.0, fm.height(), w))

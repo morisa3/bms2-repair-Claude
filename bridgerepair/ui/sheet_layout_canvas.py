@@ -42,6 +42,7 @@ from ..core.cad.tweaks import can_tweak
 from ..core.drawing_marks import drawing_marks, numbers_text
 from ..core.leader_layout import AUTO_SIDE
 from ..core.snap_guides import snap
+from ..core.local_detail import KEY_COMBO
 from ..core.layout_history import LAYOUT, LayoutHistory, changed_blocks, layout_state
 from ..core.layout_owner import ForeignLayout, clean_foreign, find_foreign
 from ..core.sheet_layout import (
@@ -1864,13 +1865,16 @@ class SheetLayoutComposer(QWidget):
         self._rebuild_drawing_list()
 
     def _catalog(self) -> list[DrawingItem]:
-        return drawing_catalog(
+        items = drawing_catalog(
             int(self._context.get('span_count', 1) or 1),
             self._context.get('photos') or [],
             self._listed_groups(),
             local_details={k: self._local_titles.get(k, '') for k in (*self._local_titles, *self._plan.placed_details())},
             plan_parts=getattr(self, '_plan_parts', ()),
         )
+        # 局部斷面圖已有「主梁及橋面板」合併圖：舊的修復示意圖只在已插入時列出，避免兩張相同內容
+        old = KEY_COMBO in self._local_titles and not any(b.kind == BLOCK_SECTION_DETAIL and b.visible for b in self._plan.blocks)
+        return [x for x in items if not (old and x.kind == BLOCK_SECTION_DETAIL)]
 
     def _listed_groups(self) -> list[tuple[str, int, str]]:
         """標註的分組圖面，加上已插入但已無標註對應的側視圖（例舊版「主梁」合併圖），才能在清單取消勾選。"""

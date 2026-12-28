@@ -109,6 +109,13 @@ def _block_entities(doc, block_id: str):
                 yield msp, i, e, (0.0, 1.0, 0.0, 0.0)
 
 
+def _rename(blk, old: str, new: str):
+    """8.20 以前局部斷面圖的文字位置以文字內容為代號，換成固定代號。"""
+    if old in blk.tweaks:
+        t = blk.tweaks.pop(old)
+        blk.tweaks.setdefault(new, t)
+
+
 def _parts(doc, blk) -> list[_Part]:
     out, seen, after_title = [], Counter(), False
     for space, i, e, frame in _block_entities(doc, blk.id):
@@ -126,6 +133,14 @@ def _parts(doc, blk) -> list[_Part]:
                 name = e.plain_text().strip()[:40]
                 key = f't:{name}#{seen[name]}'
                 seen[name] += 1
+                if tag := _state.TEXT_KEYS.get(e.dxf.handle):
+                    _rename(blk, key, tag)
+                    key = tag
+        elif tag := _state.TEXT_KEYS.get(e.dxf.handle):
+            first = e.plain_text().strip()[:1]
+            _rename(blk, f't:{first}#{seen[first]}', tag)
+            seen[first] += 1
+            key = tag
         elif et == 'MTEXT':
             follow = blk.kind not in _NOTE_KINDS
             key = f'note#{seen[""]}'

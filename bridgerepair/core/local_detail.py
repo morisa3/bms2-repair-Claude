@@ -21,6 +21,7 @@ KEY_DIA_END = 'detail_diaphragm_end'
 KEY_GIRDER = 'detail_girder_sides'
 KEY_SLAB = 'detail_slab_sides'
 KEY_RAIL = 'detail_nj_typeb'
+KEY_COMBO = 'detail_girder_slab'        # 主梁＋橋面板懸臂端合併；修補位置與長度沿用兩者各自的設定
 
 BREAK_EXT_M = 0.40      # 截斷線外伸長度
 STRIP_M = 0.04          # 修補帶示意厚度
@@ -41,6 +42,8 @@ def detail_title(key: str, *, steel: bool = False, merged: bool = False) -> str:
         return '橋面板及護欄橫斷面修補示意圖' if merged else '橋面板懸臂端橫斷面修補示意圖'
     if key == KEY_RAIL:
         return '護欄橫斷面修補示意圖'
+    if key == KEY_COMBO:
+        return '主梁及橋面板橫斷面' + ('修復示意圖' if steel else '修補示意圖')
     head = {KEY_DIA_MID: '中隔梁縱斷面', KEY_DIA_END: '端隔梁縱斷面'}.get(key, '主梁橫斷面')
     return head + ('除銹塗裝示意圖' if steel else '修補示意圖')
 
@@ -68,6 +71,20 @@ class DetailDrawing:
     labels: list[tuple[float, float, str]] = field(default_factory=list)
     segments: list[RailSegment] = field(default_factory=list)
     extents: list[tuple[float, float]] = field(default_factory=list)             # 額外保留的範圍（放文字）
+    label_names: list[str] = field(default_factory=list)                         # 改名前的構件名稱（與 labels 同序；空＝沒改過）
+
+    def text_keys(self) -> tuple[list[str], list[str], list[str]]:
+        """(下／上方尺寸, 左側尺寸, 構件名稱) 各文字的代號，記位置用；尺寸數值或構件名稱改了代號不變。"""
+        seen: dict[str, int] = {}
+
+        def key(name: str) -> str:
+            seen[name] = seen.get(name, -1) + 1
+            return f'{name}#{seen[name]}'
+
+        def dim(kind: str, txt: str) -> str:
+            return key(f'{kind}:{txt.split("=")[0] if "=" in txt else ""}')
+        names = self.label_names or [t.replace('\n', '') for *_xy, t in self.labels]
+        return ([dim('dh', x[-1]) for x in self.hdims], [dim('dv', x[-1]) for x in self.vdims], [key(f'l:{n}') for n in names])
 
     def bbox(self) -> tuple[float, float, float, float]:
         pts = [p for o in self.outlines for p in o]
@@ -373,6 +390,56 @@ def _bend_note(left: float, right: float, names: tuple[str, str]) -> str:
     return '(' + '、'.join(f'{n}高度H平均{cm_text(v)}cm' for v, n in ((left, names[0]), (right, names[1])) if v > 0) + ')'
 
 
+def _girder_paths(g: _Girder, left: float, right: float) -> tuple[list, list]:
+    """主梁左、右側面的修補路徑（自梁底中心起算；左側由上往下、右側由下往上，相接即為整條修補帶）。"""
+    up_l = [(-a, g.h - y) for a, y in reversed(g.left)]
+    up_r = [(a, g.h - y) for a, y in reversed(g.right)]
+    return _walk(up_l, left)[::-1] if left > 0 else up_l[:1], _walk(up_r, right) if right > 0 else up_r[:1]
+
+
+def _build_combo(sec: SectionModel, left: float, right: float, bend: float, width: float = 0.0) -> DetailDrawing | None:
+    """主梁＋橋面板懸臂端：第一根主梁全高、懸臂板與護欄外形，同時標示兩者的修補範圍。y＝0 為橋面板底。"""
+    g = _first_girder(sec, both_haunch=False)
+    if g is None:
+        return None
+    d = DetailDrawing(KEY_COMBO, detail_title(KEY_COMBO, steel=sec.is_steel))
+    t, cant = g.deck_t, max(0.0, g.cant)
+    cx = max(cant + g.w / 2.0, max(x for x, _y in g.left))
+    cut = cx + max(x for x, _y in g.right) + BREAK_EXT_M
+    d.outlines.append([(cx - x, -y) for x, y in g.left] + [(cx + x, -y) for x, y in reversed(g.right)])
+    d.outlines.append([(0.0, 0.0), (cut, 0.0), (cut, t), (0.0, t)])
+    d.vbreaks.append((cut, -0.06, t + 0.06))
+    path_l, path_r = _girder_paths(g, left, right)
+    d.hatches.append(_band([(cx + x, y - g.h) for x, y in path_l + path_r], -0.02 if sec.is_steel else STRIP_M))
+    up = min(bend, t)
+    repair_w = min(width, cant) if width > 0.02 else cant
+    d.hatches.append(_band([(repair_w, 0.0)] * (repair_w > 0.05) + [(0.0, 0.0), (0.0, up)], -STRIP_M))
+    _add_railing(d, sec, t, (), dims='')
+    d.segments = []
+    # 左側尺寸：主梁 H 與全高在下、橋面板 h 與板厚在上，兩段不重疊故共用同一層
+    x_edge = min(0.0, min(x for x, _y in railing_outline(sec)[0]))
+    same = left > 0 and right > 0 and abs(left - right) < 1e-6
+    tier = 0
+    for v, z, n in ((left, path_l[0][1], '左側'), (right, path_r[-1][1], '右側')):
+        if v > 0 and not (same and n == '右側'):
+            d.vdims.append((-g.h, z - g.h, x_edge, tier, ('H=' if same else f'{n}H=') + cm_text(min(v, g.h) if z >= g.h else v)))
+            tier += 1
+    tier = max(1, tier)
+    d.vdims += [(0.0, up, x_edge, 0, f'h={cm_text(up)}'), (-g.h, 0.0, x_edge, tier, cm_text(g.h)), (0.0, t, x_edge, tier, cm_text(t))]
+    b = g.bottom_w / 2.0
+    d.hdims.append((cx - b, cx + b, -g.h, 0, False, cm_text(g.bottom_w)))
+    if repair_w > 0.05:
+        d.hdims.append((0.0, repair_w, 0.0, 1 if repair_w > cx - b + 1e-6 else 0, False, cm_text(repair_w)))
+    d.labels += [(cx, -g.h * 0.5, '鋼主梁' if sec.is_steel else '主梁'), ((cant + cut) / 2.0, t / 2.0, '橋面板')]
+    sizes = _bend_note(left, right, ('左側', '右側')).strip('()').replace('高度H', 'H')
+    sizes = f'({sizes}、h平均{cm_text(up)}cm)' if sizes else f'(h平均{cm_text(up)}cm)'
+    if sec.is_steel:
+        d.note = f'註:鋼構主梁塗裝剝落及銹蝕處，除銹清潔後重新塗裝；橋面板以修補表面混凝土破裂處為原則{sizes}，依實作數量結算。'
+    else:
+        d.note = f'註:主梁、橋面板側面修補高度H、h應視現況調整，以修補表面混凝土破裂處為原則{sizes}，依實作數量結算。'
+    return d
+
+
 def _build_girder(sec: SectionModel, left: float, right: float) -> DetailDrawing | None:
     g = _first_girder(sec, both_haunch=True)
     if g is None:
@@ -383,10 +450,7 @@ def _build_girder(sec: SectionModel, left: float, right: float) -> DetailDrawing
     d.outlines.append([(-a, g.h - y) for a, y in g.left] + [(a, g.h - y) for a, y in reversed(g.right)])
     d.outlines.append([(-x, g.h), (x, g.h), (x, g.h + g.deck_t), (-x, g.h + g.deck_t)])
     d.vbreaks += [(-x, g.h - 0.06, g.h + g.deck_t + 0.06), (x, g.h - 0.06, g.h + g.deck_t + 0.06)]
-    up_l = [(-a, g.h - y) for a, y in reversed(g.left)]
-    up_r = [(a, g.h - y) for a, y in reversed(g.right)]
-    path_l = _walk(up_l, left)[::-1] if left > 0 else up_l[:1]
-    path_r = _walk(up_r, right) if right > 0 else up_r[:1]
+    path_l, path_r = _girder_paths(g, left, right)
     d.hatches.append(_band(path_l + path_r, -0.02 if sec.is_steel else STRIP_M))
     b = g.bottom_w / 2.0
     d.hdims.append((-b, b, 0.0, 0, False, cm_text(g.bottom_w)))
@@ -512,8 +576,15 @@ def _build_railing(sec: SectionModel, selected) -> DetailDrawing:
 
 def build_local_detail(key: str, sec: SectionModel, plan=None, *, position: str = '', bend_cm: float = 0.0,
                        ann_bend: tuple[float, float] | None = None, rail_selected=(),
-                       merge_railing: bool = False, slab_width: float = 0.0) -> DetailDrawing | None:
-    """產生一張局部斷面圖；此橋型沒有該構件時回傳 None。"""
+                       merge_railing: bool = False, slab_width: float = 0.0, combo: dict | None = None) -> DetailDrawing | None:
+    """產生一張局部斷面圖；此橋型沒有該構件時回傳 None。
+
+    combo：合併圖用的 {主梁／橋面板鍵: (修補位置, 彎折長度 cm, 標註彎折)}。
+    """
+    if key == KEY_COMBO:
+        _p, left, right = resolve_repair(KEY_GIRDER, *(combo or {}).get(KEY_GIRDER, ()))
+        _p, *slab = resolve_repair(KEY_SLAB, *(combo or {}).get(KEY_SLAB, ()))
+        return _build_combo(sec, left, right, max(slab), slab_width)
     pos, left, right = resolve_repair(key, position, bend_cm, ann_bend)
     if key in (KEY_DIA_MID, KEY_DIA_END):
         return _build_diaphragm(key, sec, plan, pos, left, right)
@@ -537,6 +608,8 @@ def available_details(sec: SectionModel, plan=None) -> list[str]:
         if plan is None or any(not d.is_end for d in dias):
             out.append(KEY_DIA_MID)
     out.append(KEY_SLAB)
+    if _first_girder(sec, both_haunch=False) is not None:
+        out.append(KEY_COMBO)
     if normalize_railing_type(getattr(sec, 'railing_type', '')) != RAILING_OPEN_OLD:
         out.append(KEY_RAIL)
     return out
@@ -570,6 +643,7 @@ def apply_detail_texts(d: DetailDrawing, texts: dict) -> DetailDrawing:
     d.title = texts.get('title') or d.title
     d.note = note_with_sizes(texts, d.note)
     names = texts.get('labels') or {}
+    d.label_names = d.label_names or [t.replace('\n', '') for *_xy, t in d.labels]
     out = []
     for x, y, t in d.labels:
         new = names.get(t.replace('\n', ''))
@@ -583,12 +657,13 @@ def drawing_from_layout(key: str, sec: SectionModel, plan, layout, bends: dict, 
     d = build_local_detail(
         key, sec, plan, position=str(layout.detail_positions.get(key, '')), bend_cm=layout.detail_bend(key),
         ann_bend=bends.get(key), rail_selected=layout.detail_rail_segments, merge_railing=layout.detail_merge_railing,
-        slab_width=slab_width)
+        slab_width=slab_width,
+        combo={k: (str(layout.detail_positions.get(k, '')), layout.detail_bend(k), bends.get(k)) for k in (KEY_GIRDER, KEY_SLAB)})
     return apply_detail_texts(d, layout.detail_text_of(key)) if d is not None else None
 
 
 __all__ = [
-    'KEY_DIA_MID', 'KEY_DIA_END', 'KEY_GIRDER', 'KEY_SLAB', 'KEY_RAIL', 'POSITIONS', 'DEFAULT_BEND_CM',
+    'KEY_DIA_MID', 'KEY_DIA_END', 'KEY_GIRDER', 'KEY_SLAB', 'KEY_COMBO', 'KEY_RAIL', 'POSITIONS', 'DEFAULT_BEND_CM',
     'DetailDrawing', 'RailSegment', 'apply_detail_texts', 'label_names', 'note_with_sizes',
     'annotation_bends', 'annotation_slab_width', 'available_details', 'build_local_detail', 'cm_text',
     'detail_title', 'drawing_from_layout', 'rail_repair_bands', 'rail_segments', 'railing_detail_metrics', 'railing_outline', 'resolve_repair',

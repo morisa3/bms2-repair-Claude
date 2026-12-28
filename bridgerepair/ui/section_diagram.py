@@ -33,7 +33,7 @@ from .abutment_canvas import AbutmentElevationCanvas
 from .deck_plan_canvas import DeckPlanCanvas
 from .pier_canvas import PierElevationCanvas
 from ..core.local_detail import (
-    DEFAULT_BEND_CM, KEY_DIA_END, KEY_DIA_MID, KEY_GIRDER, KEY_RAIL, KEY_SLAB, POSITIONS,
+    DEFAULT_BEND_CM, KEY_COMBO, KEY_DIA_END, KEY_DIA_MID, KEY_GIRDER, KEY_RAIL, KEY_SLAB, POSITIONS,
     annotation_bends, annotation_slab_width, apply_detail_texts, available_details, build_local_detail, detail_title, label_names,
     note_with_sizes, rail_segments, resolve_repair,
 )
@@ -397,7 +397,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.local_mode_box.addItem('🔍 局部修補斷面（勾選入排版）', 'local')
         self.local_mode_box.addItem('📐 完整全橋橫斷面圖', 'full_sec')
         self.local_mode_box.currentIndexChanged.connect(self._on_local_mode_changed)
-        self.local_hint_lbl = QLabel('斷面尺寸依基本資料；平面圖標註有設 90° 轉折時，依標註長度繪製')
+        self.local_hint_lbl = QLabel('斷面尺寸依基本資料；平面圖標註有設 90° 轉折時，依標註長度繪製｜尺寸與構件名稱可直接拖曳，出圖位置同步')
         self.local_hint_lbl.setWordWrap(True)
         self.local_hint_lbl.setStyleSheet('color:#0f2c4c; border:none;')
         self.abut_status_lbl = QLabel('')
@@ -464,7 +464,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 self._local_bend_spins[d_key] = sp
                 grid.addWidget(sp, row, 2)
             else:
-                hint = QLabel('在下方圖面點選線段（可多選）')
+                hint = QLabel('在下方圖面點選線段（可多選）' if d_key == KEY_RAIL else '修補位置與長度依主梁、橋面板設定')
                 hint.setStyleSheet('color:#64748b;')
                 self._local_extra[d_key + ':hint'] = hint
                 grid.addWidget(hint, row, 1)
@@ -502,6 +502,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.local_detail_canvas = LocalDetailCanvas()
         self.local_detail_canvas.rail_segment_clicked.connect(self._on_rail_segment_clicked)
         self.local_detail_canvas.text_edit_requested.connect(self.edit_detail_text)
+        self.local_detail_canvas.text_moved.connect(self._on_local_text_moved)
+        self.local_detail_canvas.text_reset_requested.connect(self._on_local_text_reset)
         self.local_full_sec_canvas = _BridgeCrossSectionCanvas()
         self.abut_canvas = AbutmentElevationCanvas()   # 保留相容物件
         self.local_stack = QStackedWidget()
@@ -629,15 +631,56 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             if d is not None:
                 out.append(apply_detail_texts(d, texts.get(key, {})))
         self._local_texts_shown = texts
-        self.local_detail_canvas.set_drawings(out)
+        self._local_offsets_shown = self._local_text_offsets(out)
+        self.local_detail_canvas.set_drawings(out, self._local_offsets_shown)
         self._show_rail_picks()
+
+    def _local_text_offsets(self, drawings) -> dict[str, dict]:
+        """各局部斷面圖文字的偏移（斷面的 m）；與出圖排版的「微調內容」共用同一份位置。"""
+        from ..core.cad.views import local_detail_block_mag
+        plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
+        out = {}
+        for d in drawings if plan is not None else ():
+            blk = plan.detail_block(d.key)
+            keys = {k for g in d.text_keys() for k in g}
+            if blk is not None and any(k in blk.tweaks for k in keys):
+                mag = local_detail_block_mag(d, blk, plan.k)
+                out[d.key] = {k: (float(t.get('dx') or 0.0) / mag, float(t.get('dy') or 0.0) / mag)
+                              for k, t in blk.tweaks.items() if k in keys and (t.get('dx') or t.get('dy'))}
+        return out
+
+    def _on_local_text_moved(self, key: str, text: str, x: float, y: float):
+        from ..core.cad.views import local_detail_block_mag
+        plan = self.layout_composer.plan()
+        blk = plan.detail_block(key)
+        d = next((d for d in self.local_detail_canvas.drawings() if d.key == key), None)
+        if blk is None or d is None:
+            return
+        mag = local_detail_block_mag(d, blk, plan.k)
+        blk.set_tweak(text, dx=x * mag, dy=y * mag)
+        self.layout_composer._tweak_changed(blk)
+        self._refresh_local_details()
+
+    def _on_local_text_reset(self, key: str, text: str):
+        blk = self.layout_composer.plan().detail_block(key)
+        if blk is None:
+            return
+        for k in [text] if text else list(self.local_detail_canvas._offsets.get(key, {})):
+            blk.set_tweak(k, dx=0.0, dy=0.0)
+        self.layout_composer._tweak_changed(blk)
+        self._refresh_local_details()
 
     def _build_local_drawing(self, key: str):
         """依目前設定產生一張局部斷面圖（文字為預設）。"""
         return build_local_detail(
             key, self._model, self._plan_model, position=self._local_positions.get(key, ''), bend_cm=self._local_bends.get(key, 0),
             ann_bend=annotation_bends(self._annotations, self._plan_model).get(key), rail_selected=self._local_rail_segments,
-            merge_railing=self.local_merge_chk.isChecked(), slab_width=annotation_slab_width(self._annotations, self._plan_model))
+            merge_railing=self.local_merge_chk.isChecked(), slab_width=annotation_slab_width(self._annotations, self._plan_model),
+            combo=self._combo_settings() if key == KEY_COMBO else None)
+
+    def _combo_settings(self) -> dict:
+        bends = annotation_bends(self._annotations, self._plan_model)
+        return {k: (self._local_positions.get(k, ''), self._local_bends.get(k, 0), bends.get(k)) for k in (KEY_GIRDER, KEY_SLAB)}
 
     def _local_detail_texts(self) -> dict[str, dict]:
         plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
@@ -874,8 +917,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if (plan.detail_h_girder_cm, plan.detail_h_slab_cm) != tuple(
                 self._local_bends.get(k) or DEFAULT_BEND_CM[k] for k in (KEY_GIRDER, KEY_SLAB)):
             self._load_local_detail_settings(plan)        # 出圖說明視窗也能改 H、h
-        elif self._local_detail_texts() != getattr(self, '_local_texts_shown', None) or shown != {k for k in self._local_detail_chks if self._local_detail_on(k)}:
-            self._refresh_local_details()                 # 排版頁改了圖名
+        elif self._local_detail_texts() != getattr(self, '_local_texts_shown', None) or shown != {k for k in self._local_detail_chks if self._local_detail_on(k)} or (
+                self._local_text_offsets(self.local_detail_canvas.drawings()) != getattr(self, '_local_offsets_shown', {})):
+            self._refresh_local_details()                 # 排版頁改了圖名或文字位置
         self.layout_changed.emit(plan)
 
     def _connect_overlays(self):

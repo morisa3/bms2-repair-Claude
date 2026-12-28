@@ -1468,12 +1468,8 @@ def _draw_qty_table(
     return tw, tot_h
 
 
-def _draw_local_detail(msp, d: DetailDrawing, ox: float, oy: float, *, k: float, box_w: float, box_h: float,
-                       title: str = '') -> tuple[float, float]:
-    """將局部斷面圖（core.local_detail 的圖元）畫進 (ox, oy) 起、box_w×box_h 的區塊：由下而上為圖名、說明、圖形與尺寸。
-
-    圖面為 N.T.S.，依區塊大小自動取倍率；修補範圍為紅色 ANSI31 剖面線。
-    """
+def local_detail_frame(d: DetailDrawing, *, k: float, box_w: float, box_h: float) -> dict:
+    """局部斷面圖在 box_w×box_h 區塊內的倍率 mag 與留白。"""
     tl, tb, tt = d.tiers()
     step, gap = 0.75 * k, 0.45 * k
     x0, y0, x1, y1 = d.bbox()
@@ -1483,10 +1479,38 @@ def _draw_local_detail(msp, d: DetailDrawing, ox: float, oy: float, *, k: float,
     note_w = max(3.0 * k, box_w - 1.6 * k)
     note = _wrap_cjk_text(d.note, 0.32 * k, note_w)      # 先斷好行，行高才能準確預留
     note_h = (note.count('\n') + 1) * 0.32 * 1.67 * k if d.note else 0.0
-    base = oy + 1.9 * k + note_h + pad_b
+    base = 1.9 * k + note_h + pad_b
     avail_w = max(1.5 * k, box_w - pad_l - 0.5 * k)
-    avail_h = max(1.8 * k, oy + box_h - pad_t - base)
+    avail_h = max(1.8 * k, box_h - pad_t - base)
     mag = min(3.0 * k, avail_w / max(0.05, x1 - x0), avail_h / max(0.05, y1 - y0))
+    return {'mag': mag, 'pad_l': pad_l, 'avail_w': avail_w, 'base': base, 'note': note, 'note_h': note_h, 'note_w': note_w}
+
+
+def local_detail_block_mag(d: DetailDrawing, blk, k: float) -> float:
+    """排版區塊中局部斷面圖 1 m 對應的圖紙長度（m @1:100），供製圖區與排版頁共用文字位置。"""
+    cs = max(0.2, min(5.0, float(blk.custom_scale or 1.0)))
+    return local_detail_frame(d, k=k / cs, box_w=blk.width / cs, box_h=blk.height / cs)['mag'] * cs / k
+
+
+def _draw_local_detail(msp, d: DetailDrawing, ox: float, oy: float, *, k: float, box_w: float, box_h: float,
+                       title: str = '') -> tuple[float, float]:
+    """將局部斷面圖（core.local_detail 的圖元）畫進 (ox, oy) 起、box_w×box_h 的區塊：由下而上為圖名、說明、圖形與尺寸。
+
+    圖面為 N.T.S.，依區塊大小自動取倍率；修補範圍為紅色 ANSI31 剖面線。
+    """
+    fr = local_detail_frame(d, k=k, box_w=box_w, box_h=box_h)
+    mag, pad_l, avail_w, note, note_h, note_w = (fr[n] for n in ('mag', 'pad_l', 'avail_w', 'note', 'note_h', 'note_w'))
+    step, gap = 0.75 * k, 0.45 * k
+    x0, y0, x1, y1 = d.bbox()
+    base = oy + fr['base']
+    hkeys, vkeys, lkeys = d.text_keys()
+
+    def tag(key: str, start: int):
+        """記下剛畫的文字代號。"""
+        for e in msp.entity_space.entities[start:]:
+            if e.dxftype() in ('TEXT', 'MTEXT'):
+                _state.TEXT_KEYS[e.dxf.handle] = key
+
     w, h = (x1 - x0) * mag, (y1 - y0) * mag
     gx = ox + pad_l + max(0.0, (avail_w - w) / 2.0) - x0 * mag
     gy = base - y0 * mag
@@ -1508,17 +1532,22 @@ def _draw_local_detail(msp, d: DetailDrawing, ox: float, oy: float, *, k: float,
         _vbreak(msp, gx + bx * mag, gy + by0 * mag, gy + by1 * mag, 0.08 * k, layer=STRUCT_LAYER)
     for bx0, bx1, by in d.hbreaks:
         _hbreak(msp, gx + bx0 * mag, gx + bx1 * mag, gy + by * mag, 0.08 * k, layer=STRUCT_LAYER)
-    for a, b, edge, tier, up, txt in d.hdims:
-        line = (gy + y1 * mag + gap + tier * step) if up else (gy + y0 * mag - gap - tier * step)
+    for key, (a, b, edge, tier, up, txt) in zip(hkeys, d.hdims):
+        line, n = (gy + y1 * mag + gap + tier * step) if up else (gy + y0 * mag - gap - tier * step), len(msp.entity_space.entities)
         _draw_hdim(msp, gx + a * mag, gx + b * mag, line, txt, ext_y=gy + edge * mag, k=k * 0.8, above=up)
-    for a, b, edge, tier, txt in d.vdims:
+        tag(key, n)
+    for key, (a, b, edge, tier, txt) in zip(vkeys, d.vdims):
+        n = len(msp.entity_space.entities)
         _draw_vdim(msp, gx + x0 * mag - gap - tier * step, gy + a * mag, gy + b * mag, txt, ext_x=gx + edge * mag,
                    k=k * 0.8, right=False, along=True)
-    for lx, ly, txt in d.labels:
-        lines = txt.split('\n')
-        for i, ln in enumerate(lines):
-            _add_text(msp, ln, gx + lx * mag, gy + ly * mag + ((len(lines) - 1) / 2.0 - i) * 0.38 * k, 0.26 * k,
-                      layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
+        tag(key, n)
+    for key, (lx, ly, txt) in zip(lkeys, d.labels):
+        n, at = len(msp.entity_space.entities), (gx + lx * mag, gy + ly * mag)
+        if '\n' in txt:                         # 直排名稱是一個整體，移動時不拆開
+            _add_mtext(msp, txt, *at, 0.26 * k, layer='TEXT', attachment_point=5)
+        else:
+            _add_text(msp, txt, *at, 0.26 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
+        tag(key, n)
     if d.note:
         _add_mtext(msp, note, ox + 0.3 * k, oy + 1.9 * k + note_h, 0.32 * k, layer='TEXT', width=note_w * 1.1)
     _draw_drawing_title(msp, title or d.title, 'N.T.S.', ox + box_w / 2.0, oy + 1.6 * k, k)

@@ -75,7 +75,7 @@ BLOCK_NOTES = 'notes'
 BLOCK_SECTION_ABUT = 'section_abut'   # 橋台端橫斷面（含橋台；ref 1＝A1、2＝A2）
 BLOCK_ABUT_ELEV = 'abut_elev'       # 橋台立面圖（縱向剖面；ref 1＝A1、2＝A2）
 BLOCK_SECTION_DETAIL = 'section_detail'   # 主梁、橋面板修復示意圖（橫斷面局部：護欄＋懸臂＋第一根主梁，右側截斷）
-BLOCK_LOCAL_DETAIL = 'local_detail'       # 局部彎折斷面圖（ref 1~5：中隔梁／護欄／橋面板懸臂端／主梁／端隔梁）
+BLOCK_LOCAL_DETAIL = 'local_detail'       # 局部彎折斷面圖（ref 1~6：中隔梁／護欄／橋面板懸臂端／主梁／端隔梁／主梁＋橋面板）
 BLOCK_QTY_TABLE = 'qty_table'             # 維修數量統計表圖
 QTY_TABLE_W = 17.0                        # 統計表圖塊寬度（m @1:100）
 LOCAL_DETAIL_SPECS: tuple[tuple[int, str, str], ...] = (
@@ -84,6 +84,7 @@ LOCAL_DETAIL_SPECS: tuple[tuple[int, str, str], ...] = (
     (5, 'detail_diaphragm_end', '端隔梁縱斷面修補示意圖'),
     (1, 'detail_diaphragm', '中隔梁縱斷面修補示意圖'),
     (3, 'detail_slab_sides', '橋面板懸臂端橫斷面修補示意圖'),
+    (6, 'detail_girder_slab', '主梁及橋面板橫斷面修補示意圖'),
     (2, 'detail_nj_typeb', '護欄橫斷面修補示意圖'),
 )
 LOCAL_DETAIL_BY_REF = {r: (k, lbl) for r, k, lbl in LOCAL_DETAIL_SPECS}
