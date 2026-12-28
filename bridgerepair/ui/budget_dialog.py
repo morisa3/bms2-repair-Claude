@@ -135,9 +135,18 @@ class BudgetDialog(QDialog):
         self.limit_spin.setRange(0, 2_000_000_000)
         self.limit_spin.setGroupSeparatorShown(True)
         self.limit_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self.limit_spin.setToolTip('預設為契約總價；若派工上限含後續擴充，請改成實際上限')
+        self.limit_spin.setToolTip('契約書的契約金額上限，不是廠商得標金額')
+        self.limit_spin.setSpecialValueText('請填寫')
         self.limit_spin.editingFinished.connect(self._collect_contract)
-        form.addRow('契約金額（派工上限）：', self.limit_spin)
+        self.times_spin = QSpinBox()
+        self.times_spin.setRange(1, 9)
+        self.times_spin.setToolTip('含後續擴充為 2；沒有後續擴充為 1')
+        self.times_spin.valueChanged.connect(lambda _v: self._collect_contract())
+        self.cap_lbl = QLabel()
+        row = QHBoxLayout()
+        for w_, stretch in ((self.limit_spin, 1), (QLabel('× 後續擴充倍數'), 0), (self.times_spin, 0), (self.cap_lbl, 1)):
+            row.addWidget(w_, stretch)
+        form.addRow('契約金額上限：', row)
         left.addLayout(form)
         left.addWidget(QLabel('歷次派工（不含本次）：'))
         self.prev_table = QTableWidget(0, 3)
@@ -186,13 +195,14 @@ class BudgetDialog(QDialog):
     def _fill_contract(self):
         self._filling = True
         p, c = self.project, self.project.contract
-        self.contract_lbl.setText(f'<b>契約：</b>{c.title}（{c.number}）<br>契約總價 {c.total:,} 元，{len(c.items)} 個計價工項' if c.items
+        self.contract_lbl.setText(f'<b>契約：</b>{c.title}（{c.number}）<br>得標金額 {c.total:,} 元，{len(c.items)} 個計價工項' if c.items
                                   else '<b>契約：</b>尚未匯入。請選擇 PCCES 的契約 XML。')
         self.macro_lbl.setText('<b>巨集：</b>' + ('已取用，預算書匯出為 .xlsm（含自動分頁、刪除格線）' if xlsx_tools.MACRO_FILE.is_file()
                                                  else '未取用，預算書匯出為 .xlsx（公式可用，沒有自動分頁按鈕）'))
         for k, e in self.edits.items():
             e.setText(getattr(p, k))
         self.limit_spin.setValue(p.limit)
+        self.times_spin.setValue(p.limit_times)
         self.digits_spin.setValue(p.stat_digits)
         self.note_edit.setPlainText(p.note)
         for k, s in self.self_spins.items():
@@ -220,7 +230,7 @@ class BudgetDialog(QDialog):
         p = self.project
         for k, e in self.edits.items():
             setattr(p, k, e.text().strip())
-        p.limit, p.stat_digits, p.note = self.limit_spin.value(), self.digits_spin.value(), self.note_edit.toPlainText().strip()
+        p.limit, p.limit_times, p.stat_digits, p.note = self.limit_spin.value(), self.times_spin.value(), self.digits_spin.value(), self.note_edit.toPlainText().strip()
         p.self_rates = {k: s.value() for k, s in self.self_spins.items()}
         base = {x.no: x.rate for x in p.contract.percents}
         p.rates = {no: s.value() for no, s in self.rate_spins.items() if abs(s.value() - base[no]) > 1e-9}
@@ -552,11 +562,14 @@ class BudgetDialog(QDialog):
     def _refresh_totals(self):
         p, c, rows = self.project, self.project.contract, self.chosen()
         t = model.compute(p, [b for _n, b in rows])
-        left = p.limit - sum(x['amount'] for x in p.previous) - t.contract_work
-        self.sum_lbl.setText(f'列入 {len(rows)} 座　發包工作費 <b>{t.contract_work:,}</b> 元　結餘 {left:,} 元')
+        left = p.cap - sum(x['amount'] for x in p.previous) - t.contract_work
+        self.sum_lbl.setText(f'列入 {len(rows)} 座　發包工作費 <b>{t.contract_work:,}</b> 元　結餘 {f"{left:,} 元" if p.cap else "—（未填契約金額上限）"}')
+        self.cap_lbl.setText(f'派工上限 {p.cap:,} 元' if p.cap else '')
         warns = []
-        if c.items and left < 0:
-            warns.append(f'累計派工超過契約金額 {-left:,} 元')
+        if c.items and not p.cap:
+            warns.append('尚未填寫契約金額上限（在 ① 契約與派工）')
+        elif c.items and left < 0:
+            warns.append(f'累計派工超過派工上限 {-left:,} 元')
         bad = [n for n, b in rows if model.bridge_issues(b, c)]
         if c.items and bad:
             warns.append(f'工項或數量待補：{"、".join(bad)}（游標移到橋名可看明細）')
@@ -572,7 +585,7 @@ class BudgetDialog(QDialog):
             return
         lines = [(f'壹.{no}', name, t.groups[no]) for no, name in c.groups]
         lines += [(f'壹.{x.no}', f'{re.sub(r"[(（].*", "", x.name)}（{p.rate(x.no):g}%）', t.percents[x.no]) for x in c.percents]
-        lines += [('', '發包工作費合計', t.contract_work)] + [(f'貳.{no}', name, t.selfs[k]) for k, no, name in model.SELF_ITEMS] + [('', '總價', t.total), ('', '契約結餘', left)]
+        lines += [('', '發包工作費合計', t.contract_work)] + [(f'貳.{no}', name, t.selfs[k]) for k, no, name in model.SELF_ITEMS] + [('', '總價', t.total), ('', '契約結餘', left if p.cap else '未填上限')]
         self._put(self.total_table, lines, bold={'發包工作費合計', '總價', '契約結餘'})
         self._put(self.used_table, [(i.no, i.name, i.unit, f'{t.qty[i.no]:,g}', i.price, int(model.round_half(t.qty[i.no] * i.price))) for i in c.items if i.no in t.qty])
 

@@ -101,6 +101,21 @@ def test_budget_workbook(project, tmp_path):
     assert cells['數量計算', 'E5'][0] == '=ROUND(0.35*3+1.234,2)' and not any('daan' in f for f, _v in cells.values())
 
 
+def test_limit_is_not_the_award_amount(project, tmp_path):
+    assert project.limit == 0 and project.limit_times == 2                  # 匯入契約不會把得標金額當上限
+    blank = load_workbook(wb.export_budget(tmp_path / 'n', project, [('甲橋', budget())]), data_only=True)['總派工額']
+    assert blank['B9'].value is None and not blank['B13'].value
+    project.limit, project.previous = 1_000_000, [{'name': '第一次派工', 'amount': 300_000, 'note': ''}]
+    path = wb.export_budget(tmp_path / 'b', project, [('甲橋', budget())])
+    ws, work = load_workbook(path, data_only=True)['總派工額'], m.compute(project, [budget()]).contract_work
+    assert load_workbook(path)['總派工額']['B9'].value == '=1000000*2' and ws['B9'].value == 2_000_000 and ws['B14'].value == 1_700_000 - work
+    assert ws['A6'].value == '契約金額：貳佰萬元整'
+    raw = project.to_dict()
+    assert m.Project.from_dict(raw).cap == 2_000_000
+    del raw['limit_times']                                                  # 9.30 的存檔
+    assert m.Project.from_dict(raw).cap == 1_000_000 and m.Project.from_dict({**raw, 'limit': 500_000}).limit == 0
+
+
 def test_macro_workbook(project, tmp_path):
     vba, vml = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1fake', '計算表自動分頁 統計表自動分頁 DeleteLine'
     old = tmp_path / 'old.xlsm'
@@ -218,9 +233,10 @@ def test_dialog(project, tmp_path, monkeypatch):
     assert m.load_bridge(folders_[0]).days == 4 and not (folders_[1] / folders.BASIC / m.BRIDGE_FILE).exists()
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a: None)
     assert not dlg.load_contract(tmp_path / 'none.xml')
-    dlg.project.limit = 10
-    dlg._refresh_totals()
-    assert '超過契約金額' in dlg.warn_lbl.text()
+    assert '尚未填寫契約金額上限' in dlg.warn_lbl.text()
+    dlg.limit_spin.setValue(10)
+    dlg._collect_contract()
+    assert dlg.project.cap == 20 and '超過派工上限' in dlg.warn_lbl.text()
     (folders_[1] / folders.BASIC / m.BRIDGE_FILE).write_text('{壞', encoding='utf-8')            # 損壞的檔案不列入、不覆蓋
     bad = BudgetDialog(dlg.project, [BudgetBridge('k1', '乙橋', folders_[1])], folders_[0].parent, tmp_path, 't')
     assert not bad.bridges and bad.save() and (folders_[1] / folders.BASIC / m.BRIDGE_FILE).read_text(encoding='utf-8') == '{壞'

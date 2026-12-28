@@ -264,7 +264,7 @@ def _budget_total(book: Book, ws, p: Project, t, bridges, detail: str, sum_row: 
         ws.column_dimensions[col].width = w
     agency = p.agency if len(p.agency) > 6 else '　'.join(p.agency)
     for r, text, size, h, height in ((1, agency, 16, 'center', 21), (2, f'工程名稱：{_title(p)}', 14, 'left', 39.75), (3, f'施工地點：{p.place}', 14, 'left', 19.5),
-                                     (6, f'契約金額：{chinese_amount(p.limit)}', 14, 'left', 20.25), (7, '契約金額執行表', 14, 'center', 23.1)):
+                                     (6, f'契約金額：{chinese_amount(p.cap) if p.cap else ""}', 14, 'left', 20.25), (7, '契約金額執行表', 14, 'center', 23.1)):
         if r in (1, 2, 7):
             ws.merge_cells(f'A{r}:C{r}')
         for col in 'ABC' if r == 7 else 'A':
@@ -280,7 +280,8 @@ def _budget_total(book: Book, ws, p: Project, t, bridges, detail: str, sum_row: 
 
     tall = lambda text: max(23.1, 17 * -(-len(text) // 15) + 6)  # noqa: E731
     line(8, '項目', '總價', '備註', h='center')
-    line(9, '契約金額(派工金額上限)', p.limit, bold=True)
+    amount = f'={p.limit}*{p.limit_times}' if p.limit_times > 1 else p.limit
+    line(9, '契約金額(派工金額上限)', amount if p.limit else None, '含後續擴充' if p.limit and p.limit_times > 1 else '', p.cap, bold=True)
     r = 10
     for x in p.previous:
         line(r, x['name'], x['amount'], x['note'], height=tall(x['note']))
@@ -291,7 +292,7 @@ def _budget_total(book: Book, ws, p: Project, t, bridges, detail: str, sum_row: 
     for r in (this + 1, this + 2):
         line(r, None, None)
     r += 1
-    line(r, '結餘金額', f'=B9-SUM(B10:B{r - 1})', '', p.limit - sum(x['amount'] for x in p.previous) - t.contract_work, bold=True, bottom='medium')
+    line(r, '結餘金額', f'=IF(B9="","",B9-SUM(B10:B{r - 1}))', '', p.cap - sum(x['amount'] for x in p.previous) - t.contract_work if p.cap else '', bold=True, bottom='medium')
     book.put(ws, f'A{r + 2}', '編製                 承辦採購單位主管及人員                 機關首長或其授權人員')
     _page(ws, area=f'A1:C{r + 2}', margins=(0.7, 0.7, 0.75, 0.75))
 

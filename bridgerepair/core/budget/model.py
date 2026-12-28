@@ -130,7 +130,8 @@ class Project:
     title: str = ''
     place: str = '如派工單'
     dispatch: str = '第一次派工'
-    limit: int = 0                                          # 契約金額（派工金額上限）
+    limit: int = 0                                          # 契約金額上限（不是得標金額）；0＝尚未填寫
+    limit_times: int = 2                                    # 含後續擴充的倍數；派工上限＝契約金額上限×倍數
     previous: list[dict] = field(default_factory=list)      # 歷次派工 {name, amount, note}
     rates: dict[str, float] = field(default_factory=dict)   # 改過的契約比率 {八: 1.0}
     self_rates: dict[str, float] = field(default_factory=lambda: dict(SELF_RATES))
@@ -138,6 +139,11 @@ class Project:
     note: str = DEFAULT_NOTE
     assumed: list[Row] = field(default_factory=lambda: [Row(n, e) for n, e in DEFAULT_ASSUMED])
     checked: list[str] | None = None                        # 列入本次派工的橋；None＝尚未選過
+
+    @property
+    def cap(self) -> int:
+        """派工金額上限。"""
+        return self.limit * self.limit_times
 
     def rate(self, no: str) -> float:
         base = next((p.rate for p in self.contract.percents if p.no == no), 0.0)
@@ -147,8 +153,6 @@ class Project:
         old = self.contract
         if not self.title or self.title == old.title:
             self.title = c.title
-        if not self.limit or self.limit == old.total:
-            self.limit = c.total
         self.contract, self.rates = c, {}
 
     def to_dict(self) -> dict:
@@ -161,6 +165,12 @@ class Project:
             if k in raw:
                 setattr(p, k, str(raw[k]))
         p.limit = _int(raw.get('limit'))
+        if 'limit_times' in raw:
+            p.limit_times = max(1, _int(raw['limit_times']))
+        elif p.limit == p.contract.total:                   # 9.30 自動帶入的是得標金額，不能當上限
+            p.limit = 0
+        else:
+            p.limit_times = 1                               # 9.30 自行填寫的已是派工上限
         p.stat_digits = min(3, max(0, _int(raw.get('stat_digits', 1))))
         p.previous = [{'name': str(d.get('name') or ''), 'amount': _int(d.get('amount')), 'note': str(d.get('note') or '')}
                       for d in raw.get('previous') or [] if isinstance(d, dict)]
