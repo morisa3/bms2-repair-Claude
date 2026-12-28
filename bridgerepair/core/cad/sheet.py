@@ -93,7 +93,7 @@ from ..workspace import BridgeData, collect_other_photos
 
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES
 from .hatch_gaps import clear_behind_text
-from .tweaks import apply_tweaks
+from .tweaks import apply_tweaks, body_top
 from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
@@ -200,6 +200,10 @@ def _resolve_span_lengths(data: BridgeData | None, excel_values: dict) -> tuple[
         span_lengths = _parsed_lens[:span_count]
         span_len = max(3.0, float(span_lengths[0]))
     return span_count, span_len, span_lengths
+
+
+_FIT_HEIGHT_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL, BLOCK_SECTION, BLOCK_SECTION_ABUT,
+                     BLOCK_ABUT_ELEV, *PIER_KINDS, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, BLOCK_SECTION_DETAIL)     # 外框高度依實際內容
 
 
 class _SheetBuilder:
@@ -368,6 +372,8 @@ class _SheetBuilder:
         _state.IMAGES_OUT.clear()
         _state.PHOTOS_OUT.clear()
         self._note_from = []
+        for b in self.active_plan.blocks:
+            b.fit_top = None                # 寬度與引線以估算高度判斷，畫完再實測
         self._own(FRAME_OWNER)
         _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no)
         # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
@@ -399,6 +405,7 @@ class _SheetBuilder:
         self.draw_qty_table()
         self._fit_note_blocks()
         apply_tweaks(self.doc, self.active_plan, self._linked_blocks())
+        self._fit_heights()
         clear_behind_text(self.doc)
         return {
             'doc': self.doc,
@@ -1188,6 +1195,21 @@ class _SheetBuilder:
                 if y1 > by and y0 < by + top:
                     right = max(right, x1 - bx + 0.3 * k)
             blk.fit = (self.full_w, round(right - body, 2))
+
+    def _fit_heights(self):
+        """外框高度：包到圖形與旁邊引線說明的上緣（文字拖到圖形上方以外者不計，與寬度相同）。橫式平面圖另由 flat 決定。"""
+        k, notes = self.k, {}
+        for rec in _state.CALLOUTS_OUT:
+            notes.setdefault(rec.get('blk'), []).append(rec['rect'])
+        for blk in self.active_plan.blocks:
+            if not blk.visible or blk.kind not in _FIT_HEIGHT_KINDS or int(blk.rotation or 0) % 180 == 90:
+                continue
+            top = body_top(self.doc, blk)
+            if top is None:
+                continue
+            top = max([top, *(y1 for _x0, y0, _x1, y1 in notes.get(blk.id, ()) if y0 < top)])
+            est = blk.effective_size()[1]
+            blk.fit_top = (round(max(1.0 * k, top - self.active_plan.block_model_origin(blk)[1] + 0.4 * k), 2), est)
 
     def _fit_side_block(self, blk, pm, cs: float, origin, texts):
         """側視圖外框寬度：圖形＋兩側留白；有引線說明時包到文字右緣（超出圖塊上下範圍者不計）。"""

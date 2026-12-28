@@ -1,0 +1,67 @@
+"""v8.50.001：圖塊外框高度依實際畫出的內容。"""
+from __future__ import annotations
+
+import pytest
+
+from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core.annotations import DefectAnnotation
+from bridgerepair.core.cad.page_check import bbox_of, collect_pages
+
+from .test_v480 import BRIDGE
+
+CTX = dict(full_width_m=9, span_length_m=20, span_count=3, girder_height_m=1.2, pier_height_m=3.5)
+
+
+def _place(kind, ref=1, ctx=None, anns=(), **plan_kw):
+    item = next(i for i in sl.drawing_catalog(3, [], []) if i.kind == kind and i.ref == ref)
+    lay = sl.SheetLayoutPlan(**plan_kw)
+    b = sl.place_drawing(lay, item, 0, context={**CTX, **(ctx or {})})
+    return lay, b, _above(lay, b, anns)
+
+
+def _above(lay, b, anns=()):
+    doc, act = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=lay.scale, annotations=list(anns), layout_plan=lay)
+    return b.y + b.effective_size()[1] - bbox_of(collect_pages(doc, act)[0][b.id])[3]
+
+
+@pytest.mark.parametrize('kind,ref,ctx,kw', [
+    (sl.BLOCK_SECTION_ABUT, 2, {'pier_height_m': 8.0}, {'section_show_railing': False}), (sl.BLOCK_SECTION_ABUT, 1, {}, {}),
+    (sl.BLOCK_PLAN_UPPER, 1, {'span_length_m': 25}, {}), (sl.BLOCK_PLAN_LOWER, 1, {'span_length_m': 12}, {}),
+    (sl.BLOCK_PIER, 1, {}, {}), (sl.BLOCK_ABUT_ELEV, 1, {}, {}), (sl.BLOCK_SIDE_LEFT, 1, {}, {'side_show_railing': False})])
+def test_box_reaches_just_above_the_drawing(kind, ref, ctx, kw):
+    lay, b, above = _place(kind, ref, ctx, **kw)
+    assert above == pytest.approx(0.4, abs=0.12)
+    assert 'fit_top' not in b.to_dict() and b.effective_size() == b.effective_size()
+    h = b.effective_size()[1]
+    assert _above(lay, b) == pytest.approx(above, abs=1e-6) and b.effective_size()[1] == h      # 重畫結果相同
+
+
+def test_scale_and_neighbouring_callouts():
+    lay, b, _a = _place(sl.BLOCK_SIDE_LEFT)
+    h = b.effective_size()[1]
+    b.custom_scale = 0.5
+    assert b.effective_size()[1] == pytest.approx(h / 2, abs=0.02)          # 重畫前先等比例
+    assert _above(lay, b) == pytest.approx(0.4, abs=0.12)
+    ann = DefectAnnotation(id='a', view='plan', span_index=1, x=4.0, y=18.5, width=1, height=1, target_no='No.1')
+    lay, b, above = _place(sl.BLOCK_PLAN_LOWER, anns=[ann])
+    assert 0.3 < above < 0.6                                                # 旁邊的說明也包在內
+    plain = _place(sl.BLOCK_PLAN_LOWER)[1].effective_size()[1]
+    ann.leader_dy = 11.0
+    ann.leader_line = {'v_pin': 1.0}
+    assert _place(sl.BLOCK_PLAN_LOWER, anns=[ann])[1].effective_size()[1] < plain + 1.0        # 拖到遠處的說明不把框撐大
+
+
+def test_new_abutment_drawing_uses_its_own_clearance():
+    pytest.importorskip('PySide6.QtWidgets')
+    from PySide6.QtWidgets import QApplication
+
+    from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
+    QApplication.instance() or QApplication([])
+    c = SheetLayoutComposer()
+    c._context.update(CTX, pier_height_m=9.0)
+    size = lambda: sl.block_size_for(sl.BLOCK_SECTION_ABUT, k=1.0, **{k: v for k, v in c._place_context().items()        # noqa: E731
+                                                                     if k in (*CTX, 'clearance_m')})[1]
+    tall = size()
+    c.set_abutment_depth(2.0)
+    assert tall - size() == pytest.approx(7.0)
+    c.deleteLater()

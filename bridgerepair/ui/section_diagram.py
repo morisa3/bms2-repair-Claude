@@ -1756,6 +1756,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             saved_plan=saved_plan,
             callout_kinds=callout_kinds,
         )
+        abut = getattr(self, '_abut_model', None)
+        self.layout_composer.set_abutment_depth(max(0.3, abut.clearance + min(0.0, abut.break_h)) if abut is not None else None)
         self._sync_overlay_sheet_scale()
         if hasattr(self, '_local_detail_chks') and self.layout_composer.plan() is not None:
             self._load_local_detail_settings(self.layout_composer.plan())

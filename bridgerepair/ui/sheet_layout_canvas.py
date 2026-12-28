@@ -949,6 +949,7 @@ class SheetLayoutComposer(QWidget):
             'annotation_count': 0,
         }
         self._history = LayoutHistory()
+        self._abut_depth: float | None = None
         self._default_titles: dict[str, str] = {}   # 各圖塊的系統預設圖名（由圖面實際畫出者取得）
         self._shown_title = ''
         self._local_titles: dict[str, str] = {}     # 本橋可出的局部斷面圖 {鍵: 圖名}
@@ -1526,6 +1527,13 @@ class SheetLayoutComposer(QWidget):
             self.canvas.set_cad_preview(None, [], enabled=False)
             self._refresh_status()
 
+    def set_abutment_depth(self, depth_m: float | None):
+        """橋台圖梁下畫出的深度（梁下淨高，截斷在地面上時較小），供插入時估算圖塊高度。"""
+        self._abut_depth = depth_m
+
+    def _place_context(self) -> dict:
+        return {**self._context, 'clearance_m': self._abut_depth}
+
     def refresh_cad_preview(self) -> list[dict]:
         """立即於記憶體內建立真實 DXF、渲染目前圖頁實圖並以 ezdxf.bbox 檢核文字壓框與引線切邊。"""
         if not self.live_cad_chk.isChecked() or self._cad_source is None:
@@ -1753,10 +1761,10 @@ class SheetLayoutComposer(QWidget):
             return
         kind, target, current = step
         if kind == LAYOUT:
-            measured = {b.id: (b.flat, b.fit, b.fit_h) for b in self._plan.blocks}
+            measured = {b.id: (b.flat, b.fit, b.fit_h, b.fit_top) for b in self._plan.blocks}
             plan = SheetLayoutPlan.from_dict({**self._plan.to_dict(), **target})
             for b in plan.blocks:
-                b.flat, b.fit, b.fit_h = measured.get(b.id, (b.flat, b.fit, b.fit_h))
+                b.flat, b.fit, b.fit_h, b.fit_top = measured.get(b.id, (b.flat, b.fit, b.fit_h, b.fit_top))
             sync_photo_blocks(plan, self._context.get('photos') or [])
             moved = set(changed_blocks(target, current))
             pages = [b.page for b in plan.blocks if b.id in moved and b.visible] or [b['page'] for b in current['blocks'] if b['id'] in moved]
@@ -1925,7 +1933,7 @@ class SheetLayoutComposer(QWidget):
         if on == (item_placement(self._plan, item) is not None):
             return
         if on:
-            self._selected_id = place_drawing(self._plan, item, self._page, context=self._context).id
+            self._selected_id = place_drawing(self._plan, item, self._page, context=self._place_context()).id
         else:
             remove_drawing(self._plan, item)
         self._after_page_content_changed()
@@ -2037,7 +2045,7 @@ class SheetLayoutComposer(QWidget):
         items = [x for x in catalog if x.key in marks and marks[x.key].missing]
         if not items:
             return
-        added = place_drawings(self._plan, items, self._page, context=self._context, rotation_of=self._drawn_rotation)
+        added = place_drawings(self._plan, items, self._page, context=self._place_context(), rotation_of=self._drawn_rotation)
         for x in items:
             self._folds[x.group] = False
         self._after_page_content_changed()
@@ -2086,7 +2094,7 @@ class SheetLayoutComposer(QWidget):
             return
         if it.checkState() == Qt.CheckState.Checked:
             prev = item_placement(self._plan, item)
-            blk = place_drawing(self._plan, item, self._page, context=self._context, rotation=self._drawn_rotation(item))
+            blk = place_drawing(self._plan, item, self._page, context=self._place_context(), rotation=self._drawn_rotation(item))
             if prev is not None and prev != self._page:
                 unconfirm_page(self._plan, prev)
             self._selected_id = blk.id

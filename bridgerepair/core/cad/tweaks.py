@@ -278,6 +278,19 @@ def _shift_scale(parts, title: _Part, lines: int):
             p.entity.translate(0.0, -down, 0.0)
 
 
+def body_top(doc, blk) -> float | None:
+    """圖塊內圖形、尺寸與文字的上緣（模型座標）；引線說明、引線與剖面線不計。"""
+    tops = []
+    for space, i, e, frame in _block_entities(doc, blk.id):
+        et = e.dxftype()
+        if et == 'HATCH' or e.dxf.handle in _state.CALLOUT_HANDLES or (et == 'LINE' and e.dxf.layer == '1'):
+            continue
+        box = _model_box(_Part('', space, i, e, frame), exact=False)
+        if box is not None:
+            tops.append(box[3])
+    return max(tops, default=None)
+
+
 # ------------------------------------------------------------ 排版頁可點選的項目
 def _measure(e) -> tuple[float, float] | None:
     """以實際字型量文字大小；量不出來時由 _text_box 估算。"""
@@ -292,9 +305,9 @@ def _measure(e) -> tuple[float, float] | None:
         return None
 
 
-def _model_box(p: _Part) -> tuple[float, float, float, float] | None:
+def _model_box(p: _Part, exact: bool = True) -> tuple[float, float, float, float] | None:
     if p.entity.dxftype() in ('TEXT', 'MTEXT'):
-        got = _text_box(p.entity, _measure(p.entity))
+        got = _text_box(p.entity, _measure(p.entity) if exact else None)
         box = got[1] if got else None
     else:
         ink = _Ink()

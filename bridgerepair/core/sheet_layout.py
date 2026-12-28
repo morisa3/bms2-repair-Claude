@@ -192,6 +192,8 @@ class LayoutBlock:
     fit: tuple[float, float] | None = field(default=None, compare=False, repr=False)
     # 數量統計表出圖時實測的圖紙高度（m）：列數多或文字換行時往上增高；不存檔
     fit_h: float | None = field(default=None, compare=False, repr=False)
+    # 其他圖面出圖時實測的 (圖紙高度, 當時的估算高度)（m）：估算不知道截斷、隱藏護欄與改過的跨長；不存檔
+    fit_top: tuple[float, float] | None = field(default=None, compare=False, repr=False)
 
     def effective_size(self) -> tuple[float, float]:
         """套用個別縮放與非等比倍率，旋轉 90° 或 270° 時寬高互換。"""
@@ -205,6 +207,8 @@ class LayoutBlock:
             return h, round(self.flat[0] * cs * sx + self.flat[1], 2) if self.flat else w
         if self.fit_h:
             h = self.fit_h
+        elif self.fit_top:          # 改比例後、重畫前先等比例換算
+            h = round(h * self.fit_top[0] / self.fit_top[1], 2)
         if self.fit:
             w = min(w, round(self.fit[0] * cs * sx + self.fit[1], 2))
         return w, h
@@ -1304,7 +1308,7 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
         if rotation is not None and not blk.visible and blk.kind in ROTATABLE_KINDS:
             blk.rotation = rotation
         if not blk.visible:                     # 建立時還沒有缺失的圖塊，補上引線說明的預留寬度
-            blk.fit = None
+            blk.fit = blk.fit_top = None
             if item.kind in (ctx.get('callout_kinds') or ()):
                 blk.width = max(blk.width, w)
         blk.page = page
