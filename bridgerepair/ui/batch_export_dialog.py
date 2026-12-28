@@ -48,7 +48,7 @@ class BatchExportDialog(QDialog):
         self.resize(760, 520)
         self._entries = entries
         root = QVBoxLayout(self)
-        tip = QLabel('依各橋存好的標註與出圖排版重新匯出，比例與圖框欄位沿用上次的設定，會覆蓋原有的 DXF。\n'
+        tip = QLabel('依各橋存好的標註與出圖排版重新匯出，比例與圖號沿用上次的設定，每張 dwg 的座數依匯出設定，會覆蓋原有的 DXF。\n'
                      '請先在 CAD 關閉這些橋的 DXF；匯出後仍需在 CAD 重新載入圖面。')
         tip.setWordWrap(True)
         root.addWidget(tip)

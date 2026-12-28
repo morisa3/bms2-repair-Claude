@@ -22,7 +22,7 @@ from ..workspace import BridgeData
 
 from . import _state
 from .constants import FRAME_LAYER, IMAGE_SUBDIR, LEGACY_ATTACH_SCR_NAME, NORTH_LAYER, PHOTO_LAYER, TEMPLATE_SCR_NAME
-from .primitives import _lisp_str, _wc_escape, frame_insert_point
+from .primitives import _lisp_str, _wc_escape, frame_insert_point, frame_slot_text
 from .page_check import collect_pages, owner_at, page_digests, page_overlaps
 from .sheet import _build_dxf_document
 
@@ -326,6 +326,7 @@ def export_zwcad_package(
     include_photos: bool = True,
     layout_plan: SheetLayoutPlan | None = None,
     sheet_no: int | None = None,
+    sheets_per_dwg: int = 0,
 ) -> ExportResult:
     """一鍵匯出 ZWCAD 標準版／AutoCAD 素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。"""
     export_dir = Path(export_dir)
@@ -368,7 +369,8 @@ def export_zwcad_package(
     stale_images = _clean_images(img_dir, images)
 
     # 「載入本橋到範本.scr」：刪除本橋舊圖塊 → 以新圖塊名稱插入（不會遇到「圖塊已存在」而沿用舊版）→ 凍結重複圖框
-    ins_x, ins_y = frame_insert_point(sheet_no)
+    ins_x, ins_y = frame_insert_point(sheet_no, sheets_per_dwg)
+    slot = frame_slot_text(sheet_no, sheets_per_dwg)
     ins_scale = 100.0 / float(scale)
     old_filter = f'{_wc_escape(block_base)}-*,{_wc_escape(safe(bridge_name) + "_工程圖")}'
     erase_lisp = (
@@ -376,7 +378,7 @@ def export_zwcad_package(
         + _lisp_str(old_filter)
         + ')))) (if bms_ss (command "_.ERASE" bms_ss "")) (setq bms_ss nil) (princ))'
     )
-    # 清除目標欄（S-n）各頁標題欄「圖名」與「圖號」既有殘留文字，避免與新匯入標題重疊
+    # 清除目標欄各頁標題欄「圖名」與「圖號」既有殘留文字，避免與新匯入標題重疊
     clear_title_lisps: list[str] = []
     for p_idx in range(max(1, active_plan.page_count)):
         py_off = -p_idx * BASE_PAGE_STEP_Y_M
@@ -439,9 +441,9 @@ def export_zwcad_package(
         f'  直接開啟「{dxf_path.name}」即可，照片位於 images 資料夾（請勿搬移或刪除）。\r\n'
         '\r\n'
         '方式二（放進公司標準圖框 dwg，多座橋共用一張 dwg）：\r\n'
-        '  1. 開啟標準圖框 dwg（乾淨圖框.dwg）。\r\n'
+        f'  1. 開啟標準圖框 dwg（乾淨圖框.dwg）{f"，本橋屬於{slot}" if sheets_per_dwg else ""}。\r\n'
         f'  2. 把「{TEMPLATE_SCR_NAME}」拖進繪圖區放開（或輸入 SCRIPT 選取）。\r\n'
-        f'     → 自動放到 {first_page} 欄位（插入點 {ins_x:.4f},{ins_y:.4f}），並凍結本程式的重複圖框圖層「{FRAME_LAYER}」。\r\n'
+        f'     → 自動放到{slot}，圖號 {first_page}（插入點 {ins_x:.4f},{ins_y:.4f}），並凍結本程式的重複圖框圖層「{FRAME_LAYER}」。\r\n'
         '     → 重新匯出後再執行一次即可更新：會先刪除本橋舊圖塊再插入新版，不必手動刪除圖塊。\r\n'
         '  ※ 請勿直接把 .dxf 拖進 dwg：那樣插入點落在滑鼠位置，且同名圖塊不會更新。\r\n'
         '  ※ 需 AutoCAD（LT 2024 以上）或 ZWCAD 支援 AutoLISP；不支援時請先手動刪除舊圖塊。\r\n'

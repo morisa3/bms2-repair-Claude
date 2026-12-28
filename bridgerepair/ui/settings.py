@@ -40,6 +40,7 @@ class Settings:
     theme_mode: str = 'light'
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
+    sheets_per_dwg: int = 6             # 標準圖框每張 dwg 放幾座橋（S-7 回到第 1 欄）；0＝不分張，一直往右排
     repair_root: str = ''               # 維修資料夾根目錄（未個別設定的橋梁自動對應根目錄內同名資料夾）
     repair_sheet_roots: dict = field(default_factory=dict)   # {總表/工作表: 根目錄}，優先於 repair_root
     # 以下三項為舊版的存放位置，開啟程式時移到獨立檔案 repair_types.json（見 core/repair_type_store.py）

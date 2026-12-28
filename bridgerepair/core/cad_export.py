@@ -70,6 +70,8 @@ from .cad.primitives import (  # noqa: F401
     cad_block_base,
     default_sheet_no,
     frame_insert_point,
+    frame_slot,
+    frame_slot_text,
 )
 from .cad.callouts import (  # noqa: F401
     CALLOUT_W_M,

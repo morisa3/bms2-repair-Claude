@@ -36,10 +36,22 @@ def default_sheet_no(folder: Path | str | None) -> int:
     return n if n >= 1 else 1
 
 
-def frame_insert_point(sheet_no: int) -> tuple[float, float]:
-    """本橋 DXF 插入標準圖框 dwg 時的插入點（對齊 S-n 欄第一頁）。"""
+def frame_slot(sheet_no: int, per_sheet: int = 0) -> tuple[int, int]:
+    """圖號 S-n 放在第幾張 dwg 的第幾欄（皆由 1 起算）；per_sheet＝每張 dwg 的座數，0＝不分張。"""
+    n, per = max(1, int(sheet_no)), max(0, int(per_sheet or 0))
+    return ((n - 1) // per + 1, (n - 1) % per + 1) if per else (1, n)
+
+
+def frame_slot_text(sheet_no: int, per_sheet: int = 0) -> str:
+    """例：第 2 張圖（S-7～S-12）的第 1 欄。"""
+    page, col = frame_slot(sheet_no, per_sheet)
+    return f'第 {page} 張圖（S-{(page - 1) * per_sheet + 1}～S-{page * per_sheet}）的第 {col} 欄' if per_sheet else f'第 {col} 欄'
+
+
+def frame_insert_point(sheet_no: int, per_sheet: int = 0) -> tuple[float, float]:
+    """本橋 DXF 插入標準圖框 dwg 時的插入點（對齊該欄第一頁）。"""
     x0, y0 = FRAME_S1_ORIGIN
-    return round(x0 + FRAME_COL_STEP * (max(1, int(sheet_no)) - 1), 4), y0
+    return round(x0 + FRAME_COL_STEP * (frame_slot(sheet_no, per_sheet)[1] - 1), 4), y0
 
 
 def cad_block_base(bridge_name: str) -> str:

@@ -90,7 +90,7 @@ def test_export_dialog_does_not_open_folder_by_default(monkeypatch):
     seen = {}
 
     class Win(CadExportActionsMixin, QWidget):
-        current, data = SimpleNamespace(name='橋'), None
+        current, data, settings = SimpleNamespace(name='橋'), None, SimpleNamespace(sheets_per_dwg=6)
         overview_panel = SimpleNamespace(section_diagram=SimpleNamespace(sheet_layout=lambda: None))
 
     monkeypatch.setattr(QDialog, 'exec', lambda dlg: seen.update({c.text(): c.isChecked() for c in dlg.findChildren(QCheckBox)}) or 0)

@@ -347,6 +347,7 @@ class CadExportActionsMixin:
             include_photos=include_photos,
             layout_plan=layout_plan,
             sheet_no=sheet_no,
+            sheets_per_dwg=self.settings.sheets_per_dwg,
         )
         cur_plan = self.overview_panel.section_diagram.sheet_layout()
         try:
@@ -368,7 +369,7 @@ class CadExportActionsMixin:
             self.log(f'⚠ 照片 {name}：{"、".join(issues)}（DXF 使用的副本已修正，不影響出圖）')
 
         self.log(
-            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，圖框欄位 S-{res.sheet_no}，'
+            f'{self.current.label}：已匯出 ZWCAD 素材包（1:{res.scale}，{res.page_count} 頁，圖號 S-{res.sheet_no}，插入{cad_export.frame_slot_text(res.sheet_no, self.settings.sheets_per_dwg)}，'
             f'標註 {res.annotation_count} 處、照片 {res.photo_count} 張）→ {res.export_dir}'
         )
         self._track_stale_images(res.stale_images)
@@ -546,8 +547,24 @@ class CadExportActionsMixin:
         sheet_box.setPrefix('S-')
         cur_folder = self.data.folder if self.data is not None else None
         sheet_box.setValue(_cx.default_sheet_no(cur_folder))
-        sheet_box.setToolTip('插入標準圖框 dwg 時放在第幾欄（S-1、S-2…；預設依橋梁資料夾編號）。同一欄往下自動接 S-na、S-nb…')
-        form.addRow('標準圖框欄位：', sheet_box)
+        sheet_box.setToolTip('圖號（S-1、S-2…；預設依橋梁資料夾編號），也決定插入標準圖框 dwg 的欄位。同一欄往下自動接 S-na、S-nb…')
+        form.addRow('圖號（標準圖框欄位）：', sheet_box)
+        per_box = QSpinBox()
+        per_box.setRange(0, 50)
+        per_box.setSuffix(' 座')
+        per_box.setSpecialValueText('不分張（一直往右排）')
+        per_box.setValue(self.settings.sheets_per_dwg)
+        per_box.setToolTip('一張標準圖框 dwg 放幾座橋；例如 6 座時，S-7 放在第 2 張圖的第 1 欄。所有橋梁與批次匯出共用')
+        form.addRow('每張 dwg 放：', per_box)
+        slot_lbl = QLabel()
+        slot_lbl.setStyleSheet('color:#1d4ed8;')
+
+        def show_slot(*_):
+            slot_lbl.setText(f'S-{sheet_box.value()} 會插入{_cx.frame_slot_text(sheet_box.value(), per_box.value())}')
+        sheet_box.valueChanged.connect(show_slot)
+        per_box.valueChanged.connect(show_slot)
+        show_slot()
+        form.addRow('', slot_lbl)
 
         chk_loc = QCheckBox('包含位置圖框、GPS 座標與指北針（位置圖.png 直接放進 DXF）')
         chk_loc.setChecked(True)
@@ -569,6 +586,9 @@ class CadExportActionsMixin:
         if not dlg.exec():
             return
 
+        if per_box.value() != self.settings.sheets_per_dwg:
+            self.settings.sheets_per_dwg = per_box.value()
+            self.settings.save()
         chosen_scale = int(scale_box.currentData() or 100)
         use_plan = cur_plan if (cur_plan is not None and cur_plan.blocks) else None
         if use_plan is not None:
