@@ -88,13 +88,14 @@ from ..sheet_layout import (
     callout_block_kinds,
     group_drawing_title,
     fit_notes_block,
+    wrap_note,
 )
 from ..workspace import BridgeData, collect_other_photos
 
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES
 from .hatch_gaps import clear_behind_text
 from .tweaks import apply_tweaks, body_top
-from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
+from .primitives import fit_photo_caption, _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
     _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper,
@@ -305,6 +306,7 @@ class _SheetBuilder:
             scale=scale,
             callout_kinds=callout_block_kinds(anns),
         )
+        active_plan.auto_note = _dynamic_general_note(anns)
         fit_notes_block(active_plan, len(anns))   # 說明框高度依文字長度調整，文字不超出框
 
 
@@ -779,9 +781,9 @@ class _SheetBuilder:
                 raw_cap = ph.get('cad_caption') or f'%%U{ph.get("caption") or ph.get("filename")}'
                 cap = format_cad_photo_caption(raw_cap, anns, str(ph.get('filename') or ''), list(photos_by_fn),
                                                no_label=blk_ph.photo_no_label)
-                # 依照片框寬度 pw 靠左對齊（attachment_point=1）自動斷行，黃色字高 0.60*k
-                _add_mtext(msp, cap, px, py - 0.25 * k, 0.60 * k, layer='2',
-                           width=max(4.0 * k, pw), attachment_point=1, wrap_cjk=True)
+                # 依照片框寬度 pw 靠左對齊（attachment_point=1），黃色字高 0.60*k
+                cap, cap_h = fit_photo_caption(cap, max(4.0 * k, pw), k)
+                _add_mtext(msp, cap, px, py - 0.25 * k, cap_h, layer='2', width=max(4.0 * k, pw) * 1.1, attachment_point=1)
                 p_file = Path(ph['path'])
                 if p_file.is_file():
                     self._place_image(p_file, (px, py, pw, ph_h))
@@ -1319,10 +1321,8 @@ class _SheetBuilder:
                 notes_w = 22.0 * k
             note_top_y = by + (blk_notes.height if blk_notes else 10.0 * k) - 0.5 * k
             note_txt = active_plan.general_note
-            if not active_plan.notes_text.strip() and self.anns:
-                note_txt = _dynamic_general_note(self.anns)
-            _add_mtext(msp, note_txt, bx, note_top_y, NOTE_TEXT_H * k, layer='TEXT',
-                       width=notes_w, wrap_cjk=False)
+            _add_mtext(msp, wrap_note(note_txt, NOTE_TEXT_H * k, notes_w), bx, note_top_y, NOTE_TEXT_H * k, layer='TEXT',
+                       width=notes_w * 1.1)
 
 
 def _build_dxf_document(

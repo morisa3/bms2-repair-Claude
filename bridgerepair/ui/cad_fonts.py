@@ -1,11 +1,15 @@
 """排版預覽的字形：標楷體（kaiu.ttf）等舊式中文字型要執行字型內的指令，筆畫才會移到正確位置。
 
 ezdxf 直接讀原始輪廓而不執行指令，結果是筆畫錯位、缺漏（「土」少一橫、「化」少一邊）；這類字型改由 FreeType 取得字形。
+CAD 的標楷體也比 ezdxf 依大寫字母高度換算的大一成左右，預覽一併依 CAD 實測字寬縮放，斷行與超出範圍才看得出來。
 只影響預覽畫面，DXF 內的文字與 CAD 顯示無關。
 """
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+
+from ..core.sheet_layout import KAIU_EM
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +64,18 @@ def _hinted_path(renderer, face, char: str):
     return GlyphPath(path)
 
 
+def cad_measurements(renderer, measured):
+    """標楷體：把字高基準改成 CAD 的比例（全形字寬＝字高 × KAIU_EM）；其他字型不變。"""
+    try:
+        name = Path(renderer.font.reader.file.name).name.lower()
+    except AttributeError:
+        return measured
+    if not name.startswith(('kaiu', 'dfkai')):
+        return measured
+    em = renderer.get_glyph_width('國')
+    return measured._replace(cap_height=em / KAIU_EM) if em > 0 else measured
+
+
 def install():
     """讓 ezdxf 的 TrueType 字形改經上述處理（重複呼叫無妨）。"""
     global _installed
@@ -81,3 +97,5 @@ def install():
         return original(self, char)
 
     TTFontRenderer.get_glyph_path = get_glyph_path
+    measure = TTFontRenderer._get_font_measurements
+    TTFontRenderer._get_font_measurements = lambda self: cad_measurements(self, measure(self))

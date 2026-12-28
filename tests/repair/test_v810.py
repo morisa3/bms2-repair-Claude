@@ -108,7 +108,7 @@ def test_callout_breaks_kept_per_field(rotation):
     _doc, active = _build(lay, anns)
     rec = next(r for r in cad_export.page_callouts(active, 0) if r['key'] == 'No.2' or 'No.2' in r['base'])
     loc = rec['base'].split('\n')[1]
-    mine = rec['text'].replace('、', '、\n', 1).replace('修補，', '修補，\n', 1)
+    mine = rec['text'].replace('、', '、\n', 1).replace('補，', '補，\n', 1)
     assert squash(mine) == squash(rec['base']) and mine != rec['text']
     lay.blocks[0].set_tweak(f'c:{rec["key"]}', text=mine, base=rec['base'])
     doc, active = _build(lay, anns)
@@ -119,7 +119,7 @@ def test_callout_breaks_kept_per_field(rotation):
     anns[1].y = 14.0
     doc, _active = _build(lay, anns)
     txt = next(e for e in doc.modelspace().query('MTEXT') if e.plain_text().startswith('No.2')).plain_text()
-    assert loc not in txt and '修補，\n' in txt and '14' in txt
+    assert loc not in txt and '補，\n' in txt and '14' in txt
 
 
 def test_title_break_turns_into_two_lines_and_file_is_valid():

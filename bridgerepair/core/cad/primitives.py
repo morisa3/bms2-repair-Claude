@@ -21,6 +21,7 @@ from ..leader_layout import TIP_ARROW
 from ..sheet_layout import (
     SheetLayoutPlan,
     page_code,
+    text_w,
 )
 
 from .constants import FRAME_COL_STEP, FRAME_LAYER, FRAME_S1_ORIGIN, NORTH_LAYER, PHOTO_LAYER, SHEET_NO_POS, STRUCT_LAYER, TEXT_STYLE, TITLE_POS, _CN_NUM, _DASH_LTSCALE
@@ -207,7 +208,7 @@ def _wrap_cjk_text(text: str, char_h: float, max_w: float) -> str:
         return text
 
     def _tok_w(tok: str) -> float:
-        return sum((1.10 if (ord(c) > 0x2E7F or '\uff00' <= c <= '\uffef') else 0.58) * char_h for c in tok)
+        return text_w(tok, char_h)
 
     # 將連續英數／小數點／單位切為不可拆 token，其餘中文逐字
     tok_re = re.compile(r"[A-Za-z0-9_.'/+=-]+(?:[A-Za-z0-9_.²³/%°]*)|.", re.DOTALL)
@@ -226,8 +227,10 @@ def _wrap_cjk_text(text: str, char_h: float, max_w: float) -> str:
                 cur_w += tw
                 continue
             if cur and cur_w + tw > max_w + 1e-6:
-                out_lines.append(cur)
-                cur = tok.lstrip() if tok.isspace() else tok
+                head = cur.rstrip('（([「')                       # 左括號不留在行尾
+                carry = cur[len(head):] if head else ''
+                out_lines.append(head or cur)
+                cur = carry + (tok.lstrip() if tok.isspace() else tok)
                 cur_w = _tok_w(cur)
             else:
                 cur += tok
@@ -235,6 +238,14 @@ def _wrap_cjk_text(text: str, char_h: float, max_w: float) -> str:
         if cur:
             out_lines.append(cur)
     return '\n'.join(out_lines)
+
+
+def fit_photo_caption(cap: str, width: float, k: float) -> tuple[str, float]:
+    """照片標題（文字, 字高）：略長時縮小字高（0.60→最小 0.45）維持一行，再長才斷行；斷出的各行同樣加底線。"""
+    paras = [(ln.replace('%%U', '').replace('%%u', ''), '%%u' in ln.lower()) for ln in cap.split('\n')]
+    longest = max(text_w(t, 1.0) for t, _u in paras)
+    h = 0.60 * k if longest <= 0 else max(0.45 * k, min(0.60 * k, math.floor(width / longest * 100) / 100))
+    return '\n'.join(('%%U' if u else '') + ln for t, u in paras for ln in _wrap_cjk_text(t, h, width).split('\n')), h
 
 
 def _add_mtext(msp, text: str, x: float, y: float, height: float, *, layer: str = '2', width: float = 0.0,

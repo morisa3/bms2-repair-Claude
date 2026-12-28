@@ -594,7 +594,7 @@ def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: 
 def _anti_fall_tag(msp, text: str, x: float, y: float, w: float, h: float, k: float):
     """防落編號（A1-1、P1-2）：放得下寫在塊內，否則寫在上方。"""
     th = 0.2 * k
-    inside = w >= th * 0.8 * len(text) and h >= th * 1.2
+    inside = w >= sum(map(_char_w, text)) * th and h >= th * 1.2
     _add_text(msp, text, x + w / 2.0, y + h / 2.0 if inside else y + h + 0.6 * th, th, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
 
 
@@ -1552,10 +1552,8 @@ def _draw_side_elevation(
 
 def _cell_lines(text: str, char_h: float, width: float) -> list[str]:
     """表格儲存格換行：英數代號（No.12、1G1~2.2L）不拆開，單一代號仍超過欄寬時才逐字斷；標點不落在行首。
-
-    中文字型在 CAD 的實際寬度略大於估算，寬度以 1/1.2 計，避免壓到格線。
-    """
-    limit = width / 1.2
+"""
+    limit = width
 
     def measure(t: str) -> float:
         return sum(_char_w(c) for c in t) * char_h
@@ -1575,7 +1573,7 @@ def _cell_lines(text: str, char_h: float, width: float) -> list[str]:
     return [*out, cur]
 
 
-_QTY_FRACS = (0.12, 0.60, 0.28)       # 項次 | 維修工法 | 數量計算
+_QTY_FRACS = (0.10, 0.66, 0.24)       # 項次 | 維修工法 | 數量計算
 
 
 def _draw_qty_table(

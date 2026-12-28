@@ -823,7 +823,7 @@ def test_section_detail_partial_cross_section(tmp_path):
     assert abs((y_top - y_bot) - cad_export.detail_section_height(sec) * sl.DETAIL_MAG) < 1e-6
     assert inside and max(max(e.dxf.start[0], e.dxf.end[0]) for e in inside) <= x_cut + 1e-6
     mt = [e.plain_text() for e in msp if e.dxftype() == 'MTEXT']
-    assert any('H平均20cm、h平均12cm' in t for t in mt)
+    assert any('H平均20cm、h平均12cm' in t.replace('\n', '') for t in mt)
     texts = {e.dxf.text for e in msp if e.dxftype() == 'TEXT'}
     assert {'H', 'h', '35', '80'} <= texts and any('修復示意圖' in t for t in texts)
     assert sum(1 for e in msp if e.dxftype() == 'HATCH' and e.dxf.pattern_name == 'ANSI31') >= 3
@@ -1025,7 +1025,7 @@ def test_layout_locked_to_yellow_frame_and_editable_notes(tmp_path):
     note_mt = [e for e in doc.modelspace().query('MTEXT') if '本工程施工時應依現地狀況' in e.plain_text()]
     assert len(note_mt) == 1
     nb = loaded.block_of(sheet_layout.BLOCK_NOTES)
-    assert abs(note_mt[0].dxf.width - nb.width) < 1e-6        # 文字寬度＝說明框寬度，自動換行不超出
+    assert all(sheet_layout.text_w(ln, sheet_layout.NOTE_TEXT_H) <= nb.width for ln in note_mt[0].plain_text().split('\n'))      # 已先斷好行，不超出說明框
     # 預設說明（未修改）仍輸出標準文字
     assert sheet_layout.SheetLayoutPlan().general_note == sheet_layout.DEFAULT_GENERAL_NOTE
 

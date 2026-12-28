@@ -34,7 +34,7 @@ UP, PIER, SIDE_L, SIDE_R = sl.BLOCK_PLAN_UPPER, sl.BLOCK_PIER, sl.BLOCK_SIDE_LEF
 
 def test_overlap_by_drawn_content_not_block_frame():
     # 外框重疊、實際內容沒有碰到：不算
-    plan = _plan([(UP, 1, 3, 20), (PIER, 1, 14, 38)])
+    plan = _plan([(UP, 1, 3, 20), (PIER, 1, 15, 38)])
     assert any('重疊' in s for s in plan.check_issues())
     assert not _check(plan)[0].overlaps
     # 橋墩文字與線條壓到橋面

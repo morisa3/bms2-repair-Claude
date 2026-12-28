@@ -42,10 +42,11 @@ from ..sheet_layout import (
 )
 
 from .tweaks import BrokenText, callout_text
-from .primitives import _wrap_cjk_text, _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_tip, _rect
+from .primitives import _NO_LINE_START, _wrap_cjk_text, _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_tip, _rect
 from . import _state
 
 
+MTEXT_SLACK = 1.1             # 文字已先斷好行；MTEXT 寬度多留一些，CAD 才不會再折一次
 CALLOUT_W_M = 11.0            # 引線說明文字寬度（1:100，自動換行）
 
 
@@ -113,6 +114,8 @@ def wrap_text_lines(text: str, max_w: float, measure) -> list[str]:
             best = 0
             for j in range(cut, 0, -1):
                 a, b = line[j - 1], line[j] if j < len(line) else ''
+                if b and b in _NO_LINE_START and j > 1:         # 標點不落在行首，改把前一字一起移到下一行
+                    continue
                 if a in _BREAK_AFTER or b in _BREAK_BEFORE or ord(a) > 0x2E80 or (b and ord(b) > 0x2E80):
                     best = j
                     break
@@ -141,7 +144,7 @@ def _callout_height(text: str, char_h: float, width: float) -> float:
 
 def _add_callout(msp, body: str, x: float, y: float, th: float, tw: float):
     """寫出引線說明；排版頁斷好的行不再由 CAD 依寬度折行。"""
-    mt = _add_mtext(msp, body, x, y, th, layer='2', width=0.0 if isinstance(body, BrokenText) else tw)
+    mt = _add_mtext(msp, body, x, y, th, layer='2', width=0.0 if isinstance(body, BrokenText) else tw * MTEXT_SLACK)
     _state.CALLOUT_HANDLES.add(mt.dxf.handle)
 
 
@@ -438,7 +441,7 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
     mid_x = (left_x + right_x) / 2.0
     th = CALLOUT_TEXT_H * k
     rot90 = int(round(abs(text_rot))) % 180 == 90
-    txt_w = 11.0 * k if rot90 else max(3.0 * k, min(max(1.0, right_x - left_x) * 0.72, 6.8 * k))
+    txt_w = 11.0 * k if rot90 else max(3.0 * k, min(max(1.0, right_x - left_x) * 0.90, 8.5 * k))
 
     blk = _state.ACTIVE_BLOCK
     n = sum(1 for b, _h, _t in _state.CLEAN_NOTES if b == blk)
@@ -463,7 +466,7 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
     lines = body.split('\n')
     pitch = th * MTEXT_LINE_FACTOR
     ys = [yc + ((len(lines) - 1) / 2.0 - i) * pitch for i in range(len(lines))]
-    rows = [sum(_char_w(ch) for ch in ln) * th * 1.2 for ln in lines]       # 標楷體實際字寬約為估算的 1.2 倍
+    rows = [sum(_char_w(ch) for ch in ln) * th for ln in lines]
     rails = (view(left_x, cy), view(right_x, cy))
     axis = 0 if rot90 else 1
     lo, hi = sorted(view(mid_x, y)[axis] for y in deck_y) if deck_y else (-1e9, 1e9)
@@ -474,7 +477,7 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
         for p, q in ((a, b), (b, e)):
             if abs(p[0] - q[0]) + abs(p[1] - q[1]) > 1e-6:
                 msp.add_line(local(*p), local(*q), dxfattribs={'layer': '1'})
-    mt = _add_mtext(msp, body, *local(x0, yc), th, layer='2', width=0.0 if broken else txt_w, attachment_point=4, rotation=text_rot)
+    mt = _add_mtext(msp, body, *local(x0, yc), th, layer='2', width=0.0 if broken else txt_w * MTEXT_SLACK, attachment_point=4, rotation=text_rot)
     _state.CLEAN_NOTES.append((blk, mt.dxf.handle, auto))
     _state.ANN_DRAWN.add(ann.id)
     _state.ANN_TEXT.add(ann.id)

@@ -26,6 +26,7 @@ DRAW_REVISIONS = {BLOCK_PIER: 5, BLOCK_PIER_BACK: 5,       # 8.90 加畫上部�
                   BLOCK_SECTION_DETAIL: 2,                 # 8.20 圖名改為與其他圖面相同
                   BLOCK_PLAN_UPPER: 4, BLOCK_PLAN_UPPER_ALL: 4,   # 8.20 橋面清理的引線接到文字、橫式補上引線；水流方向位置；8.50；8.50.003 水流方向字高
                   BLOCK_PLAN_LOWER: 4, BLOCK_PLAN_LOWER_ALL: 5,   # 9.20 全橋下構交界與總長；8.20 水流方向的位置與製圖區一致；8.50；8.50.003 水流方向字高
+                  'text': 2,                               # 9.20.002 依 CAD 實際字寬斷行（所有圖面）
                   'zoomed': 2,                             # 8.20.002 另設比例的側視、橫斷面、橋墩圖：引線文字位置
                   BLOCK_PHOTO: 2}                          # 7.70 照片標題的缺失編號重新判斷
 
@@ -153,6 +154,8 @@ def check(folder: Path | None) -> DxfStatus | None:
         kinds = {b.get('kind') for b in blocks}
         if any(b.get('kind') in _ZOOM_KINDS and float(b.get('custom_scale') or 1.0) != 1.0 for b in blocks):
             kinds.add('zoomed')
+        if kinds - {BLOCK_LOCATION}:
+            kinds.add('text')
         if any(k in kinds and int(old.get(k, 1)) != rev for k, rev in DRAW_REVISIONS.items()):
             return DxfStatus(True, f'程式更新後圖面畫法已變更（上次匯出 {state.get("exported_at", "")}）')
         return None

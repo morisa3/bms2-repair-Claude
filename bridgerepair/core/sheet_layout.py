@@ -55,6 +55,7 @@ DEFAULT_GENERAL_NOTE = (
 )
 NOTE_TEXT_H = 0.55          # 通則說明字高（1:100）
 CALLOUT_TEXT_H = 0.45       # 鋼筋外露明細字高（1:100）
+KAIU_EM = 1.40              # 標楷體全形字寬／字高（ZWCAD 實測；半形為一半）
 MTEXT_LINE_FACTOR = 1.67    # MTEXT 預設行距約為字高 1.67 倍
 NOTES_MIN_W = 12.0
 
@@ -306,6 +307,7 @@ class SheetLayoutPlan:
     page_count: int = 1
     blocks: list[LayoutBlock] = field(default_factory=list)
     notes_text: str = ''          # 使用者自訂通則說明（空白＝使用標準說明）
+    auto_note: str = field(default='', compare=False)       # 依缺失構件產生的標準說明（不存檔）；出圖與說明框高度共用
     confirmed_pages: list[int] = field(default_factory=list)   # 已確認配置的圖頁（0＝S-1）
     detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
@@ -367,7 +369,7 @@ class SheetLayoutPlan:
 
     @property
     def general_note(self) -> str:
-        return self.notes_text.strip('\n') if self.notes_text.strip() else DEFAULT_GENERAL_NOTE
+        return self.notes_text.strip('\n') if self.notes_text.strip() else self.auto_note or DEFAULT_GENERAL_NOTE
 
     @property
     def draw_rect(self) -> tuple[float, float, float, float]:
@@ -562,10 +564,13 @@ def _int_cm(v, default: int) -> int:
 
 
 def _char_w(ch: str) -> float:
-    """標楷體字寬（相對字高）：保守估算以防 ZWCAD MTEXT 多折一行造成重疊。"""
-    if ch == ' ':
-        return 0.52
-    return 1.12 if ord(ch) > 0x2E7F or '\uff00' <= ch <= '\uffef' else 0.62
+    """標楷體字寬（相對字高）：依 ZWCAD 實際出圖量得，全形 1.40、半形 0.70。"""
+    return KAIU_EM if ord(ch) > 0x2E7F else KAIU_EM / 2.0
+
+
+def text_w(text: str, char_h: float) -> float:
+    """一行標楷體文字在 CAD 的寬度。"""
+    return sum(map(_char_w, text)) * char_h
 
 
 def mtext_line_count(text: str, char_h: float, width: float) -> int:
@@ -585,11 +590,17 @@ def mtext_height(text: str, char_h: float, width: float) -> float:
     return round(char_h + (n - 1) * char_h * MTEXT_LINE_FACTOR, 3)
 
 
+def wrap_note(text: str, char_h: float, width: float) -> str:
+    """通則說明依 CAD 字寬先斷好行（中文長行在排版預覽不會自動折行）。"""
+    from .cad.callouts import wrap_text_lines
+    return '\n'.join(wrap_text_lines(text, width, lambda t: text_w(t, char_h)))
+
+
 def notes_required_height(plan: 'SheetLayoutPlan', width: float, annotation_count: int = 0,
                           listed_count: int = 0) -> float:
     """說明區塊依通則文字長度所需的高度（僅輸出「編輯說明」內文字，不混入未繪出缺失明細）。"""
     k = plan.k
-    h = 0.6 * k + mtext_height(plan.general_note, NOTE_TEXT_H * k, width) + 0.6 * k
+    h = 0.6 * k + mtext_height(wrap_note(plan.general_note, NOTE_TEXT_H * k, width), NOTE_TEXT_H * k, 1e9) + 0.6 * k
     return round(h, 2)
 
 

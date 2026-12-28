@@ -2629,7 +2629,7 @@ class SheetLayoutComposer(QWidget):
 
     def apply_notes(self, text: str, width: float | None = None):
         text = str(text or '').rstrip()
-        self._plan.notes_text = '' if text.strip() == DEFAULT_GENERAL_NOTE.strip() else text
+        self._plan.notes_text = '' if text.strip() in (DEFAULT_GENERAL_NOTE.strip(), self._plan.auto_note.strip()) else text
         blk = self._plan.block_of(BLOCK_NOTES)
         if blk is not None and width:
             blk.width = round(float(width), 2)
