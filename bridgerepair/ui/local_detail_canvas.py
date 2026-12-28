@@ -128,7 +128,7 @@ class LocalDetailCanvas(QWidget):
             p.setPen(QColor('#64748b'))
             p.setFont(QFont('Microsoft JhengHei', 10.0))
             p.drawText(rect.adjusted(24, 24, -24, -24), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                       '請在上方勾選需要的局部斷面圖\n斷面尺寸取自基本資料，勾選後同步加入「出圖排版預覽」。')
+                       '請在上方勾選需要的局部斷面圖\n斷面尺寸取自基本資料，勾選後插入「出圖排版預覽」目前的圖頁。')
             return
         cols, rows = self._grid(rect.width())
         pad = 8

@@ -438,8 +438,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._local_rail_picks: list[str] = []          # 已點選、待按「確認範圍」的線段
         for row, (_r, d_key, d_lbl) in enumerate(LOCAL_DETAIL_SPECS, 1):
             cb = QCheckBox(d_lbl)
-            cb.setToolTip(f'勾選後顯示「{d_lbl}」並加入出圖排版清單')
-            cb.toggled.connect(self._on_local_detail_toggled)
+            cb.setToolTip('勾選後插入「出圖排版預覽」目前的圖頁；取消勾選則自圖頁移除')
+            cb.toggled.connect(lambda on, k=d_key: self._on_local_detail_ticked(k, on))
             self._local_detail_chks[d_key] = cb
             grid.addWidget(cb, row, 0)
             opts = POSITIONS.get(d_key)
@@ -487,7 +487,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         grid.addWidget(self.local_rail_clear_btn, rail_row, 4, Qt.AlignmentFlag.AlignLeft)
         self.local_merge_chk = QCheckBox('與橋護欄斷面圖合併')
         self.local_merge_chk.setToolTip('橋面板懸臂端與橋護欄畫成一張圖，尺寸改標在上方與左側')
-        self.local_merge_chk.toggled.connect(self._on_local_detail_toggled)
+        self.local_merge_chk.toggled.connect(self._on_local_merge_toggled)
         self._local_extra[KEY_SLAB] = self.local_merge_chk
         grid.addWidget(self.local_merge_chk, slab_row, 4)
         self._local_src_lbls: dict[str, QLabel] = {}
@@ -526,29 +526,42 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         if not hasattr(self, '_local_detail_chks'):
             return
         avail = available_details(model, self._plan_model)
-        changed = False
         for dk, cb in self._local_detail_chks.items():
             on = dk in avail
-            cb.setText(detail_title(dk, steel=bool(model.is_steel)))
             for w in (cb, self._local_pos_boxes.get(dk), self._local_bend_spins.get(dk), self._local_extra.get(dk),
                       self._local_extra.get(dk + ':hint'), self._local_extra.get(dk + ':ok'), self._local_extra.get(dk + ':txt'), self._local_src_lbls.get(dk)):
                 if w is not None:
                     w.setVisible(on)
-            if not on and cb.isChecked():
-                cb.blockSignals(True)
-                cb.setChecked(False)
-                cb.blockSignals(False)
-                changed = True
-        if changed:
-            self._on_local_detail_toggled()
-        else:
-            self._refresh_local_details()
+        self._sync_local_ticks()
+        self._refresh_local_details()
+
+    def _sync_local_ticks(self):
+        """勾選狀態＝該圖是否已插入圖頁（與出圖排版的清單一致）。"""
+        plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
+        placed = plan.placed_details() if plan is not None else set()
+        for dk, cb in self._local_detail_chks.items():
+            cb.blockSignals(True)
+            cb.setChecked(dk in placed and not cb.isHidden())
+            cb.blockSignals(False)
+
+    def _on_local_detail_ticked(self, key: str, on: bool):
+        if self.layout_composer.plan() is not None:
+            self.layout_composer.place_local_detail(key, on)
+            self._drop_merged_rail()
+        self._refresh_local_details()
+
+    def _on_local_merge_toggled(self, *_):
+        self._drop_merged_rail()
+        self._on_local_detail_toggled()
+
+    def _drop_merged_rail(self):
+        """護欄已併入橋面板懸臂端圖時，不另外出一張護欄圖。"""
+        if self.local_merge_chk.isChecked() and self._local_detail_on(KEY_SLAB) and self.layout_composer.plan() is not None:
+            self.layout_composer.place_local_detail(KEY_RAIL, False)
 
     def _local_detail_on(self, key: str) -> bool:
-        """這張局部斷面是否輸出；護欄已併入橋面板懸臂端圖時不另外出一張。"""
+        """這張局部斷面是否輸出。"""
         cb = self._local_detail_chks[key]
-        if key == KEY_RAIL and self.local_merge_chk.isChecked() and self._local_detail_on(KEY_SLAB):
-            return False
         return cb.isChecked() and not cb.isHidden()
 
     def _on_local_position_picked(self, key: str):
@@ -599,7 +612,15 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 parts = [f'{n} {v * 100:g}' for n, v in zip(names, (left, right)) if v > 0]
                 lb.setText(f'依標註：{"、".join(parts)} cm' if (ann and parts) else ('依標註' if ann else ''))
         merged = self.local_merge_chk.isChecked() and self._local_detail_on(KEY_SLAB)
-        self._local_detail_chks[KEY_RAIL].setEnabled(not merged)
+        rail_cb = self._local_detail_chks[KEY_RAIL]
+        rail_cb.setEnabled(not merged or rail_cb.isChecked())
+        titles = {}
+        for key, cb in self._local_detail_chks.items():
+            cb.setText(detail_title(key, steel=bool(self._model is not None and self._model.is_steel), merged=self.local_merge_chk.isChecked()))
+            if not cb.isHidden() and not (key == KEY_RAIL and merged):
+                titles[key] = cb.text()
+        if hasattr(self, 'layout_composer'):
+            self.layout_composer.set_local_details(titles)
         self._local_detail_chks[KEY_RAIL].setToolTip('已併入橋面板懸臂端圖' if merged else '')
         out = []
         texts = self._local_detail_texts()
@@ -658,7 +679,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         plan = self.layout_composer.plan() if hasattr(self, 'layout_composer') else None
         if plan is None:
             return
-        plan.enabled_local_details = [k for k in self._local_detail_chks if self._local_detail_on(k)]
         plan.detail_h_girder_cm = self._local_bends.get(KEY_GIRDER) or DEFAULT_BEND_CM[KEY_GIRDER]
         plan.detail_h_slab_cm = self._local_bends.get(KEY_SLAB) or DEFAULT_BEND_CM[KEY_SLAB]
         plan.detail_bend_cm = {k: v for k, v in self._local_bends.items() if k in (KEY_DIA_END, KEY_DIA_MID)}
@@ -671,11 +691,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _load_local_detail_settings(self, plan):
         """讀檔後把排版檔內的局部斷面設定帶回畫面。"""
-        enabled = list(plan.enabled_local_details or [])
-        for dk, cb in self._local_detail_chks.items():
-            cb.blockSignals(True)
-            cb.setChecked(dk in enabled and not cb.isHidden())
-            cb.blockSignals(False)
+        self._sync_local_ticks()
         self._local_positions = {k: v for k, v in plan.detail_positions.items()
                                  if v in [p for p, _l in POSITIONS.get(k, ())]}
         self._local_bends = {**plan.detail_bend_cm, KEY_GIRDER: plan.detail_h_girder_cm, KEY_SLAB: plan.detail_h_slab_cm}
@@ -853,10 +869,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _on_sheet_layout_changed_internal(self, plan):
         self._sync_overlay_sheet_scale(plan)
+        shown = {k for k in self._local_detail_chks if self._local_detail_on(k)}
+        self._sync_local_ticks()                          # 排版頁插入、移除或復原
         if (plan.detail_h_girder_cm, plan.detail_h_slab_cm) != tuple(
                 self._local_bends.get(k) or DEFAULT_BEND_CM[k] for k in (KEY_GIRDER, KEY_SLAB)):
             self._load_local_detail_settings(plan)        # 出圖說明視窗也能改 H、h
-        elif self._local_detail_texts() != getattr(self, '_local_texts_shown', None):
+        elif self._local_detail_texts() != getattr(self, '_local_texts_shown', None) or shown != {k for k in self._local_detail_chks if self._local_detail_on(k)}:
             self._refresh_local_details()                 # 排版頁改了圖名
         self.layout_changed.emit(plan)
 

@@ -53,7 +53,7 @@ def test_edit_updates_screen_layout_and_dxf(sd, monkeypatch):  # noqa: F811
     assert d.title == 'G1梁修補詳圖' and '現場確認' in d.note and 'G1主梁' in [t for *_x, t in d.labels]
     sd._local_bend_spins[KEY_GIRDER].setValue(35)                                # 註解的長度跟著更新
     assert '平均35cm，\n現場確認' in _shown(sd, KEY_GIRDER).note
-    item = next(i for i in sl.drawing_catalog(1, [], enabled_local_details=[KEY_GIRDER]) if i.kind == sl.BLOCK_LOCAL_DETAIL)
+    item = next(i for i in sl.drawing_catalog(1, [], local_details={KEY_GIRDER: ''}) if i.kind == sl.BLOCK_LOCAL_DETAIL)
     sl.place_drawing(plan, item, 0)
     rt = sl.SheetLayoutPlan.from_dict(plan.to_dict())
     lines, notes, _ = _texts(rt)
@@ -68,7 +68,7 @@ def test_edit_updates_screen_layout_and_dxf(sd, monkeypatch):  # noqa: F811
 def test_title_field_in_layout_page_stays_in_sync(sd, monkeypatch):  # noqa: F811
     lc = sd.layout_composer
     sd._local_detail_chks[KEY_SLAB].setChecked(True)
-    item = next(i for i in sl.drawing_catalog(1, [], enabled_local_details=[KEY_SLAB]) if i.kind == sl.BLOCK_LOCAL_DETAIL)
+    item = next(i for i in sl.drawing_catalog(1, [], local_details={KEY_SLAB: ''}) if i.kind == sl.BLOCK_LOCAL_DETAIL)
     blk = sl.place_drawing(lc.plan(), item, 0)
     lc._selected_id = blk.id
     _edit(monkeypatch, title='甲', note='')

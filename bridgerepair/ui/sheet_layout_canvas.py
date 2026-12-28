@@ -62,6 +62,7 @@ from ..core.sheet_layout import (
     BLOCK_LOCAL_DETAIL,
     BLOCK_QTY_TABLE,
     BLOCK_SECTION_DETAIL,
+    LOCAL_DETAIL_BY_KEY,
     LOCAL_DETAIL_BY_REF,
     BLOCK_SIDE_LEFT,
     BLOCK_SIDE_RIGHT,
@@ -80,6 +81,7 @@ from ..core.sheet_layout import (
     auto_arrange_page,
     rearrange_page_photos,
     swap_adjacent_photo,
+    block_id_for,
     block_size_for,
     build_initial_layout,
     confirm_page,
@@ -940,6 +942,7 @@ class SheetLayoutComposer(QWidget):
             'annotation_count': 0,
         }
         self._history = LayoutHistory()
+        self._local_titles: dict[str, str] = {}     # 本橋可出的局部斷面圖 {鍵: 圖名}
         self._history_bridge: str | None = None
         self._restoring = False
         self.layout_changed.connect(self._record_history)
@@ -1865,7 +1868,7 @@ class SheetLayoutComposer(QWidget):
             int(self._context.get('span_count', 1) or 1),
             self._context.get('photos') or [],
             self._listed_groups(),
-            enabled_local_details=list(getattr(self._plan, 'enabled_local_details', None) or []),
+            local_details={k: self._local_titles.get(k, '') for k in (*self._local_titles, *self._plan.placed_details())},
             plan_parts=getattr(self, '_plan_parts', ()),
         )
 
@@ -1877,6 +1880,25 @@ class SheetLayoutComposer(QWidget):
             if b.visible and b.group and b.kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT) and key not in out:
                 out.append(key)
         return out
+
+    def set_local_details(self, titles: dict[str, str]):
+        """可插入的局部斷面圖（與製圖區「局部斷面圖」頁相同）。"""
+        if titles != self._local_titles:
+            self._local_titles = dict(titles)
+            if self._plan is not None:
+                self._rebuild_list_quietly()
+
+    def place_local_detail(self, key: str, on: bool):
+        """製圖區勾選局部斷面圖：插入目前圖頁；取消勾選則自圖頁移除。"""
+        ref, title = LOCAL_DETAIL_BY_KEY[key]
+        item = DrawingItem(block_id_for(BLOCK_LOCAL_DETAIL, ref), BLOCK_LOCAL_DETAIL, ref, '局部斷面圖', self._local_titles.get(key) or title)
+        if on == (item_placement(self._plan, item) is not None):
+            return
+        if on:
+            self._selected_id = place_drawing(self._plan, item, self._page, context=self._context).id
+        else:
+            remove_drawing(self._plan, item)
+        self._after_page_content_changed()
 
     def set_plan_parts(self, parts: list[str]):
         """下構平面圖可單獨插入的構件圖面（依基本資料）。"""

@@ -297,7 +297,6 @@ class SheetLayoutPlan:
     confirmed_pages: list[int] = field(default_factory=list)   # 已確認配置的圖頁（0＝S-1）
     detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
-    enabled_local_details: list[str] = field(default_factory=list)   # 勾選顯示於排版清單的局部彎折斷面鍵
     detail_bend_cm: dict[str, int] = field(default_factory=dict)     # 端／中隔梁彎折長度 (cm)；主梁、橋面板用上面的 H、h
     detail_positions: dict[str, str] = field(default_factory=dict)   # 各局部斷面修補位置（local_detail.POSITIONS；未列＝自動）
     detail_rail_segments: list[str] = field(default_factory=list)    # 護欄斷面點選畫剖面線的線段 id
@@ -340,10 +339,13 @@ class SheetLayoutPlan:
         if blk is not None:
             blk.custom_title = str(texts.get('title') or '')
 
+    def placed_details(self) -> set[str]:
+        """已插入圖頁的局部斷面圖。"""
+        return {LOCAL_DETAIL_BY_REF[b.ref_no][0] for b in self.blocks if b.kind == BLOCK_LOCAL_DETAIL and b.visible and b.ref_no in LOCAL_DETAIL_BY_REF}
+
     def copy_detail_settings(self, other: 'SheetLayoutPlan') -> None:
         """沿用另一份排版的局部斷面設定（重新排版時不遺失）。"""
         self.detail_h_girder_cm, self.detail_h_slab_cm = other.detail_h_girder_cm, other.detail_h_slab_cm
-        self.enabled_local_details = list(other.enabled_local_details)
         self.detail_bend_cm, self.detail_positions = dict(other.detail_bend_cm), dict(other.detail_positions)
         self.detail_rail_segments, self.detail_merge_railing = list(other.detail_rail_segments), other.detail_merge_railing
         self.detail_texts = {k: t for k in (*LOCAL_DETAIL_BY_KEY, BLOCK_SECTION_DETAIL) if (t := other.detail_text_of(k))}
@@ -462,7 +464,6 @@ class SheetLayoutPlan:
             'confirmed_pages': sorted({int(p) for p in self.confirmed_pages if 0 <= int(p) < self.page_count}),
             'detail_h_girder_cm': int(self.detail_h_girder_cm),
             'detail_h_slab_cm': int(self.detail_h_slab_cm),
-            'enabled_local_details': list(self.enabled_local_details or []),
             'detail_bend_cm': {str(k): int(v) for k, v in (self.detail_bend_cm or {}).items()},
             'detail_rail_segments': [str(x) for x in self.detail_rail_segments or []],
             'detail_merge_railing': bool(self.detail_merge_railing),
@@ -493,7 +494,6 @@ class SheetLayoutPlan:
                    confirmed_pages=sorted(set(conf)),
                    detail_h_girder_cm=_int_cm(raw.get('detail_h_girder_cm'), DEFAULT_DETAIL_H_CM),
                    detail_h_slab_cm=_int_cm(raw.get('detail_h_slab_cm'), DEFAULT_DETAIL_SLAB_H_CM),
-                   enabled_local_details=[str(x) for x in (raw.get('enabled_local_details') or []) if str(x) in LOCAL_DETAIL_BY_KEY],
                    detail_bend_cm={str(k): _int_cm(v, DEFAULT_DETAIL_H_CM) for k, v in (raw.get('detail_bend_cm') or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
                    detail_rail_segments=[str(x) for x in raw.get('detail_rail_segments') or []],
                    detail_merge_railing=bool(raw.get('detail_merge_railing', False)),
@@ -1119,9 +1119,11 @@ def span_group_label(span_no: int, span_count: int) -> str:
 
 def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
                     groups: list[tuple[str, int, str]] | None = None,
-                    enabled_local_details: list[str] | None = None,
+                    local_details: dict[str, str] | None = None,
                     plan_parts=PLAN_PARTS[:3]) -> list[DrawingItem]:
-    """可插入的圖面，依序：位置圖與照片 → 全橋平面 → 各跨 → 局部斷面 → 說明與統計。
+    """可插入的圖面，依序：位置圖與照片 → 全橋平面 → 各跨 → 橫斷面 → 局部斷面圖 → 說明與統計。
+
+    local_details＝本橋可出的局部斷面圖 {鍵: 圖名}，與製圖區「局部斷面圖」頁相同。
 
     各跨依「橋台立面、上／下構平面、橋墩立面、橋台側視、側視圖」排列；依輸出分組（output_groups_of）重複出圖者
     接在同一種圖面下方。plan_parts＝下構平面可單獨出圖的構件（annotations.plan_parts_for），另列出兩兩合併的圖面。
@@ -1165,11 +1167,11 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
         for a_no in ends:
             add(grp, a_no, BLOCK_ABUT_ELEV)
         add(grp, s_no, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
-    add('局部斷面', 0, BLOCK_SECTION)
-    add('局部斷面', 0, BLOCK_SECTION_DETAIL)
+    add('橫斷面', 0, BLOCK_SECTION)
+    add('橫斷面', 0, BLOCK_SECTION_DETAIL)
     for r_no, d_key, d_lbl in LOCAL_DETAIL_SPECS:
-        if d_key in (enabled_local_details or ()):
-            items.append(DrawingItem(block_id_for(BLOCK_LOCAL_DETAIL, r_no), BLOCK_LOCAL_DETAIL, r_no, '局部斷面', d_lbl))
+        if d_key in (local_details or {}):
+            items.append(DrawingItem(block_id_for(BLOCK_LOCAL_DETAIL, r_no), BLOCK_LOCAL_DETAIL, r_no, '局部斷面圖', local_details[d_key] or d_lbl))
     items.append(DrawingItem(BLOCK_NOTES, BLOCK_NOTES, 0, '說明與統計', '維修說明與通則'))
     items.append(DrawingItem(BLOCK_QTY_TABLE, BLOCK_QTY_TABLE, 0, '說明與統計', '維修數量統計表'))
     return items

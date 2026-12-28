@@ -146,9 +146,9 @@ def test_part_drawings_in_dxf_keep_other_spans(tmp_path):
 
 def test_catalog_grouped_by_span():
     groups = [('plan_upper', 1, '護欄'), ('pier', 1, '橋墩'), ('plan_lower', 2, '橋面板')]
-    items = sl.drawing_catalog(4, [], groups=groups, enabled_local_details=[ld.KEY_GIRDER])
+    items = sl.drawing_catalog(4, [], groups=groups, local_details={ld.KEY_GIRDER: ''})
     order = list(dict.fromkeys(i.group for i in items))
-    assert order == ['位置圖與照片', '全橋平面', 'S1（A1、S1、P1）', 'S2（S2、P2）', 'S3（S3、P3）', 'S4（S4、A2）', '局部斷面', '說明與統計']
+    assert order == ['位置圖與照片', '全橋平面', 'S1（A1、S1、P1）', 'S2（S2、P2）', 'S3（S3、P3）', 'S4（S4、A2）', '橫斷面', '局部斷面圖', '說明與統計']
     s1 = [i.key for i in items if i.group == order[2]]
     assert s1 == ['section_abut_a1', 'plan_upper', 'plan_upper__護欄', 'plan_lower', 'plan_lower__主梁', 'plan_lower__橫隔梁',
                   'plan_lower__橋面板', 'plan_lower__主梁＋橫隔梁', 'plan_lower__主梁＋橋面板', 'plan_lower__橫隔梁＋橋面板',

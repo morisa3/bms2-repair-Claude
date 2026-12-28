@@ -1958,16 +1958,15 @@ def test_v300_qty_table_local_details_tabs_and_girder_side():
     assert not sd.girder_left_canvas.show_railing() and not sd.girder_right_canvas.show_railing()
     assert sd.girder_only_box.count() == 4
 
-    # 預設未勾選局部斷面 → 排版清單不含 local_detail；勾選紐澤西 TYPE-B 與主梁兩側後 → 立即出現在排版清單
+    # 排版清單列出與局部斷面圖頁相同的圖；在局部斷面圖頁勾選＝插入圖頁
     cat0 = {it.key for it in sd.layout_composer._catalog()}
     assert sl.BLOCK_QTY_TABLE in cat0
-    assert 'local_detail_2' not in cat0
+    assert {'local_detail_2', 'local_detail_4'} <= cat0 and not sd.layout_composer.plan().placed_details()
     sd._local_detail_chks['detail_nj_typeb'].setChecked(True)
     sd._local_detail_chks['detail_girder_sides'].setChecked(True)
     sd._local_bend_spins['detail_girder_sides'].setValue(55)
     assert sd.layout_composer.plan().detail_h_girder_cm == 55
-    cat1 = {it.key for it in sd.layout_composer._catalog()}
-    assert {'local_detail_2', 'local_detail_4'} <= cat1
+    assert sd.layout_composer.plan().placed_details() == {'detail_nj_typeb', 'detail_girder_sides'}
 
     # 渲染 LocalDetailCanvas 與 DXF（含統計表＋局部斷面）皆零錯誤
     im_loc = QImage(720, 480, QImage.Format.Format_ARGB32)
@@ -2783,7 +2782,7 @@ def test_v350_box_culvert_double_row_pier_and_persistence(tmp_path):
     from bridgerepair.core.annotations import VIEW_SECTION, DefectAnnotation
     from bridgerepair.core.pier import PIER_MULTI_COL, compute_pier_model
     from bridgerepair.core.section import KIND_BOX_CULVERT, compute_section_model
-    from bridgerepair.core.sheet_layout import SheetLayoutPlan
+    from bridgerepair.core.sheet_layout import SheetLayoutPlan, drawing_catalog, place_drawing
     from bridgerepair.ui.pier_canvas import PierElevationCanvas
     from bridgerepair.ui.pier_editor import PierEditor
 
@@ -2843,10 +2842,11 @@ def test_v350_box_culvert_double_row_pier_and_persistence(tmp_path):
     saved_plan = SheetLayoutPlan.from_dict(sd.sheet_layout().to_dict())
     saved_plan.detail_h_girder_cm = 35
     saved_plan.detail_h_slab_cm = 15
-    saved_plan.enabled_local_details = ['detail_girder_sides']
+    place_drawing(saved_plan, next(i for i in drawing_catalog(1, local_details={'detail_girder_sides': ''}) if i.kind == 'local_detail'), 0)
     saved_plan.detail_positions = {'detail_girder_sides': 'outer'}      # v4.50 以前的代碼
     saved_plan = SheetLayoutPlan.from_dict(saved_plan.to_dict())
     sd.set_sheet_layout_context(bridge_name='測試橋', full_width_m=10.0, span_length_m=15.0, saved_plan=saved_plan)
+    assert sd._local_detail_chks['detail_girder_sides'].isChecked()
     assert sd._local_bend_spins['detail_girder_sides'].value() == 35 and sd._local_bend_spins['detail_slab_sides'].value() == 15
     assert sd._local_pos_boxes['detail_girder_sides'].currentData() == 'front'
 
