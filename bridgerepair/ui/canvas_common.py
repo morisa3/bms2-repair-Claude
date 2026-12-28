@@ -5,7 +5,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 
 from ..core.annotations import (
-    FLOW_L2R, FLOW_NONE, FLOW_R2L,
+    FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
     normalize_flow_direction, rotate_flow_direction,
 )
 
