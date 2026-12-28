@@ -102,10 +102,13 @@ def test_budget_workbook(project, tmp_path):
 
 
 def test_limit_is_not_the_award_amount(project, tmp_path):
-    assert project.limit == 0 and project.limit_times == 2                  # 匯入契約不會把得標金額當上限
+    assert project.limit == 0 and project.limit_times == 1                  # 匯入契約不會把得標金額當上限
     blank = load_workbook(wb.export_budget(tmp_path / 'n', project, [('甲橋', budget())]), data_only=True)['總派工額']
     assert blank['B9'].value is None and not blank['B13'].value
-    project.limit, project.previous = 1_000_000, [{'name': '第一次派工', 'amount': 300_000, 'note': ''}]
+    project.limit = 1_000_000
+    ws = load_workbook(wb.export_budget(tmp_path / 'one', project, [('甲橋', budget())]))['總派工額']
+    assert ws['B9'].value == 1_000_000 and not ws['C9'].value              # 還沒擴充：不乘倍數
+    project.limit_times, project.previous = 2, [{'name': '第一次派工', 'amount': 300_000, 'note': ''}]
     path = wb.export_budget(tmp_path / 'b', project, [('甲橋', budget())])
     ws, work = load_workbook(path, data_only=True)['總派工額'], m.compute(project, [budget()]).contract_work
     assert load_workbook(path)['總派工額']['B9'].value == '=1000000*2' and ws['B9'].value == 2_000_000 and ws['B14'].value == 1_700_000 - work
@@ -236,7 +239,7 @@ def test_dialog(project, tmp_path, monkeypatch):
     assert '尚未填寫契約金額上限' in dlg.warn_lbl.text()
     dlg.limit_spin.setValue(10)
     dlg._collect_contract()
-    assert dlg.project.cap == 20 and '超過派工上限' in dlg.warn_lbl.text()
+    assert dlg.project.cap == 10 and '超過派工上限' in dlg.warn_lbl.text()
     (folders_[1] / folders.BASIC / m.BRIDGE_FILE).write_text('{壞', encoding='utf-8')            # 損壞的檔案不列入、不覆蓋
     bad = BudgetDialog(dlg.project, [BudgetBridge('k1', '乙橋', folders_[1])], folders_[0].parent, tmp_path, 't')
     assert not bad.bridges and bad.save() and (folders_[1] / folders.BASIC / m.BRIDGE_FILE).read_text(encoding='utf-8') == '{壞'

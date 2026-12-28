@@ -131,7 +131,7 @@ class Project:
     place: str = '如派工單'
     dispatch: str = '第一次派工'
     limit: int = 0                                          # 契約金額上限（不是得標金額）；0＝尚未填寫
-    limit_times: int = 2                                    # 含後續擴充的倍數；派工上限＝契約金額上限×倍數
+    limit_times: int = 1                                    # 契約後續擴充後改為 2；派工上限＝契約金額上限×倍數
     previous: list[dict] = field(default_factory=list)      # 歷次派工 {name, amount, note}
     rates: dict[str, float] = field(default_factory=dict)   # 改過的契約比率 {八: 1.0}
     self_rates: dict[str, float] = field(default_factory=lambda: dict(SELF_RATES))

@@ -140,7 +140,7 @@ class BudgetDialog(QDialog):
         self.limit_spin.editingFinished.connect(self._collect_contract)
         self.times_spin = QSpinBox()
         self.times_spin.setRange(1, 9)
-        self.times_spin.setToolTip('含後續擴充為 2；沒有後續擴充為 1')
+        self.times_spin.setToolTip('契約還沒擴充為 1；辦理後續擴充後改為 2')
         self.times_spin.valueChanged.connect(lambda _v: self._collect_contract())
         self.cap_lbl = QLabel()
         row = QHBoxLayout()
