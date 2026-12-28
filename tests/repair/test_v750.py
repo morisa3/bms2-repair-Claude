@@ -52,7 +52,7 @@ def test_pier_girder_numbers_front_and_back():
 
 def test_stale_when_drawing_method_changed(tmp_path):
     f = folders.ensure(tmp_path / '01.甲')
-    for blocks, stale in (([(PIER, 1, 3, 20)], True), ([(sl.BLOCK_SECTION, 0, 3, 20)], False)):
+    for blocks, stale in (([(PIER, 1, 3, 20)], True), ([(sl.BLOCK_LOCATION, 0, 3, 20)], False)):
         sl.save_sheet_layout(f, _plan(blocks))
         dxf_status.record_export(f, tmp_path / 'a.dxf', [])
         assert dxf_status.check(f) is None

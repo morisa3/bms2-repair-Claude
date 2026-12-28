@@ -40,7 +40,7 @@ from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
 from ..core.cad.tweaks import can_tweak
 from ..core.drawing_marks import drawing_marks, numbers_text
-from ..core.leader_layout import AUTO_SIDE
+from ..core.leader_layout import AUTO_SIDE, TIP_ARROW, TIP_DOT, TIP_NAMES
 from ..core.snap_guides import snap
 from ..core.local_detail import KEY_COMBO
 from ..core.layout_history import LAYOUT, LayoutHistory, changed_blocks, layout_state
@@ -261,6 +261,8 @@ class SheetLayoutCanvas(QWidget):
 
     def _clamp_element(self, e: dict, dx: float, dy: float) -> tuple[float, float]:
         """不拖出黃色內框（原本就超出者只能往內）。"""
+        if e.get('axis'):                           # 尺寸線只能沿垂直自己的方向移動
+            dx, dy = (dx, 0.0) if e['axis'] == 'x' else (0.0, dy)
         (x0, y0, x1, y1), (fx0, fy0, fx1, fy1) = e['rect'], self._plan.draw_rect
         return (max(min(0.0, fx0 - x0), min(dx, max(0.0, fx1 - x1))), max(min(0.0, fy0 - y0), min(dy, max(0.0, fy1 - y1))))
 
@@ -698,7 +700,7 @@ class SheetLayoutCanvas(QWidget):
         p.drawText(
             QRectF(sheet_rect.left(), rf.top() + 2, sheet_rect.width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            '微調圖塊內容：拖曳文字或圖形・方向鍵微移（Alt 更細）・連點文字調整斷句・右鍵恢復・點圖塊外或按 Esc 結束' if self._edit_id else
+            '微調圖塊內容：拖曳文字、尺寸線或圖形・方向鍵微移（Alt 更細）・連點文字調整斷句・右鍵恢復・點圖塊外或按 Esc 結束' if self._edit_id else
             f'拖曳區塊調整位置（靠近其他圖塊自動對齊・按 Alt 精調不吸附）｜引線文字可直接拖曳、連點調整斷句｜鎖定於黃色內框 '
             f'{self._plan.draw_rect[2] - self._plan.draw_rect[0]:.1f} × {self._plan.draw_rect[3] - self._plan.draw_rect[1]:.1f} m',
         )
@@ -808,8 +810,11 @@ class SheetLayoutCanvas(QWidget):
             if key != self._hover_element:
                 self._hover_element = key
                 self.update()
-            self.setCursor(Qt.CursorShape.SizeAllCursor if el else Qt.CursorShape.ArrowCursor)
-            self.setToolTip('' if el is None else '拖曳移動整個圖形（圖名與註解不動）' if key == 'graphic' else '拖曳移動文字；連點兩下調整斷句')
+            self.setCursor(Qt.CursorShape.ArrowCursor if el is None else {'x': Qt.CursorShape.SizeHorCursor, 'y': Qt.CursorShape.SizeVerCursor}.get(
+                el.get('axis'), Qt.CursorShape.SizeAllCursor))
+            self.setToolTip('' if el is None else '拖曳移動整個圖形（圖名與註解不動）' if key == 'graphic' else
+                            '拖曳移動整道尺寸（數字一起移動）' + ('；按右鍵可直接移到對側' if el.get('flip') else '') if el.get('axis') else
+                            '拖曳移動文字；連點兩下調整斷句')
             return
         hit = self._hit_test(pos)
         self.setCursor(Qt.CursorShape.OpenHandCursor if hit is not None else Qt.CursorShape.ArrowCursor)
@@ -829,7 +834,7 @@ class SheetLayoutCanvas(QWidget):
             event.accept()
             if rec is not None:
                 self.callout_edit_requested.emit(rec)
-            elif el['key'] != 'graphic':
+            elif el['text']:
                 self.element_edit_requested.emit(el['key'])
             return
         hit = self._hit_test(event.position()) if left else None
@@ -909,6 +914,7 @@ class SheetLayoutComposer(QWidget):
     refresh_photos_requested = Signal()
     detail_settings_replaced = Signal(object)    # 局部斷面設定隨排版一起被取代，製圖區需重新讀取
     detail_text_requested = Signal(str)  # 編輯局部斷面圖文字（圖面鍵）
+    leader_tip_changed = Signal(object, str)    # (標註 id, 引線端點樣式)
     leaders_moved = Signal(object)       # 引線文字位置 [{ids, horiz, side, dx, dy, pin, done}]
     photo_links_changed = Signal(object) # 照片對應編號 {檔名: 'auto'｜'off'｜[No.x…]}
     leaders_restored = Signal(object)    # 復原／重做引線文字位置 {標註 id: 欄位}
@@ -1208,6 +1214,15 @@ class SheetLayoutComposer(QWidget):
         hint3.setWordWrap(True)
         hint3.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
         sl.addWidget(hint3)
+        tip_row = QHBoxLayout()
+        tip_row.addWidget(QLabel('引線端點：'))
+        self.leader_tip_box = WheelSafeCombo()
+        for tip, name in TIP_NAMES.items():
+            self.leader_tip_box.addItem(name, tip)
+        self.leader_tip_box.setToolTip('整座橋的引線在缺失位置端的符號；個別引線可在引線文字上按右鍵另外設定')
+        self.leader_tip_box.currentIndexChanged.connect(lambda _i: self.set_leader_tip(self.leader_tip_box.currentData()))
+        tip_row.addWidget(self.leader_tip_box, 1)
+        sl.addLayout(tip_row)
         self.arrange_btn = QPushButton('⚡ 自動排列本頁')
         self.arrange_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px;}')
         self.arrange_btn.clicked.connect(self.arrange_current_page)
@@ -1355,7 +1370,7 @@ class SheetLayoutComposer(QWidget):
         self.tweak_btn = QPushButton('✥ 微調內容')
         self.tweak_btn.setCheckable(True)
         self.tweak_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;} QPushButton:checked{background:#ea580c; color:white;}')
-        self.tweak_btn.setToolTip('移動選取圖塊裡的文字與圖形，或連點文字調整斷句（需開啟 CAD 實圖預覽）')
+        self.tweak_btn.setToolTip('移動選取圖塊裡的文字、尺寸線與圖形，或連點文字調整斷句（需開啟 CAD 實圖預覽）')
         self.tweak_btn.toggled.connect(self.set_tweaking)
         bl.addWidget(self.tweak_btn)
 
@@ -1690,6 +1705,7 @@ class SheetLayoutComposer(QWidget):
             idx = self.scale_box.findData(plan.scale)
             if idx >= 0:
                 self.scale_box.setCurrentIndex(idx)
+            self.leader_tip_box.setCurrentIndex(self.leader_tip_box.findData(plan.leader_tip))
             self._rebuild_page_combos()
             self._rebuild_block_combo()
             self._sync_view_toggles()
@@ -1847,10 +1863,13 @@ class SheetLayoutComposer(QWidget):
         if blk is None:
             return
         menu = QMenu(self)
-        if key and key != 'graphic':
+        el = self.canvas.element(key) or {}
+        if flip := el.get('flip'):
+            menu.addAction(f'⇄ 尺寸線移到{flip[2]}', lambda: self._on_element_moved(key, flip[0], flip[1]))
+        if el.get('text'):
             menu.addAction('↵ 調整斷句…', lambda: self.edit_element_breaks(key))
         if key in blk.tweaks:
-            menu.addAction('↺ 圖形恢復預設位置' if key == 'graphic' else '↺ 這段文字恢復預設', lambda: self.reset_tweaks(blk, key))
+            menu.addAction('↺ 圖形恢復預設位置' if key == 'graphic' else '↺ 尺寸線恢復預設位置' if el.get('axis') else '↺ 這段文字恢復預設', lambda: self.reset_tweaks(blk, key))
         if blk.tweaks:
             menu.addAction('↺ 整張圖的內容恢復預設', lambda: self.reset_tweaks(blk))
         menu.addAction('✓ 結束微調', lambda: self.set_tweaking(False))
@@ -1860,6 +1879,8 @@ class SheetLayoutComposer(QWidget):
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
         menu.addAction('↵ 調整斷句…', lambda: self.edit_callout_breaks(rec))
+        tip = TIP_DOT if rec.get('tip') == TIP_ARROW else TIP_ARROW
+        menu.addAction(f'這則引線的端點改為 {TIP_NAMES[tip]}', lambda: self.leader_tip_changed.emit(rec['ids'], '' if tip == self._plan.leader_tip else tip))
         menu.addAction('↺ 這則引線文字恢復預設位置', lambda: self._reset_callouts([rec]))
         menu.addAction('↺ 這張圖的引線文字全部恢復預設位置',
                        lambda: self._reset_callouts([c for c in self.canvas._callouts if c['batch'] == rec['batch']]))
@@ -2404,6 +2425,14 @@ class SheetLayoutComposer(QWidget):
         blk = self._plan.block_of(BLOCK_QTY_TABLE)
         if blk is not None and blk.visible:
             self._mark_page_changed(blk.page)
+        self._schedule_cad_preview()
+        self.layout_changed.emit(self._plan)
+
+    def set_leader_tip(self, tip: str):
+        """整座橋的引線端點樣式；個別設定過的引線維持原樣。"""
+        if self._syncing or self._plan is None or tip not in TIP_NAMES or tip == self._plan.leader_tip:
+            return
+        self._plan.leader_tip = tip
         self._schedule_cad_preview()
         self.layout_changed.emit(self._plan)
 

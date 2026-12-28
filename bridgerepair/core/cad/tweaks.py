@@ -1,7 +1,8 @@
 """圖塊內容微調：排版頁對單一圖塊內的文字、註解、圖名與圖形所做的位移與斷句，於 DXF 畫完後套用（預覽與匯出同源）。
 
 存在 LayoutBlock.tweaks：{鍵: {dx, dy, text, base}}，dx／dy 為圖紙 1:100 的公尺，改比例時跟著縮放。
-鍵：graphic 圖形（含尺寸與引線）、title 圖名與比例、note#n 註解、t:文字#n 其他文字、c:編號 引線說明的斷句。
+鍵：graphic 圖形（含尺寸與引線）、title 圖名與比例、note#n 註解、t:文字#n 其他文字、c:編號 引線說明的斷句、
+dim:… 尺寸線（連同數字，只能沿垂直尺寸線的方向移動；同一條線上的連續尺寸一起動）。
 斷句只增減換行，文字內容改變時該段自動改回新內容，不會留下過時的數字。
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ from . import _state
 from .page_check import _collect, _Ink, _text_box, bbox_of
 from .primitives import _add_mtext
 
-GRAPHIC, TITLE = 'graphic', 'title'
+GRAPHIC, TITLE, DIM = 'graphic', 'title', 'dim:'
 _FIXED_KINDS = (BLOCK_PHOTO, BLOCK_PHOTOS, BLOCK_LOCATION, BLOCK_NOTES, BLOCK_QTY_TABLE)
 _NOTE_KINDS = (BLOCK_SECTION_DETAIL, BLOCK_LOCAL_DETAIL)        # 圖形下方另有註解，圖形移動時註解不動
 _FIELD = re.compile(r'^(維修位置|劣化類型|維修工法|備註|[AVL]=)')
@@ -171,6 +172,62 @@ def _set_text(p: _Part, text: str):
     p.entity = new
 
 
+# ------------------------------------------------------------ 尺寸線
+def _dims_of(blk) -> dict[str, list]:
+    """圖塊內可移動的尺寸 {鍵: [Dim]}。局部斷面圖除外：製圖區同一張圖的尺寸線是固定的。"""
+    out: dict[str, list] = {}
+    if blk.kind == BLOCK_LOCAL_DETAIL:
+        return out
+    chains: dict[tuple, str] = {}
+    seen: Counter = Counter()
+    for d in _state.DIMS:
+        if d.block != blk.id:
+            continue
+        ax, side = 'h' if d.horiz else 'v', '+' if d.high else '-'
+        if d.owner:                                 # 缺失尺寸：製圖區改過預設側別後，舊的位移不再適用
+            key = f'{DIM}{d.owner}:{ax}{side}'
+        else:
+            line = (ax, side, round(d.v, 4), d.ents[0].dxf.owner)
+            if line not in chains:
+                name = f'{DIM}{ax}{side}:{d.label}'
+                chains[line] = f'{name}#{seen[name]}'
+                seen[name] += 1
+            key = chains[line]
+        out.setdefault(key, []).append(d)
+    return out
+
+
+def _dim_axis(d, frame) -> tuple[float, float]:
+    """尺寸線可移動的方向（圖頁座標的單位向量 × 倍率）。"""
+    c, s = math.cos(frame[0]), math.sin(frame[0])
+    return (-s * frame[1], c * frame[1]) if d.horiz else (c * frame[1], s * frame[1])
+
+
+def _placed_dims(blk, parts, k: float):
+    """逐一列出 (鍵, Dim, 圖塊框, 微調的位移)；位移為圖塊內座標。"""
+    frames = {p.entity.dxf.handle: p.frame for p in parts}
+    for key, dims in _dims_of(blk).items():
+        t = blk.tweaks.get(key) or {}
+        for d in dims:
+            frame = frames.get(d.ents[0].dxf.handle)
+            if frame is not None:
+                ax, ay = _dim_axis(d, frame)
+                yield key, d, frame, (float(t.get('dx') or 0.0) * ax + float(t.get('dy') or 0.0) * ay) * k / frame[1] ** 2
+
+
+def _dim_info(d, frame, off: float) -> dict:
+    """排版頁用：可移動的軸向，以及整道移到對側所需的位移（圖頁座標）與方向名稱。"""
+    ax, ay = _dim_axis(d, frame)
+    out = {'axis': 'y' if abs(ay) > abs(ax) else 'x'}
+    if d.far is not None and d.ext is not None:
+        here, there = d.v + off, d.far + (d.ext - d.v)
+        flipped = abs(here - d.far) < abs(here - d.ext)
+        go = d.v - here if flipped else there - here
+        mx, my = go * ax, go * ay
+        out['flip'] = (mx, my, ('上方' if my > 0 else '下方') if out['axis'] == 'y' else ('右側' if mx > 0 else '左側'))
+    return out
+
+
 def _base_text(p: _Part) -> str:
     return p.entity.plain_text().strip('\n')
 
@@ -184,6 +241,9 @@ def apply_tweaks(doc, plan, linked: set[str] = frozenset()):
         if not blk.visible or not blk.tweaks or not can_tweak(blk):
             continue
         parts = _parts(doc, blk)
+        for _key, d, _frame, off in _placed_dims(blk, parts, k):
+            if off:
+                d.move_to(d.v + off)
         texts = {}
         placed = {h: t for b, h, t in _state.CLEAN_NOTES if b == blk.id}      # 橋面清理說明：位移與斷句畫圖時已套用
         g = {} if blk.id in linked else blk.tweaks.get(GRAPHIC) or {}
@@ -253,6 +313,10 @@ def page_elements(doc, plan, block_id: str) -> list[dict]:
         return []
     parts, base = _state.TWEAK_PARTS.get(blk.id) or (_parts(doc, blk), {})
     ox, oy = plan.model_origin_of_page(blk.page)
+    dims, info = {}, {}
+    for key, d, frame, off in _placed_dims(blk, parts, plan.k):
+        info.setdefault(key, _dim_info(d, frame, off))
+        dims.update({e.dxf.handle: key for e in d.ents[:-1]})
     boxes: dict[str, list[float]] = {}
     texts: dict[str, str] = {}
     for p in parts:
@@ -263,11 +327,11 @@ def page_elements(doc, plan, block_id: str) -> list[dict]:
         box = _model_box(p)
         if box is None:
             continue
-        keys = {p.key} | ({GRAPHIC} if p.follow and blk.id not in _state.LINKED else set())
+        keys = {p.key, dims.get(p.entity.dxf.handle, p.key)} | ({GRAPHIC} if p.follow and blk.id not in _state.LINKED else set())
         for key in keys:
             o = boxes.get(key)
             boxes[key] = list(box) if o is None else [min(o[0], box[0]), min(o[1], box[1]), max(o[2], box[2]), max(o[3], box[3])]
         if p.key != GRAPHIC:
             texts.setdefault(p.key, _base_text(p))
-    return [{'key': key, 'rect': (x0 - ox, y0 - oy, x1 - ox, y1 - oy), 'text': texts.get(key, ''), 'base': base.get(key, texts.get(key, ''))}
+    return [{'key': key, 'rect': (x0 - ox, y0 - oy, x1 - ox, y1 - oy), 'text': texts.get(key, ''), 'base': base.get(key, texts.get(key, '')), **info.get(key, {})}
             for key, (x0, y0, x1, y1) in sorted(boxes.items(), key=lambda kv: kv[0] != GRAPHIC)]

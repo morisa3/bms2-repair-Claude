@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .diaphragm import DeckPlanModel
 from .folders import BASIC, atomic_write_json
-from .leader_layout import load_leader_line
+from .leader_layout import load_leader_line, load_leader_tip
 
 ANNOTATIONS_FILE = 'annotations.json'
 REPAIR_TYPE_REBAR = '鋼筋外露修補'
@@ -387,6 +387,7 @@ class DefectAnnotation:
     leader_h: dict = field(default_factory=dict)          # 橫式平面圖的文字與尺寸線位置（見 core/leader_layout.py）
     callout_loc: dict = field(default_factory=dict)       # 整則引線的維修位置（含側面缺失的群組在備註視窗編修過）；見 callouts.group_location_text
     leader_line: dict = field(default_factory=dict)       # 手動調整過的引線位置（見 core/leader_layout.py）；空＝自動
+    leader_tip: str = ''                  # 引線在缺失端的符號 'dot'／'arrow'；空白＝用整座橋的設定
     leader_ok: list[str] | None = field(default_factory=list)   # 文字位置已排好的方向 'v'／'h'；None＝舊檔未歸類
     photo_refs: list[str] = field(default_factory=list)  # 備註彈窗明確帶入之照片檔名／標題（優先對應照片 No.x）
     depth_m: float = 0.0                  # 修補深度／厚度 (m)；> 0 時計算體積 V＝面積×深度（m³）
@@ -605,6 +606,7 @@ class DefectAnnotation:
             'leader_h': dict(self.leader_h),
             **({'callout_loc': dict(self.callout_loc)} if self.callout_loc else {}),
             **({'leader_line': dict(self.leader_line)} if self.leader_line else {}),      # 沒調整就不寫，舊圖不會被判為需重新匯出
+            **({'leader_tip': self.leader_tip} if self.leader_tip else {}),
             'leader_ok': None if self.leader_ok is None else list(self.leader_ok),
             'photo_refs': list(self.photo_refs or ()),
             'area_override_m2': round(float(self.area_override_m2), 4),
@@ -654,6 +656,7 @@ class DefectAnnotation:
             leader_h=_load_leader_h(raw.get('leader_h')),
             callout_loc=_load_callout_loc(raw.get('callout_loc')),
             leader_line=load_leader_line(raw.get('leader_line')),
+            leader_tip=load_leader_tip(raw.get('leader_tip')),
             leader_ok=[f for f in raw['leader_ok'] if f in ('v', 'h')] if isinstance(raw.get('leader_ok'), list) else None,
             photo_refs=[str(x).strip() for x in (raw.get('photo_refs') or ()) if str(x).strip()],
             depth_m=max(0.0, _round3(_float(raw.get('depth_m')))),

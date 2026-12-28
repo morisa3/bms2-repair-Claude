@@ -953,6 +953,7 @@ class AnnotationActionsMixin:
                     leader_dx=new.leader_dx,
                     leader_dy=new.leader_dy,
                     leader_h=dict(new.leader_h),
+                    leader_tip=new.leader_tip,
                     leader_ok=new.leader_ok,
                     # 照片關聯只同步給同編號者（新增者加入、清除者移除）；引線群組內編號不同的缺失各自保留照片
                     photo_refs=([r for r in dict.fromkeys(list(a.photo_refs or ()) + list(new.photo_refs or ()))
@@ -1242,6 +1243,7 @@ class AnnotationActionsMixin:
             leader_dx=src.leader_dx,
             leader_dy=src.leader_dy,
             leader_h=dict(src.leader_h),
+            leader_tip=src.leader_tip,
             depth_m=src.depth_m,
         )
         self._annotations.append(ann)

@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, 
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 
 from ..core.leader_layout import (
-    AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, clear_line, dims_pos, lead_of, leader_pos, leader_route, line_value, manual_route,
+    AUTO_SIDE, LIMIT_H, LIMIT_V, TIP_ARROW, TIP_DOT, anchor_frac, clear_line, dims_pos, lead_of, leader_pos, leader_route, leader_tip, line_value, manual_route,
     mark_leader_done, set_leader_pos, set_line_value, stack_callouts, trunk_x,
 )
 from ..core.annotations import (
@@ -68,6 +68,17 @@ _CRACK_BADGE = QColor(124, 45, 18, 225)
 _VEG_FILL = QColor(22, 163, 74, 55)
 _VEG_EDGE = QColor('#15803d')
 _VEG_BADGE = QColor(21, 128, 61, 225)
+
+
+def _draw_leader_tip(p: QPainter, at: QPointF, way: QPointF, style: str, r: float = 2.2):
+    """引線在缺失端的圓點，或尖端指在缺失上的箭頭；way＝引線離開的方向。以目前的筆刷顏色填滿。"""
+    n = math.hypot(way.x(), way.y())
+    if style != TIP_ARROW or n < 1e-6:
+        p.drawEllipse(at, r, r)
+        return
+    u = way / n
+    b, w = at + u * r * 4.6, QPointF(-u.y(), u.x()) * r * 1.2
+    p.drawPolygon(QPolygonF([at, b + w, b - w]))
 
 
 def _zigzag(r: QRectF) -> QPainterPath:
@@ -250,6 +261,7 @@ class InteractiveAnnotationOverlay(QObject):
         self._line_p1_world: tuple[float, float] | None = None
         self._line_hover_world: tuple[float, float] | None = None
         self._sheet_scale: int = 100
+        self._leader_tip = TIP_DOT
 
         canvas.setMouseTracking(True)
         canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -260,6 +272,12 @@ class InteractiveAnnotationOverlay(QObject):
         sc = max(25, int(scale or 100))
         if sc != self._sheet_scale:
             self._sheet_scale = sc
+            self._canvas.update()
+
+    def set_leader_tip(self, tip: str):
+        """引線在缺失端的符號（整座橋的設定，與出圖一致）。"""
+        if tip != self._leader_tip:
+            self._leader_tip = tip
             self._canvas.update()
 
     def sheet_scale(self) -> int:
@@ -640,11 +658,11 @@ class InteractiveAnnotationOverlay(QObject):
                     if t_rect.top() > ty_l + 4.0:
                         p.drawLine(QPointF(cx_l, ty_l), QPointF(cx_l, t_rect.top() - 2.0))
                         p.setBrush(QColor('#0369a1'))
-                        p.drawEllipse(QPointF(cx_l, ty_l), 3.0, 3.0)
+                        _draw_leader_tip(p, QPointF(cx_l, ty_l), QPointF(0.0, 1.0), leader_tip([ann], self._leader_tip), 3.0)
                     if by_l > t_rect.bottom() + 4.0:
                         p.drawLine(QPointF(cx_l, t_rect.bottom() + 2.0), QPointF(cx_l, by_l))
                         p.setBrush(QColor('#0369a1'))
-                        p.drawEllipse(QPointF(cx_l, by_l), 3.0, 3.0)
+                        _draw_leader_tip(p, QPointF(cx_l, by_l), QPointF(0.0, -1.0), leader_tip([ann], self._leader_tip), 3.0)
                 else:
                     cy = r.center().y()
                     p_left = tf.to_px(0.0, ay + ann.height / 2.0)
@@ -660,11 +678,11 @@ class InteractiveAnnotationOverlay(QObject):
                     if t_rect.left() > lx + 4.0:
                         p.drawLine(QPointF(lx, cy), QPointF(t_rect.left() - 2.0, cy))
                         p.setBrush(QColor('#0369a1'))
-                        p.drawEllipse(QPointF(lx, cy), 3.0, 3.0)
+                        _draw_leader_tip(p, QPointF(lx, cy), QPointF(1.0, 0.0), leader_tip([ann], self._leader_tip), 3.0)
                     if rx > t_rect.right() + 4.0:
                         p.drawLine(QPointF(t_rect.right() + 2.0, cy), QPointF(rx, cy))
                         p.setBrush(QColor('#0369a1'))
-                        p.drawEllipse(QPointF(rx, cy), 3.0, 3.0)
+                        _draw_leader_tip(p, QPointF(rx, cy), QPointF(-1.0, 0.0), leader_tip([ann], self._leader_tip), 3.0)
                 p.setBrush(QColor(255, 255, 255, 225))
                 p.setPen(QPen(QColor('#0369a1'), 1.0 if is_sel else 0.6, Qt.PenStyle.DashLine if is_sel else Qt.PenStyle.SolidLine))
                 p.drawRoundedRect(t_rect, 3, 3)
@@ -1142,7 +1160,10 @@ class InteractiveAnnotationOverlay(QObject):
                 self._leader_segs.append((kind, x1, y1, x2, y2, g, a, geo))
             p.setBrush(QColor('#1d4ed8'))
             for c in pts:
-                p.drawEllipse(c, 2.2, 2.2)
+                way = QPointF(trunk - c.x(), 0.0) if trunk is not None else QPointF(0.0, rail_y - c.y())
+                if abs(way.x()) + abs(way.y()) < 9.0:
+                    way = QPointF(btx - c.x(), 0.0)
+                _draw_leader_tip(p, c, way, leader_tip(g, self._leader_tip))
             p.setPen(QColor('#1e3a8a'))
             p.drawText(
                 QRectF(btx, top, blk['ww'], bh + 4.0),

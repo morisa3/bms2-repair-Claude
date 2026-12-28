@@ -19,12 +19,13 @@ STATE_FILE = 'export_state.json'
 _ZOOM_KINDS = (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, BLOCK_SECTION, BLOCK_PIER, BLOCK_PIER_BACK)
 
 # 各種圖面的畫法版本：改了某種圖面的 DXF 畫法、舊圖應重新匯出時加 1（未列者為 1）
-DRAW_REVISIONS = {BLOCK_PIER: 2, BLOCK_PIER_BACK: 2,       # 7.50 橋墩立面圖加上主梁編號
+DRAW_REVISIONS = {BLOCK_PIER: 3, BLOCK_PIER_BACK: 3,       # 7.50 橋墩立面圖加上主梁編號；8.50 剖面線讓開文字（以下 8.50 同）
+                  BLOCK_SECTION: 2,                        # 8.50
                   BLOCK_QTY_TABLE: 3,                      # 7.70 數量統計表改為項次、工法、數量
-                  BLOCK_SIDE_LEFT: 2, BLOCK_SIDE_RIGHT: 2, # 8.10 側視圖主梁高標示「梁高」
+                  BLOCK_SIDE_LEFT: 3, BLOCK_SIDE_RIGHT: 3, # 8.10 側視圖主梁高標示「梁高」；8.50
                   BLOCK_SECTION_DETAIL: 2,                 # 8.20 圖名改為與其他圖面相同
-                  BLOCK_PLAN_UPPER: 2, BLOCK_PLAN_UPPER_ALL: 2,   # 8.20 橋面清理的引線接到文字、橫式補上引線；水流方向位置
-                  BLOCK_PLAN_LOWER: 2, BLOCK_PLAN_LOWER_ALL: 2,   # 8.20 水流方向的位置與製圖區一致
+                  BLOCK_PLAN_UPPER: 3, BLOCK_PLAN_UPPER_ALL: 3,   # 8.20 橋面清理的引線接到文字、橫式補上引線；水流方向位置；8.50
+                  BLOCK_PLAN_LOWER: 3, BLOCK_PLAN_LOWER_ALL: 3,   # 8.20 水流方向的位置與製圖區一致；8.50
                   'zoomed': 2,                             # 8.20.002 另設比例的側視、橫斷面、橋墩圖：引線文字位置
                   BLOCK_PHOTO: 2}                          # 7.70 照片標題的缺失編號重新判斷
 

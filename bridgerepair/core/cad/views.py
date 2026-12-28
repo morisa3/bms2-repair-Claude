@@ -1364,7 +1364,8 @@ def _draw_side_elevation(
         # 尺寸放在轉折範圍遠離左側既有尺寸的一側（左半跨→右側；右半跨→左側），避免與上構／主梁高尺寸重疊
         in_left = (rx + sw / 2.0) < ox + span_l / 2.0
         _draw_vdim(msp, rx + sw + 0.35 * k if in_left else rx - 0.35 * k, ry, ry + sh, _cm(sh),
-                   ext_x=rx + sw if in_left else rx, k=k * 0.8, right=in_left, text_k=k)
+                   ext_x=rx + sw if in_left else rx, k=k * 0.8, right=in_left, text_k=k,
+                   far=rx if in_left else rx + sw, owner=f'{ann_w.id}w')
         tags.append((sx, sz, sw, sh, wrap_strip_tag(ann_w, side)))
         strips.append((rx, ry, sw, sh, in_left))
     boxes = [(ox + a.x, y_gbot + a.y, a.width, a.height, local_dims_pos(a, 0.0)[1]) for a in side_anns]

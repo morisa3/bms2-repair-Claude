@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 AUTO_SIDE = 'auto'
+TIP_DOT, TIP_ARROW = 'dot', 'arrow'      # 引線在缺失端的符號
+TIP_NAMES = {TIP_DOT: '● 圓點', TIP_ARROW: '➤ 箭頭'}
 LIMIT_V = (15.0, 12.0)      # 直式偏移上限（m）
 LIMIT_H = (60.0, 40.0)      # 橫式：文字由各缺失自己的位置起算，需能移到圖的上方或另一端
 
@@ -44,6 +46,15 @@ def set_leader_pos(ann, horiz: bool, side: str, dx: float, dy: float, *, done: b
         ann.leader_side, ann.leader_dx, ann.leader_dy = side, dx, dy
     if done:
         mark_leader_done(ann, horiz, True)
+
+
+def leader_tip(group, default: str = TIP_DOT) -> str:
+    """這則引線在缺失端的符號：個別設定優先，其餘用整座橋的設定。"""
+    return next((a.leader_tip for a in group if a.leader_tip), default)
+
+
+def load_leader_tip(raw) -> str:
+    return raw if raw in TIP_NAMES else ''
 
 
 def mark_leader_done(ann, horiz: bool, done: bool):

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, plan_group_parts, plan_part_pairs, side_note_on_plan, side_out_group
 from .folders import BASIC, atomic_write_json
+from .leader_layout import TIP_DOT, load_leader_tip
 from .qty_table import load_edits
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -306,6 +307,7 @@ class SheetLayoutPlan:
     side_show_railing: bool = True                       # 側視圖是否繪製橋護欄（False＝隱藏護欄，僅畫橋面板＋主梁）
     section_show_railing: bool = True                    # 橫斷面圖（含 A1／A2 橋台）是否繪製橋護欄
     qty_edits: list[dict] = field(default_factory=list)  # 數量統計表編輯過的列（見 qty_table.edited_rows；空白＝全部自動）
+    leader_tip: str = TIP_DOT                            # 引線在缺失端的符號：圓點或箭頭（個別標註可另設）
     owner: str = ''                                      # 所屬橋梁「工作表｜橋名」（見 layout_owner；空白＝舊檔或尚未確認）
     side_break_m: float = DEFAULT_SIDE_BREAK_M           # 側視圖水平折斷線：主梁底以下顯示深度（m；0＝不截斷，畫至地面）
 
@@ -351,6 +353,7 @@ class SheetLayoutPlan:
         self.detail_rail_segments, self.detail_merge_railing = list(other.detail_rail_segments), other.detail_merge_railing
         self.detail_texts = {k: t for k in (*LOCAL_DETAIL_BY_KEY, BLOCK_SECTION_DETAIL) if (t := other.detail_text_of(k))}
         self.qty_edits = copy.deepcopy(other.qty_edits)
+        self.leader_tip = other.leader_tip
 
     @property
     def general_note(self) -> str:
@@ -471,6 +474,7 @@ class SheetLayoutPlan:
             'detail_positions': {str(k): str(v) for k, v in (self.detail_positions or {}).items() if str(k) in LOCAL_DETAIL_BY_KEY},
             **({'detail_texts': copy.deepcopy(self.detail_texts)} if self.detail_texts else {}),
             **({'qty_edits': copy.deepcopy(self.qty_edits)} if self.qty_edits else {}),
+            **({'leader_tip': self.leader_tip} if self.leader_tip != TIP_DOT else {}),
             'side_show_railing': bool(self.side_show_railing),
             'side_break_m': round(float(self.side_break_m), 3),
             'section_show_railing': bool(self.section_show_railing),
@@ -502,6 +506,7 @@ class SheetLayoutPlan:
                                      if str(k) in LOCAL_DETAIL_BY_KEY},
                    detail_texts=_load_detail_texts(raw.get('detail_texts')),
                    qty_edits=load_edits(raw.get('qty_edits')),
+                   leader_tip=load_leader_tip(raw.get('leader_tip')) or TIP_DOT,
                    side_show_railing=bool(raw.get('side_show_railing', True)),
                    side_break_m=normalize_side_break_m(raw.get('side_break_m', DEFAULT_SIDE_BREAK_M)),
                    section_show_railing=bool(raw.get('section_show_railing', True)))

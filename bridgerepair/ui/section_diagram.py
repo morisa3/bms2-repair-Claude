@@ -21,7 +21,7 @@ from ..core.annotations import (
 )
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
-from ..core.leader_layout import is_group_done, is_horizontal, mark_leader_done, migrate_leader_orientation, set_leader_pos
+from ..core.leader_layout import TIP_DOT, is_group_done, is_horizontal, mark_leader_done, migrate_leader_orientation, set_leader_pos
 from ..core.pier import PierModel, max_anti_fall_height, pier_face_info
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
@@ -827,6 +827,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.layout_composer.detail_settings_replaced.connect(self._load_local_detail_settings)
         self.layout_composer.detail_text_requested.connect(self.edit_detail_text)
         self.layout_composer.leaders_moved.connect(self._on_layout_leaders_moved)
+        self.layout_composer.leader_tip_changed.connect(self._on_layout_leader_tip)
         self.layout_composer.leaders_restored.connect(self._restore_leaders)
         self.layout_composer.photo_links_changed.connect(self.set_photo_links)
         self.layout_composer.export_requested.connect(self.layout_export_requested)
@@ -878,9 +879,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         sc = int(getattr(p, 'scale', 100) or 100)
         for ov in self._edit_overlays():
             ov.set_sheet_scale(sc)
+            ov.set_leader_tip(str(getattr(p, 'leader_tip', '') or TIP_DOT))
 
     # 排版頁直接拖曳引線文字：寫回標註，製圖區與排版頁都能復原
-    _LEADER_FIELDS = ('leader_side', 'leader_dx', 'leader_dy', 'leader_h', 'leader_line', 'leader_ok')
+    _LEADER_FIELDS = ('leader_side', 'leader_dx', 'leader_dy', 'leader_h', 'leader_line', 'leader_ok', 'leader_tip')
 
     def _leader_state(self, ids) -> dict:
         return {a.id: {f: copy.copy(getattr(a, f)) for f in self._LEADER_FIELDS} for a in self._annotations if a.id in ids}
@@ -896,6 +898,18 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             for a in (by_id[i] for i in m['ids'] if i in by_id):
                 set_leader_pos(a, m['horiz'], m['side'], m['dx'], m['dy'], done=m['done'], pin=m['pin'])
         self.layout_composer.record_leader_change(before, self._leader_state(ids))
+        self._after_leader_edit()
+
+    def _on_layout_leader_tip(self, ids, tip: str):
+        """排版頁對單則引線設定端點樣式（空白＝跟隨整座橋的設定）。"""
+        before = self._leader_state(set(ids))
+        if not before:
+            return
+        self._push_undo()
+        for a in self._annotations:
+            if a.id in before:
+                a.leader_tip = tip
+        self.layout_composer.record_leader_change(before, self._leader_state(set(ids)))
         self._after_leader_edit()
 
     def _restore_leaders(self, state: dict):

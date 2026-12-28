@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 
+import math
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ezdxf.enums import TextEntityAlignment
@@ -15,6 +17,7 @@ from ..annotations import (
     plan_flow_point,
     normalize_flow_direction,
 )
+from ..leader_layout import TIP_ARROW
 from ..sheet_layout import (
     SheetLayoutPlan,
     page_code,
@@ -269,59 +272,85 @@ def _draw_drawing_title(msp, title_text: str, scale_tag: str, cx: float, y: floa
         _add_text(msp, scale_tag, cx, y - 0.82 * k, 0.40 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)
 
 
+@dataclass
+class Dim:
+    """一道尺寸標註：u＝沿尺寸線、v＝垂直尺寸線的方向（水平尺寸 v 為 y，垂直尺寸 v 為 x）。"""
+    horiz: bool
+    lo: float
+    hi: float
+    v: float                    # 尺寸線位置
+    ext: float | None           # 引出線起點（被標註的邊）
+    high: bool                  # 文字與刻度在 v 較大的一側（上方、右側）
+    k: float
+    th: float
+    label: str
+    text_rot: float = 0.0
+    along: bool = False
+    far: float | None = None    # 被標註範圍的另一邊；有值者可整道移到對側
+    owner: str = ''             # 固定代號（缺失 id）；空白＝依位置與文字編號
+    block: str | None = None
+    ents: list = field(default_factory=list)        # 先線段、最後是文字
+
+    def side_at(self, v: float) -> tuple[bool, float | None]:
+        """尺寸線移到 v 時文字的側別與引出線起點。"""
+        if self.ext is None:
+            return self.high, None
+        if self.far is not None and abs(v - self.far) < abs(v - self.ext):
+            return not self.high, self.far
+        crossed = (v > self.ext) != (self.v > self.ext) and abs(v - self.ext) > 0.05 * self.k
+        return self.high != crossed, self.ext
+
+    def shape(self, v: float) -> tuple[list, tuple]:
+        """尺寸線在 v 時的線段 [((x1, y1), (x2, y2))] 與文字 (x, y, 對齊)。"""
+        k, tick = self.k, 0.14 * self.k
+        high, ext = self.side_at(v)
+        segs = []
+        if ext is not None:
+            gap, dist = 0.20 * k, abs(v - ext)
+            e0 = v + (1.0 if ext > v else -1.0) * min(dist - gap, 0.48 * k) if dist > gap * 1.2 else ext
+            segs += [((u, e0), (u, v + (tick if high else -tick))) for u in (self.lo, self.hi)]
+        segs.append(((self.lo, v), (self.hi, v)))
+        segs += [((u - tick * 0.5, v - tick * 0.5), (u + tick * 0.5, v + tick * 0.5)) for u in (self.lo, self.hi)]
+        mid = (self.lo + self.hi) / 2.0
+        if self.horiz:
+            return segs, (mid, v + 0.12 * k if high else v - self.th - 0.12 * k, TextEntityAlignment.BOTTOM_CENTER)
+        segs = [((y1, x1), (y2, x2)) for (x1, y1), (x2, y2) in segs]
+        if self.along:
+            return segs, (v - 0.12 * k, mid, TextEntityAlignment.BOTTOM_CENTER)
+        return segs, (v + 0.18 * k if high else v - 0.18 * k, mid, TextEntityAlignment.MIDDLE_LEFT if high else TextEntityAlignment.MIDDLE_RIGHT)
+
+    def draw(self, msp, layer: str):
+        segs, (tx, ty, align) = self.shape(self.v)
+        self.ents = [msp.add_line(a, b, dxfattribs={'layer': layer}) for a, b in segs]
+        self.ents.append(_add_text(msp, self.label, tx, ty, self.th, layer=layer, align=align, rotation=90.0 if self.along else self.text_rot))
+        self.block = _state.ACTIVE_BLOCK
+        _state.DIMS.append(self)
+
+    def move_to(self, v: float):
+        """整道尺寸（線、引出線與數字）移到 v。"""
+        segs, (tx, ty, align) = self.shape(v)
+        for e, (a, b) in zip(self.ents, segs):
+            e.dxf.start, e.dxf.end = a, b
+        self.ents[-1].set_placement((tx, ty), align=align)
+
+
 def _draw_hdim(msp, x1: float, x2: float, y: float, label: str, *, ext_y: float | None = None,
                k: float = 1.0, layer: str = 'DIM', above: bool = True, text_rot: float = 0.0,
-               text_k: float | None = None):
+               text_k: float | None = None, far: float | None = None, owner: str = ''):
     if abs(x2 - x1) < 0.01:
         return
-    lo, hi = (x1, x2) if x1 < x2 else (x2, x1)
-    tick = 0.14 * k
-    if ext_y is not None:
-        gap = 0.20 * k
-        dist = abs(y - ext_y)
-        if dist > gap * 1.2:
-            sign = 1.0 if ext_y > y else -1.0
-            ey0 = y + sign * min(dist - gap, 0.48 * k)
-        else:
-            ey0 = ext_y
-        msp.add_line((lo, ey0), (lo, y + (tick if above else -tick)), dxfattribs={'layer': layer})
-        msp.add_line((hi, ey0), (hi, y + (tick if above else -tick)), dxfattribs={'layer': layer})
-    msp.add_line((lo, y), (hi, y), dxfattribs={'layer': layer})
-    msp.add_line((lo - tick * 0.5, y - tick * 0.5), (lo + tick * 0.5, y + tick * 0.5), dxfattribs={'layer': layer})
-    msp.add_line((hi - tick * 0.5, y - tick * 0.5), (hi + tick * 0.5, y + tick * 0.5), dxfattribs={'layer': layer})
-    th = 0.30 * (text_k if text_k is not None else k)
-    ty = y + 0.12 * k if above else y - th - 0.12 * k
-    _add_text(msp, label, (lo + hi) / 2.0, ty, th, layer=layer, align=TextEntityAlignment.BOTTOM_CENTER, rotation=text_rot)
+    Dim(True, min(x1, x2), max(x1, x2), y, ext_y, above, k, 0.30 * (text_k if text_k is not None else k), label,
+        text_rot=text_rot, far=far, owner=owner).draw(msp, layer)
 
 
 def _draw_vdim(msp, x: float, y1: float, y2: float, label: str, *, ext_x: float | None = None,
                k: float = 1.0, layer: str = 'DIM', right: bool = True, text_rot: float = 0.0,
-               text_k: float | None = None, along: bool = False):
+               text_k: float | None = None, along: bool = False, far: float | None = None, owner: str = ''):
     """垂直尺寸；along＝文字沿尺寸線直寫、置中於尺寸線左側（多層尺寸並列時不互壓）。"""
     if abs(y2 - y1) < 0.01:
         return
-    lo, hi = (y1, y2) if y1 < y2 else (y2, y1)
-    tick = 0.14 * k
-    if ext_x is not None:
-        gap = 0.20 * k
-        dist = abs(x - ext_x)
-        if dist > gap * 1.2:
-            sign = 1.0 if ext_x > x else -1.0
-            ex0 = x + sign * min(dist - gap, 0.48 * k)
-        else:
-            ex0 = ext_x
-        msp.add_line((ex0, lo), (x + (tick if right else -tick), lo), dxfattribs={'layer': layer})
-        msp.add_line((ex0, hi), (x + (tick if right else -tick), hi), dxfattribs={'layer': layer})
-    msp.add_line((x, lo), (x, hi), dxfattribs={'layer': layer})
-    msp.add_line((x - tick * 0.5, lo - tick * 0.5), (x + tick * 0.5, lo + tick * 0.5), dxfattribs={'layer': layer})
-    msp.add_line((x - tick * 0.5, hi - tick * 0.5), (x + tick * 0.5, hi + tick * 0.5), dxfattribs={'layer': layer})
-    th = 0.30 * (text_k if text_k is not None else k)
-    if along:
-        _add_text(msp, label, x - 0.12 * k, (lo + hi) / 2.0, th, layer=layer, align=TextEntityAlignment.BOTTOM_CENTER, rotation=90.0)
-        return
-    tx = x + 0.18 * k if right else x - 0.18 * k
-    align = TextEntityAlignment.MIDDLE_LEFT if right else TextEntityAlignment.MIDDLE_RIGHT
-    _add_text(msp, label, tx, (lo + hi) / 2.0, th, layer=layer, align=align, rotation=text_rot)
+    Dim(False, min(y1, y2), max(y1, y2), x, ext_x, right, k, 0.30 * (text_k if text_k is not None else k), label,
+        text_rot=text_rot, along=along, far=far, owner=owner).draw(msp, layer)
 
 
 def _draw_north_arrow(msp, cx: float, cy: float, r: float, *, layer: str = NORTH_LAYER):
@@ -345,6 +374,18 @@ def _fmt_m(v: float) -> str:
 def _leader_dot(msp, x: float, y: float, r: float, layer: str = '1'):
     h = msp.add_hatch(color=256, dxfattribs={'layer': layer})
     h.paths.add_edge_path().add_arc((x, y), r, 0, 360)
+
+
+def _leader_tip(msp, x: float, y: float, toward: tuple[float, float], k: float, style: str, layer: str = '1'):
+    """引線在缺失端的符號：圓點，或尖端指在缺失上的實心箭頭；toward＝引線離開的方向。"""
+    n = math.hypot(*toward)
+    if style != TIP_ARROW or n < 1e-9:
+        _leader_dot(msp, x, y, 0.06 * k, layer=layer)
+        return
+    ux, uy = toward[0] / n, toward[1] / n
+    bx, by, w = x + ux * 0.32 * k, y + uy * 0.32 * k, 0.075 * k
+    h = msp.add_hatch(color=256, dxfattribs={'layer': layer})
+    h.paths.add_polyline_path([(x, y), (bx - uy * w, by + ux * w), (bx + uy * w, by - ux * w)], is_closed=True)
 
 
 def _draw_flow_arrow_dxf(

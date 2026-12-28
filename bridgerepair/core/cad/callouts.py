@@ -33,7 +33,7 @@ from ..annotations import (
     trim_location,
 )
 from ..diaphragm import DeckPlanModel
-from ..leader_layout import is_pinned, AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, line_value, local_dims_pos, manual_route, stack_callouts
+from ..leader_layout import is_pinned, AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, leader_tip, line_value, local_dims_pos, manual_route, stack_callouts
 from ..sheet_layout import (
     MTEXT_LINE_FACTOR,
     CALLOUT_TEXT_H,
@@ -42,7 +42,7 @@ from ..sheet_layout import (
 )
 
 from .tweaks import BrokenText, callout_text
-from .primitives import _wrap_cjk_text, _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_dot, _rect
+from .primitives import _wrap_cjk_text, _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_tip, _rect
 from . import _state
 
 
@@ -466,10 +466,12 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
     axis = 0 if rot90 else 1
     lo, hi = sorted(view(mid_x, y)[axis] for y in deck_y) if deck_y else (-1e9, 1e9)
     for a, b, e in _clean_leaders(rails, (x0, ys), rows, th, k, (lo, hi)):
+        way = next(((q[0] - a[0], q[1] - a[1]) for q in (b, e) if math.dist(a, q) > 1e-6), (0.0, 0.0))
+        o, far = local(*a), local(a[0] + way[0], a[1] + way[1])
+        _leader_tip(msp, *o, (far[0] - o[0], far[1] - o[1]), k, leader_tip([ann], _state.LEADER_TIP))
         for p, q in ((a, b), (b, e)):
             if abs(p[0] - q[0]) + abs(p[1] - q[1]) > 1e-6:
                 msp.add_line(local(*p), local(*q), dxfattribs={'layer': '1'})
-        _leader_dot(msp, *local(*a), 0.06 * k, layer='1')
     mt = _add_mtext(msp, body, *local(x0, yc), th, layer='2', width=0.0 if broken else txt_w, attachment_point=4, rotation=text_rot)
     _state.CLEAN_NOTES.append((blk, mt.dxf.handle, auto))
     _state.ANN_DRAWN.add(ann.id)
@@ -522,9 +524,11 @@ def _draw_annotation_dims(msp, ann, rx, ry, rw, rh, k, text_rot):
     off = 0.45 * k
     h_above, v_right = local_dims_pos(ann, -float(text_rot or 0.0))
     _draw_hdim(msp, rx, rx + rw, (ry + rh + off) if h_above else (ry - off), _cm(ann.width),
-               ext_y=(ry + rh) if h_above else ry, k=k, layer='DIM', above=h_above, text_rot=text_rot)
+               ext_y=(ry + rh) if h_above else ry, k=k, layer='DIM', above=h_above, text_rot=text_rot,
+               far=ry if h_above else ry + rh, owner=ann.id)
     _draw_vdim(msp, (rx + rw + off) if v_right else (rx - off), ry, ry + rh, _cm(ann.height),
-               ext_x=(rx + rw) if v_right else rx, k=k, layer='DIM', right=v_right, text_rot=text_rot)
+               ext_x=(rx + rw) if v_right else rx, k=k, layer='DIM', right=v_right, text_rot=text_rot,
+               far=rx if v_right else rx + rw, owner=ann.id)
 
 
 def _draw_annotations_in_view(
@@ -698,7 +702,7 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
             _add_callout(msp, info[key][0], x, rail - pad, th, tw)
             rec(key, 'bottom', x, rail - pad)
             _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail - pad - th / 2.0, th, k,
-                                 line=lines[key])
+                                 line=lines[key], tip=leader_tip(groups[key], _state.LEADER_TIP))
     for key, (x, y) in pos.items():
         rail = base + y
         if extents is not None:
@@ -706,11 +710,11 @@ def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw
         _add_callout(msp, info[key][0], x, rail + info[key][1], th, tw)
         rec(key, 'top', x, rail + info[key][1])
         _draw_routed_leaders(msp, anchors[key], trunks.get(key), x, info[key][2], info[key][0], rail, rail + info[key][1] - th / 2.0, th, k,
-                             line=lines[key])
+                             line=lines[key], tip=leader_tip(groups[key], _state.LEADER_TIP))
     return set(info)
 
 
-def _draw_routed_leaders(msp, pts, trunk, x, w, body, near_y, title_y, th, k, *, line=None):
+def _draw_routed_leaders(msp, pts, trunk, x, w, body, near_y, title_y, th, k, *, line=None, tip=''):
     """引線接到文字「No.x」那一行旁邊（不畫在整段文字下方）；line＝手動調整過的 (主橫線高度, 接回線離文字的距離)。"""
     title_w = sum(_char_w(c) for c in body.split('\n')[0]) * th
     xs = [trunk] if trunk is not None else [p[0] for p in pts]
@@ -723,18 +727,18 @@ def _draw_routed_leaders(msp, pts, trunk, x, w, body, near_y, title_y, th, k, *,
         if abs(x1 - x2) + abs(y1 - y2) > 1e-6:
             msp.add_line((x1, y1), (x2, y2), dxfattribs={'layer': '1'})
     if trunk is None:
-        _draw_callout_leaders(msp, pts, attach, 'top', k)
+        _draw_callout_leaders(msp, pts, attach, 'top', k, tip=tip, toward=x + w / 2.0)
     else:
-        _draw_trunk(msp, pts, trunk, attach, k)
+        _draw_trunk(msp, pts, trunk, attach, k, tip=tip)
 
 
-def _draw_trunk(msp, pts, trunk: float, rail_y: float, k: float):
+def _draw_trunk(msp, pts, trunk: float, rail_y: float, k: float, *, tip: str = ''):
     """橋端外側的垂直線，水平接到每一處缺失中心。"""
     ys = [p[1] for p in pts]
     msp.add_line((trunk, min(rail_y, *ys)), (trunk, max(rail_y, *ys)), dxfattribs={'layer': '1'})
     for cx, cy in pts:
         msp.add_line((cx, cy), (trunk, cy), dxfattribs={'layer': '1'})
-        _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
+        _leader_tip(msp, cx, cy, (trunk - cx, 0.0), k, tip)
 
 
 def _callout_right_shift(filtered, order, tops, ref_width_m, *, k, tx, top_y, th, base_tw, bounds, seal, pinned=()) -> float:
@@ -816,7 +820,7 @@ def _place_callout_top(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th
     return t_top, rail_y, tw, ltx
 
 
-def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal, trunk=None, routed=False, anchors=None, line=None, manual=False):
+def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, th, tx, gap, bounds, seal, trunk=None, routed=False, anchors=None, line=None, manual=False, tip=''):
     """引線說明放下方：文字在缺失下方（不低於黃框底線），底托線水平橫越缺失。回傳 (t_top, rail_y, tw, 文字左緣)。
 
     routed：橫式平面圖，引線（含各缺失的垂直線）接到「No.x」旁。
@@ -837,7 +841,7 @@ def _place_callout_bottom(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k,
     _add_callout(msp, body, ltx, t_top, th, tw)
     if routed:
         w = _body_width(body, th, tw, k)
-        _draw_routed_leaders(msp, anchors or pts, trunk, ltx, w, body, rail_y, t_top - th / 2.0, th, k, line=line)
+        _draw_routed_leaders(msp, anchors or pts, trunk, ltx, w, body, rail_y, t_top - th / 2.0, th, k, line=line, tip=tip)
         return t_top, rail_y, tw, ltx
     if manual:
         return t_top, rail_y, tw, ltx
@@ -879,8 +883,14 @@ def _place_callout_right(msp, txt, pts, top, *, t_top, rail_y, tw, ldx, ldy, k, 
 _CALLOUT_PLACERS = {'left': _place_callout_left, 'top': _place_callout_top, 'bottom': _place_callout_bottom}
 
 
-def _draw_callout_leaders(msp, pts, rail_y: float, lside: str, k: float):
-    """由各缺失中心畫引線到底托線（右側且多點時同 X 欄位共用垂直幹管）＋中心圓點。"""
+def _draw_callout_leaders(msp, pts, rail_y: float, lside: str, k: float, *, tip: str = '', toward: float = 0.0):
+    """由各缺失中心畫引線到底托線（右側且多點時同 X 欄位共用垂直幹管）＋缺失端的圓點或箭頭；toward＝說明文字的 x。"""
+    def mark(x, y, tie_x):
+        way = (tie_x - x, 0.0) if abs(tie_x - x) > 1e-4 else (0.0, rail_y - y)
+        if math.hypot(*way) < 0.32 * k:             # 引線就在缺失的高度：沿底托線的方向
+            way = (toward - x, 0.0)
+        _leader_tip(msp, x, y, way, k, tip)
+
     if len(pts) >= 2 and lside == 'right':
         # 同 X 欄位（例左右對稱或上下同排）共用單一垂直幹管減少重疊線，異 X 各自垂直落線至 rail_y
         pts_sorted = sorted(pts, key=lambda p: p[0])
@@ -896,14 +906,14 @@ def _draw_callout_leaders(msp, pts, rail_y: float, lside: str, k: float):
             for cx_p, cy_p in cl:
                 if abs(cx_p - tie_x) > 1e-4:
                     msp.add_line((cx_p, cy_p), (tie_x, cy_p), dxfattribs={'layer': '1'})
-                _leader_dot(msp, cx_p, cy_p, 0.06 * k, layer='1')
+                mark(cx_p, cy_p, tie_x)
             if max(ys_cl) - min(ys_cl) > 1e-6:
                 msp.add_line((tie_x, min(ys_cl)), (tie_x, max(ys_cl)), dxfattribs={'layer': '1'})
     else:
         for cx, cy in pts:
             if abs(cy - rail_y) > 1e-6:
                 msp.add_line((cx, cy), (cx, rail_y), dxfattribs={'layer': '1'})
-            _leader_dot(msp, cx, cy, 0.06 * k, layer='1')
+            mark(cx, cy, cx)
 
 
 def _draw_callout_groups(
@@ -964,7 +974,7 @@ def _draw_callout_groups(
                        top=tops[key], bh=bh, text_x=text_x, base_tw=base_tw, k=k, stacked_top=stacked_top,
                        limit=LIMIT_H if stack else LIMIT_V, placed_pts=placed_pts)
         raw = format_group_callout(members[key], ref_width_m)
-        _state.CALLOUTS_OUT[-1].update(blk=_state.ACTIVE_BLOCK, key=key, base=raw, text=str(wrap_callout_for_cad(callout_text(key, raw), th, wrap_w)),
+        _state.CALLOUTS_OUT[-1].update(blk=_state.ACTIVE_BLOCK, key=key, tip=leader_tip(members[key], _state.LEADER_TIP), base=raw, text=str(wrap_callout_for_cad(callout_text(key, raw), th, wrap_w)),
                                        auto=wrap_callout_for_cad(raw, th, wrap_w))
 
     if stack:
@@ -984,6 +994,7 @@ def _draw_callout_groups(
     for idx, key in enumerate(order):
         group = filtered[key]
         lead = group[0]
+        tip = leader_tip(members[key], _state.LEADER_TIP)
         raw = format_group_callout(group, ref_width_m)
         txt = callout_text(key, raw)
         lside = lead.leader_side or 'right'
@@ -1010,7 +1021,7 @@ def _draw_callout_groups(
         place = _CALLOUT_PLACERS.get(lside, _place_callout_right)
         pts, trunk, extra = centers[key], (trunks or {}).get(key), {}
         if stack and lside == 'bottom':
-            extra = {'trunk': trunk, 'routed': True, 'anchors': anchors[key], 'line': lines[key]}
+            extra = {'trunk': trunk, 'routed': True, 'anchors': anchors[key], 'line': lines[key], 'tip': tip}
         elif trunk is not None:         # 底托線接到橋端外側的垂直線；文字位置仍由缺失位置起算
             if lside == 'left':
                 ldx += min(p[0] for p in pts) - trunk
@@ -1023,12 +1034,12 @@ def _draw_callout_groups(
             w = _body_width(body, th, tw, k)
             title_y = t_top - th / 2.0
             _draw_routed_leaders(msp, anchors[key], trunk, ltx, w, body, rail_y, title_y, th, k,
-                                 line=(rail_y if lines[key][0] is None else lines[key][0], lines[key][1]))
+                                 line=(rail_y if lines[key][0] is None else lines[key][0], lines[key][1]), tip=tip)
         elif not extra:
             if trunk is not None:
-                _draw_trunk(msp, centers[key], trunk, rail_y, k)
+                _draw_trunk(msp, centers[key], trunk, rail_y, k, tip=tip)
             else:
-                _draw_callout_leaders(msp, centers[key], rail_y, lside, k)
+                _draw_callout_leaders(msp, centers[key], rail_y, lside, k, tip=tip, toward=ltx)
 
         used = max((sum(_char_w(c) for c in ln) * th for ln in wrap_callout_for_cad(txt, th, tw).split('\n')), default=0.0)
         record(key, lside if lside in _CALLOUT_PLACERS else 'right', (ltx, t_top), used, _callout_height(txt, th, tw), stacked_top=False, placed_pts=pts, wrap_w=tw)

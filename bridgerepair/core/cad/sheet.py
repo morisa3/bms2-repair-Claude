@@ -92,6 +92,7 @@ from ..sheet_layout import (
 from ..workspace import BridgeData, collect_other_photos
 
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES
+from .hatch_gaps import clear_behind_text
 from .tweaks import apply_tweaks
 from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
@@ -377,6 +378,8 @@ class _SheetBuilder:
         _state.CLEAN_NOTES.clear()
         _state.TEXT_KEYS.clear()
         _state.TITLES.clear()
+        _state.DIMS.clear()
+        _state.LEADER_TIP = self.active_plan.leader_tip
         self.draw_location()
         self.draw_photos()
         self._detect_cross_view_keys()
@@ -396,6 +399,7 @@ class _SheetBuilder:
         self.draw_qty_table()
         self._fit_note_blocks()
         apply_tweaks(self.doc, self.active_plan, self._linked_blocks())
+        clear_behind_text(self.doc)
         return {
             'doc': self.doc,
             'active_plan': self.active_plan,
