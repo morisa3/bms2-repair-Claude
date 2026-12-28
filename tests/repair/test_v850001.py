@@ -96,3 +96,16 @@ def test_export_dialog_does_not_open_folder_by_default(monkeypatch):
     monkeypatch.setattr(QDialog, 'exec', lambda dlg: seen.update({c.text(): c.isChecked() for c in dlg.findChildren(QCheckBox)}) or 0)
     Win().export_zwcad_dialog()
     assert [on for t, on in seen.items() if '自動開啟' in t] == [False] and sum(seen.values()) == 2
+
+
+@pytest.mark.parametrize('flow', ['L2R', 'T2B'])
+@pytest.mark.parametrize('rotation', [0, 90])
+def test_flow_text_and_river_name_share_one_height(flow, rotation):
+    """v8.50.003：水流方向與河川名稱字高相同。"""
+    lay = sl.SheetLayoutPlan()
+    item = next(i for i in sl.drawing_catalog(3, [], []) if i.kind == sl.BLOCK_PLAN_UPPER)
+    sl.place_drawing(lay, item, 0, context=CTX, rotation=rotation)
+    doc, _act = cad_export.build_preview_dxf_doc(None, '橋', {**BRIDGE, 'crossover': '有才寮大排'}, scale=100, annotations=[], layout_plan=lay,
+                                                 flow_direction_upper=flow)
+    high = {e.dxf.text: e.dxf.height for e in doc.modelspace().query('TEXT') if e.dxf.text in ('水流方向', '有才寮大排')}
+    assert len(high) == 2 and len(set(high.values())) == 1

@@ -122,7 +122,7 @@ def draw_flow_direction(
         p.drawRoundedRect(box, 4, 4)
 
         p.setPen(_FLOW_TEXT)
-        p.setFont(QFont('Microsoft JhengHei', 7.2, QFont.Weight.Bold))
+        p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
         p.drawText(QRectF(bx, by + 1, box_w, 13), Qt.AlignmentFlag.AlignCenter, mid_lbl)
         ay = by + (17.5 if cross_lbl else 18.0)
         ax1, ax2 = bx + 10.0, bx + box_w - 10.0
@@ -163,7 +163,7 @@ def draw_flow_direction(
     p.drawRoundedRect(pill, 4, 4)
 
     p.setPen(_FLOW_TEXT)
-    p.setFont(QFont('Microsoft JhengHei', 7.2, QFont.Weight.Bold))
+    p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))
     p.drawText(QRectF(bx + 4, by, lw + 4, box_h), Qt.AlignmentFlag.AlignCenter, mid_lbl)
     if cross_lbl:
         p.setFont(QFont('Microsoft JhengHei', 7.6, QFont.Weight.Bold))

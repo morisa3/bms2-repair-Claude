@@ -429,7 +429,7 @@ def _draw_flow_arrow_dxf(
             msp.add_lwpolyline([(x2, yf), (x2 - ah, yf + aw), (x2 - ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
         else:
             msp.add_lwpolyline([(x1, yf), (x1 + ah, yf + aw), (x1 + ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
-        _add_text(msp, '水流方向', cx, yf + 0.16 * k, th * 0.9, layer='4', align=TextEntityAlignment.BOTTOM_CENTER)
+        _add_text(msp, '水流方向', cx, yf + 0.16 * k, th, layer='4', align=TextEntityAlignment.BOTTOM_CENTER)
         if cross_lbl:
             _add_text(msp, cross_lbl, cx, yf - 0.18 * k, th, layer='4', align=TextEntityAlignment.TOP_CENTER)
         return
@@ -448,7 +448,7 @@ def _draw_flow_arrow_dxf(
         msp.add_lwpolyline([(xf, y1), (xf - aw, y1 + ah), (xf + aw, y1 + ah)], close=True, dxfattribs={'layer': '4'})
     else:
         msp.add_lwpolyline([(xf, y2), (xf - aw, y2 - ah), (xf + aw, y2 - ah)], close=True, dxfattribs={'layer': '4'})
-    _add_text(msp, '水流方向', xf - 0.22 * k, cy, th * 0.9, layer='4', align=TextEntityAlignment.MIDDLE_RIGHT)
+    _add_text(msp, '水流方向', xf - 0.22 * k, cy, th, layer='4', align=TextEntityAlignment.MIDDLE_RIGHT)
     if cross_lbl:
         _add_text(msp, cross_lbl, xf + 0.22 * k, cy, th, layer='4', align=TextEntityAlignment.MIDDLE_LEFT)
 
