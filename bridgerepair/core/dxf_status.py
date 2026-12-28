@@ -25,7 +25,7 @@ DRAW_REVISIONS = {BLOCK_PIER: 5, BLOCK_PIER_BACK: 5,       # 8.90 加畫上部�
                   BLOCK_SIDE_LEFT: 3, BLOCK_SIDE_RIGHT: 3, # 8.10 側視圖主梁高標示「梁高」；8.50
                   BLOCK_SECTION_DETAIL: 2,                 # 8.20 圖名改為與其他圖面相同
                   BLOCK_PLAN_UPPER: 4, BLOCK_PLAN_UPPER_ALL: 4,   # 8.20 橋面清理的引線接到文字、橫式補上引線；水流方向位置；8.50；8.50.003 水流方向字高
-                  BLOCK_PLAN_LOWER: 4, BLOCK_PLAN_LOWER_ALL: 4,   # 8.20 水流方向的位置與製圖區一致；8.50；8.50.003 水流方向字高
+                  BLOCK_PLAN_LOWER: 4, BLOCK_PLAN_LOWER_ALL: 5,   # 9.20 全橋下構交界與總長；8.20 水流方向的位置與製圖區一致；8.50；8.50.003 水流方向字高
                   'zoomed': 2,                             # 8.20.002 另設比例的側視、橫斷面、橋墩圖：引線文字位置
                   BLOCK_PHOTO: 2}                          # 7.70 照片標題的缺失編號重新判斷
 

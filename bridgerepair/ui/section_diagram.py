@@ -20,6 +20,7 @@ from ..core.annotations import (
     SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_flow_tag, side_wrap_strips, wrap_side_labels, wrap_strip_tag,
 )
 from ..core.abutment import AbutmentModel
+from ..core.diaphragm import compute_deck_plan_model
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
 from ..core.leader_layout import TIP_DOT, is_group_done, is_horizontal, mark_leader_done, migrate_leader_orientation, set_leader_pos
 from ..core.pier import PierModel, max_anti_fall_height, pier_face_info, pier_side_half, pier_side_info
@@ -73,6 +74,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._pier_model = PierModel()
         self._pier_sec = SectionModel()
         self._pier_plan_of = None
+        self._span_plan_of = None
         self._bridge_name = ''
         self._annotations: list[DefectAnnotation] = []
         self._extension_lines: list[ExtensionLine] = []
@@ -1242,8 +1244,27 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _set_full_bridge_spans(self, spans):
         """全橋／單跨模式同步給平面圖、橋跨側視圖與主梁兩側視圖。"""
-        for c in (self.plan_canvas, self.side_canvas, self.side_canvas_right, self.girder_left_canvas, self.girder_right_canvas):
+        for c in (self.side_canvas, self.side_canvas_right, self.girder_left_canvas, self.girder_right_canvas):
             c.set_full_bridge_spans(spans)
+        n = len(spans or [])
+        self.plan_canvas.set_full_bridge_spans(spans, [self.span_plan(i) for i in range(1, n + 1)] if n >= 2 else [])
+        if n >= 2:
+            self.plan_status_lbl.setText(f'全橋 S1～S{n}（橋台 A1→橋台 A2，L={fmt_num(sum(spans), 2)}m）｜各跨 '
+                                         + '＋'.join(fmt_num(x, 2) for x in spans) + ' m')
+
+    def span_plan(self, no: int) -> DeckPlanModel:
+        """指定橋跨的平面模型。"""
+        cur = self._plan_model
+        if no == cur.span_index:
+            return cur
+        if self._span_plan_of is not None:
+            return self._span_plan_of(no)
+        return compute_deck_plan_model(self._model, None, span_index=no, span_count=cur.span_count, span_lengths=self._span_lengths_cache,
+                                       pci_flange=self.plan_pci_flange())
+
+    def plan_for(self, ann) -> DeckPlanModel:
+        """標註所屬橋跨的平面模型（全橋平面圖時各跨不同）。"""
+        return self.plan_canvas.overlay.plan_for(ann) or self._plan_model if ann.view in PLAN_VIEWS else self._plan_model
 
     def _update_span_box_visible(self):
         self.span_box.setVisible(self.diagram_tabs.currentIndex() in (TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE)
@@ -1264,9 +1285,6 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             spans = getattr(self, '_span_lengths_cache', [])
             self._set_full_bridge_spans(spans)
             self._sync_flow_widgets()
-            u_idx = self.plan_layer_box.findData('upper')
-            if self._plan_layer() != 'upper':
-                self.plan_layer_box.setCurrentIndex(u_idx)
             if self._plan_model.span_index != 1:
                 self.span_index_changed.emit(1)
             self._sync_overlays()
@@ -1279,8 +1297,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self._sync_overlays()
             self._refresh_wrap_strips()
 
-    def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None):
+    def set_plan_model(self, plan: DeckPlanModel, span_lengths: list[float] | None = None, *, plan_of=None):
+        """plan_of(跨號)：取得其他跨的平面模型（全橋下構平面圖合併各跨）。"""
         self._plan_model = plan
+        self._span_plan_of = plan_of
         parts = plan_parts_for(self._model, plan)
         self._fill_plan_layer_box(parts)
         self.plan_canvas.set_part(self._plan_part())
@@ -1346,10 +1366,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             self.span_box.setCurrentIndex(idx if idx >= 0 else 0)
             self.span_box.blockSignals(False)
         full_spans = self._span_lengths_cache if self.span_box.currentData() == 0 else []
+        self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
         self._set_full_bridge_spans(full_spans)
         self._update_span_box_visible()
         self._sync_flow_widgets()
-        self.plan_status_lbl.setText(plan.note or '橋面板平面圖')
         self._refresh_abut_canvas()
         self._refresh_wrap_strips()
 
@@ -2249,6 +2269,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _ref_height_for_view(self, view: str) -> float:
         ov = self._active_overlay()
+        if view in PLAN_VIEWS and self.span_box.currentData() == 0:      # 全橋：標註的 y 以所屬橋跨起算
+            return max(3.0, float(self._plan_model.span_length_m or 15.0))
         if ov is not None and ov.view_kind == view and ov.transform() is not None:
             return max(1.0, float(ov.transform().max_y_m))
         if view in PLAN_VIEWS:

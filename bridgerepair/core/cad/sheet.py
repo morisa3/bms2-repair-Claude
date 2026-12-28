@@ -67,6 +67,7 @@ from ..sheet_layout import (
     PIER_SIDE_KINDS,
     BLOCK_PLAN_LOWER,
     BLOCK_PLAN_LOWER_ALL,
+    FULL_LOWER_DIM_M,
     BLOCK_PLAN_UPPER,
     BLOCK_PLAN_UPPER_ALL,
     BLOCK_SECTION,
@@ -522,18 +523,21 @@ class _SheetBuilder:
         cs = max(0.05, min(5.0, float(getattr(blk, 'custom_scale', 1.0) or 1.0)))
         sx_b = max(0.05, min(5.0, float(getattr(blk, 'scale_x', 1.0) or 1.0))) * cs
         sy_b = max(0.05, min(5.0, float(getattr(blk, 'scale_y', 1.0) or 1.0))) * cs
+        lead = FULL_LOWER_DIM_M * k if blk.kind == BLOCK_PLAN_LOWER_ALL else 0.0        # 全橋下構多一層總長尺寸
         skip_k = cross_skip_plan.get((blk.page, blk.ref_no, view_kind), set()) if view_kind else set()
         self._set_page_ctx(blk.page, skip_keys=skip_k)
         try:
             if rot == 0:
-                draw_fn(msp, bx + 2.4 * k, by + 4.8 * k, True, True, sx_b, sy_b, 0.0)
+                draw_fn(msp, bx + 2.4 * k + lead, by + 4.8 * k, True, True, sx_b, sy_b, 0.0)
                 return
             pm_fw = max(2.0, float(pm.full_width_m or full_w))
             pm_sl = max(3.0, float(pm.span_length_m or span_len))
             fw_d, sl_d = pm_fw * sx_b, pm_sl * sy_b
             body_w, body_h = (sl_d, fw_d) if rot % 180 == 90 else (fw_d, sl_d)
-            cx = bx + 2.4 * k + body_w / 2.0
-            cy = by + 4.0 * k + body_h / 2.0
+            if rot % 180 == 90:                 # 縱向尺寸轉到圖的下側
+                cx, cy = bx + 2.4 * k + body_w / 2.0, by + 4.0 * k + lead + body_h / 2.0
+            else:
+                cx, cy = bx + 2.4 * k + lead + body_w / 2.0, by + 4.0 * k + body_h / 2.0
             blk_name = _free_block_name(doc, blk_name)
             dxf_blk = doc.blocks.new(name=blk_name)
             draw_fn(dxf_blk, -fw_d / 2.0, -sl_d / 2.0, False, False, sx_b, sy_b, float(-rot))
@@ -596,14 +600,14 @@ class _SheetBuilder:
                     msp, groups, centers, tops, pm_fw, k=k,
                     text_x=cx + body_w / 2.0 + 2.4 * k,
                     top_y=cy + body_h / 2.0 + 1.8 * k,
-                    stack=(cy + body_h / 2.0 + 1.6 * k, cy - body_h / 2.0 - 5.0 * k,
+                    stack=(cy + body_h / 2.0 + 1.6 * k, cy - body_h / 2.0 - 5.0 * k - lead,
                            bx + 0.4 * k, max(bx + bw_eff - 0.4 * k, cx + body_w / 2.0)) if horiz else None,
                     trunks=trunks, anchors=anchors, line_scale=v_scale, extents=above,
                 )
             if rot % 180 == 90:         # 圖塊外框：橋面＋下方尺寸圖名＋橋面正上方的說明文字（拖到橋端外側者不計）
                 deck_top = cy + body_h / 2.0
                 text_top = max((t for x0, x1, t in above if x0 < cx + body_w / 2.0 and x1 > cx - body_w / 2.0), default=deck_top)
-                blk.flat = (pm_fw, round(4.0 * k + max(0.6 * k, text_top - deck_top + 0.3 * k), 2))
+                blk.flat = (pm_fw, round(4.0 * k + lead + max(0.6 * k, text_top - deck_top + 0.3 * k), 2))
             cur_fd, flow_off = self._flow_for(blk, blk.kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL))
             rot_fd = rotate_flow_direction(cur_fd, rot)
             _draw_flow_arrow_dxf(msp, rot_fd, cx - body_w / 2.0, cy - body_h / 2.0, body_w, body_h,
@@ -611,7 +615,7 @@ class _SheetBuilder:
                                  crossover=str(excel_values.get('crossover') or '').strip(),
                                  flow_offset_rel=flow_off)
             sc_tag = 'N.T.S.' if abs(sx_b - sy_b) > 0.01 else f'1:{int(round(scale / cs))}'
-            title_off_y = 3.35 * k if rot % 180 == 90 else 1.55 * k
+            title_off_y = 3.35 * k + lead if rot % 180 == 90 else 1.55 * k
             _draw_drawing_title(msp, title_text, sc_tag, cx, cy - body_h / 2.0 - title_off_y, k)
         finally:
             self._clear_page_ctx()
@@ -923,10 +927,19 @@ class _SheetBuilder:
                 _draw_deck_plan(
                     target, pm_i, ox, cur_y, all_anns, scale=scale, k=k,
                     flow_direction=FLOW_NONE, ext_lines=ext_lines, draw_callouts=dc, draw_title=False,
-                    scale_x=sxb, scale_y=syb, text_rot=trot,
+                    scale_x=sxb, scale_y=syb, text_rot=trot, joined=(s_i > 1, s_i < span_count),
+                    width_dims=s_i == (span_count if int(round(-trot)) % 360 == 90 else 1),      # 寬度尺寸只在圖的外側標一次
                 )
                 cur_y += sl_i * syb
                 tot_sl += sl_i
+                if s_i < span_count:            # 橋墩編號寫在沒有縱向尺寸的那一側
+                    left = int(round(-trot)) % 360 == 270
+                    _add_text(target, f'P{s_i}', ox - 0.55 * k if left else ox + fw_d + 0.35 * k, cur_y, 0.40 * k, layer='TEXT',
+                              align=TextEntityAlignment.MIDDLE_RIGHT if left else TextEntityAlignment.MIDDLE_LEFT, rotation=trot)
+            # 最外層全橋總長（內側為各跨分段與跨長）
+            right = int(round(-trot)) % 360 == 270
+            _draw_vdim(target, ox + fw_d + 3.5 * k if right else ox - 3.5 * k, oy, cur_y, f'{int(round(tot_sl * 100))}',
+                       ext_x=ox + fw_d if right else ox, k=k, right=right, text_rot=trot)
         if dt:
             fd_all, off_all = self._flow_for(blk_ref, upper)
             _draw_flow_arrow_dxf(target, fd_all, ox, oy, fw_d, tot_sl * syb, k=k, mode='plan',
@@ -1211,7 +1224,7 @@ class _SheetBuilder:
             base = 2.0 * (pier_side_half(self.pier) + pier_side_over(self.pier)) if kind in PIER_SIDE_KINDS else self.full_w
             body = base * float(blk.custom_scale or 1.0) * float(blk.scale_x or 1.0)
             drawn = self.full_w if kind == BLOCK_SECTION_ABUT else body         # 橋台立面圖不隨單塊比例縮放
-            right, top = drawn + (3.6 if plan else 3.2) * k, blk.effective_size()[1]
+            right, top = drawn + (3.6 + (FULL_LOWER_DIM_M if kind == BLOCK_PLAN_LOWER_ALL else 0.0) if plan else 3.2) * k, blk.effective_size()[1]
             for rec in _state.CALLOUTS_OUT[start:end]:
                 _x0, y0, x1, y1 = rec['rect']
                 if y1 > by and y0 < by + top:

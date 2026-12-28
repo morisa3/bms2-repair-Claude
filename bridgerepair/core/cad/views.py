@@ -741,17 +741,22 @@ def _draw_deck_plan(
     scale_y: float = 1.0,
     text_rot: float = 0.0,
     part: str = '',
+    joined: tuple[bool, bool] = (False, False),
+    width_dims: bool = True,
 ) -> tuple[float, float]:
-    """繪製橋面板平面圖（part＝構件圖面，單一或「主梁＋橫隔梁」合併，只寫所含構件編碼；左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
+    """繪製橋面板平面圖（joined＝起端、終端與相鄰橋跨相接（全橋平面圖），交界不重複畫帽梁外側投影；part＝構件圖面，單一或「主梁＋橫隔梁」合併，只寫所含構件編碼；左下角原點 ox, oy；X 軸向右、Y 軸向上沿里程；既有尺寸放左側與下側）。"""
     st = SimpleNamespace(
         msp=msp, plan=plan, ox=ox, oy=oy, anns=anns, scale=scale, k=k, title=title, flow_direction=flow_direction,
         flow_offset_rel=flow_offset_rel, crossover=crossover, ext_lines=ext_lines, draw_callouts=draw_callouts,
-        draw_title=draw_title, scale_x=scale_x, scale_y=scale_y, text_rot=text_rot, part=part,
+        draw_title=draw_title, scale_x=scale_x, scale_y=scale_y, text_rot=text_rot, part=part, joined=joined,
     )
     _deck_plan_supports(st)
     _deck_plan_members(st)
     _deck_plan_length_dims(st)
-    _deck_plan_width_dims(st)
+    if width_dims:
+        _deck_plan_width_dims(st)
+    else:
+        st.y_bot_out = oy
     _deck_plan_annotations_and_title(st)
     fw_d, sl_d = st.fw_d, st.sl_d
     return fw_d, sl_d
@@ -775,6 +780,10 @@ def _deck_plan_supports(st):
     side_dims: list[tuple[float, float, str]] = []   # 左側內層尺寸（cm）：背牆、橋座 B2、帽梁投影
     for lbl, at_start in ((plan.start_support, True), (plan.end_support, False)):
         cap = plan.start_cap_m if at_start else plan.end_cap_m
+        if st.joined[0 if at_start else 1]:
+            if cap > 0:
+                _rect(msp, ox, oy + (gy0 if at_start else gy1 - cap) * sy, fw_d, cap * sy, layer='4', linetype='DASHED')
+            continue
         if str(lbl).startswith('橋台') and (gy0 > 0 if at_start else gy1 < span_l):
             y_bw0, y_bw1 = (0.0, gy0) if at_start else (gy1, span_l)
             _rect(msp, ox, oy + y_bw0 * sy, fw_d, (y_bw1 - y_bw0) * sy, layer='4')
@@ -833,7 +842,12 @@ def _deck_plan_members(st):
         _rect(msp, ox + d.x0 * sx, y0, max(0.05, (d.x1 - d.x0) * sx), max(0.10, y1 - y0), layer=STRUCT_LAYER)
         if shown and PART_DIAPHRAGM not in shown:
             continue
-        _add_text(msp, d.code, ox + (d.x0 + d.x1) * sx / 2.0, (y0 + y1) / 2.0, 0.40 * k,
+        ty, gap = (y0 + y1) / 2.0, (0.95 if text_rot else 0.28) * k      # 橫式的字順著橋長排，要讓半個字寬
+        if d.is_end and st.joined[0] and d.y_ratio <= 0.5:         # 兩跨交界：編碼各往自己那一跨移，不互相重疊
+            ty = max(ty, oy + gy0 * sy + gap)
+        elif d.is_end and st.joined[1] and d.y_ratio > 0.5:
+            ty = min(ty, oy + gy1 * sy - gap)
+        _add_text(msp, d.code, ox + (d.x0 + d.x1) * sx / 2.0, ty, 0.40 * k,
                   layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER, rotation=text_rot)
 
     # 橋面板格位編碼

@@ -110,6 +110,7 @@ def normalize_side_break_m(value) -> float:
         return 0.0
     return round(max(0.3, min(20.0, v)), 3)
 
+FULL_LOWER_DIM_M = 1.2     # 全橋下構平面圖多一層總長尺寸，外框多留的寬度（1:100）
 ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL)
 
 CALLOUT_RESERVE_W_M = 13.0   # 圖面有缺失引線說明時，右側預留的文字寬度（1:100）
@@ -1218,7 +1219,7 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
     if kind in (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER):
         return round(fw + 3.6 * k, 2), round(sl + 5.8 * k, 2)
     if kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL):
-        return round(fw + 3.6 * k, 2), round(sl * max(1, int(span_count or 1)) + 5.8 * k, 2)
+        return round(fw + (3.6 + (FULL_LOWER_DIM_M if kind == BLOCK_PLAN_LOWER_ALL else 0.0)) * k, 2), round(sl * max(1, int(span_count or 1)) + 5.8 * k, 2)
     if kind == BLOCK_SECTION:
         return round(fw + 3.2 * k, 2), round(total_elev_h + 3.8 * k, 2)
     if kind == BLOCK_SECTION_ABUT:   # 橫斷面＋支承＋梁下淨高＋地面下截斷

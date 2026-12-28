@@ -2591,7 +2591,17 @@ class OverviewPanel(QWidget):
             pci_flange=self.section_diagram.plan_pci_flange(),
             **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
         )
-        self.section_diagram.set_plan_model(plan_model, span_lengths)
+        view_plans = {si: plan_model}
+
+        def view_plan_of(s_no: int):          # 全橋下構平面圖：各跨與目前圖面相同的仰視翼緣寬
+            if s_no not in view_plans:
+                view_plans[s_no] = compute_deck_plan_model(
+                    model, dd_raw, span_index=s_no, span_count=span_count, span_lengths=span_lengths, pci_flange=self.section_diagram.plan_pci_flange(),
+                    **plan_support_kwargs(abut_model, pier_model.cap_short_m if pier_model is not None else None),
+                )
+            return view_plans[s_no]
+
+        self.section_diagram.set_plan_model(plan_model, span_lengths, plan_of=view_plan_of)
         if hasattr(self, 'basic_preview'):
             self.basic_preview.set_plan_model(plan_model)
         # A1／A2 端橫斷面：頭尾橫隔梁編號取第 1 跨頭端／末跨尾端

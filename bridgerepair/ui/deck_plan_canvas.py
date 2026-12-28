@@ -1,6 +1,7 @@
 """橋面板平面圖畫布（下構：主梁＋橫隔梁分配與圖 3.2-2 編碼；上構：路面＋護欄），支援 90°/270° 旋轉與互動標註。"""
 from __future__ import annotations
 
+from itertools import accumulate
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
@@ -64,6 +65,7 @@ class DeckPlanCanvas(QWidget):
         self._flow_dragging = False
         self._flow_drag_start = QPointF()
         self._flow_drag_orig = (0.0, 0.0)
+        self._span_plans: list[DeckPlanModel] = []  # 全橋下構：各跨的平面模型
         self._full_bridge_spans: list[float] = []  # 非空時以四湖N7簡單版繪製全橋（P1..Pn-1 中心虛線＋左側標籤）
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_PLAN, self)
         self.overlay.callout_gap_px = 42.0   # 既有尺寸已移至左側與下側，右側淨空給引線說明
@@ -88,9 +90,11 @@ class DeckPlanCanvas(QWidget):
         self._crossover = str(text or '').strip()
         self.update()
 
-    def set_full_bridge_spans(self, span_lengths: list[float] | None):
+    def set_full_bridge_spans(self, span_lengths: list[float] | None, plans: list[DeckPlanModel] | None = None):
+        """全橋模式：上構為簡化圖，下構以各跨平面模型（plans）合併。"""
         self._full_bridge_spans = [float(x) for x in (span_lengths or []) if float(x) > 0]
-        self.overlay.set_full_bridge_spans(self._full_bridge_spans)
+        self._span_plans = list(plans or []) if len(plans or []) == len(self._full_bridge_spans) else []
+        self.overlay.set_full_bridge_spans(self._full_bridge_spans, self._span_plans)
         self.update()
 
     def mousePressEvent(self, event):
@@ -168,6 +172,57 @@ class DeckPlanCanvas(QWidget):
     def rotation(self) -> int:
         return self._rotation_deg
 
+    @property
+    def _full_lower(self) -> bool:
+        """全橋下構平面圖：合併各跨的主梁、橫隔梁與橋面板。"""
+        return self._layer_mode != 'upper' and len(self._full_bridge_spans) >= 2 and bool(self._span_plans)
+
+    def _span_offsets(self) -> list[float]:
+        return [0.0, *accumulate(self._full_bridge_spans)][:-1]
+
+    @staticmethod
+    def _girder_range(m: DeckPlanModel, span_l: float) -> tuple[float, float]:
+        g0, g1 = float(m.girder_y0_m or 0.0), float(m.girder_y1_m or 0.0)
+        return (g0, g1) if 0.0 <= g0 < g1 <= span_l + 1e-6 else (0.0, span_l)
+
+    def _full_range(self, span_l: float) -> tuple[float, float]:
+        """全橋下構主梁範圍：首跨起點～末跨終點。"""
+        last = self._full_bridge_spans[-1]
+        return (self._girder_range(self._span_plans[0], self._full_bridge_spans[0])[0],
+                span_l - last + self._girder_range(self._span_plans[-1], last)[1])
+
+    def _title_text(self, tag: str = '') -> str:
+        n, tot = len(self._full_bridge_spans), fmt_num(sum(self._full_bridge_spans), 1)
+        return f'{"全橋下構平面圖" if self._full_lower else "全橋簡單平面圖"}（S1～S{n}・全橋長 {tot}m{tag}）'
+
+    def _length_chain(self, m: DeckPlanModel, span_l: float, gy0: float, gy1: float) -> list[float]:
+        """單跨縱向尺寸的分段點：背牆＋橋座、中隔梁兩面；上構只標跨長。"""
+        ys = [0.0, round(span_l, 4)]
+        if self._layer_mode == 'upper':
+            return ys
+        s_cap, e_cap = float(m.start_cap_m or 0.0), float(m.end_cap_m or 0.0)
+        y_s = round(gy0 + s_cap, 4) if (str(m.start_support).startswith('橋台') and (gy0 + s_cap) > 0.05) else round(gy0, 4)
+        y_e = round(gy1 - e_cap, 4) if (str(m.end_support).startswith('橋台') and (span_l - gy1 + e_cap) > 0.05) else round(gy1, 4)
+        ys += [y for y in (y_s, y_e) if 0.05 < y < span_l - 0.05]
+        mid_rows: dict[float, float] = {}
+        for d in (m.diaphragms or []):
+            if not d.is_end:
+                yc = round(float(d.y_center_m), 3)
+                mid_rows[yc] = max(mid_rows.get(yc, 0.0), max(0.15, float(d.thickness_m)))
+        for yc, t_m in sorted(mid_rows.items()):
+            ya, yb = round(max(y_s, yc - t_m / 2.0), 4), round(min(y_e, yc + t_m / 2.0), 4)
+            if yb - ya > 0.02:
+                ys += [ya, yb]
+        return sorted({y for y in ys if 0.0 <= y <= span_l + 1e-4})
+
+    def _full_chain(self):
+        """全橋下構內層分段尺寸：(起, 迄) 全橋里程。"""
+        for off, sl, m in zip(self._span_offsets(), self._full_bridge_spans, self._span_plans):
+            ys = self._length_chain(m, sl, *self._girder_range(m, sl))
+            for ya, yb in zip(ys, ys[1:]):
+                if yb - ya > 0.02:
+                    yield off + ya, off + yb
+
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -182,9 +237,11 @@ class DeckPlanCanvas(QWidget):
         self._plan_draw_frame(p, rect, st)
         self._plan_layout(p, rect, st)
         self._plan_draw_supports(p, rect, st)
-        self._plan_draw_deck(p, rect, st)
-        self._plan_draw_lower_members(p, rect, st)
-        self._plan_draw_support_projections(p, rect, st)
+        for sub in self._span_states(st):
+            self._plan_draw_deck(p, rect, sub)
+            self._plan_draw_lower_members(p, rect, sub)
+            self._plan_draw_support_projections(p, rect, sub)
+        self._plan_draw_pier_names(p, st)
         self._plan_draw_span_dims(p, rect, st)
         self._plan_draw_width_dims(p, rect, st)
         self._plan_draw_axis(p, rect, st)
@@ -204,7 +261,7 @@ class DeckPlanCanvas(QWidget):
         p.setFont(QFont('Microsoft JhengHei', 8.8, QFont.Weight.Bold))
         p.setPen(_OUTLINE)
         if is_full_all:
-            title = f'全橋簡單平面圖（S1～S{len(self._full_bridge_spans)}・全橋長 {fmt_num(sum(self._full_bridge_spans), 1)}m）'
+            title = self._title_text()
         else:
             title = f'橋面板平面圖（第 {m.span_index} 跨・{m.bridge_kind_label}）'
         p.drawText(QPointF(rect.left() + 10, rect.top() + 18), title)
@@ -225,6 +282,8 @@ class DeckPlanCanvas(QWidget):
             + [min(ln.x1, ln.x2) for ln in vis_exts]
         )
         pad_l = min(175.0, 118.0 + (-min_left_x) * 42.0) if min_left_x < -0.05 else 118.0
+        if self._full_lower:
+            pad_l += 44.0                   # 分段、各跨長、全橋長共三層尺寸
         has_callouts = self.overlay.show_callouts and bool(vis_anns)
         pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if has_callouts else 64.0
         pad_t = 80.0 if self._flow_dir in (FLOW_L2R, FLOW_R2L) else 52.0        # 水流方向預設在 A2 上方
@@ -266,6 +325,8 @@ class DeckPlanCanvas(QWidget):
         gy1 = span_l if (is_full_all or self._layer_mode == 'upper') else float(getattr(m, 'girder_y1_m', 0.0) or 0.0)
         if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
             gy0, gy1 = 0.0, span_l
+        if self._full_lower:
+            gy0, gy1 = self._full_range(span_l)
         deck_t, deck_b = wy(gy1), wy(gy0)
         draw_h = deck_b - deck_t
         st.deck_b, st.deck_l, st.deck_r, st.deck_t, st.draw_h = deck_b, deck_l, deck_r, deck_t, draw_h
@@ -414,7 +475,8 @@ class DeckPlanCanvas(QWidget):
                     fm = QFontMetrics(p.font())
                 p.setPen(QColor('#78350f'))
                 label_txt = d.code if fm.horizontalAdvance(d.code) <= d_rect.width() - 2 else d.code.split('-', 1)[-1]
-                if d_rect.width() >= 14 and self._focused(PART_DIAPHRAGM):
+                too_thin = self._full_lower and d_rect.height() < 5.5       # 跨數多時字會被切掉，放大後再寫
+                if d_rect.width() >= 14 and not too_thin and self._focused(PART_DIAPHRAGM):
                     p.drawText(d_rect, Qt.AlignmentFlag.AlignCenter, label_txt)
 
             # 5. 主梁（綠色縱向長條，含 1G1 / 1G2 ... 編碼）
@@ -470,6 +532,39 @@ class DeckPlanCanvas(QWidget):
                         line_w = max(fm.horizontalAdvance(ln) for ln in txt.splitlines())
                     p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, txt)
 
+    def _span_states(self, st):
+        """全橋下構逐跨繪製：每跨用自己的平面模型與里程起點；其他圖面就是原本那一張。"""
+        if not self._full_lower:
+            return [st]
+        out = []
+        for off, sl, m in zip(self._span_offsets(), self._full_bridge_spans, self._span_plans):
+            sub, (g0, g1) = SimpleNamespace(**vars(st)), self._girder_range(m, sl)
+            sub.m = m
+            if hasattr(st, 'px_of_y'):
+                sub.px_of_y = lambda y, _o=off: st.px_of_y(y + _o)
+                sub.deck_l, sub.deck_r = sorted((sub.px_of_y(g0), sub.px_of_y(g1)))
+                sub.deck_w = sub.deck_r - sub.deck_l
+            else:
+                sub.wy = lambda y, _o=off: st.wy(y + _o)
+                sub.deck_t, sub.deck_b = sub.wy(g1), sub.wy(g0)
+                sub.draw_h = sub.deck_b - sub.deck_t
+            out.append(sub)
+        return out
+
+    def _plan_draw_pier_names(self, p, st):
+        """全橋下構：各跨交界寫橋墩編號（直式在圖右、橫式在圖上方）。"""
+        if not self._full_lower:
+            return
+        p.save()
+        p.setFont(QFont('Microsoft JhengHei', 8.4, QFont.Weight.Bold))
+        p.setPen(QColor('#1e3a8a'))
+        for i, y in enumerate(self._span_offsets()[1:], 1):
+            if hasattr(st, 'px_of_y'):
+                p.drawText(QRectF(st.px_of_y(y) - 20, st.deck_t - 18, 40, 16), Qt.AlignmentFlag.AlignCenter, f'P{i}')
+            else:
+                p.drawText(QRectF(st.deck_r + 5, st.wy(y) - 9, 34, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f'P{i}')
+        p.restore()
+
     def _plan_draw_support_projections(self, p, rect, st):
         """6b. 支承投影（橋台橋座／橋墩帽梁短邊投影一半）。"""
         abut, deck_b, deck_l, deck_t, draw_w, m = st.abut, st.deck_b, st.deck_l, st.deck_t, st.draw_w, st.m
@@ -496,45 +591,28 @@ class DeckPlanCanvas(QWidget):
 
     def _plan_draw_span_dims(self, p, rect, st):
         """7. 左側縱向尺寸：全橋各跨長＋全橋長，或單跨背牆／橋座／中隔梁分段鏈＋跨長。"""
-        deck_b, deck_l, draw_h, gy0, gy1 = st.deck_b, st.deck_l, st.draw_h, st.gy0, st.gy1
+        deck_l, gy0, gy1 = st.deck_l, st.gy0, st.gy1
         is_full_all, m, span_b, span_l, span_t, wy = st.is_full_all, st.m, st.span_b, st.span_l, st.span_t, st.wy
         # 7. 既有橋梁尺寸標註（全橋簡單版標各跨長＋全橋長；單跨則左側合併背牆＋B2 與中隔梁分段鏈）
         dim_x = deck_l - 14
         if is_full_all:
             tot_all = sum(self._full_bridge_spans)
+            if self._full_lower:
+                for ya, yb in self._full_chain():
+                    if wy(ya) - wy(yb) >= 9.0:           # 太短的段（圖面縮小後）不標，避免數字重疊
+                        _arrow_v(p, dim_x, wy(yb), wy(ya), f'{int(round((yb - ya) * 100))}', _DIM, right=False,
+                                 font_size=7.4, ext_from=deck_l - 2)
+                dim_x -= 22
             acc = 0.0
             for sl_i in self._full_bridge_spans:
-                y0_p = deck_b - (acc / max(tot_all, 1e-6)) * draw_h
+                y0_p = wy(acc)
                 acc += sl_i
-                y1_p = deck_b - (acc / max(tot_all, 1e-6)) * draw_h
-                _arrow_v(p, dim_x - 22, y1_p, y0_p, f'{int(round(sl_i * 100))}', _DIM, right=False,
+                _arrow_v(p, dim_x - 22, wy(acc), y0_p, f'{int(round(sl_i * 100))}', _DIM, right=False,
                          font_size=7.4, ext_from=deck_l - 2)
             _arrow_v(p, dim_x - 66, span_t, span_b, f'全橋長 {fmt_num(tot_all, 1)}m', _DIM, right=False,
                      font_size=8.0, ext_from=deck_l - 2)
         else:
-            left_ys = [0.0, round(span_l, 4)]
-            s_cap = float(m.start_cap_m or 0.0)
-            e_cap = float(m.end_cap_m or 0.0)
-            y_s_sup = round(gy0 + s_cap, 4) if (str(m.start_support).startswith('橋台') and (gy0 + s_cap) > 0.05) else round(gy0, 4)
-            y_e_sup = round(gy1 - e_cap, 4) if (str(m.end_support).startswith('橋台') and (span_l - gy1 + e_cap) > 0.05) else round(gy1, 4)
-            if self._layer_mode != 'upper':                 # 上構不畫橋台虛線，只標跨長
-                if 0.05 < y_s_sup < span_l - 0.05:
-                    left_ys.append(y_s_sup)
-                if 0.05 < y_e_sup < span_l - 0.05:
-                    left_ys.append(y_e_sup)
-            if self._layer_mode != 'upper':
-                mid_rows: dict[float, float] = {}
-                for d in (m.diaphragms or []):
-                    if d.is_end:
-                        continue
-                    yc = round(float(d.y_center_m), 3)
-                    mid_rows[yc] = max(mid_rows.get(yc, 0.0), max(0.15, float(d.thickness_m)))
-                for yc, t_m in sorted(mid_rows.items()):
-                    ya_d = round(max(y_s_sup, yc - t_m / 2.0), 4)
-                    yb_d = round(min(y_e_sup, yc + t_m / 2.0), 4)
-                    if yb_d - ya_d > 0.02:
-                        left_ys.extend([ya_d, yb_d])
-            left_ys = sorted({y for y in left_ys if 0.0 <= y <= span_l + 1e-4})
+            left_ys = self._length_chain(m, span_l, gy0, gy1)
             has_left_in = len(left_ys) > 2
             if has_left_in:
                 for ya, yb in zip(left_ys, left_ys[1:]):
@@ -638,7 +716,9 @@ class DeckPlanCanvas(QWidget):
         self._rot_draw_frame(p, rect, st)
         self._rot_layout(p, rect, st)
         self._rot_draw_supports(p, rect, st)
-        self._rot_draw_deck(p, rect, st)
+        for sub in self._span_states(st):
+            self._rot_draw_deck(p, rect, sub)
+        self._plan_draw_pier_names(p, st)
         self._rot_draw_length_dims(p, rect, st)
         self._rot_draw_width_dims(p, rect, st)
         self._rot_draw_axis_and_flow(p, rect, st)
@@ -660,7 +740,7 @@ class DeckPlanCanvas(QWidget):
         layer_tag = '上構：路面＋護欄' if self._layer_mode == 'upper' else m.bridge_kind_label
         if is_full_all:
             p.drawText(QPointF(rect.left() + 10, rect.top() + 18),
-                       f'全橋簡單平面圖（S1～S{len(self._full_bridge_spans)}・全橋長 {fmt_num(sum(self._full_bridge_spans), 1)}m・{rot_tag}）')
+                       self._title_text(f'・{rot_tag}'))
         else:
             p.drawText(QPointF(rect.left() + 10, rect.top() + 18),
                        f'橋面板平面圖（第 {m.span_index} 跨・{layer_tag}・{rot_tag}）')
@@ -679,7 +759,7 @@ class DeckPlanCanvas(QWidget):
         pad_t = max(76.0, rect.height() * 0.40) if sides & {'auto', 'top'} else 76.0
         if self._flow_dir != FLOW_NONE:
             pad_t = max(pad_t, 84.0 if self._flow_arrow_horizontal() else 108.0)       # 橋面上方留給水流方向
-        pad_b = 88.0
+        pad_b = 106.0 if self._full_lower else 88.0
         avail_w = max(160.0, rect.width() - pad_l - pad_r)
         avail_h = max(120.0, rect.height() - pad_t - pad_b)
 
@@ -716,6 +796,8 @@ class DeckPlanCanvas(QWidget):
         gy1 = span_l if (is_full_all or self._layer_mode == 'upper') else float(getattr(m, 'girder_y1_m', 0.0) or 0.0)
         if not (0.0 <= gy0 < gy1 <= span_l + 1e-6):
             gy0, gy1 = 0.0, span_l
+        if self._full_lower:
+            gy0, gy1 = self._full_range(span_l)
         deck_l = min(px_of_y(gy0), px_of_y(gy1))
         deck_r = max(px_of_y(gy0), px_of_y(gy1))
         deck_t = span_t_px
@@ -857,51 +939,30 @@ class DeckPlanCanvas(QWidget):
 
     def _rot_draw_length_dims(self, p, rect, st):
         """橫向平面圖下側尺寸：各跨長＋全橋長，或單跨分段鏈＋跨長。"""
-        deck_b, deck_l, deck_r, deck_w, gy0, gy1 = st.deck_b, st.deck_l, st.deck_r, st.deck_w, st.gy0, st.gy1
-        is_full_all, m, px_of_y, rot270, span_l = st.is_full_all, st.m, st.px_of_y, st.rot270, st.span_l
+        deck_b, gy0, gy1 = st.deck_b, st.gy0, st.gy1
+        is_full_all, m, px_of_y, span_l = st.is_full_all, st.m, st.px_of_y, st.span_l
         span_l_px, span_r_px = st.span_l_px, st.span_r_px
         # 尺寸標註恆放「下側＋左側」：下側標註各跨長／背牆隔梁分段（內）＋全橋長／跨長（外）；左側標註構件寬（內）＋全寬（外）
         bot_y_in = deck_b + 12.0
         if is_full_all:
             tot_all = sum(self._full_bridge_spans)
+            if self._full_lower:
+                for ya, yb in self._full_chain():
+                    xa, xb = sorted((px_of_y(ya), px_of_y(yb)))
+                    if xb - xa >= 16.0:                  # 太短的段不標，避免數字重疊
+                        _arrow_h(p, xa, xb, bot_y_in, f'{int(round((yb - ya) * 100))}', _DIM, above=False,
+                                 font_size=7.4, ext_from=deck_b + 2)
+                bot_y_in += 18.0
             acc = 0.0
             for sl_i in self._full_bridge_spans:
-                if rot270:
-                    x_l = deck_l + (acc / max(tot_all, 1e-6)) * deck_w
-                    acc += sl_i
-                    x_r = deck_l + (acc / max(tot_all, 1e-6)) * deck_w
-                else:
-                    x_r = deck_r - (acc / max(tot_all, 1e-6)) * deck_w
-                    acc += sl_i
-                    x_l = deck_r - (acc / max(tot_all, 1e-6)) * deck_w
+                x_l, x_r = sorted((px_of_y(acc), px_of_y(acc + sl_i)))
+                acc += sl_i
                 _arrow_h(p, x_l, x_r, bot_y_in, f'{int(round(sl_i * 100))}', _DIM, above=False,
                          font_size=7.4, ext_from=deck_b + 2)
             _arrow_h(p, span_l_px, span_r_px, bot_y_in + 18.0, f'全橋長 {fmt_num(tot_all, 1)} m', _DIM, above=False,
                      font_size=8.2, ext_from=deck_b + 2)
         else:
-            bot_ys = [0.0, round(span_l, 4)]
-            s_cap = float(m.start_cap_m or 0.0)
-            e_cap = float(m.end_cap_m or 0.0)
-            y_s_sup = round(gy0 + s_cap, 4) if (str(m.start_support).startswith('橋台') and (gy0 + s_cap) > 0.05) else round(gy0, 4)
-            y_e_sup = round(gy1 - e_cap, 4) if (str(m.end_support).startswith('橋台') and (span_l - gy1 + e_cap) > 0.05) else round(gy1, 4)
-            if self._layer_mode != 'upper':                 # 上構不畫橋台虛線，只標跨長
-                if 0.05 < y_s_sup < span_l - 0.05:
-                    bot_ys.append(y_s_sup)
-                if 0.05 < y_e_sup < span_l - 0.05:
-                    bot_ys.append(y_e_sup)
-            if self._layer_mode != 'upper':
-                mid_rows: dict[float, float] = {}
-                for d in (m.diaphragms or []):
-                    if d.is_end:
-                        continue
-                    yc = round(float(d.y_center_m), 3)
-                    mid_rows[yc] = max(mid_rows.get(yc, 0.0), max(0.15, float(d.thickness_m)))
-                for yc, t_m in sorted(mid_rows.items()):
-                    ya_d = round(max(y_s_sup, yc - t_m / 2.0), 4)
-                    yb_d = round(min(y_e_sup, yc + t_m / 2.0), 4)
-                    if yb_d - ya_d > 0.02:
-                        bot_ys.extend([ya_d, yb_d])
-            bot_ys = sorted({y for y in bot_ys if 0.0 <= y <= span_l + 1e-4})
+            bot_ys = self._length_chain(m, span_l, gy0, gy1)
             has_bot_in = len(bot_ys) > 2
             if has_bot_in:
                 for ya, yb in zip(bot_ys, bot_ys[1:]):
@@ -944,7 +1005,7 @@ class DeckPlanCanvas(QWidget):
         p.setPen(QPen(_AXIS_RED, 1.5))
         p.setFont(QFont('Microsoft JhengHei', 7.3, QFont.Weight.Bold))
         axis_hint = '→ Y 軸(里程 A1→A2)　|　↓ X 軸(全寬)' if rot270 else '← Y 軸(里程 A1→A2)　|　↑ X 軸(全寬)'
-        p.drawText(QPointF(span_l_px, deck_b + 54), axis_hint)
+        p.drawText(QPointF(span_l_px, deck_b + (72 if self._full_lower else 54)), axis_hint)
         p.restore()
         horizontal = self._flow_arrow_horizontal()
         self._paint_flow(p, rect, QRectF(span_l_px, deck_t, draw_w, deck_b - deck_t),

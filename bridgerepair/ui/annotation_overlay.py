@@ -234,6 +234,7 @@ class InteractiveAnnotationOverlay(QObject):
         self.snap_edges_provider = None         # 非平面圖的構件邊緣線提供者 callable() -> (x_edges, y_edges)
         self._active_snap_guides: tuple[float | None, float | None] = (None, None)  # 拖曳／縮放當下吸附到的 (x, y) 導引線
         self._pick_active: bool = False         # 點選構件帶入範圍模式
+        self._span_plans: list = []             # 全橋下構：各跨的平面模型
         self._full_bridge_spans: list[float] = []  # 全橋簡單版各跨長（len>=2 時顯示全橋所有跨劣化）
 
         # 拖曳狀態
@@ -373,8 +374,36 @@ class InteractiveAnnotationOverlay(QObject):
     def set_transform(self, tf: WorldTransform | None):
         self._transform = tf
 
-    def set_full_bridge_spans(self, span_lengths: list[float] | None):
+    def set_full_bridge_spans(self, span_lengths: list[float] | None, plans=None):
         self._full_bridge_spans = [float(x) for x in (span_lengths or []) if float(x) > 0]
+        self._span_plans = list(plans or [])
+
+    @property
+    def _full_plan(self) -> bool:
+        return len(self._full_bridge_spans) >= 2 and self._view_kind in (VIEW_PLAN, 'plan_upper')
+
+    def plan_for(self, ann: DefectAnnotation):
+        """標註所屬橋跨的平面模型（全橋平面圖時各跨不同）。"""
+        i = int(ann.span_index or 1) - 1
+        return self._span_plans[i] if self._full_plan and 0 <= i < len(self._span_plans) else self._plan_model
+
+    def span_offset(self, ann: DefectAnnotation) -> float:
+        """全橋平面圖中，標註所屬橋跨的里程起點（其他圖面為 0）。"""
+        return sum(self._full_bridge_spans[:max(0, int(ann.span_index or 1) - 1)]) if self._full_plan else 0.0
+
+    def rehome(self, ann: DefectAnnotation):
+        """全橋平面圖拖到別跨時，改屬該跨並重新判讀構件。"""
+        if not self._full_plan or normalize_repair_type(ann.repair_type) == REPAIR_TYPE_CLEAN:
+            return
+        off = self.span_offset(ann)
+        mid, acc, new = ann.y + off + ann.height / 2.0, 0.0, 1
+        for new, sl in enumerate(self._full_bridge_spans, 1):
+            if mid < acc + sl or new == len(self._full_bridge_spans):
+                break
+            acc += sl
+        if new != ann.span_index:
+            ann.y, ann.span_index = round(ann.y + off - acc, 2), new
+            self._auto_component(ann, self._transform)
 
     def _ann_display_y(self, ann: DefectAnnotation) -> float:
         """全橋簡單版時將各跨劣化映射至全橋累計里程 Y；橋面清理（全橋1座）自動置中。"""
@@ -494,13 +523,14 @@ class InteractiveAnnotationOverlay(QObject):
     def _auto_component(self, ann: DefectAnnotation, tf: WorldTransform):
         """移動／縮放後依位置自動判讀構件編號（平面圖：橫隔梁／主梁／橋面板；橫斷面顯示橋台：頭尾隔梁／主梁）。"""
         if ann.view == VIEW_PLAN:
-            code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height, self._plan_part)
+            pm = self.plan_for(ann)
+            code = detect_plan_component(pm, ann.x, ann.y, ann.width, ann.height, self._plan_part)
             if code:
                 ann.component_code = code
-                refresh_abut_group(ann, self._plan_model)
+                refresh_abut_group(ann, pm)
             return
         if ann.view == 'plan_upper':
-            ann.component_code = detect_upper_component(self._plan_model, ann.x, ann.width) or ann.component_code
+            ann.component_code = detect_upper_component(self.plan_for(ann), ann.x, ann.width) or ann.component_code
             return
         if self.component_detector is not None and ann.view == self._view_kind:
             try:
@@ -896,12 +926,13 @@ class InteractiveAnnotationOverlay(QObject):
                 sel_set.add(self._selected_id)
             targets = [a for a in vis if a.id in sel_set]
             for a in targets:
+                off = self.span_offset(a)
                 ghost = mirror_annotation(
-                    a, axis=axis, axis_pos=pos,
+                    a, axis=axis, axis_pos=pos if axis == 'vertical' else pos - off,
                     ref_width_m=tf.max_x_m, ref_height_m=tf.max_y_m,
-                    new_id='_ghost', plan_model=self._plan_model,
+                    new_id='_ghost', plan_model=self.plan_for(a),
                 )
-                gr = tf.rect_to_px(ghost.x, ghost.y, ghost.width, ghost.height)
+                gr = tf.rect_to_px(ghost.x, ghost.y + off, ghost.width, ghost.height)
                 p.setBrush(_MIRROR_GHOST_FILL)
                 p.setPen(QPen(_MIRROR_GHOST_EDGE, 1.8, Qt.PenStyle.DashLine))
                 p.drawRect(gr)
@@ -916,7 +947,7 @@ class InteractiveAnnotationOverlay(QObject):
         for i in spans:
             pm = self._plan_model
             if len(self._full_bridge_spans) >= 2:
-                pm = replace(pm, span_length_m=self._full_bridge_spans[i - 1])
+                pm = self._span_plans[i - 1] if len(self._span_plans) >= i else replace(pm, span_length_m=self._full_bridge_spans[i - 1])
             out += side_notes_for_plan(self._items, i, pm)
         if self._plan_part:
             out = [a for a in out if plan_part_of(a, self._plan_parts) == self._plan_part]
@@ -958,8 +989,8 @@ class InteractiveAnnotationOverlay(QObject):
         # 缺失本體尺寸標註（cm；緊貼橫隔梁／主梁寬＝梁寬／橋緣者不重複標註，僅中間無參照物時標註）
         p.setPen(dim_pen)
         rot90 = tf.rotation_deg in (90, 270)
-        pm = self._plan_model
         for a in vis:
+            pm = self.plan_for(a)
             # 橋面清理、以「處／座」計數者（例 木本植生）不標尺寸（與 DXF 一致）
             if normalize_repair_type(a.repair_type) == REPAIR_TYPE_CLEAN or not a.needs_size_dims:
                 continue
@@ -1595,9 +1626,12 @@ class InteractiveAnnotationOverlay(QObject):
             self._drag_ann = None
             self._drag_mode = ''
             self._active_snap_guides = (None, None)
+            moved_ids = set(self._drag_multi_orig) | {changed_id}
             self._drag_multi_orig.clear()
             self._drag_moved = False
             if was_moved:
+                for a in [a for a in self._items if a.id in moved_ids]:
+                    self.rehome(a)
                 self.annotation_changed.emit(changed_id)
             self._canvas.update()
             return True
@@ -1771,45 +1805,35 @@ class InteractiveAnnotationOverlay(QObject):
         for ann in targets:
             if mods & Qt.KeyboardModifier.ControlModifier:
                 ann.width = round(max(0.10, min(max(0.10, tf.max_x_m + mx - ann.x), ann.width + dx * step)), 2)
-                ann.height = round(max(0.10, min(max(0.10, tf.max_y_m + my - ann.y), ann.height + dy * step)), 2)
+                ann.height = round(max(0.10, min(max(0.10, tf.max_y_m + my - self.span_offset(ann) - ann.y), ann.height + dy * step)), 2)
             else:
                 ann.x = round(max(-mx, min(tf.max_x_m + mx - ann.width, ann.x + dx * step)), 2)
-                ann.y = round(max(-my, min(tf.max_y_m + my - ann.height, ann.y + dy * step)), 2)
+                off = self.span_offset(ann)
+                ann.y = round(max(-my - off, min(tf.max_y_m + my - off - ann.height, ann.y + dy * step)), 2)
             self._auto_component(ann, tf)
+            self.rehome(ann)
         self.annotation_changed.emit(self._selected_id)
         self._canvas.update()
         return True
 
-    def _collect_snap_edges(self, tf: WorldTransform, exclude_ids: set[str]) -> tuple[list[float], list[float]]:
-        """收集目前圖面可供磁吸的構件邊緣（世界座標 m）：主梁／橫隔梁／護欄／橋緣／橋墩／相鄰標註。"""
+    def _collect_snap_edges(self, tf: WorldTransform, exclude_ids: set[str], base: float = 0.0) -> tuple[list[float], list[float]]:
+        """收集目前圖面可供磁吸的構件邊緣（世界座標 m）：主梁／橫隔梁／護欄／橋緣／橋墩／相鄰標註。
+
+        base＝拖曳中標註所屬橋跨的里程起點；全橋平面圖的邊緣換算成以它起算。"""
         xs: list[float] = [0.0, float(tf.max_x_m)]
-        ys: list[float] = [0.0, float(tf.max_y_m)]
+        ys: list[float] = [-base, float(tf.max_y_m) - base]
         pm = self._plan_model
-        if pm is not None and self._view_kind in (VIEW_PLAN, 'plan_upper'):
-            fw = float(getattr(pm, 'full_width_m', 0.0) or tf.max_x_m)
-            sl = float(getattr(pm, 'span_length_m', 0.0) or tf.max_y_m)
-            xs.extend([0.0, fw])
-            ys.extend([0.0, sl])
-            rw = float(getattr(pm, 'railing_width_m', 0.0) or 0.0)
-            if 0.01 < rw < fw / 2.0:
-                xs.extend([rw, fw - rw])
-            if self._view_kind == VIEW_PLAN:
-                gy0 = float(getattr(pm, 'girder_y0_m', 0.0) or 0.0)
-                gy1 = float(getattr(pm, 'girder_y1_m', sl) or sl)
-                ys.extend([gy0, gy1])
-                sc = float(getattr(pm, 'start_cap_m', 0.0) or 0.0)
-                ec = float(getattr(pm, 'end_cap_m', 0.0) or 0.0)
-                if sc > 0.01:
-                    ys.append(gy0 + sc)
-                if ec > 0.01:
-                    ys.append(gy1 - ec)
-                for g in (getattr(pm, 'girders', None) or ()):
-                    xs.extend([float(g.x_left), float(g.x_right)])
-                for jx, jw in (getattr(pm, 'joints_x', None) or ()):
-                    xs.extend([float(jx), float(jx) + float(jw)])
-                for d in (getattr(pm, 'diaphragms', None) or ()):
-                    ht = max(0.05, float(d.thickness_m or 0.2) / 2.0)
-                    ys.extend([max(gy0, float(d.y_center_m) - ht), min(gy1, float(d.y_center_m) + ht)])
+        if self._full_plan and self._span_plans:
+            acc = -base
+            for spm, sl in zip(self._span_plans, self._full_bridge_spans):
+                sx_, sy_ = self._plan_snap_edges(spm, tf)
+                xs.extend(sx_)
+                ys.extend(y + acc for y in sy_)
+                acc += sl
+        elif pm is not None and self._view_kind in (VIEW_PLAN, 'plan_upper'):
+            sx_, sy_ = self._plan_snap_edges(pm, tf)
+            xs.extend(sx_)
+            ys.extend(sy_)
         elif self.snap_edges_provider is not None:
             try:
                 pxs, pys = self.snap_edges_provider()
@@ -1820,9 +1844,40 @@ class InteractiveAnnotationOverlay(QObject):
         # 同圖面其他既有標註的四邊亦可對齊吸附
         for a in self.visible_items():
             if a.id not in exclude_ids:
+                dy = self.span_offset(a) - base
                 xs.extend([float(a.x), float(a.x + a.width)])
-                ys.extend([float(a.y), float(a.y + a.height)])
+                ys.extend([float(a.y) + dy, float(a.y + a.height) + dy])
         return sorted({round(v, 3) for v in xs}), sorted({round(v, 3) for v in ys})
+
+    def _plan_snap_edges(self, pm, tf: WorldTransform) -> tuple[list[float], list[float]]:
+        """單跨平面圖的構件邊緣（y 以該跨起算）。"""
+        xs: list[float] = []
+        ys: list[float] = []
+        fw = float(getattr(pm, 'full_width_m', 0.0) or tf.max_x_m)
+        sl = float(getattr(pm, 'span_length_m', 0.0) or tf.max_y_m)
+        xs.extend([0.0, fw])
+        ys.extend([0.0, sl])
+        rw = float(getattr(pm, 'railing_width_m', 0.0) or 0.0)
+        if 0.01 < rw < fw / 2.0:
+            xs.extend([rw, fw - rw])
+        if self._view_kind == VIEW_PLAN:
+            gy0 = float(getattr(pm, 'girder_y0_m', 0.0) or 0.0)
+            gy1 = float(getattr(pm, 'girder_y1_m', sl) or sl)
+            ys.extend([gy0, gy1])
+            sc = float(getattr(pm, 'start_cap_m', 0.0) or 0.0)
+            ec = float(getattr(pm, 'end_cap_m', 0.0) or 0.0)
+            if sc > 0.01:
+                ys.append(gy0 + sc)
+            if ec > 0.01:
+                ys.append(gy1 - ec)
+            for g in (getattr(pm, 'girders', None) or ()):
+                xs.extend([float(g.x_left), float(g.x_right)])
+            for jx, jw in (getattr(pm, 'joints_x', None) or ()):
+                xs.extend([float(jx), float(jx) + float(jw)])
+            for d in (getattr(pm, 'diaphragms', None) or ()):
+                ht = max(0.05, float(d.thickness_m or 0.2) / 2.0)
+                ys.extend([max(gy0, float(d.y_center_m) - ht), min(gy1, float(d.y_center_m) + ht)])
+        return xs, ys
 
     @staticmethod
     def _nearest_edge(val: float, edges: list[float], tol: float) -> float | None:
@@ -1863,6 +1918,8 @@ class InteractiveAnnotationOverlay(QObject):
         ox, oy, ow, oh = self._drag_orig_box
         min_sz = 0.10
         mx, my = self._outer_margin(tf)
+        off = self.span_offset(ann)             # 全橋平面圖：y 以所屬橋跨起算
+        y_lo, y_hi = -my - off, tf.max_y_m + my - off
 
         # 構件邊緣吸附（預設開啟；按住 Alt 精調 step <= 0.015 時暫停磁吸）
         use_snap = bool(self.snap_to_edges) and step > 0.015
@@ -1872,7 +1929,7 @@ class InteractiveAnnotationOverlay(QObject):
         tol_y = 0.0
         if use_snap:
             excl = set(self._drag_multi_orig.keys()) | {ann.id}
-            snap_xs, snap_ys = self._collect_snap_edges(tf, excl)
+            snap_xs, snap_ys = self._collect_snap_edges(tf, excl, off)
             px_per_x = tf.sy if tf.rotation_deg in (90, 270) else tf.sx
             px_per_y = tf.sx if tf.rotation_deg in (90, 270) else tf.sy
             tol_x = min(0.35, 10.0 / max(px_per_x, 1e-6))
@@ -1910,7 +1967,7 @@ class InteractiveAnnotationOverlay(QObject):
                 nx = snap_val(raw_x, step)
                 ny = snap_val(raw_y, step)
             nx = max(-mx, min(tf.max_x_m + mx - ow, nx))
-            ny = max(-my, min(tf.max_y_m + my - oh, ny))
+            ny = max(y_lo, min(y_hi - oh, ny))
             applied_dx = nx - ox
             applied_dy = ny - oy
             if len(self._drag_multi_orig) > 1:
@@ -1918,7 +1975,8 @@ class InteractiveAnnotationOverlay(QObject):
                     if other.id != ann.id and other.id in self._drag_multi_orig:
                         o_x, o_y = self._drag_multi_orig[other.id]
                         other.x = round(max(-mx, min(tf.max_x_m + mx - other.width, o_x + applied_dx)), 2)
-                        other.y = round(max(-my, min(tf.max_y_m + my - other.height, o_y + applied_dy)), 2)
+                        o_off = self.span_offset(other)
+                        other.y = round(max(-my - o_off, min(tf.max_y_m + my - o_off - other.height, o_y + applied_dy)), 2)
                         self._auto_component(other, tf)
         else:
             if tf.rotation_deg == 90:
@@ -1958,7 +2016,7 @@ class InteractiveAnnotationOverlay(QObject):
                     guide_y = eb
                 else:
                     ny = snap_val(raw_b, step)
-                ny = max(-my, min(top - min_sz, ny))
+                ny = max(y_lo, min(top - min_sz, ny))
                 nh = max(min_sz, round(top - ny, 2))
             if 't' in wmode:
                 raw_t = oy + oh + dy
@@ -1968,9 +2026,9 @@ class InteractiveAnnotationOverlay(QObject):
                     guide_y = et
                 else:
                     nh = snap_val(oh + dy, step)
-                nh = max(min_sz, min(max(min_sz, tf.max_y_m + my - oy), nh))
+                nh = max(min_sz, min(max(min_sz, y_hi - oy), nh))
 
-        self._active_snap_guides = (guide_x, guide_y)
+        self._active_snap_guides = (guide_x, None if guide_y is None else guide_y + off)
         ann.x = round(nx, 2)
         ann.y = round(ny, 2)
         ann.width = round(nw, 2)

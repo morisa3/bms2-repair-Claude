@@ -627,14 +627,17 @@ class AnnotationActionsMixin:
 
         self._push_undo()
         created: list[DefectAnnotation] = []
-        plan_m = self._plan_model if v == VIEW_PLAN else None
+        plan_of = self.plan_for if v == VIEW_PLAN else lambda _a: None
+        # 全橋平面圖指定水平鏡像軸：換算成以各標註所屬橋跨起算
+        pos_of = (lambda a: pos - self.plan_canvas.overlay.span_offset(a)) if axis != 'vertical' and axis_pos is not None and v in PLAN_VIEWS else lambda _a: pos
         if keep_source:
             for a in targets:
                 m_ann = mirror_annotation(
-                    a, axis=axis, axis_pos=pos, ref_width_m=ref_w, ref_height_m=ref_h,
+                    a, axis=axis, axis_pos=pos_of(a), ref_width_m=ref_w, ref_height_m=ref_h,
                     new_id=next_annotation_id(self._annotations),
-                    plan_model=plan_m,
+                    plan_model=plan_of(a),
                 )
+                self.plan_canvas.overlay.rehome(m_ann)
                 self._redetect(m_ann)
                 self._annotations.append(m_ann)
                 created.append(m_ann)
@@ -644,9 +647,10 @@ class AnnotationActionsMixin:
             repl: dict[str, DefectAnnotation] = {}
             for a in targets:
                 m_ann = mirror_annotation(
-                    a, axis=axis, axis_pos=pos, ref_width_m=ref_w, ref_height_m=ref_h,
-                    new_id=a.id, plan_model=plan_m,
+                    a, axis=axis, axis_pos=pos_of(a), ref_width_m=ref_w, ref_height_m=ref_h,
+                    new_id=a.id, plan_model=plan_of(a),
                 )
+                self.plan_canvas.overlay.rehome(m_ann)
                 self._redetect(m_ann)
                 repl[a.id] = m_ann
                 created.append(m_ann)
@@ -812,10 +816,11 @@ class AnnotationActionsMixin:
                 y=ny,
             )
             if dup.view == VIEW_PLAN:
-                code = detect_plan_component(self._plan_model, dup.x, dup.y, dup.width, dup.height, self._plan_part())
+                self.plan_canvas.overlay.rehome(dup)
+                code = detect_plan_component(self.plan_for(dup), dup.x, dup.y, dup.width, dup.height, self._plan_part())
                 if code:
                     dup.component_code = code
-                refresh_abut_group(dup, self._plan_model)
+                refresh_abut_group(dup, self.plan_for(dup))
             else:
                 dup.update_auto_side(ref_w)
                 self._redetect(dup)
@@ -1210,7 +1215,7 @@ class AnnotationActionsMixin:
             if abs(x - src.x) < 0.05 and abs(y - src.y) < 0.05:
                 x = round(max(0.0, (ref_w - w) / 2.0), 2)
                 y = round(max(0.0, (span_l - h) / 2.0), 2)
-            comp = detect_plan_component(self._plan_model, x, y, w, h, self._plan_part()) if v == VIEW_PLAN else detect_upper_component(self._plan_model, x, w)
+            comp = detect_plan_component(self.plan_for(src), x, y, w, h, self._plan_part()) if v == VIEW_PLAN else detect_upper_component(self.plan_for(src), x, w)
             side = ''
         else:
             x = round(min(max(0.0, src.x + 0.6), max(0.0, ref_w - w)), 2)
@@ -1260,7 +1265,7 @@ class AnnotationActionsMixin:
 
     # ── 點選構件：自動帶入構件範圍與面積 ────────────────────────────
 
-    def _component_shapes_for(self, view: str):
+    def _component_shapes_for(self, view: str, span: int = 0):
         from ..core.component_pick import plan_component_shapes, side_component_shapes
         if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             side = 'right' if view == VIEW_SIDE_RIGHT else 'left'
@@ -1274,7 +1279,7 @@ class AnnotationActionsMixin:
         if view in PIER_VIEWS:
             return self.pier_canvas.component_shapes()
         if view == VIEW_PLAN:
-            return plan_component_shapes(self._plan_model, self._effective_girder_height())
+            return plan_component_shapes(self.span_plan(span) if span else self._plan_model, self._effective_girder_height())
         return []
 
     def start_component_pick(self):
@@ -1310,7 +1315,13 @@ class AnnotationActionsMixin:
             tf = ov.transform() if ov is not None else None
             if tf is not None:
                 reach = (8.0 / max(tf.sx, 1e-6), 8.0 / max(tf.sy, 1e-6))
-        shp = shape_at(self._component_shapes_for(v), x, y, reach)
+        span = 0                               # 全橋平面圖：點到哪一跨就標在哪一跨
+        if v == VIEW_PLAN and self.span_box.currentData() == 0:
+            spans, span = self._span_lengths_cache, 1
+            while span < len(spans) and y >= spans[span - 1]:
+                y -= spans[span - 1]
+                span += 1
+        shp = shape_at(self._component_shapes_for(v, span), x, y, reach)
         if shp is None:
             from PySide6.QtGui import QCursor
             from PySide6.QtWidgets import QToolTip
@@ -1318,8 +1329,10 @@ class AnnotationActionsMixin:
             self.start_component_pick()        # 點空時保留點選模式，不必重按按鈕
             return
         ann = self.add_rebar_annotation(view=v, repair_type=self.ann_type_box.currentData())
+        if span:
+            ann.span_index = span
         apply_shape(ann, shp)
-        refresh_abut_group(ann, self._plan_model)
+        refresh_abut_group(ann, self.plan_for(ann))
         if v == VIEW_SECTION or v in PIER_VIEWS:
             ann.update_auto_side(self._ref_width_for_view(v))
         self._sync_overlays()
@@ -1603,12 +1616,12 @@ class AnnotationActionsMixin:
         if ann.view in PLAN_VIEWS:
             ann.x = round(self.ann_x_spin.value(), 2)
             if ann.view == VIEW_PLAN:
-                code = detect_plan_component(self._plan_model, ann.x, ann.y, ann.width, ann.height, self._plan_part())
+                code = detect_plan_component(self.plan_for(ann), ann.x, ann.y, ann.width, ann.height, self._plan_part())
                 if code:
                     ann.component_code = code
-                    refresh_abut_group(ann, self._plan_model)
+                    refresh_abut_group(ann, self.plan_for(ann))
             else:
-                ann.component_code = detect_upper_component(self._plan_model, ann.x, ann.width) or ann.component_code
+                ann.component_code = detect_upper_component(self.plan_for(ann), ann.x, ann.width) or ann.component_code
         else:
             sd = str(self.ann_side_box.currentData() or 'L')
             ann.side = sd
