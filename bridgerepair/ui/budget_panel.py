@@ -1,4 +1,4 @@
-"""預算書編制視窗：① 契約與派工、② 各橋工項、③ 派工金額；匯出預算書、假設工程 Excel 與讀回承包商核對的假設工程。
+"""預算書編制（一個工作表）：① 契約與派工、② 各橋工項、③ 派工金額；匯出預算書、假設工程 Excel 與讀回承包商核對的假設工程。
 
 計算見 core/budget/model.py，Excel 見 core/budget/workbooks.py，圖說頁見 core/budget/drawing.py。
 """
@@ -9,10 +9,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -53,14 +53,13 @@ def _spin(value: float, digits=3, top=100.0) -> QDoubleSpinBox:
     return s
 
 
-class BudgetDialog(QDialog):
-    def __init__(self, project: model.Project, bridges: list[BudgetBridge], sheet_dir: Path, out_dir: Path, title: str, *, current: str = '', parent=None):
+class BudgetPanel(QWidget):
+    exported = Signal(str)          # 匯出完成的紀錄文字
+    reload_requested = Signal()     # 放棄修改，重新讀檔
+
+    def __init__(self, project: model.Project, bridges: list[BudgetBridge], sheet_dir: Path, out_dir: Path, *, current: str = '', parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f'預算書編制：{title}')
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        self.resize(1360, 820)
         self.project, self.sheet_dir, self.out_dir = project, Path(sheet_dir), Path(out_dir)
-        self.messages: list[str] = []
         self.bridges, self.budgets, failed = [], {}, []
         for b in bridges:
             try:
@@ -74,6 +73,7 @@ class BudgetDialog(QDialog):
         self._saved = self._snapshot()
         self._filling, self._row = False, -1
         root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_contract_tab(), '① 契約與派工')
         self.tabs.addTab(self._build_items_tab(), '② 各橋工項')
@@ -88,15 +88,16 @@ class BudgetDialog(QDialog):
         self.export_list_btn = _btn('匯出假設工程 Excel', self.export_lists, '每座橋一張維修一覽表，可交承包商核對')
         self.import_list_btn = _btn('讀回假設工程 Excel…', self.import_lists, '承包商核對修改後，把數量讀回來')
         self.export_budget_btn = _btn('匯出預算書 Excel', self.export_budget)
-        self.save_btn = _btn('儲存', self.save)
+        self.save_btn = _btn('💾 儲存', self._save_clicked)
         theme.primary(self.export_budget_btn)
         for b in (self.export_list_btn, self.import_list_btn, self.export_budget_btn):
             bar.addWidget(b)
         bar.addStretch(1)
         self.sum_lbl = QLabel()
         bar.addWidget(self.sum_lbl)
+        self.revert_btn = _btn('↺ 放棄修改', self._revert, '回到上次儲存的內容')
+        bar.addWidget(self.revert_btn)
         bar.addWidget(self.save_btn)
-        bar.addWidget(_btn('關閉', self.close))
         root.addLayout(bar)
         self._fill_contract()
         self._fill_bridges()
@@ -607,7 +608,25 @@ class BudgetDialog(QDialog):
     def _snapshot(self) -> dict:
         return copy.deepcopy({'': self.project.to_dict(), **{k: b.to_dict() for k, b in self.budgets.items()}})
 
+    def select(self, key: str):
+        at = next((i for i, b in enumerate(self.bridges) if b.key == key), -1)
+        if at >= 0 and at != self._row:
+            self.bridge_table.setCurrentCell(at, 1)
+
+    def _save_clicked(self):
+        if self.save():
+            theme.show_toast(self, '✓ 已儲存')
+
+    def _revert(self):
+        if not self.dirty():
+            theme.show_toast(self, '沒有未儲存的修改', kind='info')
+        elif QMessageBox.question(self, '放棄修改', '要放棄上次儲存之後的修改嗎？') == QMessageBox.StandardButton.Yes:
+            self.reload_requested.emit()
+
     def save(self) -> bool:
+        w = QApplication.focusWidget()
+        if w is not None and w is not self and self.isAncestorOf(w):
+            w.clearFocus()              # 還在輸入中的欄位先寫入
         now = self._snapshot()
         try:
             if now[''] != self._saved['']:
@@ -639,7 +658,7 @@ class BudgetDialog(QDialog):
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, '匯出失敗', str(err))
             return None
-        self.messages.append(f'已匯出{what}（{len(self.chosen())} 座橋）→ {path}')
+        self.exported.emit(f'已匯出{what}（{len(self.chosen())} 座橋）→ {path}')
         theme.show_toast(self, f'✓ 已匯出{what}')
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
         return path
@@ -698,17 +717,3 @@ class BudgetDialog(QDialog):
                 b.direct = new.direct
         self._show_bridge(self._row)
         self._refresh_sums()
-
-    def reject(self):
-        self.close()
-
-    def closeEvent(self, event):
-        if self.dirty():
-            box = QMessageBox(QMessageBox.Icon.Question, '預算書編制', '內容有修改，要儲存嗎？', QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel, self)
-            for b, text in ((QMessageBox.StandardButton.Save, '儲存'), (QMessageBox.StandardButton.Discard, '不儲存'), (QMessageBox.StandardButton.Cancel, '取消')):
-                box.button(b).setText(text)
-            got = box.exec()
-            if got == QMessageBox.StandardButton.Cancel or got == QMessageBox.StandardButton.Save and not self.save():
-                event.ignore()
-                return
-        super().closeEvent(event)

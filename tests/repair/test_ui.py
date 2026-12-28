@@ -106,9 +106,9 @@ def test_main_window_offline(tmp_path, profile):
         assert window.site.minimumWidth() >= MIN_SITE_WIDTH
         assert window.splitter.sizes()[0] >= MIN_SITE_WIDTH
         assert len(window.bridges) == 3
-        # 確認「基本資料／位置圖」分頁已移除，只保留 3 個精簡主分頁
+        # 確認「基本資料／位置圖」分頁已移除，只保留總覽、比對、照片、預算書 4 個主分頁
         tab_titles = [window.tabs.tabText(i) for i in range(window.tabs.count())]
-        assert len(tab_titles) == 3
+        assert len(tab_titles) == 4
         assert all('基本資料' not in t for t in tab_titles)
 
         target = window.bridges[1]
@@ -651,3 +651,47 @@ def test_capture_source_choice(tmp_path, monkeypatch):
     bridge.values = {}
     with pytest.raises(GisError, match='GPS'):
         me.capture_location(bridge, tmp_path, '1', source='google')
+
+
+def test_budget_track_page(tmp_path, profile, monkeypatch):
+    from bridgerepair.core import folders, workspace
+    from bridgerepair.core.budget import model as m
+    from bridgerepair.ui.main_window import RepairWindow
+    from bridgerepair.ui.settings import Settings
+    lst = tmp_path / '115年待維修橋梁總表.xlsx'
+    make_list(lst)
+    settings = Settings(list_path=str(lst), work_root=str(tmp_path / 'work'))
+    settings.save = lambda *a, **k: None
+    window = RepairWindow(settings, profile=profile, start_url=None)
+    try:
+        for b in window.bridges:
+            f = window.folder_of(b, create=True)
+            workspace.save_meta(f, inventory_id='1', county=folders.DEFAULT_COUNTY)
+            workspace.save_basic(f, '1', {}, basic())
+        window.reload_list(quiet=True)
+        window.show()
+        sheet = window.bridges[-1].sheet
+        same = [b for b in window.bridges if b.sheet == sheet]
+        window.select_bridge(same[0])
+        window.rail_btns['budget'].click()
+        page = window.budget_page
+        assert window.tabs.currentWidget() is page and window._bridge_nav_wrap.isHidden() and window.rail_btns['budget'].isChecked()
+        assert page.sheet == sheet and page.current_row().key == same[0].key
+        window.step_bridge(-1)
+        at = page.current_row()
+        page.panel.days_spin.setValue(5)
+        window.reload_list(quiet=True)                      # 重新載入總表：先儲存，停在同一座橋
+        assert page.current_row().key == at.key and page.panel.budget.days == 5
+        page.panel.days_spin.setValue(6)
+        monkeypatch.setattr(page.panel, 'save', lambda: False)
+        window.switch_workspace_track('draw')               # 存檔失敗留在原頁
+        assert window._active_track == 'budget' and window.rail_btns['budget'].isChecked()
+        monkeypatch.undo()
+        window.switch_workspace_track('draw')
+        assert window._active_track == 'draw' and window.current.key == at.key and m.load_bridge(window.folder_of(at)).days == 6
+        window.overview_panel.budget_btn.click()
+        assert window._active_track == 'budget'
+        page.panel.days_spin.setValue(8)
+    finally:
+        window.close()
+    assert m.load_bridge(window.folder_of(at)).days == 8

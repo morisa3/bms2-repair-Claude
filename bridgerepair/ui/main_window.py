@@ -34,6 +34,7 @@ from ..core.photo_naming import position_tags
 from ..core.repair_list import BridgeRow, RepairListError
 from ..version import VERSION
 from . import icons
+from .budget_page import BudgetPage
 from .compare_view import CompareView
 from .dual_screen_dock import DualScreenComparePhotosWindow, SecondaryWindow
 from .new_list_dialog import NewListDialog
@@ -134,6 +135,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._build_overview_tab()
         self._build_compare_tab()
         self._build_own_photos_tab()
+        self._build_budget_tab()
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.site)
@@ -182,7 +184,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         row1 = QHBoxLayout()
         row1.setSpacing(6)
 
-        list_btn = QToolButton()
+        list_btn = self.list_btn = QToolButton()
         list_btn.setText('📁 總表')
         list_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         list_menu = QMenu(list_btn)
@@ -231,7 +233,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.search_box.hide()
         QShortcut(QKeySequence('Ctrl+K'), self, self.open_quick_jump)
 
-        # v3.20：採用填報助手風格四軌分段滑軌（基本資料／繪圖工作／比對資料／照片挑選），移除重複側邊欄按鈕
+        # v3.20：採用填報助手風格分段滑軌（基本資料／繪圖工作／比對資料／照片挑選／預算書編制），移除重複側邊欄按鈕
         self._active_track: str = 'basic'
         rail_wrap = QFrame()
         rail_wrap.setStyleSheet('QFrame{background:#e2e8f0; border:1px solid #cbd5e1; border-radius:8px; padding:1px;}')
@@ -244,6 +246,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             ('draw', '📐 繪圖工作', '全畫面最大化製圖區（隱藏清單、表單與重複標頭列）'),
             ('compare', '📊 比對資料', '前後期劣化比對模式（離線）'),
             ('photos', '📷 照片挑選', '自行拍攝照片瀏覽與挑選至 05.otherPic'),
+            ('budget', '📝 預算書編制', '匯入契約單價、填寫各橋維修工項與假設工程，匯出預算書與假設工程 Excel'),
         ):
             rb = QPushButton(rlbl)
             rb.setCheckable(True)
@@ -253,7 +256,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.rail_btns[rk] = rb
             rail_lay.addWidget(rb)
 
-        self.dual_screen_btn = QPushButton('📺 副螢幕：比對＋照片')
+        self.dual_screen_btn = QPushButton('📺 副螢幕')
         self.dual_screen_btn.setCheckable(True)
         self.dual_screen_btn.setStyleSheet('QPushButton{padding:2px 9px; min-width:0px; font-size:9pt;}')
         self.dual_screen_btn.setToolTip('將「比對資料」與「照片挑選」一起拆到副螢幕的同一個視窗，以上方分頁切換；再按一次收回主視窗')
@@ -457,7 +460,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
         self.overview_panel.batch_export_requested.connect(self.batch_export_dialog)
         self.overview_panel.cover_sheet_requested.connect(self.cover_sheet_dialog)
-        self.overview_panel.budget_requested.connect(self.budget_dialog)
+        self.overview_panel.budget_requested.connect(lambda: self.switch_workspace_track('budget'))
         self.overview_panel.section_diagram.layout_composer.backup_layout = self._backup_layout
         self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
@@ -519,6 +522,26 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.tabs.tabBar().hide()
         self._apply_rail_styles()
 
+    def _build_budget_tab(self):
+        self.budget_page = BudgetPage(self.folder_of)
+        self.budget_page.exported.connect(self.log)
+        self.tabs.addTab(self.budget_page, '📝 預算書編制')
+
+    def _open_budget_page(self):
+        """以清單目前的工作表開啟；清單在「全部工作表」時用目前橋梁所在的工作表。"""
+        sheet = self.overview_panel.active_sheet_name()
+        self.budget_page.open(self.bridges, sheet, self.current)
+
+    def _leave_budget_page(self) -> bool:
+        """儲存並把目前橋梁換成剛才填寫的那一座；存檔失敗時留在原頁。"""
+        if not self.budget_page.save():
+            return False
+        row = self.budget_page.current_row()
+        if row is not None and (self.current is None or row.key != self.current.key):
+            self.select_bridge(row)
+        self.schedule_dxf_check(all_bridges=True)
+        return True
+
     def _apply_rail_styles(self):
         if not hasattr(self, 'rail_btns'):
             return
@@ -546,13 +569,18 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.dual_screen_btn.setChecked(self.is_compare_detached() and self.is_own_photos_detached())
 
     def switch_workspace_track(self, track: str):
-        """四軌滑軌切換：'basic'（基本資料）／'draw'（繪圖工作）／'compare'（比對資料）／'photos'（照片挑選）。"""
-        if track not in ('basic', 'draw', 'compare', 'photos'):
+        """滑軌切換：'basic'（基本資料）／'draw'（繪圖工作）／'compare'（比對資料）／'photos'（照片挑選）／'budget'（預算書編制）。"""
+        if track not in self.rail_btns:
+            return
+        was = self._active_track
+        if (track == 'budget' != was and not self.overview_panel._confirm_discard_if_dirty()) or (was == 'budget' != track and not self._leave_budget_page()):
+            self._apply_rail_styles()
             return
         self._active_track = track
-        # v3.30 方案A：基本資料軌保留左側清單、隱藏頂部選橋器；其餘三軌隱藏清單、顯示頂部選橋器
+        # v3.30 方案A：基本資料軌保留左側清單、隱藏頂部選橋器；其餘各軌隱藏清單、顯示頂部選橋器（預算書頁有自己的橋梁清單）
         if hasattr(self, '_bridge_nav_wrap'):
-            self._bridge_nav_wrap.setVisible(track != 'basic')
+            self._bridge_nav_wrap.setVisible(track not in ('basic', 'budget'))
+            self.list_label.setVisible(track in ('basic', 'budget'))    # 顯示選橋器時讓出寬度，總表檔名看「總表」按鈕的提示
         if track in ('basic', 'draw'):
             self.tabs.setCurrentWidget(self.overview_panel)
             self.overview_panel.set_workspace_mode(track)
@@ -560,6 +588,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.tabs.setCurrentWidget(self._compare_tab_stack)
         elif track == 'photos':
             self.tabs.setCurrentWidget(self._own_tab_stack)
+        elif track == 'budget':
+            self.tabs.setCurrentWidget(self.budget_page)
+            if was != 'budget':
+                self._open_budget_page()
         self._apply_rail_styles()
 
     @staticmethod
@@ -734,6 +766,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         s = self.settings
         self.list_label.setText(Path(s.list_path).name if s.list_path else '（尚未選擇總表）')
         self.list_label.setToolTip(s.list_path or '按左側「📁 總表」新建或開啟 Excel 總表')
+        self.list_btn.setToolTip(s.list_path)
 
     def new_list(self):
         start_dir = str(Path(self.settings.list_path).parent) if self.settings.list_path else self.settings.work_root
@@ -809,7 +842,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
                     QMessageBox.warning(self, '總表', str(error))
                 self.log(str(error))
 
-        keep = self.current.key if self.current else None
+        at = (self.budget_page.current_row() if self._active_track == 'budget' else None) or self.current
+        keep = at.key if at else None
         if not keep and prefer_last and len(self.settings.last_bridge) == 2:
             keep = (self.settings.last_bridge[0], self.settings.last_bridge[1])
         self.bridge_box.blockSignals(True)
@@ -829,6 +863,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.current = None
             self.data = None
             self.show_bridge()
+        if self._active_track == 'budget' and self.budget_page.save():
+            self._open_budget_page()
 
     def reload_links(self, refresh_explorer=True):
         roots = self.settings.photo_roots()
@@ -875,6 +911,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.settings.last_bridge = [self.current.sheet, self.current.row]
             self.overview_panel.select_bridge_silently(self.current)
         self.show_bridge()
+        if self._active_track == 'budget':
+            self.budget_page.select(self.current)
 
     def _refresh_steps(self):
         """步驟條：依目前橋梁資料標示 ①②③ 完成狀態。"""
@@ -893,6 +931,9 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             btn.setToolTip(btn.toolTip().split('｜')[0] + ('｜本橋已完成' if done[key] else '｜本橋尚未完成'))
 
     def step_bridge(self, delta):
+        if self._active_track == 'budget':
+            self.budget_page.step(delta)
+            return
         if self.bridges:
             self.bridge_box.setCurrentIndex((self.bridge_box.currentIndex() + delta) % len(self.bridges))
 
@@ -1355,6 +1396,9 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
 
     # ================================================================ 關閉
     def closeEvent(self, event):
+        if not self.budget_page.save() and QMessageBox.question(self, '關閉', '預算書內容沒有存成功，仍要關閉？') != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
         if self.busy:
             self.stop_requested = True
         self._on_second_closed()

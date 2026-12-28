@@ -216,11 +216,11 @@ def test_rows_from_annotations(project):
 def test_dialog(project, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication, QMessageBox
     _app = QApplication.instance() or QApplication([])
-    from bridgerepair.ui.budget_dialog import BudgetBridge, BudgetDialog
+    from bridgerepair.ui.budget_panel import BudgetBridge, BudgetPanel
     folders_ = [_bridge(tmp_path, project, n) for n in ('01.甲橋', '02.乙橋')]
     an.save_annotations(folders_[0], [an.DefectAnnotation(id='1', view='plan', x=0, y=0, width=2, height=1.5, repair_type=an.REPAIR_TYPE_REBAR, target_no='No.1', component_code='S1')])
-    dlg = BudgetDialog(m.load_project(folders_[0].parent), [BudgetBridge(f'k{i}', n, f, '東勢鄉') for i, (n, f) in enumerate(zip(('甲橋', '乙橋'), folders_))],
-                       folders_[0].parent, tmp_path / 'out', '測試', current='k0')
+    dlg = BudgetPanel(m.load_project(folders_[0].parent), [BudgetBridge(f'k{i}', n, f, '東勢鄉') for i, (n, f) in enumerate(zip(('甲橋', '乙橋'), folders_))],
+                       folders_[0].parent, tmp_path / 'out', current='k0')
     assert dlg.tabs.currentIndex() == 1 and not dlg.dirty() and not dlg.export_budget_btn.isEnabled()
     dlg.bring_annotations()
     assert dlg.project.checked == ['k0'] and dlg.budget.direct[0].expr == '2*1.5'
@@ -249,19 +249,33 @@ def test_dialog(project, tmp_path, monkeypatch):
     dlg._collect_contract()
     assert dlg.project.cap == 10 and '超過派工上限' in dlg.warn_lbl.text()
     (folders_[1] / folders.BASIC / m.BRIDGE_FILE).write_text('{壞', encoding='utf-8')            # 損壞的檔案不列入、不覆蓋
-    bad = BudgetDialog(dlg.project, [BudgetBridge('k1', '乙橋', folders_[1])], folders_[0].parent, tmp_path, 't')
+    bad = BudgetPanel(dlg.project, [BudgetBridge('k1', '乙橋', folders_[1])], folders_[0].parent, tmp_path)
     assert not bad.bridges and bad.save() and (folders_[1] / folders.BASIC / m.BRIDGE_FILE).read_text(encoding='utf-8') == '{壞'
 
 
-def test_menu_opens_with_bridges_of_the_sheet(project, tmp_path, monkeypatch):
+def test_page_switches_sheets_and_saves(project, tmp_path):
     from types import SimpleNamespace as NS_
-    from bridgerepair.ui import budget_dialog, cad_export_actions as cea
-    f, opened, logs = _bridge(tmp_path, project), [], []
-    rows = [NS_(sheet='s', label=n, name=n[3:], values={'township': '東勢鄉'}, book='b', key=('s', i)) for i, n in enumerate(('01.甲橋', '02.未建檔'))]
-    monkeypatch.setattr(budget_dialog, 'BudgetDialog', lambda *a, **k: opened.append((a, k)) or NS_(exec=lambda: 0, messages=['已匯出']))
-    win = NS_(overview_panel=NS_(_confirm_discard_if_dirty=lambda: True, sheet_bridges=lambda: rows, sheet_title=lambda: 's'), folder_of=lambda b: f if b is rows[0] else None,
-              current=rows[0], log=logs.append, schedule_dxf_check=lambda **k: logs.append(k))
-    cea.CadExportActionsMixin.budget_dialog(win)
-    (p, bridges, sheet_dir, out, _t), k = opened[0]
-    assert p.contract.total == 500000 and [b.name for b in bridges] == ['甲橋'] and sheet_dir == f.parent and out == f.parent / '預算書' and k['current'] == 's/01.甲橋'
-    assert logs == ['已匯出', {'all_bridges': True}]
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    from bridgerepair.ui.budget_page import BudgetPage
+    fs = {('s', 1): _bridge(tmp_path, project), ('s', 2): _bridge(tmp_path, project, '02.乙橋')}
+    rows = [NS_(sheet=a, label=f'0{i}.{n}', name=n, values={'township': '東勢鄉'}, book='b', key=(a, i)) for a, i, n in (('s', 1, '甲橋'), ('s', 2, '乙橋'), ('空表', 3, '丙橋'))]
+    page = BudgetPage(lambda b: fs.get(b.key))
+    page.open(rows, 's', rows[1])
+    first = page.panel
+    assert first.project.contract.total == 500000 and first.budget.place == '東勢鄉' and first.out_dir == fs['s', 1].parent / '預算書'
+    assert page.current_row() is rows[1] and [page.sheet_box.itemText(i) for i in range(2)] == ['s', '空表']
+    page.step(1)
+    assert page.current_row() is rows[0]
+    page.select(rows[1])
+    first.tabs.setCurrentIndex(2)
+    first.days_spin.setValue(7)
+    first.reload_requested.emit()                               # 放棄修改：回到檔案內容，停在同一座橋與分頁
+    assert page.panel is not first and page.panel.budget.days == 0 and page.current_row() is rows[1] and page.panel.tabs.currentIndex() == 2
+    page.panel.days_spin.setValue(3)
+    page.sheet_box.setCurrentText('空表')                       # 換工作表自動儲存
+    page._pick_sheet()
+    assert page.panel is None and '請先建檔' in page.message.text() and page.current_row() is None and page.save()
+    assert m.load_bridge(fs['s', 2]).days == 3
+    page.open([], '', None)
+    assert page.panel is None and '開啟' in page.message.text()

@@ -408,38 +408,6 @@ class CadExportActionsMixin:
             self.log(f'已匯出封面與圖目錄（{len(dlg.chosen())} 座橋）→ {dlg.exported}')
             theme.show_toast(self, '✓ 已匯出封面與圖目錄', kind='success')
 
-    # ------------------------------------------------------------ 預算書編制
-    def budget_dialog(self):
-        """目前工作表的契約單價、各橋工項、派工金額與 Excel 匯出。"""
-        from ..core.budget import model
-        from .budget_dialog import BudgetDialog, BudgetBridge
-        panel = self.overview_panel
-        if not panel._confirm_discard_if_dirty():
-            return
-        found = [(b, self.folder_of(b)) for b in panel.sheet_bridges()]
-        ready = [BudgetBridge(f'{b.sheet}/{b.label}', b.name, f, str(b.values.get('township') or '')) for b, f in found if f is not None]
-        if not ready:
-            QMessageBox.information(self, '預算書編制', '目前工作表沒有已建檔的橋梁，請先建檔。')
-            return
-        dirs = {b.folder.parent for b in ready}
-        if len(dirs) > 1:
-            QMessageBox.information(self, '預算書編制', '契約單價依工作表分開設定，請先在清單上方選擇單一工作表。')
-            return
-        sheet_dir = ready[0].folder.parent
-        first = next(b for b, f in found if f is not None)
-        repair = workspace.repair_root_for(first.book, first.sheet)
-        out = (Path(repair) if repair and Path(repair).is_dir() else sheet_dir) / '預算書'
-        try:
-            project = model.load_project(sheet_dir)
-        except (OSError, ValueError, TypeError, KeyError) as err:
-            QMessageBox.warning(self, '預算書編制', f'無法讀取「{sheet_dir / model.PROJECT_FILE}」，為避免蓋掉原資料，先不開啟。\n{err}')
-            return
-        dlg = BudgetDialog(project, ready, sheet_dir, out, panel.sheet_title(), current=f'{self.current.sheet}/{self.current.label}' if self.current else '', parent=self)
-        dlg.exec()
-        for text in dlg.messages:
-            self.log(text)
-        self.schedule_dxf_check(all_bridges=True)
-
     # ------------------------------------------------------------ 批次重新匯出
     def batch_export_dialog(self):
         """挑選目前工作表的橋梁，依各橋存好的標註與排版一次重新匯出。"""
