@@ -20,7 +20,7 @@ from .cad.package import _write_scr_text
 from .cad.primitives import _lisp_str, _rect, _setup_doc, _wc_escape, default_sheet_no
 from .folders import atomic_write_json
 from .section import parse_span_distribution
-from .sheet_layout import SheetLayoutPlan, load_sheet_layout, page_code
+from .sheet_layout import SheetLayoutPlan, load_sheet_layout, page_code, text_w
 from .summary import site_cad
 
 STATE_FILE = '封面與圖目錄.json'
@@ -243,16 +243,12 @@ class CoverSheets(SheetLayoutPlan):
         return round(x + CORNER[0], 4), round(y + CORNER[1], 4)
 
 
-def _est_w(text: str, h: float) -> float:
-    return sum(1.0 if ord(c) > 0x2E7F else 0.55 for c in text) * h
-
-
 def _put(msp, text, x, y, h, *, layer='0', color=1, align=Al.MIDDLE_CENTER, room: float = 0.0):
     """單行文字；room＝可用寬度，太長時縮窄字寬（不低於 0.55）。"""
     if not text:
         return
     e = msp.add_text(text, height=h, dxfattribs={'layer': layer, 'color': color, 'style': TEXT_STYLE})
-    w = _est_w(text, h)
+    w = text_w(text, h)
     if room and w > room:
         e.dxf.width = round(max(0.55, room / w), 3)
     e.set_placement((x, y), align=align)
@@ -309,7 +305,7 @@ def _split_cover(rows: list[CoverRow]) -> tuple[list[list[CoverRow]], float]:
 
 def _catalog_list(msp, items, x: float, y: float, h: float, room: float, ox: float, oy: float) -> float:
     """圖號、圖名兩欄；回傳最後一行下緣。"""
-    tab = max((sum(1.0 if ord(c) > 0x2E7F else 0.62 for c in n) for n, _t in items), default=0.0) * h + 1.5 * h
+    tab = max((text_w(n, h) for n, _t in items), default=0.0) + 1.5 * h
     for i, (no, name) in enumerate(items):
         cy = y - h * (0.5 + 5 / 3 * i)
         _put(msp, no, ox + x, oy + cy, h, layer='1', align=Al.MIDDLE_LEFT)

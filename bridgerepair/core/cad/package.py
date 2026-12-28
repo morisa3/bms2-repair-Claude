@@ -17,6 +17,7 @@ from ..sheet_layout import (
     SheetLayoutPlan,
     mtext_height,
     page_code,
+    text_w,
 )
 from ..workspace import BridgeData
 
@@ -152,14 +153,12 @@ def _mtext_box_model(ent) -> tuple[float, float, float, float] | None:
             return None
         ins = ent.dxf.insert
         ch = float(ent.dxf.char_height or 0.45)
-        w = float(ent.dxf.width or 0.0)
-        if w <= 0.05:
-            # 單行或未指定寬度時，取最長段估算寬度
-            w = max(ch, max(
-                sum((1.0 if (ord(c) > 0x2E7F or '\uff00' <= c <= '\uffef') else 0.55) for c in line) * ch
-                for line in plain.split('\n')
-            ))
-        h = mtext_height(plain, ch, w)
+        limit = float(ent.dxf.width or 0.0)
+        # 取最長一行的實際字寬；文字框寬度只決定 CAD 是否折行，框內留白不算圖面內容
+        w = max(ch, max(text_w(line.rstrip(), ch) for line in plain.split('\n')))
+        if limit > 0.05:
+            w = min(w, limit)
+        h = mtext_height(plain, ch, limit if limit > 0.05 else 1e9)
         ap = int(getattr(ent.dxf, 'attachment_point', 1) or 1)
         x0 = ins.x - (w / 2.0 if ap in (2, 5, 8) else (w if ap in (3, 6, 9) else 0.0))
         y1 = ins.y + (h / 2.0 if ap in (4, 5, 6) else (h if ap in (7, 8, 9) else 0.0))

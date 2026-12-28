@@ -70,7 +70,7 @@ from ..sheet_layout import (
 from ..leader_layout import local_dims_pos
 from .constants import STRUCT_LAYER
 from .primitives import _add_mtext, _add_text, _clip_seg_x, _cm, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_vdim, _hbreak, _rect, _rect_cut, _vbreak, _wrap_cjk_text
-from ..sheet_layout import _char_w
+from ..sheet_layout import _char_w, text_w
 from .callouts import _draw_annotations_in_view
 from . import _state
 
@@ -1386,7 +1386,7 @@ def _draw_side_tags(msp, tags, boxes, k: float, x_lo: float, x_hi: float):
         dx = (x + w, x + w + 1.2 * k) if right else (x - 1.2 * k, x)       # 高度尺寸線與數字
         blocked.append((dx[0], y + h / 2.0 - 0.2 * k, dx[1], y + h / 2.0 + 0.2 * k))
     for x, y, w, h, txt in tags:
-        half = 0.5 * th * sum(1.0 if ord(ch) > 255 else 0.75 for ch in txt)
+        half = 0.5 * text_w(txt, th)
         cx = max(x_lo + half, min(x + w / 2.0, x_hi - half))
         base = y + h + gap
         while hits := [b[3] for b in blocked if cx - half < b[2] and cx + half > b[0] and base < b[3] and base + th > b[1]]:

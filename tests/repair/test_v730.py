@@ -64,7 +64,7 @@ def test_everything_fits_without_overlap(n):
     assert all(seen.count(f'S-{i}') == 1 and seen.count(f'S-{i}~S-{i}a') == 1 for i in range(1, n + 1))
     boxes = []
     for e in doc.modelspace().query('TEXT'):
-        p, h, w = e.dxf.align_point if e.dxf.hasattr('align_point') else e.dxf.insert, e.dxf.height, cs._est_w(e.dxf.text, e.dxf.height) * e.dxf.width
+        p, h, w = e.dxf.align_point if e.dxf.hasattr('align_point') else e.dxf.insert, e.dxf.height, cs.text_w(e.dxf.text, e.dxf.height) * e.dxf.width
         x0 = p.x - w / 2 if e.dxf.halign in (1, 4) else p.x
         y0 = p.y - h / 2 if e.dxf.valign == 2 or e.dxf.halign == 4 else p.y
         boxes.append((x0, y0, x0 + w, y0 + h, e.dxf.text))

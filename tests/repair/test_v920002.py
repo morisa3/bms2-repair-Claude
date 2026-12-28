@@ -111,3 +111,29 @@ def test_confirming_the_generated_note_does_not_freeze_it():
     c.apply_notes('說明:\n  1.自訂')
     assert c.plan().general_note == '說明:\n  1.自訂'
     c.deleteLater()
+
+
+def test_overflow_check_measures_the_text_not_its_box():
+    import ezdxf
+    from bridgerepair.core.cad.package import _mtext_box_model
+    from bridgerepair.core.cad.primitives import _add_mtext, _setup_doc
+    doc = ezdxf.new('R2010')
+    _setup_doc(doc)
+    cap = '%%UNo.3 3G3鋼筋外露01'
+    x0, _y0, x1, _y1 = _mtext_box_model(_add_mtext(doc.modelspace(), cap, 0, 0, 0.6, width=16.5, attachment_point=1))
+    assert x0 == 0 and x1 == pytest.approx(cad_w(cap[3:], 0.6))
+    long = _mtext_box_model(_add_mtext(doc.modelspace(), '鋼' * 40, 0, 0, 0.6, width=16.5, attachment_point=1))
+    assert long[2] == 16.5 and long[3] - long[1] > 1.2
+
+
+@pytest.mark.parametrize('cap,bad', [('%%UNo.3 3G3鋼筋外露01', False), ('%%U' + '鋼' * 24, True)])
+def test_caption_in_the_last_photo_column(cap, bad):
+    import ezdxf
+    from bridgerepair.core.cad.package import audit_dxf_page_overflows
+    from bridgerepair.core.cad.primitives import _add_mtext, _setup_doc
+    lay = sl.build_default_layout(full_width_m=8.5, span_length_m=15)
+    ox, oy = lay.model_origin_of_page(0)
+    doc = ezdxf.new('R2010')
+    _setup_doc(doc)
+    _add_mtext(doc.modelspace(), cap, ox + lay.draw_rect[2] - 15.0, oy + 30, 0.6, width=16.5, attachment_point=1)      # 照片框寬 15，貼齊黃框右緣
+    assert [h['reason'] for h in audit_dxf_page_overflows(doc, lay, 0)] == (['超出黃框右緣'] if bad else [])
