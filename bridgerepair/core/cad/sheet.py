@@ -1096,7 +1096,6 @@ class _SheetBuilder:
         """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2… 的正面與背面）。"""
         active_plan, anns, block_name, ext_lines = self.active_plan, self.anns, self.block_name, self.ext_lines
         flow_dir, k, msp, pier = self.flow_dir, self.k, self.msp, self.pier
-        girders = [(float(g.get('center_x_m') or 0.0), str(g['label'])) for g in self.sec.flat_girders_cad() if g.get('label')]
         scale, span_count = self.scale, self.span_count
         if pier is not None:
             pier_blocks = [b for kd in PIER_KINDS for b in active_plan.blocks_of(kd) if b.visible and b.ref_no < span_count]
@@ -1108,13 +1107,16 @@ class _SheetBuilder:
                 self._own(blk_pier)
                 bx, by = active_plan.block_model_origin(blk_pier)
                 back = blk_pier.kind == BLOCK_PIER_BACK
-                tags = end_diaphragm_tags(self._plan_of(pier_face_info(blk_pier.ref_no, back, span_count)[0]), at_start=back)
+                pm = self._plan_of(pier_face_info(blk_pier.ref_no, back, span_count)[0])
+                ends = [d for d in pm.diaphragms if d.is_end and (d.y_ratio <= 0.5) == back]
+                upper = {'sec': self.sec, 'diaphragm_h': float(ends[0].height_m) if ends else -1.0,
+                         'cant_diaphs': end_cantilever_diaphragms(pm, at_start=back), 'diaphragm_tags': end_diaphragm_tags(pm, at_start=back)}
                 self._place_scaled(
                     f'{block_name}-PIER_P{blk_pier.ref_no}{"B" if blk_pier.kind == BLOCK_PIER_BACK else ""}{self._gid(blk_pier)}', blk_pier, bx + 1.2 * k, by + 1.4 * k,
-                    lambda target, ox, oy, kk, _b=blk_pier, _t=tags: _draw_pier_elevation(
+                    lambda target, ox, oy, kk, _b=blk_pier, _u=upper: _draw_pier_elevation(
                         target, pier, ox, oy, self._anns_for(_b), scale=self._tag_scale(_b), k=kk,
-                        pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, girders=girders, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
-                        diaphragm_tags=_t,
+                        pier_no=_b.ref_no, back=_b.kind == BLOCK_PIER_BACK, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines,
+                        **_u,
                     ),
                 )
 

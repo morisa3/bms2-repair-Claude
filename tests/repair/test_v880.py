@@ -100,12 +100,13 @@ def test_pier_side_dims_aligned():
 
 @pytest.mark.parametrize('back', [False, True])
 def test_pier_shows_diaphragm_codes(sd, back):  # noqa: F811
-    from bridgerepair.core.cad.page_check import collect_pages
+    from bridgerepair.core.cad.page_check import collect_pages, owner_at
     kind = sl.BLOCK_PIER_BACK if back else sl.BLOCK_PIER
     lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='圖', x=6, y=10, width=24, height=14, ref=1)]
     doc, act = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=[], layout_plan=lay)
-    rows = [(e.get_placement()[1].x, e.dxf.text) for e in doc.modelspace().query('TEXT') if e.dxf.layer == '1' and e.dxf.text[1:2] in 'DG']
+    rows = [(e.get_placement()[1].x, e.dxf.text) for i, e in enumerate(doc.modelspace())
+            if owner_at(i)[0] == 's' and e.dxftype() == 'TEXT' and e.dxf.text[1:2] in ('D', 'G')]
     tags = [t for _x, t in sorted(rows) if t[1] == 'D']
     assert len(tags) >= 3 and {t[0] for t in tags} == {'2' if back else '1'}                 # 正面＝前一跨、背面＝後一跨
     order = [t for t in tags if '-S' not in t]

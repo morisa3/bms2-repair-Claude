@@ -1222,7 +1222,7 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
         return (round((max(1.4, 0.35 * clr + 0.6) + 2.6) * DETAIL_MAG + 6.5 * k, 2),
                 round((clr + 0.6 + gh + 0.4) * DETAIL_MAG + 4.6 * k, 2))
     if kind in PIER_KINDS:
-        return round(fw + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + 3.6 * k, 2)
+        return round(fw + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + gh + 0.4 + 3.6 * k, 2)      # 含上部結構
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
         return round(sl + 3.4 * k, 2), round(max(3.2, total_elev_h + 1.2) + 3.8 * k, 2)
     if kind == BLOCK_LOCATION:

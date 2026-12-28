@@ -41,7 +41,7 @@ from ..abutment import (
 )
 from ..local_detail import DetailDrawing, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_face_info, pier_side_af_spans, pier_side_half, side_view_face
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_face_info, pier_face_name, pier_label_room, pier_side_af_spans, pier_side_half, side_view_face
 from ..section import (
     girder_pci_spec,
     pci_end_edge,
@@ -213,7 +213,8 @@ _railing_detail_metrics = railing_detail_metrics
 
 def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: float, g_h: float,
                          t_haunch: float, pci_spec: dict | None,
-                         steel_spec: dict | None = None, box_spec: dict | None = None, at_end: bool = False):
+                         steel_spec: dict | None = None, box_spec: dict | None = None, at_end: bool = False,
+                         left_haunch: bool = True, right_haunch: bool = True):
     """at_end：梁端斷面（橋台處；預力 I 梁為端塊，腹板加厚）。"""
     if kind == KIND_PCI:
         spec = dict(pci_spec or PCI_TYPES['Type II'])
@@ -222,14 +223,9 @@ def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: floa
     elif kind == KIND_T_GIRDER and t_haunch > 0.02:
         hw = g_w / 2.0
         hh = min(t_haunch, g_h * 0.45)
-        pts = [
-            (cx - hw - hh, deck_bot_y),
-            (cx + hw + hh, deck_bot_y),
-            (cx + hw, deck_bot_y - hh),
-            (cx + hw, deck_bot_y - g_h),
-            (cx - hw, deck_bot_y - g_h),
-            (cx - hw, deck_bot_y - hh),
-        ]
+        pts = [(cx + hw + hh, deck_bot_y), (cx + hw, deck_bot_y - hh)] if right_haunch else [(cx + hw, deck_bot_y)]
+        pts += [(cx + hw, deck_bot_y - g_h), (cx - hw, deck_bot_y - g_h)]
+        pts += [(cx - hw, deck_bot_y - hh), (cx - hw - hh, deck_bot_y)] if left_haunch else [(cx - hw, deck_bot_y)]
         msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '2'})
     elif kind == KIND_STEEL_I:
         hw = g_w / 2.0
@@ -268,6 +264,91 @@ def _draw_one_girder_dxf(msp, kind: str, cx: float, deck_bot_y: float, g_w: floa
             ], close=True, dxfattribs={'layer': STRUCT_LAYER})
     else:
         _rect(msp, cx - g_w / 2.0, deck_bot_y - g_h, g_w, g_h, layer=STRUCT_LAYER)
+
+
+def section_girder_height(sec: SectionModel) -> float:
+    """繪圖用的主梁高（實心板梁＝0，未填＝0.90，擴建斷面取最高）。"""
+    if sec.is_widened and sec.segments:
+        return max([s.girder_height for s in sec.segments if s.girder_height > 0], default=0.90)
+    return 0.0 if sec.is_slab_like else (sec.girder_height if sec.girder_height > 0 else 0.90)
+
+
+def _draw_deck_and_girders(msp, sec: SectionModel, ox: float, deck_top_y: float, deck_t: float, g_h: float, *,
+                           at_end: bool = False, x_max: float | None = None):
+    """橋面板與主梁斷面（橫斷面、橋台與橋墩立面圖共用）；x_max＝垂直截斷線，右側不畫。"""
+    slabs = [(s.x_offset, s.width, s.deck_thickness if s.deck_thickness > 0 else deck_t) for s in sec.segments] \
+        if sec.is_widened and sec.segments else [(0.0, max(2.0, float(sec.full_width or 8.5)), deck_t)]
+    for x, w, t in slabs:
+        if x_max is None:
+            _rect(msp, ox + x, deck_top_y - t, w, t, layer=STRUCT_LAYER)
+        else:
+            _rect_cut(msp, ox + x, deck_top_y - t, w, t, x_max=x_max, layer=STRUCT_LAYER)
+    if g_h <= 0:
+        return
+    segs = {s.index: s for s in sec.segments} if sec.is_widened else {}
+    for g in sec.flat_girders_cad():
+        m = segs.get(g.get('segment'), sec)
+        t = m.deck_thickness if m.deck_thickness > 0 else deck_t
+        gw, gh = m.girder_width if m.girder_width > 0 else 0.35, m.girder_height if m.girder_height > 0 else g_h
+        cx = ox + float(g.get('center_x_m', 0.0))
+        if x_max is None or cx + gw / 2.0 <= x_max:
+            _draw_one_girder_dxf(msp, m.kind, cx, deck_top_y - t, gw, gh, m.t_haunch_height, m.pci_spec,
+                                 steel_spec=getattr(m, 'steel_spec', None), box_spec=getattr(m, 'box_spec', None), at_end=at_end,
+                                 left_haunch=g.get('left_haunch', True), right_haunch=g.get('right_haunch', True))
+
+
+def _clip_right(pts, x_max: float | None):
+    """多邊形只留 x ≤ x_max 的部分。"""
+    if x_max is None:
+        return pts
+    out = []
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]):
+        if x0 <= x_max:
+            out.append((x0, y0))
+        if (x0 <= x_max) != (x1 <= x_max):
+            out.append((x_max, y0 + (y1 - y0) * (x_max - x0) / (x1 - x0)))
+    return out
+
+
+def _draw_end_diaphragms(msp, sec: SectionModel, ox: float, deck_bot_y: float, g_h: float, diaphragm_h: float,
+                         cant_diaphs=None, x_max: float | None = None) -> float:
+    """頭尾橫隔梁：梁間（預力 I 梁底切齊下翼板頂）與懸臂端梯形；回傳隔梁高（0＝沒有）。"""
+    if diaphragm_h < 0 or g_h <= 0:
+        return 0.0
+    girders = sorted(sec.flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
+    d_h, polys = min(g_h, diaphragm_h if diaphragm_h > 0 else g_h), []
+    for gl, gr in zip(girders[:-1], girders[1:]):
+        if gl.get('segment') != gr.get('segment'):
+            continue
+        left, right = _diaphragm_edge(sec, gl, g_h, d_h), _diaphragm_edge(sec, gr, g_h, d_h)
+        xl, xr = ox + float(gl['center_x_m']), ox + float(gr['center_x_m'])
+        if (xr - right[-1][0]) - (xl + left[-1][0]) > 0.05:
+            polys.append([(xl + x, deck_bot_y - y) for x, y in left] + [(xr - x, deck_bot_y - y) for x, y in reversed(right)])
+    for d in cant_diaphs or []:
+        xg, xt = (d.x1, d.x0) if d.tip_at_left else (d.x0, d.x1)
+        tp = max(0.0, min(d_h, float(d.tip_m)))
+        polys.append([(ox + xg, deck_bot_y), (ox + xt, deck_bot_y), (ox + xt, deck_bot_y - tp), (ox + xg, deck_bot_y - d_h)])
+    for pts in polys:
+        pts = _clip_right(pts, x_max)
+        if len(pts) > 2:
+            msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '3'})
+    return d_h if len(girders) >= 2 or cant_diaphs else 0.0
+
+
+def _draw_diaphragm_codes(msp, sec: SectionModel, tags, ox: float, deck_bot_y: float, d_h: float, k: float, x_max: float | None = None):
+    """頭尾橫隔梁編號 [(x0, x1, code)]，置中於梁間可見範圍。"""
+    g_spans = [(float(g['center_x_m']) - float(g.get('width_m') or 0.35) / 2.0,
+                float(g['center_x_m']) + float(g.get('width_m') or 0.35) / 2.0) for g in sec.flat_girders_cad()]
+    for x0, x1, code in tags or []:
+        lo, hi = min(x0, x1), max(x0, x1)
+        for gl, gr in g_spans:
+            if gl <= lo < gr:
+                lo = gr
+            if gl < hi <= gr:
+                hi = gl
+        x = ox + (lo + hi) / 2.0
+        if x_max is None or x < x_max - 0.3 * k:
+            _add_text(msp, str(code), x, deck_bot_y - d_h / 2.0, 0.22 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
 
 
 def _draw_box_culvert_section(msp, sec: SectionModel, ox: float, oy: float, anns, *, scale: int, k: float,
@@ -360,11 +441,7 @@ def _draw_cross_section(
     rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if show_railing else 0.0
     rail_w = sec.railing_width if sec.railing_width >= 0.12 else 0.35
 
-    g_h = 0.0 if sec.is_slab_like else (sec.girder_height if sec.girder_height > 0 else 0.90)
-    if sec.is_widened and sec.segments:
-        ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
-        g_h = max(ghs) if ghs else 0.90
-
+    g_h = section_girder_height(sec)
     deck_bot_y = oy + g_h
     deck_top_y = deck_bot_y + deck_t
     top_y = deck_top_y + rail_h
@@ -375,31 +452,11 @@ def _draw_cross_section(
         _rect(msp, ox + full_w - rail_w, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
 
     # 橋面板與主梁
+    _draw_deck_and_girders(msp, sec, ox, deck_top_y, deck_t, g_h, at_end=abut is not None)
     if sec.is_widened and sec.segments:
-        for seg in sec.segments:
-            st = seg.deck_thickness if seg.deck_thickness > 0 else deck_t
-            sx = ox + seg.x_offset
-            _rect(msp, sx, deck_top_y - st, seg.width, st, layer=STRUCT_LAYER)
-            if seg.kind != KIND_SOLID_SLAB and seg.girder_count > 0:
-                sgh = seg.girder_height if seg.girder_height > 0 else g_h
-                sgw = seg.girder_width if seg.girder_width > 0 else 0.35
-                for gi in range(seg.girder_count):
-                    cx = sx + seg.left_cantilever + sgw / 2.0 + gi * (sgw + seg.inner_slab_width)
-                    _draw_one_girder_dxf(msp, seg.kind, cx, deck_top_y - st, sgw, sgh, seg.t_haunch_height, seg.pci_spec,
-                                         at_end=abut is not None)
         for j in sec.joint_positions_cad():
             jx = ox + float(j['x_start_m']) + float(j['width_m']) / 2.0
             msp.add_line((jx, oy - 0.3), (jx, top_y + 0.3), dxfattribs={'layer': '4', 'linetype': 'DASHED'})
-    else:
-        _rect(msp, ox, deck_bot_y, full_w, deck_t, layer=STRUCT_LAYER)
-        if sec.kind != KIND_SOLID_SLAB and sec.girder_count > 0:
-            gw = sec.girder_width if sec.girder_width > 0 else 0.35
-            for g in sec.flat_girders_cad():
-                cx = ox + float(g.get('center_x_m', 0.0))
-                _draw_one_girder_dxf(
-                    msp, sec.kind, cx, deck_bot_y, gw, g_h, sec.t_haunch_height, sec.pci_spec,
-                    steel_spec=sec.steel_spec, box_spec=sec.box_spec, at_end=abut is not None,
-                )
 
     below = 0.0
     if abut is not None:
@@ -408,18 +465,7 @@ def _draw_cross_section(
                                            cant_diaphs=cant_diaphs)
         if diaphragm_tags and diaphragm_h >= 0 and g_h > 0:
             # 依 A1／A2 標示頭尾橫隔梁編號（置中於梁間可見範圍）
-            d_c = min(g_h, diaphragm_h if diaphragm_h > 0 else g_h)
-            g_spans = [(float(g['center_x_m']) - float(g.get('width_m') or 0.35) / 2.0,
-                        float(g['center_x_m']) + float(g.get('width_m') or 0.35) / 2.0) for g in sec.flat_girders_cad()]
-            for x0, x1, code in diaphragm_tags:
-                lo, hi = min(x0, x1), max(x0, x1)
-                for gl, gr in g_spans:
-                    if gl <= lo < gr:
-                        lo = gr
-                    if gl < hi <= gr:
-                        hi = gl
-                _add_text(msp, str(code), ox + (lo + hi) / 2.0, deck_bot_y - d_c / 2.0, 0.22 * k, layer='TEXT',
-                          align=TextEntityAlignment.MIDDLE_CENTER)
+            _draw_diaphragm_codes(msp, sec, diaphragm_tags, ox, deck_bot_y, min(g_h, diaphragm_h if diaphragm_h > 0 else g_h), k)
 
         # 平面圖端隔梁缺失的 90° 轉折（A1 看到背面、A2 看到正面）
         for ann_w, face, wrap_h, poly in end_diaphragm_wrap_shapes(
@@ -525,28 +571,7 @@ def _draw_abutment_section_dxf(msp, sec: SectionModel, abut: AbutmentModel, ox: 
               0.45 * k, layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
 
     girders = sorted(sec.flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
-    # 頭尾橫隔梁（梁間，預力 I 梁底切齊下翼板頂）
-    if diaphragm_h >= 0 and len(girders) >= 2 and g_h > 0:
-        d_h = min(g_h, diaphragm_h if diaphragm_h > 0 else g_h)
-        for gl, gr in zip(girders[:-1], girders[1:]):
-            if gl.get('segment') != gr.get('segment'):
-                continue
-            left, right = _diaphragm_edge(sec, gl, g_h, d_h), _diaphragm_edge(sec, gr, g_h, d_h)
-            xl, xr = ox + float(gl['center_x_m']), ox + float(gr['center_x_m'])
-            if (xr - right[-1][0]) - (xl + left[-1][0]) > 0.05:
-                msp.add_lwpolyline([(xl + x, deck_bot_y - y) for x, y in left]
-                                   + [(xr - x, deck_bot_y - y) for x, y in reversed(right)],
-                                   close=True, dxfattribs={'layer': '3'})
-    else:
-        d_h = 0.0
-    if diaphragm_h >= 0 and g_h > 0 and cant_diaphs:
-        d_c = min(g_h, diaphragm_h if diaphragm_h > 0 else g_h)
-        for d in cant_diaphs:
-            xg, xt = (d.x1, d.x0) if d.tip_at_left else (d.x0, d.x1)
-            tp = max(0.0, min(d_c, float(d.tip_m)))
-            pts = [(ox + xg, deck_bot_y), (ox + xt, deck_bot_y), (ox + xt, deck_bot_y - tp), (ox + xg, deck_bot_y - d_c)]
-            msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '3'})
-        d_h = max(d_h, d_c)
+    d_h = _draw_end_diaphragms(msp, sec, ox, deck_bot_y, g_h, diaphragm_h, cant_diaphs)
     # 支承（預力 I 梁＝下翼板寬）
     if abut.bearing_h > 0:
         for g in girders:
@@ -940,13 +965,20 @@ def _draw_pier_elevation(
     title: str = '',
     flow_direction: str = FLOW_NONE,
     ext_lines: list[ExtensionLine] | None = None,
-    girders: list[tuple[float, str]] | None = None,
+    sec: SectionModel | None = None,
+    diaphragm_h: float = -1.0,
+    cant_diaphs=None,
     diaphragm_tags: list[tuple[float, float, str]] | None = None,
 ) -> tuple[float, float]:
     """繪製橋墩立面圖（僅多跨橋梁呼叫；左下角原點 ox, oy；pier_no＝P 編號；back＝背面，左右對調）。"""
+    fw = pier.full_width_m
+    upper = sec.end_view(pier_face_info(pier_no, back, pier.pier_count + 1)[0], mirrored=back) if sec is not None and not sec.is_culvert else None
+    g_h, cants, tags = section_girder_height(sec) if upper is not None else 0.0, list(cant_diaphs or []), list(diaphragm_tags or [])
     if back:
         pier = pier.mirrored()
         flow_direction = mirror_flow_direction(normalize_flow_direction(flow_direction))
+        cants = [replace(d, x0=fw - d.x1, x1=fw - d.x0, tip_at_left=not d.tip_at_left) for d in cants]
+        tags = [(fw - x1, fw - x0, code) for x0, x1, code in tags]
     view = VIEW_PIER_BACK if back else VIEW_PIER
     full_w = max(2.0, float(pier.full_width_m or pier.cap_width_m or 8.5))
     foot_h = 0.55 if pier.has_footing else 0.0
@@ -991,41 +1023,43 @@ def _draw_pier_elevation(
     # 支承墊與防落設施
     for br in pier.bearings:
         _rect_cut(msp, ox + br.center_x - br.width / 2.0, y_cap_top, br.width, br.height, x_max=xm, layer='4')
+    af_cap = max_anti_fall_height(g_h, pier.bearing_height_m, min(g_h, diaphragm_h if diaphragm_h > 0 else g_h) if diaphragm_h >= 0 else 0.0) \
+        if upper is not None else float('inf')              # 防落＋橫隔梁總高不超過梁高＋支承高（同橋台）
     for af in pier.anti_fall_blocks:
-        _rect_cut(msp, ox + af.x_left, y_cap_top, af.x_right - af.x_left, af.height, x_max=xm, layer='3')
+        af_h = min(af.height, af_cap)
+        _rect_cut(msp, ox + af.x_left, y_cap_top, af.x_right - af.x_left, af_h, x_max=xm, layer='3')
         if xm is None or ox + af.x_right <= xm:
-            _anti_fall_tag(msp, f'P{pier_no}-{af.no}', ox + af.x_left, y_cap_top, af.x_right - af.x_left, af.height, k)
+            _anti_fall_tag(msp, f'P{pier_no}-{af.no}', ox + af.x_left, y_cap_top, af.x_right - af.x_left, af_h, k)
+
+    # 上部結構（與橋台立面圖同一套斷面）：橋面板、主梁、端隔梁與編號；背面左右對調
+    y_deck_top, dim_y = y_cap_top, y_cap_top + 0.8 * k
+    if upper is not None:
+        deck_bot = y_cap_top + (pier.bearing_height_m if pier.bearings else 0.0) + g_h
+        deck_t = upper.deck_thickness if upper.deck_thickness > 0 else 0.25
+        y_deck_top = deck_bot + deck_t
+        _draw_end_diaphragms(msp, upper, ox, deck_bot, g_h, diaphragm_h, cants, x_max=xm)
+        _draw_deck_and_girders(msp, upper, ox, y_deck_top, deck_t, g_h, at_end=True, x_max=xm)
+        if diaphragm_h >= 0 and g_h > 0:
+            _draw_diaphragm_codes(msp, upper, tags, ox, deck_bot, min(g_h, diaphragm_h if diaphragm_h > 0 else g_h), k, x_max=xm)
+        dim_y = y_deck_top + 0.4 * k
+        marks = sorted((float(g.get('center_x_m') or 0.0), str(g['label'])) for g in upper.flat_girders_cad() if g.get('label'))
+        if marks:
+            gap = min((b[0] - a[0] for a, b in zip(marks, marks[1:])), default=9.0)
+            th = max(0.12 * k, min(0.30 * k, 0.9 * gap / (0.62 * max(len(m[1]) for m in marks))))
+            for x, lbl in marks:
+                if xm is None or ox + x < xm - 0.3 * k:
+                    _add_text(msp, lbl, ox + x, y_deck_top + 0.1 * k, th, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
+            dim_y = y_deck_top + 0.1 * k + th + 0.25 * k
     if xm is not None:
         in_shaft = any(ox + sh.x_left < xm < ox + sh.x_right for sh in pier.shafts)
-        _vbreak(msp, xm, y_foot_top if in_shaft else y_cap_bot, y_cap_top + 0.6, amp)
+        _vbreak(msp, xm, y_foot_top if in_shaft else y_cap_bot, max(y_cap_top + 0.6, y_deck_top + 0.2), amp)
         full_w = min(full_w, pier.break_v_m)
 
-    # 支承上方標示對應橋跨的主梁編號（正面 2G1…、背面 3G1…），與製圖區一致
-    dim_y = y_cap_top + 0.8 * k
-    span = pier_face_info(pier_no, back, pier.pier_count + 1)[0]
-    marks = sorted(((pier.full_width_m - x) if back else x, f'{span}{lbl}') for x, lbl in girders or [])
-    if marks:
-        gap = min((b[0] - a[0] for a, b in zip(marks, marks[1:])), default=9.0)
-        th = max(0.12 * k, min(0.30 * k, 0.9 * gap / (0.62 * max(len(m[1]) for m in marks))))
-        y_tag = y_cap_top + max([b.height for b in pier.bearings] + [a.height for a in pier.anti_fall_blocks], default=0.0) + 0.1 * k
-        for x, lbl in marks:
-            if xm is None or ox + x < xm - 0.3 * k:
-                _add_text(msp, lbl, ox + x, y_tag, th, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
-        top = y_tag + th
-        # 該側頭尾橫隔梁編號：標在梁間，放不下時全部改放上一排
-        fw = pier.full_width_m
-        tags = [((fw - (x0 + x1) / 2.0) if back else (x0 + x1) / 2.0, abs(x1 - x0), code) for x0, x1, code in diaphragm_tags or []]
-        tags = [t for t in tags if xm is None or ox + t[0] < xm - 0.3 * k]
-        if tags:
-            half = 0.31 * th * max(len(m[1]) for m in marks)
-            fit = min(2.0 * (min(abs(cx - x) for x, _l in marks) - half) / (0.62 * len(code) + 0.4) for cx, _w, code in tags)
-            row = fit >= 0.7 * th
-            size = min(th, fit) if row else max(0.12 * k, min(th, *(0.9 * w / (0.62 * len(code)) for _c, w, code in tags)))
-            y_row = y_tag if row else top + 0.1 * k
-            for cx, _w, code in tags:
-                _add_text(msp, code, ox + cx, y_row, size, layer='1', align=TextEntityAlignment.BOTTOM_CENTER)
-            top = max(top, y_row + size)
-        dim_y = max(dim_y, top + 0.25 * k)
+    # 墩身中央的名稱（墩身較窄時縮小字高）
+    name = pier_face_name(pier_no, back)
+    cx, room = pier_label_room(pier, full_w)
+    _add_text(msp, name, ox + cx, (y_foot_top + y_cap_bot) / 2.0, max(0.2 * k, min(0.45 * k, 0.9 * room / sum(map(_char_w, name)))), layer='TEXT',
+              align=TextEntityAlignment.MIDDLE_CENTER)
 
     # 尺寸標註（cm）
     if xm is None:
@@ -1041,13 +1075,13 @@ def _draw_pier_elevation(
     pier_exts = [ln for ln in (ext_lines or []) if ln.view == view and on_pier(ln, pier_no, pier.pier_count)]
     _draw_annotations_in_view(
         msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy, full_w,
-        k=k, ref_height_m=y_cap_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
+        k=k, ref_height_m=y_deck_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
     )
     _align_side_dims(_state.DIMS[first_dim:], ox + min(0.0, pier.cap_x_left), ox + full_w, k, step=0.55)
 
     _draw_drawing_title(msp, title or f'P{pier_no}橋墩立面圖({"背面" if back else "正面"}) ({pier.pier_type})', f'1:{scale}',
                         ox + full_w / 2.0, oy - 1.2 * k, k)
-    return full_w, (y_cap_top - oy)
+    return full_w, (y_deck_top - oy)
 
 
 def _draw_deck_plan_upper(

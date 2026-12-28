@@ -303,6 +303,21 @@ def pier_face_info(pier_no: int, back: bool, span_count: int) -> tuple[int, str,
     return n, ('A1' if n == 1 else f'P{n - 1}'), f'P{n}'
 
 
+def pier_face_name(pier_no: int, back: bool) -> str:
+    """橋墩立面圖墩身中央的名稱（製圖區與出圖共用）。"""
+    return f'P{max(1, int(pier_no or 1))}橋墩-{"背面" if back else "正面"}'
+
+
+def pier_label_room(pier: 'PierModel', full_w: float) -> tuple[float, float]:
+    """墩身名稱的 (中心 x, 可用寬度)：中央在墩柱上取柱寬，在兩柱之間取柱間淨距。"""
+    cx = min(full_w, pier.full_width_m) / 2.0
+    shafts = sorted((s.x_left, min(s.x_right, full_w)) for s in pier.shafts if s.x_left < full_w)
+    for a, b in [*shafts, *((l[1], r[0]) for l, r in zip(shafts, shafts[1:]))]:
+        if a <= cx <= b:
+            return ((a + b) / 2.0, b - a)
+    return cx, full_w
+
+
 def side_anti_fall(blocks, face: str = '') -> tuple[float, float, bool] | None:
     """側視圖的防落 (側面長度, 高度, 是否被主梁遮住)：有懸臂端防落時看得到（實線），只有梁間時在主梁後方（虛線）。
 

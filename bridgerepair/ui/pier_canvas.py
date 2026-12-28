@@ -11,12 +11,13 @@ from ..core.annotations import (
     FLOW_NONE, VIEW_PIER, VIEW_PIER_BACK, mirror_flow_direction, normalize_flow_direction,
 )
 from ..core.pier import (
-    max_anti_fall_height, pier_face_info,
+    max_anti_fall_height, pier_face_info, pier_face_name, pier_label_room,
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
-from ..core.section import KIND_PCI, SectionModel, fmt_num, pci_end_outline_points
+from ..core.section import KIND_PCI, SectionModel, fmt_num
 from .abutment_canvas import draw_anti_fall_tag, draw_break_line, draw_vbreak_line
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from .cross_section_canvas import _CONCRETE_FILL, _BridgeCrossSectionCanvas
 from .canvas_common import (
     _AF_EDGE,
     _AF_FILL,
@@ -31,8 +32,6 @@ from .canvas_common import (
     _OUTLINE,
     _SHAFT_FILL,
     _SHAFT_SHADE,
-    _UPPER_GHOST_EDGE,
-    _UPPER_GHOST_FILL,
     _WARN,
     _arrow_h,
     _arrow_v,
@@ -128,6 +127,7 @@ class PierElevationCanvas(QWidget):
             g = dict(g)
             if self.is_back:
                 g['center_x_m'] = fw - float(g.get('center_x_m') or 0.0)
+                g['left_haunch'], g['right_haunch'] = g.get('right_haunch', True), g.get('left_haunch', True)
             if self._face and g.get('label'):
                 g['label'] = f'{pier_face_info(*self._face)[0]}{g["label"]}'
             out.append(g)
@@ -183,6 +183,7 @@ class PierElevationCanvas(QWidget):
         self._pier_draw_cap(p, rect, st)
         self._pier_draw_footing_and_ground(p, rect, st)
         self._pier_draw_anti_fall(p, rect, st)
+        self._pier_draw_name(p, st)
         self._pier_draw_cut_line(p, rect, st)
         self._pier_draw_dims(p, rect, st)
         f_off = (self._flow_rel[0] * max(80.0, float(rect.width())), self._flow_rel[1] * max(80.0, float(rect.height())))
@@ -282,9 +283,9 @@ class PierElevationCanvas(QWidget):
         if cut_px is not None:
             p.setClipRect(QRectF(rect.left(), rect.top(), cut_px - rect.left(), rect.height()))
 
-        # 1. 上構參考（橋面板與各主梁底端，虛線／淡色呈現，便於對齊支承與防落）
-        p.setBrush(_UPPER_GHOST_FILL)
-        p.setPen(QPen(_UPPER_GHOST_EDGE, 1.0, Qt.PenStyle.DashLine))
+        # 1. 上構（橋面板、端隔梁與主梁，與橋台立面圖一致）
+        p.setBrush(_CONCRETE_FILL)
+        p.setPen(QPen(_OUTLINE, 1.3))
         p.drawRect(QRectF(px(0.0), y_deck_top, full_w * scale, max(4.0, deck_h * scale)))
 
         girders = self.drawn_girders()
@@ -315,22 +316,19 @@ class PierElevationCanvas(QWidget):
                                          QPointF(px(xg), y_deck_bot + d_c * scale)]))
             p.restore()
         af_cap_h = max_anti_fall_height(girder_h, bear_h, d_used)
-        for g in girders:
+        segs = {sg.index: sg for sg in sec.segments} if sec.is_widened else {}
+        for g in girders:       # 梁端斷面與橋台立面圖同一套畫法
             gw = max(0.18, float(g.get('width_m') or 0.35))
             gh = max(0.30, float(g.get('height_m') or girder_h or 0.85))
             cx = float(g['center_x_m'])
             gx0 = px(cx - gw / 2.0)
             gw_px = max(6.0, gw * scale)
             g_top = y_girder_bot - gh * scale
-            p.setBrush(QColor('#dbeafe'))
-            p.setPen(QPen(QColor('#3b82f6'), 1.0))
-            spec = _girder_pci_spec(sec, g)
-            if spec:
-                # 預力 I 梁於墩上為梁端，以端塊斷面呈現（防落緊貼下翼板、支承與下翼板同寬）
-                pts = pci_end_outline_points(cx, 0.0, spec, gh)
-                p.drawPolygon(QPolygonF([QPointF(px(xm), y_girder_bot - gh * scale - ym * scale) for xm, ym in pts]))
-            else:
-                p.drawRect(QRectF(gx0, g_top, gw_px, max(8.0, gh * scale)))
+            m = segs.get(g.get('segment'), sec)
+            _BridgeCrossSectionCanvas._draw_one_girder(
+                p, m.kind, px(cx), g_top, gw, gh, m.t_haunch_height, m.pci_spec, scale,
+                left_haunch=g.get('left_haunch', True), right_haunch=g.get('right_haunch', True),
+                steel_spec=getattr(m, 'steel_spec', None), box_spec=getattr(m, 'box_spec', None), at_end=True)
             p.setFont(QFont('Microsoft JhengHei', 7.4, QFont.Weight.Bold))
             p.setPen(QColor('#1e40af'))
             p.drawText(QRectF(gx0 - 10, g_top, gw_px + 20, max(12.0, gh * scale)),
@@ -525,6 +523,19 @@ class PierElevationCanvas(QWidget):
                         p.drawText(QPointF(bx0 + bw_px * 0.5, by0 - 4.0), tag)
                     else:
                         p.drawText(QPointF(cx - tw / 2.0, y_cap_top + 12.0), tag)
+
+    def _pier_draw_name(self, p, st):
+        """墩身中央標示 P1橋墩-正面／背面（墩身較窄時縮小）。"""
+        if not self._face:
+            return
+        pm = st.pm
+        name = pier_face_name(self._face[0], self.is_back)
+        cx, room = pier_label_room(pm, min(st.max_x, pm.break_v_m) if pm.break_v_on else pm.full_width_m)
+        fnt = QFont('Microsoft JhengHei', 9.0, QFont.Weight.Bold)
+        fnt.setPointSizeF(max(5.0, min(9.0, 9.0 * 0.9 * room * st.scale / max(1.0, QFontMetricsF(fnt).horizontalAdvance(name)))))
+        p.setFont(fnt)
+        p.setPen(_OUTLINE)
+        p.drawText(QRectF(st.px(cx) - 90, (st.y_cap_bot + st.y_pier_bot) / 2.0 - 12, 180, 24), Qt.AlignmentFlag.AlignCenter, name)
 
     def _pier_draw_cut_line(self, p, rect, st):
         """結束垂直截斷裁切，畫垂直截斷線（只畫過被截到的構件）。"""

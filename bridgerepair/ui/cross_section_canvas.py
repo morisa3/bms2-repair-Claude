@@ -1052,8 +1052,9 @@ class _BridgeCrossSectionCanvas(QWidget):
                 _draw_hdim(p, gx1, gx1 + gw_px, target_y,
                            f'梁寬 {fmt_num(g_w, 2)}', ext_from_y=bot_y, above=False, color=_DIM_SEC)
 
+    @staticmethod
     def _draw_one_girder(
-        self, p: QPainter, kind: str, cx_px: float, deck_bot_y: float,
+        p: QPainter, kind: str, cx_px: float, deck_bot_y: float,
         g_w: float, g_h: float, t_haunch: float, pci_spec: dict | None, scale: float,
         *, left_haunch: bool = True, right_haunch: bool = True,
         steel_spec: dict | None = None, box_spec: dict | None = None, at_end: bool = False,
