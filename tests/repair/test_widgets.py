@@ -2045,7 +2045,7 @@ def test_v320_four_track_ui_local_detail_filter_collapsible_and_flow_drag(tmp_pa
     assert (TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT) == (0, 1, 2, 3, 4, 5, 6)
     assert sd.diagram_tabs.tabText(TAB_GIRDER_SIDE).endswith('主梁兩側視圖')
     assert sd.diagram_tabs.tabText(TAB_SECTION).endswith('橋台立面圖')
-    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面圖')
+    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面／側視圖')
     assert sd.diagram_tabs.tabText(TAB_ABUT).endswith('局部斷面圖')
     assert sd.diagram_tabs.tabText(TAB_LAYOUT).endswith('出圖排版預覽')
 
@@ -3465,7 +3465,7 @@ def test_v450_pier_elevation_switch_pier_and_face(tmp_path):
     panel.set_workspace_mode('draw')
     sd = panel.section_diagram
     sd.show_tab(TAB_PIER)
-    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面圖')
+    assert sd.diagram_tabs.tabText(TAB_PIER).endswith('橋墩立面／側視圖')
     assert [sd.pier_no_box.itemText(i) for i in range(sd.pier_no_box.count())] == ['P1', 'P2', 'P3']
 
     def ann(i, view, n):

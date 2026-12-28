@@ -106,6 +106,9 @@ class PierEditor(QWidget):
         self.row_sp_edit = self._num_edit('', '雙排柱順橋向（縱向）兩排墩柱中心距（留空＝自動推估，m）')
         self.row_sp_edit.setPlaceholderText('自動')
 
+        self.shaft_long_edit = self._num_edit('', '墩身順橋向（縱向）寬度，用於橋墩側視圖；留空＝以帽梁短邊的 60% 示意，不標尺寸')
+        self.shaft_long_edit.setPlaceholderText('示意')
+
         self._field_defs: list[tuple[str, QLabel, QLineEdit]] = []
         for key, title, ed in (
             ('cap_width_m', '長邊投影(m)', self.cap_w_edit),
@@ -120,6 +123,7 @@ class PierEditor(QWidget):
             ('col_width_m', '柱徑/牆寬(m)', self.col_w_edit),
             ('col_spacing_m', '柱/樁距(m)', self.col_sp_edit),
             ('row_spacing_m', '雙排縱距(m)', self.row_sp_edit),
+            ('shaft_long_m', '墩身縱向寬(m)', self.shaft_long_edit),
         ):
             lbl = QLabel(title, self)
             lbl.setStyleSheet('color:#334155; font-size:9pt;')
@@ -236,7 +240,7 @@ class PierEditor(QWidget):
 
     def _visible_keys_for_type(self, ptype: str) -> tuple[str, ...]:
         if ptype == PIER_SINGLE_COL:
-            return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'cap_end_height_m', 'pier_height_m', 'col_width_m', 'bearing_height_m')
+            return ('cap_width_m', 'cap_short_m', 'cap_height_m', 'cap_end_height_m', 'pier_height_m', 'col_width_m', 'shaft_long_m', 'bearing_height_m')
         keys = ('cap_width_m', 'cap_short_m', 'cap_height_m')
         if self.split_cb.isChecked():
             keys += ('lower_cap_short_m', 'lower_cap_height_m')
@@ -244,8 +248,10 @@ class PierEditor(QWidget):
             keys += ('pier_height_m', 'col_count', 'col_width_m', 'col_spacing_m')
             if self.double_row_cb.isChecked():
                 keys += ('row_spacing_m',)
+            elif ptype != PIER_PILE_BENT:
+                keys += ('shaft_long_m',)
         else:       # PIER_WALL
-            keys += ('pier_height_m', 'col_width_m')
+            keys += ('pier_height_m', 'col_width_m', 'shaft_long_m')
         return keys + ('bearing_height_m',)
 
     def _refresh_auto_hints(self):
@@ -332,6 +338,8 @@ class PierEditor(QWidget):
         self.col_sp_edit.setText(fmt_num(sp_val, 2) if (sp_val and sp_val > 0) else '')
         rsp_val = to_float(self._spec.get('row_spacing_m'))
         self.row_sp_edit.setText(fmt_num(rsp_val, 2) if (rsp_val and rsp_val > 0) else '')
+        sl_val = to_float(self._spec.get('shaft_long_m'))
+        self.shaft_long_edit.setText(fmt_num(sl_val, 2) if (sl_val and sl_val > 0) else '')
         self._refresh_auto_hints()
 
         self.cap_cb.setVisible(ptype == PIER_WALL)
@@ -380,6 +388,7 @@ class PierEditor(QWidget):
             'col_count': max(1, int(round(to_float(self.col_count_edit.text()) or 1))),
             'col_rows': 2 if (ptype in DOUBLE_ROW_TYPES and self.double_row_cb.isChecked()) else 1,
             'row_spacing_m': to_float(self.row_sp_edit.text()) or 0.0,
+            'shaft_long_m': fmt_num(to_float(self.shaft_long_edit.text()), 3) if (to_float(self.shaft_long_edit.text()) or 0) > 0 else '',
             'col_width_m': to_float(self.col_w_edit.text()) or 1.0,
             'col_spacing_m': to_float(self.col_sp_edit.text()) or 0.0,
             'has_footing': bool(self.footing_cb.isChecked()),

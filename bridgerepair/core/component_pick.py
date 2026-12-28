@@ -305,6 +305,30 @@ def pier_shapes(pier, pier_no: int, *, af_cap_h: float, back: bool = False) -> l
                               bearings=[(b.center_x, b.width) for b in pier.bearings], bearing_h=pier.bearing_height_m, mirrored=back)
 
 
+def pier_side_shapes(pier, pier_no: int, side: str, *, af_cap_h: float) -> list[ComponentShape]:
+    """橋墩側視圖：帽梁、墩柱、基礎與看得到的防落；x 自橋墩最外緣左邊、z 自圖面底起算。"""
+    from .pier import PIER_FOOT_PAD_M, pier_side_half, side_anti_fall
+    me, c = f'P{max(1, int(pier_no))}', pier_side_half(pier)
+    foot = 0.55 if pier.has_footing and not pier.break_h_on else 0.0
+    h = min(pier.pier_height_m, pier.break_h_m) if pier.break_h_on else pier.pier_height_m
+    caps, shafts = pier.side_caps(), pier.side_shafts()
+    out = [_rect_shape(f'{me}墩柱', 'shaft', c + a, foot, b - a, h) for a, b in shafts]
+    if foot:
+        a, b = shafts[0][0] - PIER_FOOT_PAD_M, shafts[-1][1] + PIER_FOOT_PAD_M
+        out.append(_rect_shape(f'{me}基礎', 'footing', c + a, 0.0, b - a, foot))
+    z = z_top = foot + h + sum(t for _w, t in caps)
+    for part, (half, t) in zip(('上帽梁', '下帽梁') if len(caps) > 1 else ('帽梁',), caps):
+        z -= t
+        out.append(_rect_shape(f'{me}{part}', 'cap', c - half, z, 2 * half, t))
+    af = side_anti_fall(pier.anti_fall_blocks, side)
+    if af is not None and not af[2] and af_cap_h > 0:
+        no = next(b.no for b in pier.anti_fall_blocks if b.position == f'{side}_cant')
+        half = caps[0][0] if caps else shafts[-1][1]
+        w = min(af[0], half)
+        out += [_rect_shape(f'{me}防落-{no}', 'anti_fall', x, z_top, w, min(af[1], af_cap_h)) for x in (c - half, c + half - w)]
+    return out
+
+
 def culvert_shapes(geo: dict) -> list[ComponentShape]:
     """箱涵橫斷面：頂板、底板、端牆與中隔板（原點為底板底左緣）。"""
     w, h, top, bot = geo['total_width'], geo['total_height'], geo['top_slab'], geo['bottom_slab']

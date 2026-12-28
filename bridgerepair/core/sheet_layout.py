@@ -69,7 +69,10 @@ BLOCK_PLAN_LOWER_ALL = 'plan_lower_all'  # 多跨全橋下構平面圖（S1～Sn
 BLOCK_PLAN = BLOCK_PLAN_LOWER     # 向後相容別名
 BLOCK_PIER = 'pier'               # 橋墩立面圖正面
 BLOCK_PIER_BACK = 'pier_back'     # 橋墩立面圖背面
-PIER_KINDS = (BLOCK_PIER, BLOCK_PIER_BACK)
+BLOCK_PIER_LEFT = 'pier_left'     # 橋墩側視圖（由橋左側看）
+BLOCK_PIER_RIGHT = 'pier_right'   # 橋墩側視圖（由橋右側看）
+PIER_SIDE_KINDS = (BLOCK_PIER_LEFT, BLOCK_PIER_RIGHT)
+PIER_KINDS = (BLOCK_PIER, BLOCK_PIER_BACK) + PIER_SIDE_KINDS
 BLOCK_SIDE_LEFT = 'side_left'     # 左側視圖（上／下構）
 BLOCK_SIDE_RIGHT = 'side_right'   # 右側視圖（上／下構）
 BLOCK_NOTES = 'notes'
@@ -112,7 +115,7 @@ ROTATABLE_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, BLO
 CALLOUT_RESERVE_W_M = 13.0   # 圖面有缺失引線說明時，右側預留的文字寬度（1:100）
 _VIEW_TO_BLOCK = {
     'section': BLOCK_SECTION, 'plan': BLOCK_PLAN_LOWER, 'plan_upper': BLOCK_PLAN_UPPER, 'pier': BLOCK_PIER,
-    'pier_back': BLOCK_PIER_BACK,
+    'pier_back': BLOCK_PIER_BACK, 'pier_left': BLOCK_PIER_LEFT, 'pier_right': BLOCK_PIER_RIGHT,
     'side_left': BLOCK_SIDE_LEFT, 'side_right': BLOCK_SIDE_RIGHT,
 }
 
@@ -1021,6 +1024,8 @@ _KIND_TITLES = {
     BLOCK_QTY_TABLE: '維修數量統計表',
     BLOCK_PIER: '橋墩立面（正面）',
     BLOCK_PIER_BACK: '橋墩立面（背面）',
+    BLOCK_PIER_LEFT: '橋墩側視（左側）',
+    BLOCK_PIER_RIGHT: '橋墩側視（右側）',
     BLOCK_SIDE_LEFT: '左側視圖',
     BLOCK_SIDE_RIGHT: '右側視圖',
     BLOCK_NOTES: '說明',
@@ -1040,7 +1045,7 @@ class DrawingItem:
     out_group: str = ''   # 輸出分組（重複出圖）
 
 
-GROUP_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SECTION, BLOCK_PIER, BLOCK_PIER_BACK, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
+GROUP_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_SECTION, *PIER_KINDS, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT)
 
 
 def block_id_for(kind: str, ref: int = 0, group: str = '') -> str:
@@ -1115,6 +1120,8 @@ def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) ->
         return f'{s}{group}修復平面示意圖(上構)'
     if kind == BLOCK_SECTION:
         return f'{group}修復示意圖(橫斷面)'
+    if kind in PIER_SIDE_KINDS:
+        return f'P{max(1, ref)}{group}修復側視示意圖({"左側" if kind == BLOCK_PIER_LEFT else "右側"})'
     if kind in PIER_KINDS:
         return f'P{max(1, ref)}{group}修復立面示意圖' + ('(背面)' if kind == BLOCK_PIER_BACK else '')
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
@@ -1221,6 +1228,8 @@ def _block_size(kind: str, *, k: float, full_width_m: float, span_length_m: floa
         clr = float(clearance_m or pier_height_m or 3.0)
         return (round((max(1.4, 0.35 * clr + 0.6) + 2.6) * DETAIL_MAG + 6.5 * k, 2),
                 round((clr + 0.6 + gh + 0.4) * DETAIL_MAG + 4.6 * k, 2))
+    if kind in PIER_SIDE_KINDS:     # 寬度為上限，實際依畫出的內容（_fit_note_blocks）
+        return round(7.0 + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + gh + 0.4 + 3.6 * k, 2)
     if kind in PIER_KINDS:
         return round(fw + 3.2 * k, 2), round(max(3.5, pier_height_m + 2.2) + gh + 0.4 + 3.6 * k, 2)      # 含上部結構
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
@@ -1246,7 +1255,7 @@ def _block_label(item: DrawingItem, w: float, h: float) -> str:
              BLOCK_PLAN_UPPER_ALL: '🛣', BLOCK_PLAN_LOWER_ALL: '🗺', BLOCK_SECTION: '📐',
              BLOCK_SECTION_ABUT: '🏗', BLOCK_ABUT_ELEV: '🧱', BLOCK_SECTION_DETAIL: '🔍',
              BLOCK_LOCAL_DETAIL: '🔍', BLOCK_QTY_TABLE: '📊',
-             BLOCK_PIER: '🏛', BLOCK_PIER_BACK: '🏛', BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
+             **{kd: '🏛' for kd in PIER_KINDS}, BLOCK_SIDE_LEFT: '📏', BLOCK_SIDE_RIGHT: '📏', BLOCK_NOTES: '📝'}
     if item.kind == BLOCK_PHOTO:
         return item.title
     return f'{icons.get(item.kind, "")} {item.title}'.strip()

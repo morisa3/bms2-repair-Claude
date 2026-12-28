@@ -54,6 +54,8 @@ _VIEW_FALLBACK = {
     VIEW_PLAN_UPPER: '橋面／護欄(上構)',
     VIEW_PIER: '橋墩',
     VIEW_PIER_BACK: '橋墩',
+    'pier_left': '橋墩側面',
+    'pier_right': '橋墩側面',
     VIEW_SIDE_LEFT: '左側立面(上／下構)',
     VIEW_SIDE_RIGHT: '右側立面(上／下構)',
 }

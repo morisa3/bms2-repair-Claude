@@ -117,6 +117,8 @@ _KIND_STYLES: dict[str, tuple[str, str]] = {
     BLOCK_PLAN_LOWER: ('#4338ca', '#e0e7ff'),
     BLOCK_PIER: ('#6d28d9', '#ede9fe'),
     BLOCK_PIER_BACK: ('#6d28d9', '#ede9fe'),
+    'pier_left': ('#6d28d9', '#ede9fe'),
+    'pier_right': ('#6d28d9', '#ede9fe'),
     BLOCK_SIDE_LEFT: ('#be185d', '#fce7f3'),
     BLOCK_SIDE_RIGHT: ('#c2410c', '#ffedd5'),
     BLOCK_NOTES: ('#475569', '#f1f5f9'),

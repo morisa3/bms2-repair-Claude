@@ -14,6 +14,8 @@ from ..annotations import (
     FLOW_R2L,
     VIEW_PIER,
     VIEW_PIER_BACK,
+    VIEW_PIER_LEFT,
+    VIEW_PIER_RIGHT,
     VIEW_PLAN,
     VIEW_PLAN_UPPER,
     VIEW_SECTION,
@@ -41,7 +43,7 @@ from ..abutment import (
 )
 from ..local_detail import DetailDrawing, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, pier_face_info, pier_face_name, pier_label_room, pier_side_af_spans, pier_side_half, side_view_face
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, PIER_FOOT_PAD_M, pier_face_info, pier_face_name, pier_label_room, pier_side_info, pier_side_over, side_anti_fall, pier_side_af_spans, pier_side_half, side_view_face
 from ..section import (
     girder_pci_spec,
     pci_end_edge,
@@ -1082,6 +1084,89 @@ def _draw_pier_elevation(
     _draw_drawing_title(msp, title or f'P{pier_no}橋墩立面圖({"背面" if back else "正面"}) ({pier.pier_type})', f'1:{scale}',
                         ox + full_w / 2.0, oy - 1.2 * k, k)
     return full_w, (y_deck_top - oy)
+
+
+def _draw_pier_side(msp, pier: PierModel, sec: SectionModel, ox: float, oy: float, anns, *, side: str, pier_no: int, scale: int, k: float,
+                    diaphragm_h: float = -1.0, title: str = '', flow_direction: str = FLOW_NONE, ext_lines=None):
+    """橋墩側視圖（順橋向）；ox＝橋墩最外緣左邊、oy＝圖面底（基礎底或截斷線）。由左側看時 A2 方向在圖左。"""
+    half, over = pier_side_half(pier), pier_side_over(pier)
+    cx, x0, x1 = ox + half, ox - over, ox + 2.0 * half + over
+    first_dim, amp = len(_state.DIMS), 0.12 * k
+    cut = pier.break_h_on
+    shaft_h = min(pier.pier_height_m, pier.break_h_m) if cut else pier.pier_height_m
+    foot_h = 0.55 if pier.has_footing and not cut else 0.0
+    caps, shafts = pier.side_caps(), pier.side_shafts()
+    y_shaft = oy + foot_h
+    y_cap_bot = y_shaft + shaft_h
+    y_cap_top = y_cap_bot + sum(h for _w, h in caps)
+    if foot_h:
+        _rect(msp, cx + shafts[0][0] - PIER_FOOT_PAD_M, oy, shafts[-1][1] - shafts[0][0] + 2 * PIER_FOOT_PAD_M, foot_h, layer='2')
+    for a, b in shafts:
+        _rect_cut(msp, cx + a, y_shaft, b - a, shaft_h, open_bottom=cut, layer='2')
+        if cut:
+            _hbreak(msp, cx + a, cx + b, y_shaft, amp)
+    y = y_cap_top
+    for w, h in caps:
+        y -= h
+        _rect(msp, cx - w, y, 2 * w, h, layer='2')
+        _draw_vdim(msp, x1 + 0.6 * k, y, y + h, _cm(h), ext_x=cx + w, k=k, right=True)
+    _draw_vdim(msp, x1 + 0.6 * k, y_shaft, y_cap_bot, _cm(pier.pier_height_m), ext_x=cx + shafts[-1][1], k=k, right=True)
+
+    # 上部結構：兩側橋跨的最外側主梁與橋面板各畫一小段，外端以折斷線收邊
+    ls, rs, l_name, r_name = pier_side_info(pier_no, side, pier.pier_count + 1)
+    g_h = section_girder_height(sec)
+    deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+    top_half = caps[0][0] if caps else shafts[-1][1]
+    y_gb = y_cap_top + pier.bearing_height_m
+    y_db, y_top = y_gb + g_h, y_gb + g_h + deck_t
+    bw = min(0.40, top_half * 0.6)
+    for sgn, span, xa, xb in ((-1, ls, x0, cx - 0.025), (1, rs, cx + 0.025, x1)):
+        if pier.bearing_height_m > 0:
+            _rect(msp, cx + sgn * top_half * 0.5 - bw / 2.0, y_cap_top, bw, pier.bearing_height_m, layer='4')
+        for yy in dict.fromkeys((y_gb, y_db, y_top)):
+            msp.add_line((xa, yy), (xb, yy), dxfattribs={'layer': STRUCT_LAYER})
+        inner = xb if sgn < 0 else xa
+        msp.add_line((inner, y_gb), (inner, y_top), dxfattribs={'layer': STRUCT_LAYER})
+        _vbreak(msp, xa if sgn < 0 else xb, y_gb, y_top, amp)
+        girders = sorted(sec.end_view(span).flat_girders_cad(), key=lambda g: float(g.get('center_x_m') or 0.0))
+        if girders and g_h > 0:
+            code = str(girders[0 if side == 'left' else -1].get('label') or '')
+            _add_text(msp, code, (xa + xb) / 2.0, (y_gb + y_db) / 2.0, min(0.30 * k, 0.6 * g_h), layer='1', align=TextEntityAlignment.MIDDLE_CENTER)
+    for name, x, al in ((f'←{l_name}', x0, TextEntityAlignment.BOTTOM_LEFT), (f'{r_name}→', x1, TextEntityAlignment.BOTTOM_RIGHT)):
+        _add_text(msp, name, x, y_top + 0.12 * k, 0.30 * k, layer='TEXT', align=al)
+
+    # 防落：自帽梁短邊兩側外緣往內；看不到（只有梁間、在主梁後方）者為虛線
+    af = side_anti_fall(pier.anti_fall_blocks, side) if g_h > 0 else None
+    if af is not None:
+        d_used = min(g_h, diaphragm_h if diaphragm_h > 0 else g_h) if diaphragm_h >= 0 else 0.0
+        w, h = min(af[0], top_half), min(af[1], max_anti_fall_height(g_h, pier.bearing_height_m, d_used))
+        for xa in (cx - top_half, cx + top_half - w):
+            pts = [(xa, y_cap_top), (xa + w, y_cap_top), (xa + w, y_cap_top + h), (xa, y_cap_top + h)]
+            msp.add_lwpolyline(pts, close=True, dxfattribs={'layer': '3', **({'linetype': 'DASHED', 'ltscale': _state.ACTIVE_LTSCALE} if af[2] else {})})
+
+    # 寬度尺寸：帽梁短邊、墩身順橋向寬（未輸入者為示意，不標）
+    y_dim = y_top + 0.75 * k
+    if caps:
+        _draw_hdim(msp, cx - top_half, cx + top_half, y_dim, _cm(2 * top_half), ext_y=y_cap_top, k=k)
+        if len(caps) > 1:
+            _draw_hdim(msp, cx - caps[1][0], cx + caps[1][0], y_cap_bot - 0.45 * k, _cm(2 * caps[1][0]), ext_y=y_cap_bot, k=k, above=False)
+    if pier.side_shaft_is_real:
+        for a, b in shafts:
+            _draw_hdim(msp, cx + a, cx + b, oy - 0.45 * k, _cm(b - a), ext_y=oy, k=k, above=False)
+
+    name = pier_face_name(pier_no, side)
+    sa, sb = shafts[0] if len(shafts) == 1 else (shafts[0][1], shafts[1][0])
+    _add_text(msp, name, cx + (sa + sb) / 2.0, (y_shaft + y_cap_bot) / 2.0, max(0.2 * k, min(0.45 * k, 0.9 * (sb - sa) / sum(map(_char_w, name)))),
+              layer='TEXT', align=TextEntityAlignment.MIDDLE_CENTER)
+
+    view = VIEW_PIER_LEFT if side == 'left' else VIEW_PIER_RIGHT
+    _draw_annotations_in_view(
+        msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy, 2.0 * half, k=k, ref_height_m=y_top - oy,
+        ext_lines=[ln for ln in ext_lines or [] if ln.view == view and on_pier(ln, pier_no, pier.pier_count)], text_x=x1 + 1.8 * k)
+    _align_side_dims(_state.DIMS[first_dim:], x0, x1, k, step=0.55)
+    tag = side_flow_tag(flow_direction, side)
+    _draw_drawing_title(msp, (title or f'P{pier_no}橋墩側視圖({"左側" if side == "left" else "右側"})') + (f'({tag})' if tag else ''), f'1:{scale}',
+                        cx, oy - 1.4 * k, k)
 
 
 def _draw_deck_plan_upper(

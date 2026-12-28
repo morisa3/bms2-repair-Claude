@@ -46,7 +46,7 @@ from ..diaphragm import (
     end_diaphragm_tags,
     infer_pci_flange_mode,
 )
-from ..pier import PierModel, compute_pier_model, parse_clearance_m, pier_face_info
+from ..pier import PierModel, compute_pier_model, parse_clearance_m, pier_face_info, pier_side_half, pier_side_over
 from ..section import (
     compute_section_model,
     layout_girder_height,
@@ -62,7 +62,9 @@ from ..sheet_layout import (
     BLOCK_NOTES,
     BLOCK_PHOTO,
     BLOCK_PIER_BACK,
+    BLOCK_PIER_LEFT,
     PIER_KINDS,
+    PIER_SIDE_KINDS,
     BLOCK_PLAN_LOWER,
     BLOCK_PLAN_LOWER_ALL,
     BLOCK_PLAN_UPPER,
@@ -95,7 +97,7 @@ from .primitives import _add_mtext, _add_text, _draw_drawing_title, _draw_flow_a
 from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
 from .views import (
     _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper,
-    _draw_local_detail, _draw_pier_elevation, _draw_qty_table, _draw_section_detail, _draw_side_elevation, section_detail_note,
+    _draw_local_detail, _draw_pier_elevation, _draw_pier_side, _draw_qty_table, _draw_section_detail, _draw_side_elevation, section_detail_note,
     detail_section_height,
 )
 from . import _state
@@ -1106,6 +1108,17 @@ class _SheetBuilder:
             for blk_pier in pier_blocks:
                 self._own(blk_pier)
                 bx, by = active_plan.block_model_origin(blk_pier)
+                if blk_pier.kind in PIER_SIDE_KINDS:
+                    side = 'left' if blk_pier.kind == BLOCK_PIER_LEFT else 'right'
+                    ends = [d for d in self._plan_of(blk_pier.ref_no).diaphragms if d.is_end]
+                    cs = float(blk_pier.custom_scale or 1.0)
+                    self._place_scaled(
+                        f'{block_name}-PIER_P{blk_pier.ref_no}{side[0].upper()}{self._gid(blk_pier)}', blk_pier,
+                        bx + 1.2 * k + pier_side_over(pier) * cs, by + 1.6 * k,
+                        lambda target, ox, oy, kk, _b=blk_pier, _s=side, _d=float(ends[0].height_m) if ends else -1.0: _draw_pier_side(
+                            target, pier, self.sec, ox, oy, self._anns_for(_b), side=_s, pier_no=_b.ref_no, scale=self._tag_scale(_b), k=kk,
+                            diaphragm_h=_d, title=self._title_for(_b), flow_direction=flow_dir, ext_lines=ext_lines))
+                    continue
                 back = blk_pier.kind == BLOCK_PIER_BACK
                 pm = self._plan_of(pier_face_info(blk_pier.ref_no, back, span_count)[0])
                 ends = [d for d in pm.diaphragms if d.is_end and (d.y_ratio <= 0.5) == back]
@@ -1185,14 +1198,15 @@ class _SheetBuilder:
             if not (plan or kind in (BLOCK_SECTION, BLOCK_SECTION_ABUT) or kind in PIER_KINDS) or int(blk.rotation or 0) % 180 == 90:
                 continue
             bx, by = self.active_plan.block_model_origin(blk)
-            body = self.full_w * float(blk.custom_scale or 1.0) * float(blk.scale_x or 1.0)
+            base = 2.0 * (pier_side_half(self.pier) + pier_side_over(self.pier)) if kind in PIER_SIDE_KINDS else self.full_w
+            body = base * float(blk.custom_scale or 1.0) * float(blk.scale_x or 1.0)
             drawn = self.full_w if kind == BLOCK_SECTION_ABUT else body         # 橋台立面圖不隨單塊比例縮放
             right, top = drawn + (3.6 if plan else 3.2) * k, blk.effective_size()[1]
             for rec in _state.CALLOUTS_OUT[start:end]:
                 _x0, y0, x1, y1 = rec['rect']
                 if y1 > by and y0 < by + top:
                     right = max(right, x1 - bx + 0.3 * k)
-            blk.fit = (self.full_w, round(right - body, 2))
+            blk.fit = (base, round(right - body, 2))
 
     def _fit_heights(self):
         """外框高度：包到圖形與旁邊引線說明的上緣（文字拖到圖形上方以外者不計，與寬度相同）。橫式平面圖另由 flat 決定。"""

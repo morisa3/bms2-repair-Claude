@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
-    PIER_VIEWS, PLAN_VIEWS, VIEW_PIER_BACK, is_section_abut_group, plan_part_of, side_out_group, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    PIER_FACES, PIER_VIEWS, PLAN_VIEWS, is_section_abut_group, plan_part_of, side_out_group, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     BUILTIN_REPAIR_TYPES, REPAIR_TYPE_REBAR, DefectAnnotation, menu_repair_types, short_name, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, detect_upper_component, extract_rebar_targets, refresh_abut_group, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, shares_callout, side_note_on_plan, summary_text, synced_output_group, unit_of, unmerge_annotations_leader,
@@ -83,6 +83,7 @@ class AnnotationActionsMixin:
             '點選構件位置，自動帶入該構件的範圍與面積並拉線標註：\n'
             '• 橋台立面圖：梯形懸臂隔梁＝(隔梁高＋端部高)/2×寬、梁間頭尾隔梁、主梁、橋台、背牆、防落、支承\n'
             '• 橋墩立面圖：帽梁、墩柱、基礎、防落、支承\n'
+            '• 橋墩側視圖：帽梁、墩柱、基礎、看得到的防落\n'
             '• 平面圖（下構）：主梁＝底面（扣除兩端 B2 支承範圍）＋兩側面（全長，含 B2）、橫隔梁、橋面板\n'
             '• 橋跨側視圖／主梁兩側視圖：主梁側面、橋面板端緣、護欄外側面、橋台、橋墩、看得到的防落\n'
             '標註框移動或縮放後改回一般框面積計算（Esc／右鍵取消點選）')
@@ -513,7 +514,7 @@ class AnnotationActionsMixin:
         if v in PIER_VIEWS:
             self.show_tab(TAB_PIER)
             pick(self.pier_no_box, min(max(1, ann.span_index), max(1, self._pier_model.pier_count)))
-            pick(self.pier_face_box, 'back' if v == VIEW_PIER_BACK else 'front')
+            pick(self.pier_face_box, next(k for k, view in PIER_FACES.items() if view == v))
         elif v == VIEW_SECTION:
             self.show_tab(TAB_SECTION)
             is_abut = is_section_abut_group(ann)

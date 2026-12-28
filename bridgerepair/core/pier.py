@@ -136,6 +136,7 @@ class PierModel:
     col_count: int = 1
     col_rows: int = 1                 # 多柱式／樁排架式排數：1＝單排、2＝雙排（順橋向）
     row_spacing_m: float = 0.0        # 雙排柱縱向中心距（順橋向，m）
+    shaft_long_m: float = 0.0         # 墩身順橋向寬度（單排墩柱、牆式；0＝未輸入，以帽梁短邊 60% 示意）
     col_width_m: float = 1.20
     col_spacing_m: float = 0.0
     has_footing: bool = True
@@ -199,13 +200,15 @@ class PierModel:
     @property
     def side_shaft_is_real(self) -> bool:
         """順橋向墩柱寬是否為實際輸入值（排樁與雙排柱用樁徑／柱徑；其餘順橋向尺寸未知，以帽梁寬 60% 示意）。"""
-        return self.pier_type == PIER_PILE_BENT or self.col_rows >= 2
+        return self.pier_type == PIER_PILE_BENT or self.col_rows >= 2 or self.shaft_long_m > 0
 
     def side_shafts(self, bottom_half: float | None = None) -> list[tuple[float, float]]:
         """側視圖墩柱／排樁相對橋墩中心的 [(x0, x1)]。"""
         if not self.side_shaft_is_real:
             half = 0.6 * (bottom_half or (self.lower_cap_short_m if self.cap_split else self.cap_short_m) / 2.0)
             return [(-half, half)]
+        if self.shaft_long_m > 0 and self.col_rows < 2 and self.pier_type != PIER_PILE_BENT:
+            return [(-self.shaft_long_m / 2.0, self.shaft_long_m / 2.0)]
         half = self.col_width_m / 2.0
         centers = (-self.row_spacing_m / 2.0, self.row_spacing_m / 2.0) if self.col_rows >= 2 else (0.0,)
         return [(c - half, c + half) for c in centers]
@@ -235,6 +238,7 @@ class PierModel:
             'col_count': self.col_count,
             'col_rows': self.col_rows,
             'row_spacing_m': round(self.row_spacing_m, 3),
+            'shaft_long_m': round(self.shaft_long_m, 3),
             'col_width_m': round(self.col_width_m, 3),
             'col_spacing_m': round(self.col_spacing_m, 3),
             'has_footing': self.has_footing,
@@ -303,9 +307,27 @@ def pier_face_info(pier_no: int, back: bool, span_count: int) -> tuple[int, str,
     return n, ('A1' if n == 1 else f'P{n - 1}'), f'P{n}'
 
 
-def pier_face_name(pier_no: int, back: bool) -> str:
+def pier_face_name(pier_no: int, face) -> str:
     """橋墩立面圖墩身中央的名稱（製圖區與出圖共用）。"""
-    return f'P{max(1, int(pier_no or 1))}橋墩-{"背面" if back else "正面"}'
+    return f'P{max(1, int(pier_no or 1))}橋墩-{PIER_FACE_NAMES.get(face) or ("背面" if face else "正面")}'
+
+
+PIER_FACE_NAMES = {'front': '正面', 'back': '背面', 'left': '左側', 'right': '右側'}
+PIER_FOOT_PAD_M = 0.45          # 側視圖基礎比墩身多出的寬度
+
+
+def pier_side_info(pier_no: int, side: str, span_count: int) -> tuple[int, int, str, str]:
+    """橋墩側視圖 → (圖左的橋跨, 圖右的橋跨, 圖左方向的支承, 圖右方向的支承)；由左側看時 A2 方向在圖左，與橋跨側視圖相同。"""
+    n = max(1, int(pier_no or 1))
+    ends = (n, 'A1' if n == 1 else f'P{n - 1}'), (n + 1, 'A2' if n + 1 >= span_count else f'P{n + 1}')
+    (ls, ln), (rs, rn) = ends if side == 'right' else ends[::-1]
+    return ls, rs, ln, rn
+
+
+def pier_side_over(pier: 'PierModel') -> float:
+    """側視圖中，橋墩最外緣以外再畫的長度（基礎外伸＋主梁一小段）。"""
+    half = pier_side_half(pier)
+    return max(half + (PIER_FOOT_PAD_M if pier.has_footing and not pier.break_h_on else 0.0), 0.6) + 0.5 - half
 
 
 def pier_label_room(pier: 'PierModel', full_w: float) -> tuple[float, float]:
@@ -478,6 +500,7 @@ def default_pier_spec(
         'col_count': col_count,
         'col_rows': 1,
         'row_spacing_m': 0.0,
+        'shaft_long_m': '',       # 墩身順橋向寬度；留空＝帽梁短邊 60%（示意）
         'col_width_m': col_w,
         'col_spacing_m': 0.0,  # 0 = 依帽梁寬自動均分
         'has_footing': has_footing,
@@ -675,6 +698,7 @@ def compute_pier_model(
         col_count=col_cnt,
         col_rows=col_rows,
         row_spacing_m=row_sp,
+        shaft_long_m=round(max(0.0, to_float(spec.get('shaft_long_m')) or 0.0), 3),
         col_width_m=col_w,
         col_spacing_m=round(eff_spacing, 3),
         has_footing=has_footing,
