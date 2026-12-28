@@ -442,6 +442,7 @@ def _draw_cross_section(
             _add_text(msp, lbl, cx, lbl_y, 0.40 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
 
     # 尺寸標註（依貴公司規範顯示公分 cm）
+    first_dim = len(_state.DIMS)
     _draw_hdim(msp, ox, ox + full_w, top_y + 0.9 * k, f'{int(round(full_w * 100))}', ext_y=top_y, k=k)
     if show_railing and sec.net_width > 0 and sec.net_width < full_w:
         _draw_hdim(msp, ox + rail_w, ox + full_w - rail_w, top_y + 0.4 * k,
@@ -450,7 +451,7 @@ def _draw_cross_section(
         _draw_vdim(msp, ox - 0.6 * k, deck_top_y, top_y, f'{int(round(rail_h * 100))}', ext_x=ox, k=k, right=False)
     _draw_vdim(msp, ox + full_w + 0.6 * k, deck_bot_y, deck_top_y, f'{int(round(deck_t * 100))}', ext_x=ox + full_w, k=k, right=True)
     if g_h > 0:
-        _draw_vdim(msp, ox + full_w + 1.3 * k, oy, deck_bot_y, f'{int(round(g_h * 100))}', ext_x=ox + full_w, k=k, right=True)
+        _draw_vdim(msp, ox + full_w + 0.6 * k, oy, deck_bot_y, f'{int(round(g_h * 100))}', ext_x=ox + full_w, k=k, right=True)
 
     # 水流方向（上游側／下游側）
     _draw_flow_arrow_dxf(msp, flow_direction, ox, oy, full_w, top_y - oy, k=k, mode='elevation')
@@ -461,6 +462,7 @@ def _draw_cross_section(
         msp, [a for a in anns if a.view == VIEW_SECTION], ox, oy, full_w,
         k=k, ref_height_m=top_y - oy, ext_lines=sec_exts, text_x=ox + full_w + 2.2 * k,
     )
+    _align_side_dims(_state.DIMS[first_dim:], ox, ox + full_w, k)
 
     # 圖名
     title_txt = (title if title
@@ -468,6 +470,24 @@ def _draw_cross_section(
                  else f'S1 橫斷面圖 ({sec.kind_label})')
     _draw_drawing_title(msp, title_txt, f'1:{scale}', ox + full_w / 2.0, oy - below - 1.3 * k, k)
     return full_w, (top_y - oy + below)
+
+
+def _align_side_dims(dims: list, left: float, right: float, k: float):
+    """斷面兩側外的垂直尺寸（板厚、梁高、護欄與缺失尺寸）排在同一條線上；範圍或數字會重疊者才往外一層。"""
+    used: dict[tuple, list] = {}
+    for d in dims:
+        if d.horiz or left <= d.v <= right:
+            continue
+        side, mid = -1 if d.v < left else 1, (d.lo + d.hi) / 2.0
+        tier = 0
+        while any(min(d.hi, o.hi) - max(d.lo, o.lo) > 0.01 or abs(mid - (o.lo + o.hi) / 2.0) < 0.36 * k
+                  for o in used.get((side, tier), ())):
+            tier += 1
+        used.setdefault((side, tier), []).append(d)
+        v = (left if side < 0 else right) + side * (0.6 + 0.7 * tier) * k
+        if abs(v - d.v) > 1e-9:
+            d.move_to(v)
+            d.v = v
 
 
 def _diaphragm_edge(sec: SectionModel, g: dict, g_h: float, d_h: float) -> list[tuple[float, float]]:

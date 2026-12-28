@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
-from ..core.cad.tweaks import can_tweak
+from ..core.cad.tweaks import can_tweak, hidden_dims
 from ..core.drawing_marks import drawing_marks, numbers_text
 from ..core.leader_layout import AUTO_SIDE, TIP_ARROW, TIP_DOT, TIP_NAMES
 from ..core.snap_guides import snap
@@ -161,6 +161,7 @@ class SheetLayoutCanvas(QWidget):
     callout_edit_requested = Signal(object)        # 連點引線說明：調整斷句
     element_moved = Signal(str, float, float)      # 微調圖塊內容：(項目鍵, 圖紙座標位移)
     element_edit_requested = Signal(str)
+    element_delete_requested = Signal(str)        # 按 Delete 刪除選取的尺寸
     element_context_menu = Signal(object, str)     # (QPoint global_pos, 項目鍵；空白＝圖塊空白處)
     tweak_finished = Signal()                      # 點到圖塊外或按 Esc，結束微調
 
@@ -700,7 +701,7 @@ class SheetLayoutCanvas(QWidget):
         p.drawText(
             QRectF(sheet_rect.left(), rf.top() + 2, sheet_rect.width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            '微調圖塊內容：拖曳文字、尺寸線或圖形・方向鍵微移（Alt 更細）・連點文字調整斷句・右鍵恢復・點圖塊外或按 Esc 結束' if self._edit_id else
+            '微調圖塊內容：拖曳文字、尺寸線或圖形・方向鍵微移（Alt 更細）・連點文字調整斷句・Delete 刪除尺寸・右鍵恢復・點圖塊外或按 Esc 結束' if self._edit_id else
             f'拖曳區塊調整位置（靠近其他圖塊自動對齊・按 Alt 精調不吸附）｜引線文字可直接拖曳、連點調整斷句｜鎖定於黃色內框 '
             f'{self._plan.draw_rect[2] - self._plan.draw_rect[0]:.1f} × {self._plan.draw_rect[3] - self._plan.draw_rect[1]:.1f} m',
         )
@@ -813,8 +814,8 @@ class SheetLayoutCanvas(QWidget):
             self.setCursor(Qt.CursorShape.ArrowCursor if el is None else {'x': Qt.CursorShape.SizeHorCursor, 'y': Qt.CursorShape.SizeVerCursor}.get(
                 el.get('axis'), Qt.CursorShape.SizeAllCursor))
             self.setToolTip('' if el is None else '拖曳移動整個圖形（圖名與註解不動）' if key == 'graphic' else
-                            '拖曳移動整道尺寸（數字一起移動）' + ('；按右鍵可直接移到對側' if el.get('flip') else '') if el.get('axis') else
-                            '拖曳移動文字；連點兩下調整斷句')
+                            '拖曳移動整道尺寸（數字一起移動），按 Delete 刪除' + ('；按右鍵可直接移到對側' if el.get('flip') else '') if el.get('axis') else
+                            '拖曳移動文字；連點兩下調整斷句' + ('；按 Delete 刪除這道尺寸' if el.get('hide') else ''))
             return
         hit = self._hit_test(pos)
         self.setCursor(Qt.CursorShape.OpenHandCursor if hit is not None else Qt.CursorShape.ArrowCursor)
@@ -880,6 +881,10 @@ class SheetLayoutCanvas(QWidget):
             event.accept()
             return
         el = self.element(self._element) if self._edit_id else None
+        if el is not None and el.get('hide') and key == Qt.Key.Key_Delete:
+            self.element_delete_requested.emit(el['key'])
+            event.accept()
+            return
         move = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}.get(key)
         if self._edit_id and move:
             if el is not None:
@@ -1318,6 +1323,7 @@ class SheetLayoutComposer(QWidget):
         self.canvas.callout_edit_requested.connect(self.edit_callout_breaks)
         self.canvas.element_moved.connect(self._on_element_moved)
         self.canvas.element_edit_requested.connect(self.edit_element_breaks)
+        self.canvas.element_delete_requested.connect(self.delete_dim)
         self.canvas.element_context_menu.connect(self._show_element_menu)
         self.canvas.tweak_finished.connect(lambda: self.set_tweaking(False))
         self.canvas_zoom = ZoomArea(self.canvas)
@@ -1865,6 +1871,23 @@ class SheetLayoutComposer(QWidget):
         blk.tweaks = {k: v for k, v in blk.tweaks.items() if key and k != key}
         self._tweak_changed(blk)
 
+    def delete_dim(self, key: str):
+        """刪除一道尺寸（線與數字）；可用復原，或右鍵選單的「還原已刪除的尺寸」找回。"""
+        blk, el = self._edit_block(), self.canvas.element(key)
+        if blk is None or el is None or not el.get('hide'):
+            return
+        blk.set_tweak(el['hide'], hide=True)
+        self._tweak_changed(blk)
+
+    def restore_dims(self, blk: LayoutBlock):
+        for key in hidden_dims(blk):
+            blk.set_tweak(key, hide=False)
+        self._tweak_changed(blk)
+
+    def _add_restore_dims(self, menu, blk: LayoutBlock):
+        if n := len(hidden_dims(blk)):
+            menu.addAction(f'↺ 還原已刪除的尺寸（{n} 處）', lambda: self.restore_dims(blk))
+
     def _show_element_menu(self, global_pos, key: str):
         from PySide6.QtWidgets import QMenu
         blk = self._edit_block()
@@ -1876,7 +1899,10 @@ class SheetLayoutComposer(QWidget):
             menu.addAction(f'⇄ 尺寸線移到{flip[2]}', lambda: self._on_element_moved(key, flip[0], flip[1]))
         if el.get('text'):
             menu.addAction('↵ 調整斷句…', lambda: self.edit_element_breaks(key))
-        if key in blk.tweaks:
+        if el.get('hide'):
+            menu.addAction(f'🗑 刪除整排尺寸（{el["segments"]} 段）' if el.get('segments', 1) > 1 else '🗑 刪除這道尺寸', lambda: self.delete_dim(key))
+        self._add_restore_dims(menu, blk)
+        if key in blk.tweaks and any(n in blk.tweaks[key] for n in ('dx', 'dy', 'text')):
             menu.addAction('↺ 圖形恢復預設位置' if key == 'graphic' else '↺ 尺寸線恢復預設位置' if el.get('axis') else '↺ 這段文字恢復預設', lambda: self.reset_tweaks(blk, key))
         if blk.tweaks:
             menu.addAction('↺ 整張圖的內容恢復預設', lambda: self.reset_tweaks(blk))
@@ -2703,6 +2729,7 @@ class SheetLayoutComposer(QWidget):
             menu.addAction('✏ 編輯文字（圖名、註解、構件名稱）', lambda: self.detail_text_requested.emit(key))
         if can_tweak(blk):
             menu.addAction('✥ 微調內容（移動文字與圖形、斷句）', lambda: self.set_tweaking(True))
+            self._add_restore_dims(menu, blk)
             if blk.tweaks:
                 menu.addAction('↺ 圖塊內容恢復預設', lambda: self.reset_tweaks(blk))
         if blk.kind in ROTATABLE_KINDS:

@@ -157,6 +157,8 @@ def _load_tweaks(raw) -> dict[str, dict]:
                 item[axis] = val
         if str(v.get('text') or '').strip():
             item.update(text=str(v['text']), base=str(v.get('base') or ''))
+        if v.get('hide') is True:           # 刪除的尺寸
+            item['hide'] = True
         if item:
             out[str(key)] = item
     return out

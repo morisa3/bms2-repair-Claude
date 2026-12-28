@@ -2,7 +2,8 @@
 
 存在 LayoutBlock.tweaks：{鍵: {dx, dy, text, base}}，dx／dy 為圖紙 1:100 的公尺，改比例時跟著縮放。
 鍵：graphic 圖形（含尺寸與引線）、title 圖名與比例、note#n 註解、t:文字#n 其他文字、c:編號 引線說明的斷句、
-dim:… 尺寸線（連同數字，只能沿垂直尺寸線的方向移動；同一條線上的連續尺寸一起動）。
+dim:… 尺寸線（連同數字，只能沿垂直尺寸線的方向移動；同一條線上的連續尺寸一起動），
+hide 為 True 者不畫（整排，或 Dim.hide_key 的單一段）。
 斷句只增減換行，文字內容改變時該段自動改回新內容，不會留下過時的數字。
 """
 from __future__ import annotations
@@ -183,18 +184,42 @@ def _dims_of(blk) -> dict[str, list]:
     for d in _state.DIMS:
         if d.block != blk.id:
             continue
-        ax, side = 'h' if d.horiz else 'v', '+' if d.high else '-'
-        if d.owner:                                 # 缺失尺寸：製圖區改過預設側別後，舊的位移不再適用
-            key = f'{DIM}{d.owner}:{ax}{side}'
-        else:
-            line = (ax, side, round(d.v, 4), d.ents[0].dxf.owner)
-            if line not in chains:
-                name = f'{DIM}{ax}{side}:{d.label}'
-                chains[line] = f'{name}#{seen[name]}'
-                seen[name] += 1
-            key = chains[line]
-        out.setdefault(key, []).append(d)
+        if not d.key:
+            ax, side = 'h' if d.horiz else 'v', '+' if d.high else '-'
+            if d.owner:                             # 缺失尺寸：製圖區改過預設側別後，舊的位移不再適用
+                d.key, d.hide_key = f'{DIM}{d.owner}:{ax}{side}', f'{DIM}{d.owner}:{ax}'
+            else:
+                line = (ax, side, round(d.v, 4), d.ents[0].dxf.owner)
+                if line not in chains:
+                    name = f'{DIM}{ax}{side}:{d.label}'
+                    chains[line] = f'{name}#{seen[name]}'
+                    seen[name] += 1
+                d.key = chains[line]
+                d.hide_key = f'{d.key}/{len(out.get(d.key, ()))}:{d.label}'     # 第幾段＋數字都相同才視為同一道，避免誤刪
+        out.setdefault(d.key, []).append(d)
     return out
+
+
+def hidden_dims(blk) -> list[str]:
+    """圖塊內已刪除的尺寸。"""
+    return [k for k, t in blk.tweaks.items() if t.get('hide')]
+
+
+def _delete_dims(doc, dims: list):
+    """移除尺寸的線與數字；模型空間的圖元以序號判斷屬於哪個圖塊，序號一併調整。"""
+    gone = {id(e) for d in dims for e in d.ents}
+    ids = {id(d) for d in dims}
+    msp, at, removed = doc.modelspace(), [], 0
+    for e in msp.entity_space.entities:
+        at.append(removed)
+        removed += id(e) in gone
+    at.append(removed)
+    _state.OWNERS[:] = [(start - at[start], *rest) for start, *rest in _state.OWNERS]
+    _state.DIMS[:] = [d for d in _state.DIMS if id(d) not in ids]
+    for space in (msp, *(b for b in doc.blocks if b.block_record_handle != msp.block_record_handle)):
+        if any(id(e) in gone for e in space.entity_space.entities):
+            for e in [e for e in space.entity_space.entities if id(e) in gone]:
+                space.delete_entity(e)
 
 
 def _dim_axis(d, frame) -> tuple[float, float]:
@@ -237,10 +262,16 @@ def apply_tweaks(doc, plan, linked: set[str] = frozenset()):
     k = plan.k
     _state.LINKED = set(linked)
     _state.TWEAK_PARTS.clear()
+    gone: list = []
     for blk in plan.blocks:
         if not blk.visible or not blk.tweaks or not can_tweak(blk):
             continue
         parts = _parts(doc, blk)
+        if hidden := set(hidden_dims(blk)):
+            dead = [d for key, dims in _dims_of(blk).items() for d in dims if key in hidden or d.hide_key in hidden]
+            handles = {e.dxf.handle for d in dead for e in d.ents}
+            parts = [p for p in parts if p.entity.dxf.handle not in handles]
+            gone += dead
         for _key, d, _frame, off in _placed_dims(blk, parts, k):
             if off:
                 d.move_to(d.v + off)
@@ -269,6 +300,8 @@ def apply_tweaks(doc, plan, linked: set[str] = frozenset()):
                     x0, y0, x1, y1 = rec['rect']
                     rec['rect'] = (x0 + gx, y0 + gy, x1 + gx, y1 + gy)
         _state.TWEAK_PARTS[blk.id] = (parts, texts)
+    if gone:
+        _delete_dims(doc, gone)
 
 
 def _shift_scale(parts, title: _Part, lines: int):
@@ -326,9 +359,13 @@ def page_elements(doc, plan, block_id: str) -> list[dict]:
         return []
     parts, base = _state.TWEAK_PARTS.get(blk.id) or (_parts(doc, blk), {})
     ox, oy = plan.model_origin_of_page(blk.page)
-    dims, info = {}, {}
+    dims, info, number = {}, {}, {p.entity.dxf.handle: p.key for p in parts}
     for key, d, frame, off in _placed_dims(blk, parts, plan.k):
-        info.setdefault(key, _dim_info(d, frame, off))
+        info.setdefault(key, {**_dim_info(d, frame, off), 'hide': d.hide_key, 'segments': 0})['segments'] += 1
+        if info[key]['segments'] > 1:
+            info[key]['hide'] = key             # 連續尺寸：點線是整排，點數字是單一段
+        if num := number.get(d.ents[-1].dxf.handle):
+            info[num] = {'hide': d.hide_key}
         dims.update({e.dxf.handle: key for e in d.ents[:-1]})
     boxes: dict[str, list[float]] = {}
     texts: dict[str, str] = {}

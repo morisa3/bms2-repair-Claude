@@ -301,6 +301,8 @@ class Dim:
     far: float | None = None    # 被標註範圍的另一邊；有值者可整道移到對側
     owner: str = ''             # 固定代號（缺失 id）；空白＝依位置與文字編號
     block: str | None = None
+    key: str = ''               # 微調用的鍵（tweaks._dims_of 第一次整理時決定，刪除其他尺寸後不變）
+    hide_key: str = ''          # 刪除這一段用的鍵
     ents: list = field(default_factory=list)        # 先線段、最後是文字
 
     def side_at(self, v: float) -> tuple[bool, float | None]:
