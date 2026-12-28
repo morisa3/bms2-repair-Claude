@@ -8,13 +8,17 @@
 """
 from __future__ import annotations
 
+import logging
+import traceback
 from html import escape
+from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QIcon, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QSpinBox,
     QDialog,
@@ -148,6 +152,8 @@ def _light_icon(state: str) -> QIcon:
     p.drawEllipse(5, 5, 18, 18)
     p.end()
     return QIcon(pm)
+
+log = logging.getLogger(__name__)
 
 
 class SheetLayoutCanvas(QWidget):
@@ -946,6 +952,10 @@ class SheetLayoutComposer(QWidget):
         self._cad_timer.setSingleShot(True)
         self._cad_timer.setInterval(180)
         self._cad_timer.timeout.connect(self._on_cad_preview_timer)
+        self._cad_error = ''                    # 上次重繪失敗的原因（空白＝成功）
+        self._redraw_timer = QTimer(self)       # 「已重繪」提示顯示一下後恢復原文字
+        self._redraw_timer.setSingleShot(True)
+        self._redraw_timer.timeout.connect(lambda: self.refresh_cad_btn.setText('⟳ 重繪實圖'))
         self._context: dict = {
             'full_width_m': 8.5,
             'span_length_m': 15.0,
@@ -1132,7 +1142,7 @@ class SheetLayoutComposer(QWidget):
         self.refresh_cad_btn = QPushButton('⟳ 重繪實圖')
         self.refresh_cad_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
         self.refresh_cad_btn.setToolTip('立即依最新標註與座標重繪真實 CAD 實圖預覽與越界檢核')
-        self.refresh_cad_btn.clicked.connect(self.refresh_cad_preview)
+        self.refresh_cad_btn.clicked.connect(self._on_redraw_clicked)
         top.addWidget(self.refresh_cad_btn)
 
         self.zoom_out_btn = QPushButton('－')
@@ -1542,8 +1552,25 @@ class SheetLayoutComposer(QWidget):
     def _place_context(self) -> dict:
         return {**self._context, 'clearance_m': self._abut_depth}
 
+    def _on_redraw_clicked(self):
+        """手動重繪：預覽平常會自動更新，重畫後多半一模一樣，因此以按鈕文字告知結果。"""
+        btn = self.refresh_cad_btn
+        self._redraw_timer.stop()
+        self._cad_timer.stop()
+        btn.setMinimumWidth(max(btn.minimumWidth(), btn.width()))      # 換文字時工具列不跳動
+        btn.setText('⟳ 重繪中…')
+        btn.repaint()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.refresh_cad_preview()
+        finally:
+            QApplication.restoreOverrideCursor()
+        btn.setText('⚠ 無法重繪' if self._cad_error else '⚠ 尚無資料' if self._cad_source is None else '✓ 已重繪')
+        self._redraw_timer.start(2000)
+
     def refresh_cad_preview(self) -> list[dict]:
         """立即於記憶體內建立真實 DXF、渲染目前圖頁實圖並以 ezdxf.bbox 檢核文字壓框與引線切邊。"""
+        self._cad_error = ''
         if not self.live_cad_chk.isChecked() or self._cad_source is None:
             self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
@@ -1584,7 +1611,10 @@ class SheetLayoutComposer(QWidget):
                                         callouts=cad_export.page_callouts(active, self._page), scene=scene)
             if self.canvas.edit_block_id():
                 self.canvas.set_elements(cad_export.page_elements(doc, active, self.canvas.edit_block_id()))
-        except Exception:
+        except Exception as e:
+            log.exception('CAD 實圖預覽重繪失敗')
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            self._cad_error = f'{type(e).__name__}: {e}（{Path(at.filename).name}:{at.lineno}）'
             self._cad_overflows, self._checks, self._stale = [], None, False
             self.canvas.set_cad_preview(None, [], enabled=False)
         self._refresh_status()
@@ -2401,7 +2431,12 @@ class SheetLayoutComposer(QWidget):
         self.photo_links_btn.setText(f'🔗 照片編號（{n} 張待確認）' if n else '🔗 照片編號')
         self.photo_links_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;' + ('color:#b91c1c; font-weight:bold;}' if n else '}'))
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
-        if waiting and not self._issues:
+        self.status_lbl.setToolTip(self._cad_error)
+        if self._cad_error:                     # 不可顯示為「✓ 排版空間充足」
+            self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
+            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
+            self.status_lbl.setText(f'⚠ 實圖重繪失敗，目前只顯示圖塊外框；匯出也可能失敗。原因：{escape(self._cad_error)}')
+        elif waiting and not self._issues:
             self.status_frame.setStyleSheet('QFrame{background:#f1f5f9; border:1px solid #94a3b8; border-radius:4px;}')
             self.status_lbl.setStyleSheet('color:#475569; font-weight:bold; font-size:9pt; border:none;')
             self.status_lbl.setText('圖面更新中，正在重新檢查重疊與超框…')

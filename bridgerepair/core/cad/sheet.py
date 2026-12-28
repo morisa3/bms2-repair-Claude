@@ -205,6 +205,14 @@ _FIT_HEIGHT_KINDS = (BLOCK_PLAN_UPPER, BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL, B
                      BLOCK_ABUT_ELEV, *PIER_KINDS, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, BLOCK_SECTION_DETAIL)     # 外框高度依實際內容
 
 
+def _free_block_name(doc, name: str) -> str:
+    """圖塊名稱重複時加流水號；同一圖面在排版檔中出現兩次時仍可出圖。"""
+    out, n = name, 2
+    while out in doc.blocks:
+        out, n = f'{name}_{n}', n + 1
+    return out
+
+
 class _SheetBuilder:
 
     """組成整份 DXF：__init__ 計算斷面／跨距／各模型與排版，build() 依序繪製各區塊（Zone 1～6）。"""
@@ -526,6 +534,7 @@ class _SheetBuilder:
             body_w, body_h = (sl_d, fw_d) if rot % 180 == 90 else (fw_d, sl_d)
             cx = bx + 2.4 * k + body_w / 2.0
             cy = by + 4.0 * k + body_h / 2.0
+            blk_name = _free_block_name(doc, blk_name)
             dxf_blk = doc.blocks.new(name=blk_name)
             draw_fn(dxf_blk, -fw_d / 2.0, -sl_d / 2.0, False, False, sx_b, sy_b, float(-rot))
             msp.add_blockref(blk_name, (cx, cy), dxfattribs={'rotation': rot})
@@ -684,6 +693,7 @@ class _SheetBuilder:
         if abs(cs - 1.0) < 1e-4:
             draw_fn(msp, bx, by, k)
             return
+        blk_name = _free_block_name(doc, blk_name)
         dxf_blk = doc.blocks.new(name=blk_name)
         first = len(_state.CALLOUTS_OUT)
         outer = _state.ACTIVE_PAGE_BOUNDS, _state.ACTIVE_SEAL_BOX
