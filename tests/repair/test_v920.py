@@ -65,8 +65,17 @@ def _drawn(canvas, monkeypatch):
 def test_lower_plan_merges_every_span(widget, monkeypatch, rot):
     widget.plan_rot_box.setCurrentIndex(widget.plan_rot_box.findData(rot))
     txt = _drawn(widget.plan_canvas, monkeypatch)
-    for want in ('全橋下構平面圖', '1G1', '2G1', '1S1-1', '2S1-1', 'P1'):
+    for want in ('全橋下構平面圖', '1G1', '2G1', '1S1-1', '2S1-1', 'P1', '1D1-1', '2D1-2'):
         assert want in txt, want
+
+
+@pytest.mark.parametrize('rot', [0, 90, 270])
+def test_single_span_shows_every_diaphragm_code(widget, monkeypatch, rot):
+    widget.span_box.setCurrentIndex(widget.span_box.findData(1))
+    widget.plan_rot_box.setCurrentIndex(widget.plan_rot_box.findData(rot))
+    txt = _drawn(widget.plan_canvas, monkeypatch)
+    codes = [d.code for d in widget.plan_canvas._model.diaphragms]
+    assert codes and all(c in txt for c in codes)
 
 
 def test_layer_stays_and_upper_is_still_simple(widget, monkeypatch):

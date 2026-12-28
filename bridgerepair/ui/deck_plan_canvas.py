@@ -466,18 +466,8 @@ class DeckPlanCanvas(QWidget):
                     p.setPen(QPen(_DIAPHRAGM_EDGE, 1.1))
                 p.drawRect(d_rect)
 
-                f_sz = d_font_sz
-                p.setFont(QFont('Microsoft JhengHei', f_sz, QFont.Weight.Bold))
-                fm = QFontMetrics(p.font())
-                while f_sz > 5.4 and (fm.horizontalAdvance(d.code) > d_rect.width() - 3 or fm.height() > d_rect.height() + 2):
-                    f_sz -= 0.5
-                    p.setFont(QFont('Microsoft JhengHei', f_sz, QFont.Weight.Bold))
-                    fm = QFontMetrics(p.font())
-                p.setPen(QColor('#78350f'))
-                label_txt = d.code if fm.horizontalAdvance(d.code) <= d_rect.width() - 2 else d.code.split('-', 1)[-1]
-                too_thin = self._full_lower and d_rect.height() < 5.5       # 跨數多時字會被切掉，放大後再寫
-                if d_rect.width() >= 14 and not too_thin and self._focused(PART_DIAPHRAGM):
-                    p.drawText(d_rect, Qt.AlignmentFlag.AlignCenter, label_txt)
+                if self._focused(PART_DIAPHRAGM):
+                    self._draw_diaphragm_code(p, d_rect, d.code, d_font_sz, 1 if d.y_ratio >= 1.0 - 1e-6 else -1, band_px)
 
             # 5. 主梁（綠色縱向長條，含 1G1 / 1G2 ... 編碼）
             g_font_sz = 8.4 if n_girders <= 5 else (7.4 if n_girders <= 8 else 6.6)
@@ -531,6 +521,37 @@ class DeckPlanCanvas(QWidget):
                         fm = QFontMetrics(p.font())
                         line_w = max(fm.horizontalAdvance(ln) for ln in txt.splitlines())
                     p.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, txt)
+
+    @staticmethod
+    def _draw_diaphragm_code(p, bar: QRectF, code: str, size: float, inward: int, gap_px: float, vertical: bool = False):
+        """橫隔梁編號：隔梁夠厚寫在裡面，太薄就寫在旁邊（inward＝朝跨內的畫面方向 ±1）。
+
+        vertical＝橫式平面圖，隔梁在畫面上是直的，字順著隔梁轉 90°；gap_px＝相鄰隔梁間距，
+        小到旁邊放不下一行字時不寫，放大後再顯示。"""
+        length, thick = (bar.height(), bar.width()) if vertical else (bar.width(), bar.height())
+        font = QFont('Microsoft JhengHei', size, QFont.Weight.Bold)
+        while size > 5.8 and QFontMetrics(font).horizontalAdvance(code) > length - 3:
+            size -= 0.4
+            font.setPointSizeF(size)
+        fm = QFontMetrics(font)
+        txt = code if fm.horizontalAdvance(code) <= length - 1 else code.split('-', 1)[-1]
+        th = float(fm.height())
+        off = 0.0
+        if thick < fm.ascent():
+            if gap_px < th + 4.0:
+                return
+            off = inward * (thick + th) / 2.0
+        if length < 12:
+            return
+        c = bar.center()
+        p.save()
+        p.setFont(font)
+        p.setPen(QColor('#78350f'))
+        p.translate(c.x() + (off if vertical else 0.0), c.y() + (0.0 if vertical else off))
+        if vertical:
+            p.rotate(-90)
+        p.drawText(QRectF(-length / 2.0, -th / 2.0, length, th), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextDontClip, txt)
+        p.restore()
 
     def _span_states(self, st):
         """全橋下構逐跨繪製：每跨用自己的平面模型與里程起點；其他圖面就是原本那一張。"""
@@ -899,6 +920,7 @@ class DeckPlanCanvas(QWidget):
                 p.setPen(QPen(_JOINT_LINE, 1.2, Qt.PenStyle.DashLine))
                 p.drawRect(QRectF(deck_l, y0_j, deck_w, max(2.0, y1_j - y0_j)))
             p.setOpacity(1.0 if self._focused(PART_DIAPHRAGM) else 0.3)
+            gap_px = deck_w / max(1, len(m.active_row_keys) - 1)
             for d in m.diaphragms:
                 ya_d = py_of_x(d.x0)
                 yb_d = py_of_x(d.x1)
@@ -914,6 +936,10 @@ class DeckPlanCanvas(QWidget):
                 p.setBrush(_DIAPHRAGM_CANT_FILL if d.is_cantilever else _DIAPHRAGM_FILL)
                 p.setPen(QPen(_DIAPHRAGM_CANT_EDGE if d.is_cantilever else _DIAPHRAGM_EDGE, 1.1))
                 p.drawRect(d_rect)
+                if self._focused(PART_DIAPHRAGM):
+                    at_left = (d.y_ratio <= 1e-6) if rot270 else (d.y_ratio >= 1.0 - 1e-6)
+                    at_right = (d.y_ratio >= 1.0 - 1e-6) if rot270 else (d.y_ratio <= 1e-6)
+                    self._draw_diaphragm_code(p, d_rect, d.code, 7.2, 1 if at_left or not at_right else -1, gap_px, vertical=True)
             p.setOpacity(1.0 if self._focused(PART_GIRDER) else 0.3)
             for g in m.girders:
                 gh_px = max(3.0, g.width * sx)
