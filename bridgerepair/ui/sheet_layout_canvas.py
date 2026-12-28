@@ -44,12 +44,13 @@ from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
 from ..core.cad.tweaks import can_tweak, hidden_dims
 from ..core.drawing_marks import drawing_marks, numbers_text
-from ..core.leader_layout import AUTO_SIDE, TIP_ARROW, TIP_DOT, TIP_NAMES
+from ..core.leader_layout import AUTO_SIDE, TIP_ARROW, TIP_DOT, TIP_NAMES, leader_pos
 from ..core.snap_guides import snap
 from ..core.local_detail import KEY_COMBO
 from ..core.layout_history import LAYOUT, LayoutHistory, changed_blocks, layout_state
 from ..core.layout_owner import ForeignLayout, clean_foreign, find_foreign
 from ..core.sheet_layout import (
+    default_scale_y,
     BLOCK_LOCATION,
     BLOCK_NOTES,
     BLOCK_PHOTO,
@@ -1141,7 +1142,7 @@ class SheetLayoutComposer(QWidget):
 
         self.refresh_cad_btn = QPushButton('⟳ 重繪實圖')
         self.refresh_cad_btn.setStyleSheet('QPushButton{padding:2px 6px; min-width:0px;}')
-        self.refresh_cad_btn.setToolTip('立即依最新標註與座標重繪真實 CAD 實圖預覽與越界檢核')
+        self.refresh_cad_btn.setToolTip('依目前的標註、排版與微調重畫實圖，並重新計算圖塊外框、檢查超框與重疊。\n平常修改後會自動重畫，畫面看起來沒更新時再按')
         self.refresh_cad_btn.clicked.connect(self._on_redraw_clicked)
         top.addWidget(self.refresh_cad_btn)
 
@@ -1392,6 +1393,12 @@ class SheetLayoutComposer(QWidget):
         self.tweak_btn.setToolTip('移動選取圖塊裡的文字、尺寸線與圖形，或連點文字調整斷句（需開啟 CAD 實圖預覽）')
         self.tweak_btn.toggled.connect(self.set_tweaking)
         bl.addWidget(self.tweak_btn)
+
+        self.restore_btn = QPushButton('↺ 還原圖塊')
+        self.restore_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.restore_btn.setToolTip('微調後不滿意時，把選取的圖塊（或本頁全部圖塊）還原成預設；圖塊在圖頁上的位置、方向與圖名不變，可按 Ctrl+Z 復原')
+        self.restore_btn.clicked.connect(self._show_restore_menu)
+        bl.addWidget(self.restore_btn)
 
         self.visible_chk = QCheckBox('出圖')
         self.visible_chk.setChecked(True)
@@ -1903,6 +1910,62 @@ class SheetLayoutComposer(QWidget):
         blk.tweaks = {k: v for k, v in blk.tweaks.items() if key and k != key}
         self._tweak_changed(blk)
 
+    # ------------------------------------------------------------ 還原圖塊
+    def _moved_leaders(self, blocks: list[LayoutBlock]) -> list[dict]:
+        """這些圖塊裡拖曳過位置的引線說明。"""
+        if self._cad_timer.isActive():          # 剛改過、引線位置還沒重算
+            self._cad_timer.stop()
+            self.refresh_cad_preview()
+        ids = {b.id for b in blocks}
+        anns = {a.id: a for a in (self._cad_source or {}).get('annotations') or []}
+
+        def moved(c: dict) -> bool:
+            if c['pinned']:
+                return True
+            return any(i in anns and any(leader_pos(anns[i], c['horiz'])[1:]) for i in c['ids'])
+        return [c for c in self.canvas._callouts if c.get('blk') in ids and moved(c)]
+
+    def _scale_changed(self, blk: LayoutBlock) -> bool:
+        return (blk.custom_scale, blk.scale_x, blk.scale_y) != (1.0, 1.0, default_scale_y(blk.kind, blk.height, self._plan.k))
+
+    def restore_blocks(self, blocks: list[LayoutBlock], *, scale: bool = False):
+        """還原微調：文字、尺寸線、圖形與引線文字的位置、斷句、刪除的尺寸；scale＝連同單塊比例與長寬倍率。"""
+        if recs := self._moved_leaders(blocks):
+            self._reset_callouts(recs)
+        changed = False
+        for b in blocks:
+            if b.tweaks:
+                b.tweaks, changed = {}, True
+            if scale and self._scale_changed(b):
+                b.custom_scale, b.scale_x, b.scale_y = 1.0, 1.0, default_scale_y(b.kind, b.height, self._plan.k)
+                b.x, b.y = self._plan.clamp_into_frame(b, b.x, b.y)
+                changed = True
+        if changed:
+            self._sync_block_inspector()
+            self.canvas.update()
+            self._tweak_changed(blocks[0])
+
+    def _restore_menu(self):
+        from PySide6.QtWidgets import QMenu
+        menu, blk = QMenu(self), self._selected_block()
+        if not can_tweak(blk):
+            return menu
+        page = [b for b in self._plan.blocks_on_page(blk.page) if b.visible and can_tweak(b)]
+        edited = lambda blocks: bool(any(b.tweaks for b in blocks) or self._moved_leaders(blocks))
+        own = edited([blk])
+        for text, on, blocks, scale in (
+                ('↺ 還原微調（文字、尺寸線、圖形、引線的位置與斷句，以及刪除的尺寸）', own, [blk], False),
+                ('↺ 還原微調與比例（回到剛插入時的大小）', own or self._scale_changed(blk), [blk], True),
+                (f'↺ 本頁全部圖塊還原微調（{len(page)} 張圖，比例不變）', edited(page), page, False)):
+            menu.addAction(text, lambda _c=False, b=blocks, s=scale: self.restore_blocks(b, scale=s)).setEnabled(on)
+        if not any(a.isEnabled() for a in menu.actions()):
+            menu.addSeparator()
+            menu.addAction('這張圖沒有微調過').setEnabled(False)
+        return menu
+
+    def _show_restore_menu(self):
+        self._restore_menu().exec(self.restore_btn.mapToGlobal(self.restore_btn.rect().bottomLeft()))
+
     def delete_dim(self, key: str):
         """刪除一道尺寸（線與數字）；可用復原，或右鍵選單的「還原已刪除的尺寸」找回。"""
         blk, el = self._edit_block(), self.canvas.element(key)
@@ -1937,7 +2000,7 @@ class SheetLayoutComposer(QWidget):
         if key in blk.tweaks and any(n in blk.tweaks[key] for n in ('dx', 'dy', 'text')):
             menu.addAction('↺ 圖形恢復預設位置' if key == 'graphic' else '↺ 尺寸線恢復預設位置' if el.get('axis') else '↺ 這段文字恢復預設', lambda: self.reset_tweaks(blk, key))
         if blk.tweaks:
-            menu.addAction('↺ 整張圖的內容恢復預設', lambda: self.reset_tweaks(blk))
+            menu.addAction('↺ 整張圖的內容恢復預設', lambda: self.restore_blocks([blk]))
         menu.addAction('✓ 結束微調', lambda: self.set_tweaking(False))
         menu.exec(global_pos)
 
@@ -2374,6 +2437,7 @@ class SheetLayoutComposer(QWidget):
             can_scale = bool(blk is not None and blk.kind not in (BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_NOTES))
             self.rotate_btn.setEnabled(can_rot)
             self.tweak_btn.setEnabled(can_tweak(blk) and blk.visible)
+            self.restore_btn.setEnabled(can_tweak(blk) and blk.visible)
             self.rotate_btn.setText(f'↻ 旋轉 ({blk.rotation}°)' if can_rot else '↻ 旋轉 90°')
             self.block_scale_spin.setEnabled(can_scale)
             self.block_title_edit.setEnabled(can_scale)
@@ -2767,8 +2831,9 @@ class SheetLayoutComposer(QWidget):
         if can_tweak(blk):
             menu.addAction('✥ 微調內容（移動文字與圖形、斷句）', lambda: self.set_tweaking(True))
             self._add_restore_dims(menu, blk)
-            if blk.tweaks:
-                menu.addAction('↺ 圖塊內容恢復預設', lambda: self.reset_tweaks(blk))
+            restore = self._restore_menu()
+            restore.setTitle('↺ 還原圖塊')
+            menu.addMenu(restore)
         if blk.kind in ROTATABLE_KINDS:
             menu.addAction(f'↻ 旋轉 90°（目前 {blk.rotation}°）', self.rotate_selected_block)
         menu.addSeparator()

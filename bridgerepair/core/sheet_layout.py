@@ -1295,6 +1295,13 @@ def _free_spot(plan: SheetLayoutPlan, page: int, w: float, h: float, ignore_id: 
     return round(x0 + gap, 2), round(max(y0, y1 - gap - h), 2)
 
 
+def default_scale_y(kind: str, height: float, k: float) -> float:
+    """剛插入時的長度倍率：全橋平面圖太長時縮到圖框放得下。"""
+    if kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL) and height > 45.0 * k:
+        return round(max(0.05, min(1.0, (42.0 * k) / max(1.0, height))), 2)
+    return 1.0
+
+
 def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, context: dict | None = None,
                   rotation: int | None = None) -> LayoutBlock:
     """② 將圖面插入指定圖頁：已存在則移到該頁並顯示，否則依預設尺寸建立並找空位擺放。
@@ -1328,9 +1335,7 @@ def place_drawing(plan: SheetLayoutPlan, item: DrawingItem, page: int, *, contex
             blk.x, blk.y = _free_spot(plan, page, *blk.effective_size(), ignore_id=blk.id)
         unconfirm_page(plan, page)
         return blk
-    init_sy = 1.0
-    if item.kind in (BLOCK_PLAN_UPPER_ALL, BLOCK_PLAN_LOWER_ALL) and h > 45.0 * plan.k:
-        init_sy = round(max(0.05, min(1.0, (42.0 * plan.k) / max(1.0, h))), 2)
+    init_sy = default_scale_y(item.kind, h, plan.k)
     rot = int(rotation or 0) if item.kind in ROTATABLE_KINDS else 0
     size = (round(w, 2), round(h * init_sy, 2))
     x, y = _free_spot(plan, page, *(size[::-1] if rot % 180 == 90 else size))
