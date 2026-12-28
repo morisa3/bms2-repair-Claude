@@ -35,13 +35,14 @@ from ..annotations import (
 from ..diaphragm import DeckPlanModel
 from ..leader_layout import is_pinned, AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, line_value, local_dims_pos, manual_route, stack_callouts
 from ..sheet_layout import (
+    MTEXT_LINE_FACTOR,
     CALLOUT_TEXT_H,
     _char_w,
     mtext_height,
 )
 
 from .tweaks import BrokenText, callout_text
-from .primitives import _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_dot, _rect
+from .primitives import _wrap_cjk_text, _add_mtext, _add_text, _cm, _draw_hdim, _draw_vdim, _fmt_m, _leader_dot, _rect
 from . import _state
 
 
@@ -390,8 +391,39 @@ def _draw_vegetation_mark(msp, rx, ry, rw, rh):
     msp.add_line((rx + rw / 2, ry + rh / 2 - rr * 0.7), (rx + rw / 2, ry + rh * 0.12), dxfattribs={'layer': '2'})
 
 
-def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot, *, plan_model=None):
-    """橋面清理（算座）：直向平面圖由左右護欄內緣拉紅色雙引線置中顯示；橫向多跨旋轉圖面省略長引線直接置中（S-1 風格）。"""
+def _clean_leaders(rails, box, rows, th, k, deck) -> list[tuple]:
+    """橋面清理說明到兩側護欄的引線 [(護欄上的點, 轉折點, 終點)]；以看到的方向計。
+
+    rails＝兩側護欄內緣的點；box＝(文字左緣, 各行中心高度)；rows＝各行寬度；deck＝沿橋長的範圍。文字移動後引線跟著接到文字旁，
+    不穿過文字，也不會留下沒接到文字的線：護欄為直線時對準最近的一行，為橫線時對準「No.x」。
+    """
+    (ax, ay), (bx, by) = rails
+    x0, ys = box
+    gap, out = 0.15 * k, []
+    if abs(ay - by) <= abs(ax - bx):            # 直式：左右兩側水平引線
+        i = min(range(len(ys)), key=lambda n: (abs(ys[n] - ay), n))
+        y, near, far = ys[i], x0 - gap, x0 + rows[i] + gap
+        foot = max(deck[0], min(deck[1], y))
+        for px in (ax, bx):
+            end = near if px < near else far if px > far else None
+            if end is not None and abs(end - px) > 0.15:
+                out.append(((px, foot), (px, y), (end, y)))
+        return out
+    x = x0 + rows[0] / 2.0                      # 橫式：上下兩側垂直引線
+    foot = max(deck[0], min(deck[1], x))
+    top, low = ys[0] + th / 2.0 + gap, ys[-1] - th / 2.0 - gap
+    for py in (ay, by):
+        end = top if py > top else low if py < low else None
+        if end is not None and abs(end - py) > 0.15:
+            out.append(((foot, py), (x, py), (x, end)))
+    return out
+
+
+def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot, *, plan_model=None, deck_y=None):
+    """橋面清理（算座）：說明置中於橋面，由兩側護欄內緣拉紅色引線接到文字（橫式為上下兩側）。
+
+    排版頁微調過的位移與斷句在這裡直接套用，引線才能依文字的新位置延伸。deck_y＝沿橋長的範圍，引線起點不超出橋面。
+    """
     cy = ry + rh / 2.0
     rail_in = 0.0
     if plan_model is not None:
@@ -402,24 +434,44 @@ def _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, tex
     left_x = origin_x + rail_in
     right_x = origin_x + ref_width_m * scale_x - rail_in
     mid_x = (left_x + right_x) / 2.0
-    lbl_txt = format_group_callout([ann], ref_width_m)
+    th = CALLOUT_TEXT_H * k
     rot90 = int(round(abs(text_rot))) % 180 == 90
-    if rot90:
-        txt_w = max(8.5 * k, 11.0 * k)
-    else:
-        txt_w = max(3.0 * k, min(max(1.0, right_x - left_x) * 0.72, 6.8 * k))
-        gap_half = min(txt_w / 2.0 + 0.25 * k, max(0.3, (right_x - left_x) * 0.38))
-        if mid_x - gap_half > left_x + 0.15:
-            msp.add_line((left_x, cy), (mid_x - gap_half, cy), dxfattribs={'layer': '1'})
-            _leader_dot(msp, left_x, cy, 0.06 * k, layer='1')
-        if mid_x + gap_half < right_x - 0.15:
-            msp.add_line((mid_x + gap_half, cy), (right_x, cy), dxfattribs={'layer': '1'})
-            _leader_dot(msp, right_x, cy, 0.06 * k, layer='1')
-    rad = math.radians(float(text_rot or 0.0))
-    ins_x = mid_x - (txt_w / 2.0) * math.cos(rad)
-    ins_y = cy - (txt_w / 2.0) * math.sin(rad)
-    _add_mtext(msp, lbl_txt, ins_x, ins_y, CALLOUT_TEXT_H * k,
-               layer='2', width=txt_w, attachment_point=4, rotation=text_rot, wrap_cjk=True)
+    txt_w = 11.0 * k if rot90 else max(3.0 * k, min(max(1.0, right_x - left_x) * 0.72, 6.8 * k))
+
+    blk = _state.ACTIVE_BLOCK
+    n = sum(1 for b, _h, _t in _state.CLEAN_NOTES if b == blk)
+    tweak = _state.ACTIVE_BREAKS.get(f'note#{n}') or {}
+    auto = _wrap_cjk_text(format_group_callout([ann], ref_width_m), th, txt_w)
+    body = str(tweak.get('text') or '')
+    broken = bool(body) and squash(body) == squash(auto)
+    body = body if broken else auto
+
+    # 圖塊旋轉後看到的方向：文字一律水平，位移以圖紙方向計
+    rad = math.radians(-float(text_rot or 0.0))
+    c, s = round(math.cos(rad), 9), round(math.sin(rad), 9)
+
+    def view(x, y):
+        return x * c - y * s, x * s + y * c
+
+    def local(x, y):
+        return x * c + y * s, y * c - x * s
+
+    vx, vy = view(mid_x, cy)
+    x0, yc = vx - txt_w / 2.0 + float(tweak.get('dx') or 0.0) * k, vy + float(tweak.get('dy') or 0.0) * k
+    lines = body.split('\n')
+    pitch = th * MTEXT_LINE_FACTOR
+    ys = [yc + ((len(lines) - 1) / 2.0 - i) * pitch for i in range(len(lines))]
+    rows = [sum(_char_w(ch) for ch in ln) * th * 1.2 for ln in lines]       # 標楷體實際字寬約為估算的 1.2 倍
+    rails = (view(left_x, cy), view(right_x, cy))
+    axis = 0 if rot90 else 1
+    lo, hi = sorted(view(mid_x, y)[axis] for y in deck_y) if deck_y else (-1e9, 1e9)
+    for a, b, e in _clean_leaders(rails, (x0, ys), rows, th, k, (lo, hi)):
+        for p, q in ((a, b), (b, e)):
+            if abs(p[0] - q[0]) + abs(p[1] - q[1]) > 1e-6:
+                msp.add_line(local(*p), local(*q), dxfattribs={'layer': '1'})
+        _leader_dot(msp, *local(*a), 0.06 * k, layer='1')
+    mt = _add_mtext(msp, body, *local(x0, yc), th, layer='2', width=0.0 if broken else txt_w, attachment_point=4, rotation=text_rot)
+    _state.CLEAN_NOTES.append((blk, mt.dxf.handle, auto))
     _state.ANN_DRAWN.add(ann.id)
     _state.ANN_TEXT.add(ann.id)
 
@@ -518,7 +570,8 @@ def _draw_annotations_in_view(
         elif rtype == REPAIR_TYPE_VEG:
             _draw_vegetation_mark(msp, rx, ry, rw, rh)
         elif rtype == REPAIR_TYPE_CLEAN:
-            _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot, plan_model=plan_model)
+            _draw_clean_callout(msp, ann, ry, rh, origin_x, ref_width_m, scale_x, k, text_rot, plan_model=plan_model,
+                                deck_y=(origin_y, origin_y + ref_height_m * scale_y) if ref_height_m > 0 else None)
             continue
         else:
             poly = None

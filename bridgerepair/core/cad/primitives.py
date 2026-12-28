@@ -12,6 +12,7 @@ from ..annotations import (
     FLOW_NONE,
     FLOW_R2L,
     FLOW_T2B,
+    plan_flow_point,
     normalize_flow_direction,
 )
 from ..sheet_layout import (
@@ -354,11 +355,11 @@ def _draw_flow_arrow_dxf(
     *,
     k: float,
     mode: str = 'plan',
-    y_override: float | None = None,
+    y_top: float | None = None,
     crossover: str = '',
     flow_offset_rel: tuple[float, float] = (0.0, 0.0),
 ):
-    """在 DXF 圖面繪製水流方向箭頭與「跨越物體」文字（不標上下游側；水平在箭頭下方、垂直在箭頭左右；圖層 '4'）。"""
+    """在 DXF 圖面繪製水流方向箭頭與「跨越物體」文字（不標上下游側；水平在箭頭下方、垂直在箭頭左右；圖層 '4'）。y_top＝橋面上方文字的頂端。"""
     fd = normalize_flow_direction(flow_dir)
     if fd == FLOW_NONE:
         return
@@ -368,22 +369,18 @@ def _draw_flow_arrow_dxf(
     ah = 0.28 * k
     aw = 0.14 * k
     cross_lbl = str(crossover or '').strip()
-    dx_off = float(flow_offset_rel[0] or 0.0) * ref_w if flow_offset_rel else 0.0
-    dy_off = -float(flow_offset_rel[1] or 0.0) * ref_h if flow_offset_rel else 0.0
-    has_off = bool(flow_offset_rel and (abs(float(flow_offset_rel[0] or 0.0)) > 1e-4 or abs(float(flow_offset_rel[1] or 0.0)) > 1e-4))
-    if fd in (FLOW_L2R, FLOW_R2L):
-        cx = ox + ref_w / 2.0 + dx_off
+    horizontal = fd in (FLOW_L2R, FLOW_R2L)
+    at = plan_flow_point(flow_offset_rel, horizontal, mode == 'plan_rot90') if mode != 'elevation' else None
+    if at is not None:                      # 拖曳過：與製圖區同一個橋面比例位置
+        at = ox + at[0] * ref_w, oy + (1.0 - at[1]) * ref_h
+    if horizontal:
         half = min(max(1.2 * k, ref_w * 0.28), 2.4 * k)
+        if at is not None:
+            cx, yf = at
+        else:                               # 沒拖曳過：橋面上方（製圖區的預設位置也在上方）
+            cx = ox + ref_w / 2.0
+            yf = oy + ref_h + 1.55 * k if mode == 'elevation' else (oy + ref_h + 0.55 * k if y_top is None else y_top) + 0.75 * k
         x1, x2 = cx - half, cx + half
-        if has_off and mode == 'plan':
-            # 製圖區 0° 平面圖水平水流預設在橋面上方（A2 外緣），拖曳 dy_rel 向下為正 → CAD Y 向下扣減，與畫布 1:1 對應
-            yf = oy + ref_h + 0.85 * k + dy_off
-        elif y_override is not None:
-            yf = y_override + dy_off
-        elif mode == 'elevation':
-            yf = oy + ref_h + 1.55 * k + dy_off
-        else:
-            yf = oy - 1.25 * k + dy_off
         msp.add_line((x1, yf), (x2, yf), dxfattribs={'layer': '4'})
         if fd == FLOW_L2R:
             msp.add_lwpolyline([(x2, yf), (x2 - ah, yf + aw), (x2 - ah, yf - aw)], close=True, dxfattribs={'layer': '4'})
@@ -394,18 +391,14 @@ def _draw_flow_arrow_dxf(
             _add_text(msp, cross_lbl, cx, yf - 0.18 * k, th, layer='4', align=TextEntityAlignment.TOP_CENTER)
         return
 
-    # 縱向水流（90° 旋轉平面：未拖曳時預設放橋面上方中央避開左側尺寸線；有拖曳偏移時以橋面中心為基準，與製圖區 1:1 對應）
+    # 縱向水流：沒拖曳過時橫式放橋面上方中央避開左側尺寸線，直式放橋面左側
     half = min(max(1.2 * k, ref_h * 0.22), 2.2 * k)
-    if mode == 'plan_rot90':
-        if has_off:
-            xf = ox + ref_w / 2.0 + dx_off
-            cy = oy + ref_h / 2.0 + dy_off
-        else:
-            xf = ox + ref_w / 2.0
-            cy = oy + ref_h + half + 1.15 * k
+    if at is not None:
+        xf, cy = at
+    elif mode == 'plan_rot90':
+        xf, cy = ox + ref_w / 2.0, oy + ref_h + half + 1.15 * k
     else:
-        xf = ox - 1.55 * k + dx_off
-        cy = oy + ref_h * 0.58 + dy_off
+        xf, cy = ox - 1.55 * k, oy + ref_h * 0.58
     y1, y2 = cy - half, cy + half
     msp.add_line((xf, y1), (xf, y2), dxfattribs={'layer': '4'})
     if fd == FLOW_T2B:

@@ -1662,6 +1662,27 @@ def plan_flow_key(upper: bool, part: str = '', span: int = 0) -> str:
     return f'{"upper" if upper else ("lower:" + part if part else "lower")}@{int(span or 0)}'
 
 
+# 平面圖水流圖示的位置＝箭頭中心在橋面上的比例（左→右、上→下，以看到的方向計）；存檔的 offset 為與下列基準點的差
+_FLOW_ANCHORS = {(True, False): (0.5, -0.075), (False, False): (-0.2, 0.42),      # (箭頭是否水平, 橫式)
+                 (True, True): (0.75, 1.0), (False, True): (0.5, 0.5)}
+
+
+def plan_flow_point(offset, arrow_horizontal: bool, horiz: bool) -> tuple[float, float] | None:
+    """拖曳過的水流圖示在橋面上的比例位置（製圖區與出圖共用）；沒拖曳過＝None，放在橋面外側的預設位置。"""
+    dx, dy = (float(v or 0.0) for v in (offset or (0.0, 0.0)))
+    if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+        return None
+    u, v = _FLOW_ANCHORS[bool(arrow_horizontal), bool(horiz)]
+    return u + dx, v + dy
+
+
+def plan_flow_offset(u: float, v: float, arrow_horizontal: bool, horiz: bool) -> tuple[float, float]:
+    """plan_flow_point 的反算；剛好落在基準點時略為偏移，仍視為已拖曳。"""
+    au, av = _FLOW_ANCHORS[bool(arrow_horizontal), bool(horiz)]
+    dx, dy = round(u - au, 4), round(v - av, 4)
+    return (dx, dy) if abs(dx) >= 1e-3 or abs(dy) >= 1e-3 else (0.001, 0.0)
+
+
 def normalize_plan_flows(raw) -> dict[str, dict]:
     """各平面圖水流設定 {圖面鍵: {'dir': 方向, 'offset': [dx, dy]}}；空白方向＝該圖不標示。"""
     out = {}
@@ -1673,16 +1694,24 @@ def normalize_plan_flows(raw) -> dict[str, dict]:
         except (TypeError, ValueError):
             dx = dy = 0.0
         out[str(key)] = {'dir': normalize_flow_direction(v.get('dir')), 'offset': [round(dx, 4), round(dy, 4)]}
+        try:
+            hx, hy = (float(x) for x in v['offset_h'])
+            out[str(key)]['offset_h'] = [round(hx, 4), round(hy, 4)]
+        except (KeyError, TypeError, ValueError):
+            pass
     return out
 
 
 def plan_flow_of(flows, key: str, default_dir: str = FLOW_NONE,
-                 default_offset=(0.0, 0.0)) -> tuple[str, tuple[float, float]]:
-    """這張平面圖的 (水流方向, 圖示偏移)；沒有個別設定時沿用舊檔上構／下構共用的設定。"""
+                 default_offset=(0.0, 0.0), *, horiz: bool = False) -> tuple[str, tuple[float, float]]:
+    """這張平面圖在直式或橫式的 (水流方向, 圖示偏移)；沒有個別設定時沿用舊檔上構／下構共用的設定。
+
+    v8.10 以前直式、橫式共用一組偏移（offset）；橫式另外拖曳過才有 offset_h。
+    """
     v = (flows or {}).get(key)
     if v is None:
         return normalize_flow_direction(default_dir), tuple(default_offset or (0.0, 0.0))
-    return v['dir'], tuple(v['offset'])
+    return v['dir'], tuple(v.get('offset_h') or v['offset']) if horiz else tuple(v['offset'])
 
 
 def side_flow_tag(flow_direction: str, side: str) -> str:

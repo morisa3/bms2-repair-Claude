@@ -203,10 +203,7 @@ def _draw_section_detail(msp, sec: SectionModel, ox: float, oy: float, *, h_gird
         _add_mtext(msp, note, ox, oy - 0.9 * k, ch, layer='2', width=note_w * 1.1)
         note_h = (note.count('\n') + 1) * ch * 1.67
     tcx = ox + w / 2.0 if title_cx is None else title_cx
-    _add_text(msp, f'%%U{title or SECTION_DETAIL_TITLE}', tcx, oy - 1.3 * k - note_h,
-              0.50 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
-    _add_text(msp, 'N.T.S.', tcx, oy - 2.05 * k - note_h, 0.30 * k, layer='TEXT',
-              align=TextEntityAlignment.TOP_CENTER)
+    _draw_drawing_title(msp, title or SECTION_DETAIL_TITLE, 'N.T.S.', tcx, oy - 1.3 * k - note_h, k)
     return w, (deck_top + rail_h) * mag
 
 
@@ -901,9 +898,10 @@ def _deck_plan_annotations_and_title(st):
 
     if draw_title:
         fd = normalize_flow_direction(flow_direction)
+        end_top = oy + sl_d + max(0.55 * k, 0.0 if str(plan.end_support).startswith('橋台') else (plan.end_cap_m or 0.7) * sy)
         base_title_y = y_bot_out - 0.90 * k
-        title_y = base_title_y - (1.0 * k if fd in (FLOW_L2R, FLOW_R2L) else 0.25 * k)
-        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover, flow_offset_rel=flow_offset_rel)
+        title_y = base_title_y - 0.25 * k
+        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_top=end_top, crossover=crossover, flow_offset_rel=flow_offset_rel)
         sc_tag = 'N.T.S.' if abs(sx - sy) > 0.01 else f'1:{int(round(scale / sx))}'
         _draw_drawing_title(msp, title or f'橋面板平面圖 (第{plan.span_index}跨)', sc_tag, ox + fw_d / 2.0, title_y, k)
 
@@ -1099,8 +1097,8 @@ def _draw_deck_plan_upper(
     if draw_title:
         fd = normalize_flow_direction(flow_direction)
         base_title_y = y_bot_out - 0.90 * k
-        title_y = base_title_y - (1.0 * k if fd in (FLOW_L2R, FLOW_R2L) else 0.25 * k)
-        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', y_override=base_title_y, crossover=crossover, flow_offset_rel=flow_offset_rel)
+        title_y = base_title_y - 0.25 * k
+        _draw_flow_arrow_dxf(msp, fd, ox, oy, fw_d, sl_d, k=k, mode='plan', crossover=crossover, flow_offset_rel=flow_offset_rel)
         sc_tag = 'N.T.S.' if abs(sx - sy) > 0.01 else f'1:{int(round(scale / sx))}'
         title_prefix = f'{bridge_name}' if bridge_name else f'第{plan.span_index}跨'
         _draw_drawing_title(msp, title or f'{title_prefix}橋面平面圖(上構：路面＋護欄)', sc_tag, ox + fw_d / 2.0, title_y, k)
@@ -1418,14 +1416,15 @@ def _draw_qty_table(
     width_m: float = QTY_TABLE_W - 0.8,
     k: float = 1.0,
     title: str = '',
+    edits: list[dict] | None = None,
 ) -> tuple[float, float]:
-    """繪製「維修數量統計表」DXF 表格：項次、維修工法、數量計算（工法過長時自動換行並加高該列）。"""
-    from ..qty_table import build_repair_qty_rows
+    """繪製「維修數量統計表」DXF 表格：項次、維修工法、數量計算（edits＝排版頁編輯過的內容；工法過長時自動換行並加高該列）。"""
+    from ..qty_table import build_repair_qty_rows, edited_rows
 
-    rows = build_repair_qty_rows(anns)
+    rows = [r for r in edited_rows(build_repair_qty_rows(anns), edits) if not r.hidden]
     tw = float(width_m)
     hdr_h, th = 1.45 * k, 0.36 * k
-    lines = [[_cell_lines(v, th, tw * f - 0.5 * k) for v, f in zip((str(r.index), r.item_name, f'{r.qty_text} {r.unit}'), _QTY_FRACS)]
+    lines = [[_cell_lines(v, th, tw * f - 0.5 * k) for v, f in zip((r.no, r.name, r.qty), _QTY_FRACS)]
              for r in rows]
     heights = [max(1.25 * k, max(len(c) for c in row) * th * 1.67 + 0.55 * k) for row in lines] or [1.25 * k]
     tot_h = hdr_h + sum(heights)

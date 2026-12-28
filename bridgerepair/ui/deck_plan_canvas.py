@@ -12,6 +12,7 @@ from ..core.annotations import (
     FLOW_B2T, FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
     VIEW_PLAN, VIEW_PLAN_UPPER, normalize_flow_direction,
 )
+from ..core.annotations import plan_flow_offset, plan_flow_point
 from ..core.leader_layout import leader_pos
 from ..core.diaphragm import DeckPlanModel, support_end_label
 from ..core.annotations import PART_BOTTOM_SLAB, PART_DIAPHRAGM, PART_GIRDER, PART_SLAB, PART_TOP_SLAB
@@ -57,7 +58,8 @@ class DeckPlanCanvas(QWidget):
         self._flow_dir = FLOW_NONE
         self._crossover = ''
         self._flow_rel = [0.0, 0.0]   # 相對橋面寬／長的偏移比例（縮放畫布不跑版）
-        self._flow_ref_sz = (200.0, 200.0)
+        self._flow_deck = QRectF(0.0, 0.0, 200.0, 200.0)      # 橋面在畫布上的範圍
+        self._flow_at = [0.0, 0.0]                              # 實際畫出的箭頭中心
         self._flow_rect: QRectF | None = None
         self._flow_dragging = False
         self._flow_drag_start = QPointF()
@@ -95,7 +97,7 @@ class DeckPlanCanvas(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._flow_rect is not None and self._flow_rect.contains(event.position()):
             self._flow_dragging = True
             self._flow_drag_start = event.position()
-            self._flow_drag_orig = (self._flow_rel[0], self._flow_rel[1])
+            self._flow_drag_orig = tuple(self._flow_at)
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -104,8 +106,7 @@ class DeckPlanCanvas(QWidget):
     def mouseMoveEvent(self, event):
         if self._flow_dragging:
             d = event.position() - self._flow_drag_start
-            rw, rh = max(40.0, self._flow_ref_sz[0]), max(40.0, self._flow_ref_sz[1])
-            self._flow_rel = [self._flow_drag_orig[0] + d.x() / rw, self._flow_drag_orig[1] + d.y() / rh]
+            self._flow_rel = self._flow_rel_at(self._flow_drag_orig[0] + d.x(), self._flow_drag_orig[1] + d.y())
             self.update()
             event.accept()
             return
@@ -117,6 +118,12 @@ class DeckPlanCanvas(QWidget):
         if self._flow_dragging and event.button() == Qt.MouseButton.LeftButton:
             self._flow_dragging = False
             self.unsetCursor()
+            d = event.position() - self._flow_drag_start
+            if abs(d.x()) + abs(d.y()) < 1.0:            # 只是點一下
+                event.accept()
+                return
+            self.repaint()
+            self._flow_rel = self._flow_rel_at(*self._flow_at)      # 拖出畫布外時以實際畫出的位置為準
             self.flow_offset_changed.emit(float(self._flow_rel[0]), float(self._flow_rel[1]))
             event.accept()
             return
@@ -220,7 +227,7 @@ class DeckPlanCanvas(QWidget):
         pad_l = min(175.0, 118.0 + (-min_left_x) * 42.0) if min_left_x < -0.05 else 118.0
         has_callouts = self.overlay.show_callouts and bool(vis_anns)
         pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if has_callouts else 64.0
-        pad_t = 52.0
+        pad_t = 80.0 if self._flow_dir in (FLOW_L2R, FLOW_R2L) else 52.0        # 水流方向預設在 A2 上方
         pad_b = 112.0 if self._flow_dir in (FLOW_L2R, FLOW_R2L) else 98.0
         avail_w = max(120.0, rect.width() - pad_l - pad_r)
         avail_h = max(140.0, rect.height() - pad_t - pad_b)
@@ -601,23 +608,29 @@ class DeckPlanCanvas(QWidget):
         deck_l, deck_r, deck_t, draw_h, draw_w = st.deck_l, st.deck_r, st.deck_t, st.draw_h, st.draw_w
         span_t, sup_h, y_top_ax = st.span_t, st.sup_h, st.y_top_ax
         # 9. 水流方向（以相對比例儲存位置，縮放畫布不跑版；可滑鼠直接拖曳）
-        self._flow_ref_sz = (max(40.0, draw_w), max(40.0, draw_h))
-        f_off = (self._flow_rel[0] * self._flow_ref_sz[0], self._flow_rel[1] * self._flow_ref_sz[1])
-        self._flow_rect = None
-        if self._flow_dir in (FLOW_L2R, FLOW_R2L):
-            self._flow_rect = draw_flow_direction(
-                p, self._flow_dir,
-                deck_l, deck_r,
-                deck_t, max(rect.top() + 36.0, span_t - sup_h - 14.0),
-                mode='plan', crossover=self._crossover, offset=f_off, bounds=rect,
-            )
-        elif self._flow_dir in (FLOW_T2B, FLOW_B2T):
-            self._flow_rect = draw_flow_direction(
-                p, self._flow_dir,
-                rect.left() + 44.0, rect.left() + 44.0,
-                deck_t + 12.0, max(deck_t + 84.0, y_top_ax - 22.0),
-                mode='plan', crossover=self._crossover, offset=f_off, bounds=rect,
-            )
+        horizontal = self._flow_arrow_horizontal()
+        auto = ((deck_l + deck_r) / 2.0, max(rect.top() + 36.0, span_t - sup_h - 14.0)) if horizontal else (
+            rect.left() + 44.0, (deck_t + 12.0 + max(deck_t + 84.0, y_top_ax - 22.0)) / 2.0)
+        self._paint_flow(p, rect, QRectF(deck_l, span_t, draw_w, st.span_b - span_t), auto, max(84.0, y_top_ax - 34.0 - deck_t))
+
+    def _flow_arrow_horizontal(self) -> bool:
+        """水流箭頭在目前看到的方向是否為水平（轉 90° 後左右流向變成上下）。"""
+        return (self._flow_dir in (FLOW_L2R, FLOW_R2L)) != (self._rotation_deg % 180 == 90)
+
+    def _paint_flow(self, p, rect, deck: QRectF, auto: tuple[float, float], length: float):
+        """畫水流方向圖示：位置以橋面比例計（與出圖相同）；沒拖曳過時畫在 auto。"""
+        self._flow_deck, self._flow_rect = deck, None
+        if self._flow_dir == FLOW_NONE:
+            return
+        at = plan_flow_point(self._flow_rel, self._flow_arrow_horizontal(), self._rotation_deg % 180 == 90)
+        pos = auto if at is None else (deck.left() + at[0] * deck.width(), deck.top() + at[1] * deck.height())
+        self._flow_rect = draw_flow_direction(p, self._flow_dir, 0.0, 0.0, 0.0, length, mode='plan', crossover=self._crossover,
+                                              offset=pos, rot_deg=self._rotation_deg, bounds=rect, placed=self._flow_at)
+
+    def _flow_rel_at(self, x: float, y: float) -> list[float]:
+        d = self._flow_deck
+        return list(plan_flow_offset((x - d.left()) / max(1.0, d.width()), (y - d.top()) / max(1.0, d.height()),
+                                     self._flow_arrow_horizontal(), self._rotation_deg % 180 == 90))
 
     def _render_rotated_90(self, p: QPainter, rect: QRect):
         """橫向平面圖繪製（90°＝A1在右／A2在左；270°＝A1在左／A2在右，皆與 CAD 旋轉一致，文字水平可讀）。"""
@@ -664,6 +677,8 @@ class DeckPlanCanvas(QWidget):
         sides = {leader_pos(a, True)[0] for a in vis_anns} if has_callouts else set()
         pad_r = min(330.0, max(210.0, rect.width() * 0.30)) if 'right' in sides else (150.0 if has_callouts else 92.0)
         pad_t = max(76.0, rect.height() * 0.40) if sides & {'auto', 'top'} else 76.0
+        if self._flow_dir != FLOW_NONE:
+            pad_t = max(pad_t, 84.0 if self._flow_arrow_horizontal() else 108.0)       # 橋面上方留給水流方向
         pad_b = 88.0
         avail_w = max(160.0, rect.width() - pad_l - pad_r)
         avail_h = max(120.0, rect.height() - pad_t - pad_b)
@@ -931,14 +946,9 @@ class DeckPlanCanvas(QWidget):
         axis_hint = '→ Y 軸(里程 A1→A2)　|　↓ X 軸(全寬)' if rot270 else '← Y 軸(里程 A1→A2)　|　↑ X 軸(全寬)'
         p.drawText(QPointF(span_l_px, deck_b + 54), axis_hint)
         p.restore()
-        self._flow_ref_sz = (max(40.0, draw_w), max(40.0, draw_h))
-        f_off = (self._flow_rel[0] * self._flow_ref_sz[0], self._flow_rel[1] * self._flow_ref_sz[1])
-        self._flow_rect = draw_flow_direction(
-            p, self._flow_dir,
-            span_l_px + draw_w / 2.0, span_r_px,
-            deck_t, deck_b,
-            mode='plan', crossover=self._crossover, offset=f_off, rot_deg=self._rotation_deg, bounds=rect,
-        )
+        horizontal = self._flow_arrow_horizontal()
+        self._paint_flow(p, rect, QRectF(span_l_px, deck_t, draw_w, deck_b - deck_t),
+                         ((span_l_px + span_r_px) / 2.0, deck_t - (32.0 if horizontal else 40.0)), 56.0)
 
     def _draw_legend(self, p: QPainter, rect: QRect):
         items = [

@@ -63,8 +63,12 @@ def draw_flow_direction(
     rotated_90: bool = False,
     rot_deg: int = 0,
     bounds: QRect | QRectF | None = None,
+    placed: list | None = None,
 ) -> QRectF | None:
-    """繪製工程「水流方向」箭頭與「跨越物體」標示（不標上下游側；轉 90°/270° 時改為左右顯示；回傳外框供滑鼠拖曳）。"""
+    """繪製工程「水流方向」箭頭與「跨越物體」標示（不標上下游側；轉 90°/270° 時改為左右顯示；回傳外框供滑鼠拖曳）。
+
+    平面圖的 offset＝箭頭中心座標；placed 收到實際畫出的箭頭中心（超出畫布時會移回畫布內）。
+    """
     fd = normalize_flow_direction(flow_dir)
     if fd == FLOW_NONE:
         return None
@@ -107,9 +111,8 @@ def draw_flow_direction(
             bx = x_l + dx
             by = y_t + dy
         else:
-            cx = (x_l + x_r) / 2.0
-            bx = cx - box_w / 2.0 + dx
-            by = y_b - box_h / 2.0 + dy
+            bx = dx - box_w / 2.0
+            by = dy - (17.5 if cross_lbl else 18.0)
         if bounds is not None:
             bx = max(bounds.left() + 6.0, min(bounds.right() - box_w - 6.0, bx))
             by = max(bounds.top() + 24.0, min(bounds.bottom() - box_h - 6.0, by))
@@ -123,6 +126,8 @@ def draw_flow_direction(
         p.drawText(QRectF(bx, by + 1, box_w, 13), Qt.AlignmentFlag.AlignCenter, mid_lbl)
         ay = by + (17.5 if cross_lbl else 18.0)
         ax1, ax2 = bx + 10.0, bx + box_w - 10.0
+        if placed is not None:
+            placed[:] = [(ax1 + ax2) / 2.0, ay]
         p.setPen(QPen(_FLOW_COLOR, 2.0))
         p.setBrush(_FLOW_COLOR)
         p.drawLine(QPointF(ax1, ay), QPointF(ax2, ay))
@@ -142,8 +147,7 @@ def draw_flow_direction(
     rw = fm.horizontalAdvance(cross_lbl) if cross_lbl else 0
     box_w = lw + rw + (28.0 if cross_lbl else 20.0)
     box_h = span_h + 12.0
-    cy = (y_t + y_b) / 2.0 + dy
-    ax = x_l + dx
+    cy, ax = dy, dx
     bx = ax - lw - 10.0
     by = cy - box_h / 2.0
     if bounds is not None:
@@ -152,6 +156,8 @@ def draw_flow_direction(
         ax += (bx_c - bx)
         bx, by = bx_c, by_c
     pill = QRectF(bx, by, box_w, box_h)
+    if placed is not None:
+        placed[:] = [ax, by + box_h / 2.0]
     p.setBrush(_FLOW_BG)
     p.setPen(QPen(_FLOW_COLOR, 1.0))
     p.drawRoundedRect(pill, 4, 4)

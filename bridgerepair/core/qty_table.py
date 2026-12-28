@@ -97,3 +97,73 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
             count=b['count'],
         ))
     return rows
+
+
+# ------------------------------------------------------------ 排版頁編輯過的內容
+@dataclass
+class TableRow:
+    """統計表實際寫出的一列；key 空白＝使用者自行新增的列。auto_*＝依標註計算的內容。"""
+    key: str
+    no: str
+    name: str
+    qty: str
+    hidden: bool = False
+    auto_no: str = ''
+    auto_name: str = ''
+    auto_qty: str = ''
+
+
+def edited_rows(rows: list[QtyTableRow], edits: list[dict] | None) -> list[TableRow]:
+    """套用編輯：順序、文字、隱藏與新增的列。沒改的欄位照標註計算；改過的數量在標註數量變動後恢復計算值，不留過時的數字。"""
+    auto = {f'{r.item_name}|{r.unit}': r for r in rows}
+    out: list[TableRow] = []
+    for e in edits or ():
+        key = e.get('key', '')
+        if not key:
+            out.append(TableRow('', e.get('no', ''), e.get('name', ''), e.get('qty', '')))
+        elif key in auto:
+            r = auto.pop(key)
+            aq = f'{r.qty_text} {r.unit}'
+            qty = e['qty'] if e.get('qty') and e.get('qty_base') == aq else aq
+            out.append(TableRow(key, e.get('no', ''), e.get('name') or r.item_name, qty, bool(e.get('hidden')), '', r.item_name, aq))
+    out += [TableRow(k, '', r.item_name, f'{r.qty_text} {r.unit}', False, '', r.item_name, f'{r.qty_text} {r.unit}') for k, r in auto.items()]
+    n = 0
+    for t in out:
+        if not t.hidden:
+            n += 1
+            t.auto_no = str(n)
+            t.no = t.no or t.auto_no
+    return out
+
+
+def edits_of(table: list[TableRow]) -> list[dict]:
+    """要存檔的編輯內容：只存與自動內容不同的欄位；完全沒改時為空。"""
+    out, n = [], 0
+    for t in table:
+        n += not t.hidden
+        e: dict = {'key': t.key}
+        if t.no.strip() and not t.hidden and t.no.strip() != str(n):
+            e['no'] = t.no.strip()
+        if t.key:
+            if t.name.strip() and t.name.strip() != t.auto_name:
+                e['name'] = t.name.strip()
+            if t.qty.strip() and t.qty.strip() != t.auto_qty:
+                e.update(qty=t.qty.strip(), qty_base=t.auto_qty)
+            if t.hidden:
+                e['hidden'] = True
+        elif t.name.strip() or t.qty.strip():
+            e.update(name=t.name.strip(), qty=t.qty.strip())
+        else:
+            n -= not t.hidden
+            continue
+        out.append(e)
+    return out
+
+
+def load_edits(raw) -> list[dict]:
+    out = []
+    for e in raw if isinstance(raw, list) else ():
+        if isinstance(e, dict):
+            item = {k: str(e[k]) for k in ('no', 'name', 'qty', 'qty_base') if e.get(k)}
+            out.append({'key': str(e.get('key') or ''), **item, **({'hidden': True} if e.get('hidden') else {})})
+    return out

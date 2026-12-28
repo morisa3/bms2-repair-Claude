@@ -2358,6 +2358,24 @@ class SheetLayoutComposer(QWidget):
         self._page = 0
         self.set_plan(plan, emit=True)
 
+    def edit_qty_table(self):
+        """編輯數量統計表的項次、工法、數量與順序。"""
+        from ..core.qty_table import build_repair_qty_rows
+        from .qty_table_dialog import QtyTableDialog
+        dlg = QtyTableDialog(build_repair_qty_rows((self._cad_source or {}).get('annotations') or []), self._plan.qty_edits, parent=self)
+        if dlg.exec():
+            self.apply_qty_edits(dlg.edits())
+
+    def apply_qty_edits(self, edits: list[dict]):
+        if edits == self._plan.qty_edits:
+            return
+        self._plan.qty_edits = edits
+        blk = self._plan.block_of(BLOCK_QTY_TABLE)
+        if blk is not None and blk.visible:
+            self._mark_page_changed(blk.page)
+        self._schedule_cad_preview()
+        self.layout_changed.emit(self._plan)
+
     def edit_notes(self):
         """編輯通則說明文字與說明框寬度；框高依文字長度自動調整。"""
         blk = self._plan.block_of(BLOCK_NOTES)
@@ -2582,6 +2600,8 @@ class SheetLayoutComposer(QWidget):
         key = self._detail_key(next((b for b in self._plan.blocks if b.id == block_id), None))
         if key:
             self.detail_text_requested.emit(key)
+        elif (blk := self._selected_block()) is not None and blk.id == block_id and blk.kind == BLOCK_QTY_TABLE:
+            self.edit_qty_table()
         else:
             self.set_tweaking(True)
 
@@ -2609,6 +2629,8 @@ class SheetLayoutComposer(QWidget):
             swm.addAction('⬆ 與上方照片互換', lambda: self.swap_selected_photo('up'))
             swm.addAction('⬇ 與下方照片互換', lambda: self.swap_selected_photo('down'))
             menu.addAction('📐 重排本頁照片（預設網格）', self.rearrange_current_page_photos)
+        if blk.kind == BLOCK_QTY_TABLE:
+            menu.addAction('✏ 編輯統計表…', self.edit_qty_table)
         if key := self._detail_key(blk):
             menu.addAction('✏ 編輯文字（圖名、註解、構件名稱）', lambda: self.detail_text_requested.emit(key))
         if can_tweak(blk):

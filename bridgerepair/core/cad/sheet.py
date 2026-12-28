@@ -374,6 +374,7 @@ class _SheetBuilder:
         _state.ANN_TEXT.clear()
         _state.CALLOUTS_OUT.clear()
         _state.CALLOUT_HANDLES.clear()
+        _state.CLEAN_NOTES.clear()
         self.draw_location()
         self.draw_photos()
         self._detect_cross_view_keys()
@@ -485,7 +486,8 @@ class _SheetBuilder:
         part = blk.group if (blk is not None and not upper and blk.group in PLAN_PARTS) else ''
         span = 0 if full else max(1, min(self.span_count, int((blk.ref_no if blk is not None else 1) or 1)))
         return plan_flow_of(self.flow_plans, plan_flow_key(upper, part, span),
-                            self.flow_dir_up if upper else self.flow_dir_lo, self.flow_off)
+                            self.flow_dir_up if upper else self.flow_dir_lo, self.flow_off,
+                            horiz=blk is not None and int(blk.rotation or 0) % 180 == 90)
 
     def _place_rotatable_plan(self, blk_name: str, blk, draw_fn, *, view_anns: list[DefectAnnotation],
                               title_text: str, pm: DeckPlanModel, view_kind: str = ''):
@@ -883,7 +885,7 @@ class _SheetBuilder:
                 _draw_annotations_in_view(
                     target, centered_clean, ox, oy, full_w, k=k, ref_height_m=tot_sl,
                     text_x=ox + fw_d + 1.8 * k, top_y=oy + sl_d + 0.4 * k,
-                    draw_callouts=dc, scale_x=sxb, scale_y=syb, text_rot=trot,
+                    draw_callouts=dc, scale_x=sxb, scale_y=syb, text_rot=trot, plan_model=self._plan_of(1),
                 )
         else:
             cur_y = oy
@@ -902,7 +904,7 @@ class _SheetBuilder:
         if dt:
             fd_all, off_all = self._flow_for(blk_ref, upper)
             _draw_flow_arrow_dxf(target, fd_all, ox, oy, fw_d, tot_sl * syb, k=k, mode='plan',
-                                 y_override=oy - 1.95 * k, crossover=crossover_txt, flow_offset_rel=off_all)
+                                 crossover=crossover_txt, flow_offset_rel=off_all)
             sc_tag = 'N.T.S.' if abs(sxb - syb) > 0.01 else f'1:{int(round(scale / sxb))}'
             lbl = self._title_for(blk_ref) if blk_ref is not None and self._title_for(blk_ref) else (
                 f'{bridge_name}全橋{"平面示意圖" if upper else self._lower_plan_title()}'
@@ -1018,7 +1020,7 @@ class _SheetBuilder:
             f'{self.block_base}_QTY_TABLE', blk_qt, bx + 0.4 * k, by + 1.8 * k,
             lambda t, ox, oy, kt: size.append(_draw_qty_table(
                 t, anns, ox, oy, width_m=tw, k=kt,
-                title=self._title_for(blk_qt),
+                title=self._title_for(blk_qt), edits=active_plan.qty_edits,
             )),
         )
         blk_qt.fit_h = round(max(blk_qt.height * cs, 1.8 * k + size[0][1] * cs + 0.4 * k), 2)

@@ -170,10 +170,13 @@ def apply_tweaks(doc, plan, linked: set[str] = frozenset()):
             continue
         parts = _parts(doc, blk)
         texts = {}
+        placed = {h: t for b, h, t in _state.CLEAN_NOTES if b == blk.id}      # 橋面清理說明：位移與斷句畫圖時已套用
         g = {} if blk.id in linked else blk.tweaks.get(GRAPHIC) or {}
         gx, gy = float(g.get('dx') or 0.0) * k, float(g.get('dy') or 0.0) * k
         for p in parts:
             t = (blk.tweaks.get(p.key) or {}) if p.key and p.key != GRAPHIC else {}
+            if p.entity.dxf.handle in placed:
+                texts[p.key], t = placed[p.entity.dxf.handle], {}
             if p.key not in ('', GRAPHIC) and p.key not in texts:
                 texts[p.key] = _base_text(p)
                 if t.get('text') and squash(t['text']) == squash(texts[p.key]):

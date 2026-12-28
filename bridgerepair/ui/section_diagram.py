@@ -82,6 +82,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._plan_rotation = 0                     # 未個別設定轉向的平面圖沿用（舊檔全部共用一個）
         self._plan_last_h: dict[str, int] = {}      # 切回橫式時用上次的 90°／270°
         self._plan_rots: dict[str, int] = {}        # 各平面圖獨立的轉向（plan_flow_key）
+        self._plan_done: dict[str, str] = {}        # 沒有引線說明的平面圖已排好的方向 {plan_flow_key: 'v'｜'h'｜'hv'}
         self._plan_flows: dict[str, dict] = {}      # 各平面圖獨立的水流設定（plan_flow_key）
         self._rebar_targets: list[dict] = []
         self._latest_scan: dict | None = None
@@ -272,7 +273,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_dir_btn = QPushButton('⇄ 直式')
         self.plan_dir_btn.clicked.connect(self.toggle_plan_direction)
         self.plan_dir_done_chk = QCheckBox('本方向已排好')
-        self.plan_dir_done_chk.setToolTip('引線說明在目前方向的位置已確認（自動排開的結果可直接用時，勾選即可）；\n'
+        self.plan_dir_done_chk.setToolTip('引線說明與水流方向在目前方向的位置已確認（自動排開的結果可直接用時，勾選即可）；\n'
                                           '拖曳過說明文字會自動算排好，之後新增的標註會再變回未排')
         self.plan_dir_done_chk.clicked.connect(self._on_plan_dir_done)
         pl_lay.addWidget(self.plan_dir_btn)
@@ -975,7 +976,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._plan_rots[self._plan_flow_key()] = deg
         if deg:
             self._plan_last_h[self._plan_flow_key()] = deg
-        self._sync_plan_rotation()
+        self._sync_flow_widgets()           # 轉向與水流位置都改為這個方向的
         self.annotations_changed.emit(list(self._annotations))      # 只切換方向、沒有改標註時也要存檔
 
     def toggle_plan_direction(self):
@@ -985,21 +986,36 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_rot_box.setCurrentIndex(self.plan_rot_box.findData(want))
 
     def plan_direction_state(self) -> tuple[bool, bool] | None:
-        """目前平面圖 (直式排好, 橫式排好)；沒有引線說明＝None。"""
+        """目前平面圖 (直式排好, 橫式排好)；沒有可排的內容＝None。"""
         groups = self.plan_canvas.overlay.callout_groups()
-        return tuple(all(is_group_done(g, h) for g in groups) for h in (False, True)) if groups else None
+        if groups:
+            return tuple(all(is_group_done(g, h) for g in groups) for h in (False, True))
+        # 只有水流方向或橋面清理（置中說明）的圖沒有引線可排，另記在這張圖上
+        if self._current_plan_flow()[0] == FLOW_NONE and not self.plan_canvas.overlay.visible_items():
+            return None
+        done = self._plan_done.get(self._plan_flow_key(), '')
+        return 'v' in done, 'h' in done
+
+    def _mark_plan_done(self, horiz: bool, on: bool):
+        """記下目前這張圖（沒有引線說明者）在該方向是否排好。"""
+        key, c = self._plan_flow_key(), 'h' if horiz else 'v'
+        marks = set(self._plan_done.get(key, '')) - {c} | ({c} if on else set())
+        self._plan_done[key] = ''.join(sorted(marks))
 
     def _on_plan_dir_done(self, on: bool):
         self._push_undo()
         horiz = is_horizontal(self.plan_rot_box.currentData())
-        for g in self.plan_canvas.overlay.callout_groups():
+        groups = self.plan_canvas.overlay.callout_groups()
+        for g in groups:
             for a in g:
                 mark_leader_done(a, horiz, bool(on))
+        if not groups:
+            self._mark_plan_done(horiz, bool(on))
         self._refresh_plan_dir_btn()
         self.annotations_changed.emit(list(self._annotations))
 
     def _refresh_plan_dir_btn(self):
-        """切換鈕顏色：淺紅＝兩個方向都沒排、淡黃＝排好一個、綠＝都排好；沒有引線說明＝灰。"""
+        """切換鈕顏色：淺紅＝兩個方向都沒排、淡黃＝排好一個、綠＝都排好；沒有可排的內容＝灰。"""
         horiz = is_horizontal(self.plan_rot_box.currentData())
         st = self.plan_direction_state()
         n = -1 if st is None else sum(st)
@@ -1008,8 +1024,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.plan_dir_btn.setText(f'⇄ {"橫式" if horiz else "直式"}{mark}')
         self.plan_dir_btn.setStyleSheet(f'QPushButton{{background:{bg}; border:1px solid {edge}; color:#1f2937; '
                                         'border-radius:4px; padding:3px 9px; min-width:0px; font-weight:bold;}')
-        tip = {-1: '本圖沒有引線說明', 0: '直式、橫式都還沒排好', 1: f'{"橫式" if st and st[0] else "直式"}還沒排好', 2: '直式、橫式都排好了'}[n]
-        self.plan_dir_btn.setToolTip(f'按一下切換直式／橫式；引線說明在兩個方向各存一組位置，出圖排版會自動套用。\n目前：{tip}')
+        tip = {-1: '本圖沒有引線說明或水流方向', 0: '直式、橫式都還沒排好', 1: f'{"橫式" if st and st[0] else "直式"}還沒排好', 2: '直式、橫式都排好了'}[n]
+        self.plan_dir_btn.setToolTip(f'按一下切換直式／橫式；引線說明與水流方向在兩個方向各存一組位置，出圖排版會自動套用。\n目前：{tip}')
         self.plan_dir_done_chk.blockSignals(True)
         self.plan_dir_done_chk.setEnabled(st is not None)
         self.plan_dir_done_chk.setChecked(bool(st and st[int(horiz)]))
@@ -1822,6 +1838,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             'plan_rotations': dict(self._plan_rots),
             'plan_last_h': dict(self._plan_last_h),
             'flow_plans': self.plan_flows(),
+            'plan_done': {k: v for k, v in self._plan_done.items() if v},
             'plan_rotated_90': self._plan_rotation == 90,
             'plan_layer': str(self.plan_layer_box.currentData() or 'lower'),
             'span_selection': int(sp_data) if sp_data is not None else 1,
@@ -1877,6 +1894,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         """套用本橋已儲存的製圖區按鈕狀態（無紀錄時一律恢復乾淨預設值，避免上一座橋的橫向90°等狀態殘留）。"""
         st = dict(state or {})
         self._plan_flows = normalize_plan_flows(st.get('flow_plans'))
+        raw = st.get('plan_done')
+        self._plan_done = {str(k): ''.join(c for c in 'hv' if c in str(v)) for k, v in (raw.items() if isinstance(raw, dict) else ())}
         if 'plan_rotation' in st:
             rot_deg = int(st.get('plan_rotation') or 0)
         else:
@@ -1996,12 +2015,24 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
     def _current_plan_flow(self) -> tuple[str, tuple[float, float]]:
         upper = self._plan_layer() == 'upper'
         return plan_flow_of(self._plan_flows, self._plan_flow_key(),
-                            self._flow_direction_upper if upper else self._flow_direction_lower, self._flow_offset)
+                            self._flow_direction_upper if upper else self._flow_direction_lower, self._flow_offset,
+                            horiz=is_horizontal(self.plan_rot_box.currentData()))
 
     def _on_plan_flow_dragged(self, dx: float, dy: float):
-        """拖曳水流圖示：位置只記在目前這張平面圖。"""
-        self._plan_flows[self._plan_flow_key()] = {'dir': self._current_plan_flow()[0], 'offset': [dx, dy]}
+        """拖曳水流圖示：位置只記在目前這張平面圖的目前方向（直式、橫式各一組）。"""
+        horiz = is_horizontal(self.plan_rot_box.currentData())
+        self._set_flow_offset([dx, dy], horiz)
+        if not self.plan_canvas.overlay.callout_groups():
+            self._mark_plan_done(horiz, True)
+        self._refresh_plan_dir_btn()
         self.annotations_changed.emit(list(self._annotations))
+
+    def _set_flow_offset(self, offset: list[float], horiz: bool):
+        key, upper = self._plan_flow_key(), self._plan_layer() == 'upper'
+        both = [list(plan_flow_of(self._plan_flows, key, '', self._flow_offset, horiz=h)[1]) for h in (False, True)]
+        both[horiz] = list(offset)              # 另一個方向維持原位
+        fd = plan_flow_of(self._plan_flows, key, self._flow_direction_upper if upper else self._flow_direction_lower)[0]
+        self._plan_flows[key] = {'dir': fd, 'offset': both[0], **({'offset_h': both[1]} if both[1] != both[0] else {})}
 
     def set_flow_direction(self, flow_dir: str, *, emit: bool = True, scope: str = 'auto'):
         """設定水流方向：平面圖分頁只改目前這張圖（圖層×跨別）；其他分頁更新立面共用水流。
@@ -2010,10 +2041,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         """
         fd = normalize_flow_direction(flow_dir)
         if scope == 'auto' and self.diagram_tabs.currentIndex() == TAB_PLAN:
-            prev_fd, off = self._current_plan_flow()
+            prev_fd, _off = self._current_plan_flow()
             # 選擇「未標示」或從「未標示」重新選擇方向時，水流圖示回到正中間
-            self._plan_flows[self._plan_flow_key()] = {
-                'dir': fd, 'offset': [0.0, 0.0] if FLOW_NONE in (fd, prev_fd) else list(off)}
+            key = self._plan_flow_key()
+            both = [[0.0, 0.0] if FLOW_NONE in (fd, prev_fd) else list(plan_flow_of(self._plan_flows, key, '', self._flow_offset, horiz=h)[1])
+                    for h in (False, True)]
+            self._plan_flows[key] = {'dir': fd, 'offset': both[0], **({'offset_h': both[1]} if both[1] != both[0] else {})}
         else:
             layers = {'upper': ('upper',), 'lower': ('lower',), 'all': ('upper', 'lower')}.get(scope, ())
             if scope not in ('upper', 'lower'):
