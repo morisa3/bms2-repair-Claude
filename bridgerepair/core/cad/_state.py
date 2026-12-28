@@ -15,6 +15,7 @@ ACTIVE_BREAKS: dict = {}                         # 正在繪製的圖塊的微�
 CALLOUT_HANDLES: set[str] = set()                # 本次匯出引線說明文字的圖元代號
 CLEAN_NOTES: list[tuple] = []                    # 本次匯出的橋面清理說明 (圖塊 id, 圖元代號, 自動斷行的文字)；位移與斷句畫圖時已套用
 TEXT_KEYS: dict[str, str] = {}                   # 本次匯出局部斷面圖文字的代號 {圖元代號: DetailDrawing.text_keys}
+TITLES: dict[str, str] = {}                      # 本次匯出各圖塊實際寫出的圖名 {圖塊 id: 圖名}
 LINKED: set[str] = set()                         # 與其他圖面對齊投影的圖塊 id
 TWEAK_PARTS: dict = {}                           # 有微調的圖塊 {id: (圖元, 原文字)}
 ACTIVE_PAGE_BOUNDS: tuple[float, float, float, float] | None = None

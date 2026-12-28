@@ -376,6 +376,7 @@ class _SheetBuilder:
         _state.CALLOUT_HANDLES.clear()
         _state.CLEAN_NOTES.clear()
         _state.TEXT_KEYS.clear()
+        _state.TITLES.clear()
         self.draw_location()
         self.draw_photos()
         self._detect_cross_view_keys()

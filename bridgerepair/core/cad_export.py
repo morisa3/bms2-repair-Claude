@@ -110,6 +110,7 @@ from .cad.package import (  # noqa: F401
     _write_scr_text,
     audit_dxf_page_overflows,
     check_pages,
+    drawn_titles,
     page_callouts,
     export_zwcad_package,
 )

@@ -168,6 +168,11 @@ def _mtext_box_model(ent) -> tuple[float, float, float, float] | None:
         return None
 
 
+def drawn_titles() -> dict[str, str]:
+    """最近一次建立的 DXF 中，各圖塊實際寫出的圖名 {圖塊 id: 圖名}。"""
+    return dict(_state.TITLES)
+
+
 def page_callouts(layout_plan: SheetLayoutPlan, page: int) -> list[dict]:
     """最近一次建立的 DXF 在指定圖頁的引線說明（rect 換算成該頁左下角為原點），供排版頁直接拖曳。"""
     pox, poy = layout_plan.model_origin_of_page(page)

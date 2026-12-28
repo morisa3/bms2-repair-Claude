@@ -262,6 +262,8 @@ def _mtext_underline(text: str) -> str:
 
 def _draw_drawing_title(msp, title_text: str, scale_tag: str, cx: float, y: float, k: float):
     """繪製兩行置中圖面標題（黃色）：第一行底線圖名 0.60*k，第二行比例（1:100／N.T.S.）0.40*k 置於正下方。"""
+    if _state.ACTIVE_BLOCK:
+        _state.TITLES[_state.ACTIVE_BLOCK] = str(title_text)
     _add_text(msp, f'%%U{title_text}', cx, y, 0.60 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)
     if scale_tag:
         _add_text(msp, scale_tag, cx, y - 0.82 * k, 0.40 * k, layer='2', align=TextEntityAlignment.TOP_CENTER)

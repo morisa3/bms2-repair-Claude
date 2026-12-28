@@ -943,6 +943,8 @@ class SheetLayoutComposer(QWidget):
             'annotation_count': 0,
         }
         self._history = LayoutHistory()
+        self._default_titles: dict[str, str] = {}   # 各圖塊的系統預設圖名（由圖面實際畫出者取得）
+        self._shown_title = ''
         self._local_titles: dict[str, str] = {}     # 本橋可出的局部斷面圖 {鍵: 圖名}
         self._history_bridge: str | None = None
         self._restoring = False
@@ -1386,8 +1388,8 @@ class SheetLayoutComposer(QWidget):
         sc_row.addWidget(self.sy_spin)
         sc_row.addWidget(QLabel('圖名:'))
         self.block_title_edit = QLineEdit()
-        self.block_title_edit.setPlaceholderText('留空＝系統預設圖名（可自訂輸出標題）')
-        self.block_title_edit.setToolTip('編輯目前選取圖面的 CAD 輸出標題文字；留空則使用系統預設圖名')
+        self.block_title_edit.setPlaceholderText('系統預設圖名')
+        self.block_title_edit.setToolTip('目前選取圖面的 CAD 輸出圖名，可直接修改；全部刪除則恢復系統預設圖名')
         self.block_title_edit.editingFinished.connect(self._on_block_title_edited)
         sc_row.addWidget(self.block_title_edit, 1)
         bot_v.addLayout(sc_row)
@@ -1537,6 +1539,7 @@ class SheetLayoutComposer(QWidget):
                 include_photos=True,
                 layout_plan=self._plan,
             )
+            self._update_default_titles(cad_export.drawn_titles())
             checks = cad_export.check_pages(doc, active)
             cur = checks[min(self._page, len(checks) - 1)]
             cw = max(900, min(1600, int(self.canvas.width() * 1.35) if self.canvas.width() > 200 else 1200))
@@ -1630,6 +1633,8 @@ class SheetLayoutComposer(QWidget):
                 scale=self._plan.scale if self._plan.scale in VALID_SCALES else 100,
             )
         self.set_plan(plan, emit=False)
+        if self._history_bridge != bridge_name:
+            self._default_titles.clear()
         self._rebase_history(new_bridge=self._history_bridge != bridge_name)
         self._history_bridge = bridge_name
 
@@ -2319,7 +2324,7 @@ class SheetLayoutComposer(QWidget):
                 self.block_scale_spin.setValue(float(getattr(blk, 'custom_scale', 1.0) or 1.0))
                 self.sx_spin.setValue(float(getattr(blk, 'scale_x', 1.0) or 1.0))
                 self.sy_spin.setValue(float(getattr(blk, 'scale_y', 1.0) or 1.0))
-                self.block_title_edit.setText(str(getattr(blk, 'custom_title', '') or ''))
+                self._show_block_title(blk)
                 pidx = self.block_page_box.findData(blk.page)
                 if pidx >= 0:
                     self.block_page_box.setCurrentIndex(pidx)
@@ -2686,6 +2691,20 @@ class SheetLayoutComposer(QWidget):
         self._schedule_cad_preview()
         self.layout_changed.emit(self._plan)
 
+    def _show_block_title(self, blk: LayoutBlock):
+        """圖名欄顯示實際輸出的圖名（自訂或系統預設）；預設圖名不存檔，橋名、跨別等變更後仍自動更新。"""
+        self._shown_title = blk.custom_title or self._default_titles.get(blk.id, '')
+        self.block_title_edit.setText(self._shown_title)
+        self.block_title_edit.setCursorPosition(0)
+
+    def _update_default_titles(self, drawn: dict[str, str]):
+        """圖面重畫後，記下各圖塊的系統預設圖名並更新圖名欄（正在輸入時不覆蓋）。"""
+        own = {b.id for b in self._plan.blocks if b.custom_title or (self._detail_key(b) and self._plan.detail_text_of(self._detail_key(b)).get('title'))}
+        self._default_titles.update({i: t for i, t in drawn.items() if i not in own})
+        blk = self._selected_block()
+        if blk is not None and not self.block_title_edit.isModified():
+            self._show_block_title(blk)
+
     def _on_block_title_edited(self):
         if self._syncing:
             return
@@ -2693,12 +2712,19 @@ class SheetLayoutComposer(QWidget):
         if blk is None:
             return
         new_t = self.block_title_edit.text().strip()
-        if new_t == getattr(blk, 'custom_title', ''):
+        if new_t == self._shown_title and new_t:
+            self.block_title_edit.setModified(False)
+            return
+        if new_t == self._default_titles.get(blk.id):           # 改回與預設相同＝不自訂
+            new_t = ''
+        if new_t == blk.custom_title:
+            self._show_block_title(blk)
             return
         if key := self._detail_key(blk):
             old = {k: v for k, v in self._plan.detail_text_of(key).items() if k != 'title'}
             self._plan.set_detail_text(key, {**old, **({'title': new_t} if new_t else {})})
         blk.custom_title = new_t
+        self._show_block_title(blk)
         self._mark_page_changed(blk.page)
         self.canvas.update()
         self._schedule_cad_preview()
