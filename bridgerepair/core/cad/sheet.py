@@ -679,10 +679,19 @@ class _SheetBuilder:
             return
         dxf_blk = doc.blocks.new(name=blk_name)
         first = len(_state.CALLOUTS_OUT)
-        draw_fn(dxf_blk, 0.0, 0.0, k / cs)
+        outer = _state.ACTIVE_PAGE_BOUNDS, _state.ACTIVE_SEAL_BOX
+        # 圖框與圖記範圍換成圖塊內座標，引線文字才會以正確的邊界避讓
+        _state.ACTIVE_PAGE_BOUNDS, _state.ACTIVE_SEAL_BOX = (
+            None if r is None else ((r[0] - bx) / cs, (r[1] - by) / cs, (r[2] - bx) / cs, (r[3] - by) / cs) for r in outer)
+        _state.ACTIVE_ZOOM = cs
+        try:
+            draw_fn(dxf_blk, 0.0, 0.0, k / cs)
+        finally:
+            _state.ACTIVE_ZOOM = 1.0
+            _state.ACTIVE_PAGE_BOUNDS, _state.ACTIVE_SEAL_BOX = outer
         for rec in _state.CALLOUTS_OUT[first:]:         # 圖塊內座標換算成圖紙座標
             x0, y0, x1, y1 = rec['rect']
-            rec.update(rect=(bx + x0 * cs, by + y0 * cs, bx + x1 * cs, by + y1 * cs), f=cs)
+            rec.update(rect=(bx + x0 * cs, by + y0 * cs, bx + x1 * cs, by + y1 * cs))
         msp.add_blockref(blk_name, (bx, by), dxfattribs={'xscale': cs, 'yscale': cs})
 
     def _tag_scale(self, blk) -> int:

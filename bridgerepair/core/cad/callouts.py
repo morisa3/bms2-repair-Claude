@@ -608,6 +608,7 @@ def _draw_annotations_in_view(
 def record_callout(group, *, horiz: bool, batch: int, side: str, at, used_w: float, height: float, pts, top: float, bh: float,
                    text_x: float, base_tw: float, k: float, stacked_top: bool, limit, placed_pts=None):
     """記下一則引線說明實際畫出的位置，與各方向偏移量的起算點（dx＝文字左緣－起算 x、dy＝文字頂－起算 y）。"""
+    z = _state.ACTIVE_ZOOM
     x_min = min(p[0] for p in pts)
     x_rail = min(p[0] for p in (placed_pts or pts))
     row_y = top + 0.6 * k + CALLOUT_TEXT_H * k / 2.0
@@ -619,8 +620,8 @@ def record_callout(group, *, horiz: bool, batch: int, side: str, at, used_w: flo
         'refs': {'right': (text_x, row_y), 'left': (x_min - base_tw - 2.0 * k, row_y),
                  'top': (x_min, top + bh + 1.0 * k) if stacked_top else (x_rail, top + bh + 1.2 * k),
                  'bottom': (x_rail, min(p[1] for p in pts) - 1.2 * k)},
-        'limit': (min(limit[0], limit[0] * k), min(limit[1], limit[1] * k)),
-        'pinned': is_pinned(group, horiz), 'f': 1.0,
+        'limit': (min(limit[0], limit[0] * k * z), min(limit[1], limit[1] * k * z)),
+        'pinned': is_pinned(group, horiz), 'f': z,
     })
 
 
@@ -635,21 +636,23 @@ def callout_offsets(rec: dict, dx_m: float = 0.0, dy_m: float = 0.0) -> tuple[st
     elif side == 'bottom' and y - h > hi:
         side = 'top'
     (rx, ry), (lx, ly) = rec['refs'][side], rec['limit']
-    return side, max(-lx, min(lx, x - rx)), max(-ly, min(ly, y - ry))
+    return side, max(-lx, min(lx, (x - rx) * f)), max(-ly, min(ly, (y - ry) * f))
 
 
 def callout_rect_at(rec: dict, side: str, dx: float, dy: float) -> tuple[float, float, float, float]:
     """該偏移量對應的文字範圍（圖紙座標，與 rec['rect'] 同基準）。"""
-    mx = (rec['refs'][side][0] + dx - rec['at'][0]) * rec['f']
-    my = (rec['refs'][side][1] + dy - rec['at'][1]) * rec['f']
+    mx = (rec['refs'][side][0] - rec['at'][0]) * rec['f'] + dx
+    my = (rec['refs'][side][1] - rec['at'][1]) * rec['f'] + dy
     x0, y0, x1, y1 = rec['rect']
     return x0 + mx, y0 + my, x1 + mx, y1 + my
 
 
 def _leader_offset(lead, k: float, limit=LIMIT_V) -> tuple[float, float]:
+    """文字偏移量：存的是圖紙上的距離，單塊改比例時文字與圖面的距離不變。"""
+    z = _state.ACTIVE_ZOOM
     lx, ly = limit[0] * k, limit[1] * k
-    return (max(-lx, min(lx, float(getattr(lead, 'leader_dx', 0.0) or 0.0))),
-            max(-ly, min(ly, float(getattr(lead, 'leader_dy', 0.0) or 0.0))))
+    return (max(-lx, min(lx, float(getattr(lead, 'leader_dx', 0.0) or 0.0) / z)),
+            max(-ly, min(ly, float(getattr(lead, 'leader_dy', 0.0) or 0.0) / z)))
 
 
 def _draw_stacked_callouts(msp, groups, centers, tops, ref_width_m, *, k, th, tw, stack, bounds, trunks, anchors, lines, extents=None, record=None) -> set[str]:

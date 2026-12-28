@@ -12,10 +12,11 @@ from pathlib import Path
 
 from .annotations import ANNOTATIONS_FILE
 from .folders import BASIC, atomic_write_json
-from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_PIER, BLOCK_PIER_BACK, BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL, BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL, BLOCK_QTY_TABLE, BLOCK_SECTION_DETAIL, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, SHEET_LAYOUT_FILE, SheetLayoutPlan
+from .sheet_layout import BLOCK_LOCATION, BLOCK_PHOTO, BLOCK_PIER, BLOCK_PIER_BACK, BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL, BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL, BLOCK_QTY_TABLE, BLOCK_SECTION, BLOCK_SECTION_DETAIL, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, SHEET_LAYOUT_FILE, SheetLayoutPlan
 from .workspace import CAD_FILE, META, REPAIR_EXPORT_SUBDIR, REPAIR_FOLDER_KEY
 
 STATE_FILE = 'export_state.json'
+_ZOOM_KINDS = (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, BLOCK_SECTION, BLOCK_PIER, BLOCK_PIER_BACK)
 
 # 各種圖面的畫法版本：改了某種圖面的 DXF 畫法、舊圖應重新匯出時加 1（未列者為 1）
 DRAW_REVISIONS = {BLOCK_PIER: 2, BLOCK_PIER_BACK: 2,       # 7.50 橋墩立面圖加上主梁編號
@@ -24,6 +25,7 @@ DRAW_REVISIONS = {BLOCK_PIER: 2, BLOCK_PIER_BACK: 2,       # 7.50 橋墩立面�
                   BLOCK_SECTION_DETAIL: 2,                 # 8.20 圖名改為與其他圖面相同
                   BLOCK_PLAN_UPPER: 2, BLOCK_PLAN_UPPER_ALL: 2,   # 8.20 橋面清理的引線接到文字、橫式補上引線；水流方向位置
                   BLOCK_PLAN_LOWER: 2, BLOCK_PLAN_LOWER_ALL: 2,   # 8.20 水流方向的位置與製圖區一致
+                  'zoomed': 2,                             # 8.20.002 另設比例的側視、橫斷面、橋墩圖：引線文字位置
                   BLOCK_PHOTO: 2}                          # 7.70 照片標題的缺失編號重新判斷
 
 
@@ -146,7 +148,10 @@ def check(folder: Path | None) -> DxfStatus | None:
         changed.append('照片或位置圖')
     if not changed:
         old = state.get('draw_revisions') or {}
-        kinds = {b.get('kind') for b in _read(base / SHEET_LAYOUT_FILE).get('blocks') or [] if b.get('visible', True)}
+        blocks = [b for b in _read(base / SHEET_LAYOUT_FILE).get('blocks') or [] if b.get('visible', True)]
+        kinds = {b.get('kind') for b in blocks}
+        if any(b.get('kind') in _ZOOM_KINDS and float(b.get('custom_scale') or 1.0) != 1.0 for b in blocks):
+            kinds.add('zoomed')
         if any(k in kinds and int(old.get(k, 1)) != rev for k, rev in DRAW_REVISIONS.items()):
             return DxfStatus(True, f'程式更新後圖面畫法已變更（上次匯出 {state.get("exported_at", "")}）')
         return None

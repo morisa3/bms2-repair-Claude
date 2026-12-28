@@ -18,6 +18,7 @@ LINKED: set[str] = set()                         # 與其他圖面對齊投影�
 TWEAK_PARTS: dict = {}                           # 有微調的圖塊 {id: (圖元, 原文字)}
 ACTIVE_PAGE_BOUNDS: tuple[float, float, float, float] | None = None
 ACTIVE_SEAL_BOX: tuple[float, float, float, float] | None = None
+ACTIVE_ZOOM: float = 1.0                         # 正在繪製的圖塊的插入倍率（單塊比例）；圖塊內 1 單位＝圖紙 ACTIVE_ZOOM 單位
 ACTIVE_SKIP_KEYS: set[str] = set()
 ACTIVE_CENTERS_OUT: dict[str, list[tuple[float, float]]] | None = None
 ACTIVE_TEXT_OUT: list[tuple[float, float, float, float]] | None = None  # 收集引線說明文字範圍 (x0, y0, x1, y1)，供計算圖塊外框
