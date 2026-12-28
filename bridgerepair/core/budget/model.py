@@ -99,6 +99,7 @@ class BridgeBudget:
     in_drawing: bool = True
     direct: list[Row] = field(default_factory=list)
     assumed: list[Row] = field(default_factory=list)
+    work: dict = field(default_factory=dict)                # 估算工期的條件（施工方式、護欄長度、其他天數）
 
     @property
     def empty(self) -> bool:
@@ -120,7 +121,8 @@ class BridgeBudget:
         except (TypeError, ValueError):
             days = 0.0
         return cls(str(raw.get('place') or ''), str(raw.get('clearance') or ''), days, str(raw.get('note') or ''),
-                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('assumed')))
+                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('assumed')),
+                   dict(raw['work']) if isinstance(raw.get('work'), dict) else {})
 
 
 @dataclass
@@ -139,6 +141,8 @@ class Project:
     note: str = DEFAULT_NOTE
     assumed: list[Row] = field(default_factory=lambda: [Row(n, e) for n, e in DEFAULT_ASSUMED])
     checked: list[str] | None = None                        # 列入本次派工的橋；None＝尚未選過
+    vendor: str = ''                                        # 估算工期用的廠商（北港／斗六）；空白＝依工程名稱
+    work_rates: dict[str, dict] = field(default_factory=dict)   # 改過的工率 {北港: {工作船: {rate: 10}, uhpc: 80}}
 
     @property
     def cap(self) -> int:
@@ -178,6 +182,9 @@ class Project:
         p.self_rates = {**SELF_RATES, **{k: float(v) for k, v in (raw.get('self_rates') or {}).items() if k in SELF_RATES}}
         if 'assumed' in raw:
             p.assumed = _rows(raw['assumed'])
+        p.vendor = str(raw.get('vendor') or '')
+        if isinstance(raw.get('work_rates'), dict):
+            p.work_rates = {str(k): v for k, v in raw['work_rates'].items() if isinstance(v, dict)}
         if isinstance(raw.get('checked'), list):
             p.checked = [str(k) for k in raw['checked']]
         return p

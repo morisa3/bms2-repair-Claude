@@ -23,6 +23,7 @@ from ..core.budget import drawing, model, workbooks, xlsx_tools
 from ..core.budget.contract import read_contract
 from ..core.budget.contract import key as name_key
 from .budget_tables import ASSUMED_COLS, DIRECT_COLS, RowTable
+from .duration_dialog import DurationDialog
 
 SELF_LABELS = (('sampling', '材料抽驗費（檢驗費的 %）'), ('air', '空氣汙染防制費（壹.一的 %）'), ('manage', '工程管理費 500 萬以下 %'), ('manage_over', '工程管理費 超過 500 萬 %'),
                ('design', '委託設計監造費 500 萬以下 %'), ('design_over', '委託設計監造費 超過 500 萬 %'))
@@ -321,6 +322,8 @@ class BudgetPanel(QWidget):
             wdg.setFixedWidth(width)
             head.addWidget(QLabel(label))
             head.addWidget(wdg)
+        self.estimate_btn = _btn('估算工期…', self.estimate_days, '依修補面積、施工方式與工法推估工作天，再帶入工期')
+        head.addWidget(self.estimate_btn)
         self.draw_chk = QCheckBox('出圖時附上維修一覽表')
         self.draw_chk.setToolTip('匯出 DXF 時接在示意圖最後一頁之後（例如 S-1a），下方寫入說明文字')
         head.addWidget(self.draw_chk)
@@ -489,6 +492,11 @@ class BudgetPanel(QWidget):
                 t.sum_lbl.setText(f'小計 {v:,} 元')
         self._paint_amounts()
         self._refresh_totals()
+
+    def estimate_days(self):
+        dlg = DurationDialog(self.bridge.name, self.budget, self.project, self)
+        if dlg.exec():
+            self.days_spin.setValue(dlg.estimate.total)
 
     def bring_annotations(self):
         anns = load_annotations(self.bridge.folder)

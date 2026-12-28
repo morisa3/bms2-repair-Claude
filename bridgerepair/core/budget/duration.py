@@ -1,0 +1,131 @@
+"""預估工期：鋼筋外露修補面積 ÷ 每日工率（依地區廠商與施工方式），加上護欄改建與其他工項天數。
+
+預設工率整理自過去派工的假設工程預估值，可在視窗內修改並存在該工作表的預算書.json。
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from .contract import key as name_key
+from .model import BridgeBudget, Project
+
+BOAT, TRUCK, SCAFFOLD = ACCESS = ('工作船', '橋檢車', '施工架')
+VENDORS = ('北港', '斗六')
+# 天數 = max(最少天數, 固定天數 + 面積 ÷ 每日面積)
+FIELDS = (('setup', '固定天數'), ('rate', '每日面積(m²)'), ('least', '最少天數'))
+_W = lambda setup, rate, least=3.0: {'setup': setup, 'rate': rate, 'least': least}  # noqa: E731
+DEFAULTS = {
+    '北港': {BOAT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
+    '斗六': {BOAT: _W(0.0, 2.4), TRUCK: _W(0.0, 2.4), SCAFFOLD: _W(0.0, 2.9), 'uhpc': 70.0, 'barrier': 1.3, 'calendar': 1.24},
+}
+NO_DATA = {('北港', SCAFFOLD), ('斗六', BOAT)}
+FEW_DATA = {('北港', TRUCK), ('斗六', TRUCK)}
+BOATS = {'北港': 2, '斗六': 1}          # 工率對應的每日船數
+_ITEMS = {BOAT: ('工作船',), TRUCK: ('橋梁檢測車', '橋檢車'), SCAFFOLD: ('施工架',)}
+
+
+def vendor_of(project: Project) -> str:
+    """工作表的廠商：選過的優先，否則看工程名稱。"""
+    if project.vendor in VENDORS:
+        return project.vendor
+    text = project.title + project.contract.title
+    return next((v for v in VENDORS if v in text), VENDORS[0])
+
+
+def rates_of(project: Project, vendor: str) -> dict:
+    """預設工率加上使用者改過的值；不合理的值（工率、效率須大於 0）不採用。"""
+    base, mine = DEFAULTS[vendor], project.work_rates.get(vendor) or {}
+
+    def pick(raw, k, old):
+        try:
+            v = float(raw[k])
+        except (KeyError, TypeError, ValueError):
+            return old
+        return v if math.isfinite(v) and (v > 0 or v == 0 and k in ('setup', 'least')) else old
+
+    return {k: ({f: pick(mine.get(k) if isinstance(mine.get(k), dict) else {}, f, x) for f, x in v.items()} if isinstance(v, dict) else pick(mine, k, v))
+            for k, v in base.items()}
+
+
+@dataclass
+class Work:
+    """一座橋的估算條件。"""
+    access: str = ''
+    normal: float = 0               # 傳統鋼筋外露修補 m²
+    uhpc: float = 0
+    barrier: float = 0              # 護欄改建 m
+    other: float = 0                # 其他工項天數
+    railing: float = 0              # 護欄的鋼筋外露修補 m²（通常與下構同時施作，只供提醒）
+
+
+def work_of(b: BridgeBudget) -> Work:
+    """由工項表帶出面積與施工方式；護欄長度與其他天數用上次填的值。"""
+    w, where = Work(), ''
+    for r in b.direct:
+        if r.component.strip() or r.no.strip():
+            where = r.component
+        k, q = name_key(r.item), r.qty(b.days) or 0
+        if '鋼筋裸露' in k and '修補' in k:
+            if '護欄' in where:
+                w.railing += q
+            elif 'UHPC' in k.upper():
+                w.uhpc += q
+            else:
+                w.normal += q
+        elif '金屬橋欄杆' in k:
+            w.barrier += q
+    if not w.normal + w.uhpc:
+        w.normal, w.railing = w.railing, 0
+    items = [name_key(r.item) for r in b.assumed]
+    used = [a for a in ACCESS if any(t in i for i in items for t in _ITEMS[a])]
+    saved = b.work
+    w.access = saved['access'] if saved.get('access') in ACCESS else used[0] if used else BOAT
+    w.barrier = _num(saved.get('barrier')) or w.barrier
+    w.other = _num(saved.get('other'))
+    return w
+
+
+def _num(v) -> float:
+    try:
+        v = float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v if math.isfinite(v) and v > 0 else 0.0
+
+
+@dataclass
+class Estimate:
+    repair: int = 0
+    barrier: int = 0
+    other: float = 0
+    calendar: int = 0
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def total(self) -> float:
+        return self.repair + self.barrier + self.other
+
+
+def _up(v: float) -> int:
+    return math.ceil(round(v, 6))
+
+
+def estimate(w: Work, vendor: str, rates: dict) -> Estimate:
+    e, area = Estimate(other=w.other), w.normal + w.uhpc
+    if area > 0:
+        a = rates[w.access]
+        slow = (w.normal + w.uhpc / (rates['uhpc'] / 100)) / area
+        e.repair = _up(max(a['least'], a['setup'] + area / a['rate']) * slow)
+        if (vendor, w.access) in NO_DATA:
+            e.notes.append(f'{vendor}沒有用{w.access}修補鋼筋外露的資料，這是暫估值')
+        elif (vendor, w.access) in FEW_DATA:
+            e.notes.append(f'{vendor}用{w.access}的樣本只有 1 座橋，僅供參考')
+        if w.access == BOAT and BOATS[vendor] > 1:
+            e.notes.append(f'以 1 天 {BOATS[vendor]} 艘船估算，假設工程的工作船數量請填 {BOATS[vendor]}*工期')
+    if w.railing:
+        e.notes.append(f'護欄另有 {w.railing:g} m² 鋼筋外露修補，視為同時施作，未另計天數')
+    if w.barrier > 0:
+        e.barrier = _up(w.barrier / rates['barrier'])
+    e.calendar = _up(e.total * rates['calendar'])
+    return e
