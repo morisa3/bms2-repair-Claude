@@ -37,6 +37,11 @@ class Percent:
     name: str
     rate: float             # 0.6（%）
     scope: list[str] = field(default_factory=list)     # ['一', '二', '三']
+    fixed: int = 0          # 保險費的契約金額：第一次派工全額編列，不依比率計算
+
+    @property
+    def insurance(self) -> bool:
+        return '保險費' in self.name
 
 
 @dataclass
@@ -129,7 +134,10 @@ def read_contract(path: Path | str) -> Contract:
             rate = _num(_child(p, 'Percent'))
             if not rate and (m := re.search(r'(\d+(?:\.\d+)?)\s*[%％]', name)):
                 rate = float(m[1])
-            out.percents.append(Percent(no, name, rate, _scope(p, name, no_of_key)))
+            x = Percent(no, name, rate, _scope(p, name, no_of_key))
+            if x.insurance:
+                x.fixed = int(round_half(_num(_child(p, 'Amount')) or _num(_child(p, 'Price'))))
+            out.percents.append(x)
     if not out.items:
         raise ValueError('契約內沒有工項')
     out.__post_init__()

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from ..folders import BASIC, atomic_write_json
-from .contract import Contract, Item, key, round_half
+from .contract import Contract, Item, Percent, key, round_half
 
 PROJECT_FILE = '預算書.json'
 BRIDGE_FILE = '預算.json'
@@ -31,6 +31,8 @@ DEFAULT_SAFETY = (
     ('工程告示牌及工地標誌，移動式工程告示牌，鋁質，長120x寬75cm，租用', '1'), ('職業安全衛生，一般器材，安全衛生告示牌，租用', '1'),
 )
 SAFETY = '職業安全衛生器材'
+FIRST = ('第一次', '第1次')
+# 貳、自辦費用：結算才計入，派工的預算書不列
 SELF_RATES = {'sampling': 10.0, 'air': 0.3, 'manage': 3.0, 'manage_over': 1.5, 'design': 8.925, 'design_over': 8.5}
 SELF_STEP = 5_000_000               # 工程管理費、委託設計監造費的分級金額
 
@@ -155,6 +157,7 @@ class Project:
     stat_digits: int = 1                                    # 數量統計的小數位數（北港四派為 1）
     note: str = DEFAULT_NOTE
     assumed: list[Row] = field(default_factory=lambda: [Row(n, e) for n, e in DEFAULT_ASSUMED])
+    insurance: int = 0                                      # 自行填寫的契約保險費；0＝依契約
     safety: BridgeBudget = field(default_factory=BridgeBudget)      # 本次派工的職業安全衛生器材（只用 assumed、guessed）
     checked: list[str] | None = None                        # 列入本次派工的橋；None＝尚未選過
     vendor: str = ''                                        # 估算工期用的廠商（北港／斗六）；空白＝依工程名稱
@@ -166,6 +169,22 @@ class Project:
         return self.limit * self.limit_times
 
     @property
+    def first_dispatch(self) -> bool:
+        """依派工次別判斷；次別看不出第幾次時，沒有歷次派工就算第一次。"""
+        text = re.sub(r'\s+', '', self.dispatch)
+        return any(w in text for w in FIRST) if re.search(r'第[\d一二三四五六七八九十]+次', text) else not self.previous
+
+    def insurance_of(self, x: Percent) -> int:
+        """契約保險費；0＝還不知道金額。"""
+        return self.insurance or x.fixed
+
+    def fixed_amount(self, x: Percent) -> int | None:
+        """保險費第一次派工編契約全額，之後為 0；None＝依比率計算（其他費用，或還不知道契約保險費）。"""
+        if not x.insurance:
+            return None
+        return (self.insurance_of(x) or None) if self.first_dispatch else 0
+
+    @property
     def safety_title(self) -> str:
         return f'{self.dispatch}{SAFETY}'
 
@@ -175,6 +194,8 @@ class Project:
 
     def use_contract(self, c: Contract):
         old = self.contract
+        if any(x.fixed for x in c.percents) or c.title != old.title:
+            self.insurance = 0
         if not self.title or self.title == old.title:
             self.title = c.title
         self.contract, self.rates = c, {}
@@ -195,6 +216,7 @@ class Project:
             p.limit = 0
         else:
             p.limit_times = 1                               # 9.30 自行填寫的已是派工上限
+        p.insurance = max(0, _int(raw.get('insurance')))
         p.stat_digits = min(3, max(0, _int(raw.get('stat_digits', 1))))
         p.previous = [{'name': str(d.get('name') or ''), 'amount': _int(d.get('amount')), 'note': str(d.get('note') or '')}
                       for d in raw.get('previous') or [] if isinstance(d, dict)]
@@ -325,7 +347,8 @@ def compute(project: Project, bridges: list[BridgeBudget]) -> Totals:
             t.groups[i.group] += int(round_half(t.qty[i.no] * i.price))
     amounts = dict(t.groups)
     for p in c.percents:
-        t.percents[p.no] = amounts[p.no] = int(round_half(sum(amounts.get(s, 0) for s in p.scope) * project.rate(p.no) / 100))
+        fixed = project.fixed_amount(p)
+        t.percents[p.no] = amounts[p.no] = fixed if fixed is not None else int(round_half(sum(amounts.get(s, 0) for s in p.scope) * project.rate(p.no) / 100))
     t.contract_work = sum(amounts.values())
     t.build = sum(amounts.get(k, 0) for k in build_scope(project))
     r, low, high = project.self_rates, min(t.build, SELF_STEP), max(t.build - SELF_STEP, 0)

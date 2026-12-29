@@ -28,9 +28,6 @@ from .budget_tables import ASSUMED_COLS, DIRECT_COLS, ItemSearch, RowTable
 from .duration_dialog import DurationDialog
 from .wheel_guard import WheelSafeCombo
 
-SELF_LABELS = (('sampling', '材料抽驗費（檢驗費的 %）'), ('air', '空氣汙染防制費（壹.一的 %）'), ('manage', '工程管理費 500 萬以下 %'), ('manage_over', '工程管理費 超過 500 萬 %'),
-               ('design', '委託設計監造費 500 萬以下 %'), ('design_over', '委託設計監造費 超過 500 萬 %'))
-
 
 @dataclass
 class BudgetBridge:
@@ -197,14 +194,6 @@ class BudgetPanel(QWidget):
         self.rate_grid = QGridLayout(self.rate_box)
         self.rate_grid.setContentsMargins(0, 0, 0, 0)
         right.addWidget(self.rate_box)
-        right.addWidget(QLabel('自辦費用（%）：'))
-        grid, self.self_spins = QGridLayout(), {}
-        for i, (key, label) in enumerate(SELF_LABELS):
-            self.self_spins[key] = _spin(0)
-            self.self_spins[key].editingFinished.connect(self._collect_contract)
-            grid.addWidget(QLabel(label), i, 0)
-            grid.addWidget(self.self_spins[key], i, 1)
-        right.addLayout(grid)
         row = QHBoxLayout()
         row.addWidget(QLabel('數量統計小數位數：'))
         self.digits_spin = QSpinBox()
@@ -235,19 +224,24 @@ class BudgetPanel(QWidget):
         self.times_spin.setValue(p.limit_times)
         self.digits_spin.setValue(p.stat_digits)
         self.note_edit.setPlainText(p.note)
-        for k, s in self.self_spins.items():
-            s.setValue(p.self_rates[k])
         while self.rate_grid.count():
             self.rate_grid.takeAt(0).widget().deleteLater()
         self.rate_spins = {}
+        self.insurance_spin = None
         for i, x in enumerate(c.percents):
-            s = _spin(p.rate(x.no))
+            if x.insurance:
+                s = self.insurance_spin = _spin(p.insurance_of(x), 0, 99_999_999)
+                s.setGroupSeparatorShown(True)
+                s.setSuffix(' 元')
+                s.setSpecialValueText('請填寫')
+                s.setToolTip('契約詳細價目表的保險費。第一次派工編列全額，之後的派工為 0')
+            else:
+                s = self.rate_spins[x.no] = _spin(p.rate(x.no))
             s.editingFinished.connect(self._collect_contract)
-            lbl = QLabel(f'{x.no}、{x.name}')
+            lbl = QLabel(f'{x.no}、保險費，契約金額（只編在第一次派工）' if x.insurance else f'{x.no}、{x.name}')
             lbl.setWordWrap(True)
             self.rate_grid.addWidget(lbl, i, 0)
             self.rate_grid.addWidget(s, i, 1)
-            self.rate_spins[x.no] = s
         self.prev_table.setRowCount(len(p.previous))
         for r, x in enumerate(p.previous):
             for col, v in enumerate((x['name'], f'{x["amount"]:,}', x['note'])):
@@ -261,7 +255,9 @@ class BudgetPanel(QWidget):
         for k, e in self.edits.items():
             setattr(p, k, e.text().strip())
         p.limit, p.limit_times, p.stat_digits, p.note = self.limit_spin.value(), self.times_spin.value(), self.digits_spin.value(), self.note_edit.toPlainText().strip()
-        p.self_rates = {k: s.value() for k, s in self.self_spins.items()}
+        if self.insurance_spin is not None:
+            v = int(self.insurance_spin.value())
+            p.insurance = 0 if v == next(x.fixed for x in p.contract.percents if x.insurance) else v
         base = {x.no: x.rate for x in p.contract.percents}
         p.rates = {no: s.value() for no, s in self.rate_spins.items() if abs(s.value() - base[no]) > 1e-9}
         cell = lambda r, c: self.prev_table.item(r, c).text().strip() if self.prev_table.item(r, c) else ''  # noqa: E731
@@ -786,7 +782,9 @@ class BudgetPanel(QWidget):
         warns = []
         if c.items and not p.cap:
             warns.append('尚未填寫契約金額上限（在 ① 契約與派工）')
-        elif c.items and left < 0:
+        if any(x.insurance and p.first_dispatch and not p.insurance_of(x) for x in c.percents):
+            warns.append('還不知道契約保險費，暫依比率計算；請重新匯入契約 XML，或在 ① 填寫保險費')
+        if c.items and p.cap and left < 0:
             warns.append(f'累計派工超過派工上限 {-left:,} 元')
         s = p.safety
         self.safety_lbl.setText(p.safety_title)
@@ -811,9 +809,10 @@ class BudgetPanel(QWidget):
         if self.tabs.currentWidget() is not self.total_tab:
             return
         lines = [(f'壹.{no}', name, t.groups[no]) for no, name in c.groups]
-        lines += [(f'壹.{x.no}', f'{re.sub(r"[(（].*", "", x.name)}（{p.rate(x.no):g}%）', t.percents[x.no]) for x in c.percents]
-        lines += [('', '發包工作費合計', t.contract_work)] + [(f'貳.{no}', name, t.selfs[k]) for k, no, name in model.SELF_ITEMS] + [('', '總價', t.total), ('', '契約結餘', left if p.cap else '未填上限')]
-        self._put(self.total_table, lines, bold={'發包工作費合計', '總價', '契約結餘'})
+        how = lambda x: f'{p.rate(x.no):g}%' if (v := p.fixed_amount(x)) is None else '契約金額' if v else '只編在第一次派工'  # noqa: E731
+        lines += [(f'壹.{x.no}', f'{re.sub(r"[(（].*", "", x.name)}（{how(x)}）', t.percents[x.no]) for x in c.percents]
+        lines += [('', '發包工作費合計', t.contract_work)] + [('', '契約結餘', left if p.cap else '未填上限')]
+        self._put(self.total_table, lines, bold={'發包工作費合計', '契約結餘'})
         self._put(self.used_table, [(i.no, i.name, i.unit, f'{t.qty[i.no]:,g}', i.price, int(model.round_half(t.qty[i.no] * i.price))) for i in c.items if i.no in t.qty])
 
     @staticmethod

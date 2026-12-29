@@ -93,7 +93,7 @@ def test_budget_workbook(project, tmp_path):
     assert book.sheetnames == ['總派工額', '第一次派工金額', '數量統計', '數量計算']
     detail = book['第一次派工金額']
     rows = {detail[f'B{r}'].value: r for r in range(8, detail.max_row + 1)}
-    assert detail[f'F{rows["發包工作費，合計"]}'].value == t.contract_work and detail[f'F{rows["總價(總計)"]}'].value == t.total
+    assert detail[f'F{rows["發包工作費，合計"]}'].value == t.contract_work and not [r for r in detail.iter_rows(values_only=True) if r[0] == '貳' or '總價' in str(r[1])]
     assert detail[f'D{rows["旗手"]}'].value == 4 and cells['第一次派工金額', f'D{rows["旗手"]}'][0].startswith('=數量統計!E')
     assert [book['數量統計'][f'B{r}'].value for r in (6, 11)] == ['混凝土剝落(鋼筋裸露)修補', '旗手']      # 統計列與明細的公式對得上
     stat = {book['數量統計'][f'B{r}'].value: r for r in range(5, 20)}

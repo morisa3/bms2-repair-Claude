@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .contract import round_half
-from .model import DAYS, SAFETY, SELF_ITEMS, SELF_STEP, BridgeBudget, Project, Row, build_scope, common_assumed, compute, evaluate, expr_text, normal_expr, row_amount
+from .model import DAYS, FIRST, SAFETY, BridgeBudget, Project, Row, common_assumed, compute, evaluate, expr_text, normal_expr, row_amount
 from .xlsx_tools import BUDGET_BASE, GRID, LIST_BASE, NONE, NUM, NUM1, Book, border, chinese_amount
 
 S_TOTAL, S_STAT, S_CALC, S_ITEMS, S_COST = '總派工額', '數量統計', '數量計算', '合約項目與金額', '總經費'
@@ -147,26 +147,16 @@ def _budget_detail(book: Book, ws, p: Project, t, row_of: dict[str, int]) -> int
     for x in c.percents:
         name = re.sub(r'\d+(?:\.\d+)?%', rate(p.rate(x.no)), x.name)
         base = '+'.join(f'F{refs[s]}' for s in x.scope if s in refs) or '0'
-        line(r, x.no, name, '式', 1, f'=ROUND(({base})*{rate(p.rate(x.no))},0)', f'=ROUND(D{r}*E{r},0)', (None, t.percents[x.no], t.percents[x.no]), h=_name_height(name))
+        price, fixed = f'=ROUND(({base})*{rate(p.rate(x.no))},0)', p.fixed_amount(x)
+        if fixed is not None:                   # 保險費：第一次派工編契約全額，之後為 0；改 A2 的派工次別會跟著變
+            price, full = fixed, p.insurance_of(x)
+            if full and any(w in p.dispatch for w in FIRST) == p.first_dispatch:
+                price = f'=IF(OR({",".join(f'ISNUMBER(FIND("{w}",$A$2))' for w in FIRST)}),{full},0)'
+        line(r, x.no, name, '式', 1, price, f'=ROUND(D{r}*E{r},0)', (None, t.percents[x.no], t.percents[x.no]), h=_name_height(name))
         refs[x.no] = r
         r += 1
     sum_row = r
     line(r, '', '發包工作費，合計', amount='=' + '+'.join(f'F{v}' for v in refs.values()), results=(None, None, t.contract_work), center=True, h=18)
-    line(r + 1, '貳', '自辦費用')
-    build = '+'.join(f'F{refs[s]}' for s in build_scope(p) if s in refs)
-    book.put(ws, f'H{r + 1}', '建造費用', size=10)
-    book.put(ws, f'H{r + 2}', f'={build}', t.build, size=10, fmt=NUM)
-    h, s, first = f'$H${r + 2}', p.self_rates, c.groups[0][0]
-    step = lambda k: f'=ROUND(MIN({h},{SELF_STEP})*{rate(s[k])}+MAX({h}-{SELF_STEP},0)*{rate(s[k + "_over"])},0)'  # noqa: E731
-    test = refs.get(c.test_group)
-    forms = {'sampling': (f'(約為壹.{c.test_group}*{rate(s["sampling"])})', f'=ROUND({f"F{test}" if test else 0}*{rate(s["sampling"])},0)'),
-             'air': (f'(約為壹.{first}之{rate(s["air"])})', f'=ROUND(F{refs[first]}*{rate(s["air"])},0)'),
-             'manage': (f'({rate(s["manage"])}，超過500萬部分{rate(s["manage_over"])})', step('manage')),
-             'design': (f'({rate(s["design"])}，超過500萬部分{rate(s["design_over"])})', step('design'))}
-    for k, (kind, no, name) in enumerate(SELF_ITEMS):
-        rr, v = r + 2 + k, t.selfs[kind]
-        line(rr, no, name + forms[kind][0], '式', 1, forms[kind][1], f'=ROUND(D{rr}*E{rr},0)', (None, v, v), h=_name_height(name + forms[kind][0]))
-    line(r + 6, '', '總價(總計)', amount=f'=F{r}+SUM(F{r + 2}:F{r + 5})', results=(None, None, t.total), center=True, h=18)
     _page(ws, area=f'A1:F{sum_row}', titles='1:7')
     ws.oddHeader.right.text = '第&P頁,共&N頁'
     ws.oddFooter.left.text = '  編製'

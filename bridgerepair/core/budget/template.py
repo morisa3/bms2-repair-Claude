@@ -37,7 +37,8 @@ class Template:
             p.limit, p.limit_times = self.limit, self.limit_times
         if self.previous:
             p.previous = self.previous
-        p.self_rates = {**SELF_RATES, **self.self_rates}
+        if self.self_rates:                         # 10.30.002 以前的檔案有第貳項
+            p.self_rates = {**SELF_RATES, **self.self_rates}
 
 
 def _text(v) -> str:
@@ -81,7 +82,11 @@ def read_template(path: Path | str) -> Template:
             scope = _scope([], name, {})
             if not r or not scope:
                 raise ValueError(f'「{name}」看不出比率或計算範圍，請改用契約 XML 匯入')
-            c.percents.append(Percent(no, name, r[-1], scope))
+            x = Percent(no, name, r[-1], scope)
+            if x.insurance:                         # 固定金額，或「第一次派工才編」的公式
+                m = re.fullmatch(r'=IF\(OR\(.*\),(\d+),0\)', _text(price))
+                x.fixed = int(m[1]) if m else int(price) if isinstance(price, (int, float)) else 0
+            c.percents.append(x)
         elif no and group:
             if isinstance(price, bool) or not isinstance(price, (int, float)):
                 raise ValueError(f'「{name}」的單價不是數字，請改用契約 XML 匯入')

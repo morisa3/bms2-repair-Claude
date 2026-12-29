@@ -64,7 +64,7 @@ def test_template_round_trip(contract, tmp_path):
     assert t.contract.percents == contract.percents and t.contract.groups == contract.groups
     q = m.Project(note='自訂')
     t.apply(q)
-    assert (q.title, q.dispatch, q.place, q.limit, q.limit_times, q.previous, q.self_rates, q.note) == (p.title, p.dispatch, p.place, 1000, 2, p.previous, p.self_rates, '自訂')
+    assert (q.title, q.dispatch, q.place, q.limit, q.limit_times, q.previous, q.self_rates, q.note) == (p.title, p.dispatch, p.place, 1000, 2, p.previous, m.SELF_RATES, '自訂')
     assert m.compute(q, [m.BridgeBudget(direct=[m.Row('旗手', '2')])]) == m.compute(p, [m.BridgeBudget(direct=[m.Row('旗手', '2')])])
     book = load_workbook(path)
     book['第二次派工金額']['E10'] = '=1+1'
