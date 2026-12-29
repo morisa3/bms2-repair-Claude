@@ -24,10 +24,14 @@ def pump(ms: int):
 
 
 def wait_for(check, timeout_ms: int = 10000):
-    """等背景載入完成（慢速主機不受固定等待時間影響）；逾時由後面的 assert 指出問題。"""
-    end = time.perf_counter() + timeout_ms / 1000.0
-    while not check() and time.perf_counter() < end:
+    """等背景載入完成（慢速主機不受固定等待時間影響）；逾時由後面的 assert 指出問題。
+
+    整批測試累積的視窗元件會讓第一次處理事件花十幾秒，背景結果還排在後面；因此至少處理 20 次才算逾時。
+    """
+    end, turns = time.perf_counter() + timeout_ms / 1000.0, 0
+    while not check() and (turns < 20 or time.perf_counter() < end):
         pump(30)
+        turns += 1
 
 
 def test_overview_panel_sheets_names_and_inline_edit(tmp_path):
