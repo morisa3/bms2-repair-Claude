@@ -12,19 +12,19 @@ from .barrier import DRAWING, HOLES
 from .contract import key as name_key
 from .model import BridgeBudget, Project
 
-BOAT, TRUCK, SCAFFOLD = ACCESS = ('工作船', '橋檢車', '施工架')
+BOAT, TRUCK, SCAFFOLD, TOP = ACCESS = ('工作船', '橋檢車', '施工架', '僅上構維修')      # 僅上構：在橋面施作，不需船機與施工架
 VENDORS = ('北港', '斗六')
 # 天數 = max(最少天數, 固定天數 + 面積 ÷ 每日面積)
 FIELDS = (('setup', '固定天數'), ('rate', '每日面積(m²)'), ('least', '最少天數'))
 _W = lambda setup, rate, least=3.0: {'setup': setup, 'rate': rate, 'least': least}  # noqa: E731
 DEFAULTS = {
-    '北港': {BOAT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
-    '斗六': {BOAT: _W(0.0, 2.4), TRUCK: _W(0.0, 2.4), SCAFFOLD: _W(0.0, 2.9), 'uhpc': 70.0, 'barrier': 1.3, 'calendar': 1.24},
+    '北港': {BOAT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), TOP: _W(0.0, 6.9), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
+    '斗六': {BOAT: _W(0.0, 2.4), TRUCK: _W(0.0, 2.4), SCAFFOLD: _W(0.0, 2.9), TOP: _W(0.0, 2.9), 'uhpc': 70.0, 'barrier': 1.3, 'calendar': 1.24},
 }
-NO_DATA = {('北港', SCAFFOLD), ('斗六', BOAT)}
+NO_DATA = {('北港', SCAFFOLD), ('斗六', BOAT), ('北港', TOP), ('斗六', TOP)}
 FEW_DATA = {('北港', TRUCK), ('斗六', TRUCK)}
 BOATS = {'北港': 2, '斗六': 1}          # 工率對應的每日船數
-_ITEMS = {BOAT: ('工作船',), TRUCK: ('橋梁檢測車', '橋檢車'), SCAFFOLD: ('施工架',)}
+_ITEMS = {BOAT: ('工作船',), TRUCK: ('橋梁檢測車', '橋檢車'), SCAFFOLD: ('施工架',), TOP: ()}
 
 
 def vendor_of(project: Project) -> str:
@@ -66,6 +66,27 @@ def only_railing(component: str) -> bool:
     return bool(component) and all('護欄' in t for t in component.split('、') if not re.fullmatch(r'S\d+(~S\d+)?', t))
 
 
+def needs_access(b: BridgeBudget) -> bool:
+    """有沒有需要接近下構的修補（只有護欄、橋面清理等為否）。"""
+    where = ''
+    for r in b.direct:
+        n, where = name_key(r.item), r.component if r.component.strip() or r.no.strip() else where
+        if not r.unit and ('剝落' in n or '裂縫' in n) and '修補' in n and not only_railing(where):
+            return True
+    return False
+
+
+def chosen_access(b: BridgeBudget) -> str:
+    """使用者選過的施工方式；沒選過為空白。10.10 以前估算工期會把預設的工作船存給只修護欄的橋，不算選過。"""
+    way = b.work.get('access')
+    return way if way in ACCESS and (b.work.get('picked') or needs_access(b)) else ''
+
+
+def top_only(b: BridgeBudget) -> bool:
+    """有維修工項，但都在橋面施作。"""
+    return any(not r.empty for r in b.direct) and not needs_access(b)
+
+
 def work_of(b: BridgeBudget) -> Work:
     """由工項表帶出面積與施工方式；其他天數（與工項表看不出的護欄長度）用上次填的值。"""
     w, where, draw = Work(), '', ''
@@ -91,7 +112,7 @@ def work_of(b: BridgeBudget) -> Work:
     items = [name_key(r.item) for r in b.assumed]
     used = [a for a in ACCESS if any(t in i for i in items for t in _ITEMS[a])]
     saved = b.work
-    w.access = saved['access'] if saved.get('access') in ACCESS else used[0] if used else BOAT
+    w.access = chosen_access(b) or (used[0] if used else TOP if top_only(b) else BOAT)
     w.barrier = round(w.barrier, 2) or _num(saved.get('barrier'))
     w.other = _num(saved.get('other'))
     return w
@@ -129,7 +150,7 @@ def estimate(w: Work, vendor: str, rates: dict) -> Estimate:
         slow = (w.normal + w.uhpc / (rates['uhpc'] / 100)) / area
         e.repair = _up(max(a['least'], a['setup'] + area / a['rate']) * slow)
         if (vendor, w.access) in NO_DATA:
-            e.notes.append(f'{vendor}沒有用{w.access}修補鋼筋外露的資料，這是暫估值')
+            e.notes.append(f'{vendor}沒有{"在橋面" if w.access == TOP else f"用{w.access}"}修補鋼筋外露的資料，這是暫估值')
         elif (vendor, w.access) in FEW_DATA:
             e.notes.append(f'{vendor}用{w.access}的樣本只有 1 座橋，僅供參考')
         if w.access == BOAT and BOATS[vendor] > 1:

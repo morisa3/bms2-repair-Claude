@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .contract import key as name_key
-from .duration import BOAT, BOATS, SCAFFOLD, TRUCK, only_railing, vendor_of, work_of
+from .duration import BOAT, BOATS, SCAFFOLD, TOP, TRUCK, chosen_access, needs_access, top_only, vendor_of, work_of
 from .model import DAYS, DEFAULT_ASSUMED, DEFAULT_SAFETY, BridgeBudget, Project, Row, is_safety, replace
 
 CONE, LAMP, FLAG, HORSE = '交通維持，交通錐，高70cm，含連桿，租用', '交通維持，施工警告燈號，支架式，租用', '旗手', '交通維持，活動型拒馬，租用'
@@ -19,24 +19,21 @@ CYLINDER = _TEST + '土木工程及建築類檢驗，A3045混凝土圓柱試體�
 
 
 def access_of(b: BridgeBudget, vendor: str) -> str:
-    """施工方式：估算工期選過的優先；沒選過時北港用工作船、斗六用施工架。"""
-    return b.work['access'] if b.work.get('access') in (BOAT, TRUCK, SCAFFOLD) else SCAFFOLD if vendor == '斗六' else BOAT
+    """施工方式：選過的優先；沒選過時，只在橋面施作的為僅上構維修，其餘北港用工作船、斗六用施工架。"""
+    return chosen_access(b) or (TOP if top_only(b) else SCAFFOLD if vendor == '斗六' else BOAT)
 
 
 def suggest(project: Project, b: BridgeBudget) -> list[Row]:
     """使用者存過常用組合時以該組合為底，再補上施工方式與護欄需要的工項；契約沒有的工項略過，告示牌不在各橋編列。"""
     vendor, w = vendor_of(project), work_of(b)
     names = [name_key(r.item) for r in b.direct if not r.unit]
-    under, where = False, ''                                # 有沒有需要接近下構的修補
-    for r in b.direct:
-        n, where = name_key(r.item), r.component if r.component.strip() or r.no.strip() else where
-        under |= not r.unit and ('剝落' in n or '裂縫' in n) and '修補' in n and not only_railing(where)
-    way, boats = access_of(b, vendor) if under else '', BOATS[vendor]
+    way, boats = access_of(b, vendor), BOATS[vendor]
     flags = f'2*{DAYS}' if way == TRUCK else DAYS
     hours, own = f'8*{DAYS}', [(r.item, r.expr) for r in project.assumed]
     out: list[tuple[str, str]] = []
     if own != list(DEFAULT_ASSUMED):
-        out += own
+        gear = {name_key(n) for n in (BOAT_ITEM, TRUCK_ITEM, LOW_BED, SCAFFOLD_ITEM, CRANE)} if way == TOP else ()
+        out += [x for x in own if name_key(x[0]) not in gear]
     elif vendor == '斗六':
         out += [(CONE, '20'), (LAMP, '6'), (FLAG, flags), (HORSE, '2'), (SIGN, '2'), (VAN, hours), (TRUCK6, hours)]
     else:
@@ -50,9 +47,9 @@ def suggest(project: Project, b: BridgeBudget) -> list[Row]:
     if w.barrier:
         out += [(DIGGER, '8')]                              # 過去編 1 天，115 年契約以時計價
         out += [(TRUCK10, '8'), (BLOCK, f'{int(w.barrier) or 1}')] if vendor == '斗六' else [(TRUCK6, '8'), (GUARD, f'{w.barrier:g}')]
-        if not under:
+        if way == TOP:
             out += [(CRANE, '16')]
-    if under:
+    if needs_access(b):
         out += [(MORTAR, '1')]
     if any('植筋' in n for n in names):
         out += [(PULL, '2')]

@@ -26,6 +26,7 @@ class DurationDialog(QDialog):
         self.setWindowTitle(f'估算工期：{name}')
         self.budget, self.project = budget, project
         self.work = du.work_of(budget)
+        self._auto = self.work.access if not du.chosen_access(budget) else ''
         self._own = copy.deepcopy(project.work_rates)
         self._filling = False
         root, form = QVBoxLayout(self), QFormLayout()
@@ -59,17 +60,18 @@ class DurationDialog(QDialog):
             for c, (k, _label) in enumerate(du.FIELDS, 1):
                 self.rate_spins[a, k] = _spin(0, 1, 999, 0.1 if k == 'rate' else 0)
                 grid.addWidget(self.rate_spins[a, k], r, c)
+        last = len(du.ACCESS) + 1
         for i, (k, label, digits, low, suffix) in enumerate((('uhpc', 'UHPC 效率（傳統＝100%）', 0, 1, ' %'), ('barrier', '護欄改建每日長度', 1, .1, ' m'), ('calendar', '日曆天÷工作天', 2, .1, ''))):
             self.rate_spins[k] = _spin(0, digits, 999, low, suffix)
-            grid.addWidget(QLabel(label), 4 + i, 0, 1, 2)
-            grid.addWidget(self.rate_spins[k], 4 + i, 2)
+            grid.addWidget(QLabel(label), last + i, 0, 1, 2)
+            grid.addWidget(self.rate_spins[k], last + i, 2)
         row = QHBoxLayout()
         reset = QPushButton('恢復預設工率')
         reset.setAutoDefault(False)
         reset.clicked.connect(self.reset_rates)
         row.addWidget(reset)
         row.addStretch(1)
-        grid.addLayout(row, 7, 0, 1, 4)
+        grid.addLayout(row, last + 3, 0, 1, 4)
         root.addWidget(self.rate_box)
 
         box = QDialogButtonBox()
@@ -122,5 +124,7 @@ class DurationDialog(QDialog):
 
     def accept(self):
         self.project.vendor, self.project.work_rates = self.vendor_box.currentText(), self._own
-        self.budget.work = {'access': self.work.access, 'barrier': self.work.barrier, 'other': self.work.other}
+        self.budget.work = {'barrier': self.work.barrier, 'other': self.work.other}
+        if not (self.work.access == self._auto == du.TOP):      # 自動判斷的僅上構不存，之後加了下構修補才會重新判斷
+            self.budget.work |= {'access': self.work.access, 'picked': True}
         super().accept()

@@ -423,7 +423,7 @@ class BudgetPanel(QWidget):
             if table is self.assumed_table:
                 self.access_box = WheelSafeCombo()
                 self.access_box.addItems(duration.ACCESS)
-                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具')
+                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具；僅上構維修不編工作船、橋檢車與施工架')
                 self.access_box.currentTextChanged.connect(self._on_access)
                 row.addWidget(QLabel('施工方式'))
                 row.addWidget(self.access_box)
@@ -664,7 +664,7 @@ class BudgetPanel(QWidget):
         b = self.budget
         if self._filling or b is None:
             return
-        b.work = {**b.work, 'access': way}
+        b.work = {**b.work, 'access': way, 'picked': True}
         if [r for r in b.assumed if not r.empty] == b.guessed:
             self._refill_assumed()
         else:
