@@ -108,6 +108,7 @@ from ..core.sheet_layout import (
 )
 from bridgefill.ui import theme
 from .wheel_guard import WheelSafeCombo
+from .list_page_view import ListPageView
 from .zoom_area import ZoomArea
 
 _KIND_STYLES: dict[str, tuple[str, str]] = {
@@ -953,6 +954,9 @@ class SheetLayoutComposer(QWidget):
         self._cad_timer.setSingleShot(True)
         self._cad_timer.setInterval(180)
         self._cad_timer.timeout.connect(self._on_cad_preview_timer)
+        self.list_source = None                 # 由主視窗提供：回傳目前橋梁要附的維修一覽表（拆到副螢幕時含未存檔的修改）
+        self._list_table, self._list_pages, self._list_at = None, 0, -1      # 一覽表、頁數、正在檢視第幾頁（-1＝沒有）
+        self._list_changed = False              # 一覽表與上次匯出的不同
         self._cad_error = ''                    # 上次重繪失敗的原因（空白＝成功）
         self._redraw_timer = QTimer(self)       # 「已重繪」提示顯示一下後恢復原文字
         self._redraw_timer.setSingleShot(True)
@@ -1341,10 +1345,16 @@ class SheetLayoutComposer(QWidget):
         self.canvas.tweak_finished.connect(lambda: self.set_tweaking(False))
         self.canvas_zoom = ZoomArea(self.canvas)
         self.canvas_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
-        self.zoom_out_btn.clicked.connect(self.canvas_zoom.zoom_out)
-        self.zoom_in_btn.clicked.connect(self.canvas_zoom.zoom_in)
-        self.zoom_lbl.clicked.connect(self.canvas_zoom.reset_zoom)
         right.addWidget(self.canvas_zoom, 1)
+        self.list_view = ListPageView()
+        self.list_zoom = ZoomArea(self.list_view)
+        self.list_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
+        self.list_zoom.hide()
+        right.addWidget(self.list_zoom, 1)
+        area = lambda: self.list_zoom if self._list_at >= 0 else self.canvas_zoom  # noqa: E731
+        self.zoom_out_btn.clicked.connect(lambda: area().zoom_out())
+        self.zoom_in_btn.clicked.connect(lambda: area().zoom_in())
+        self.zoom_lbl.clicked.connect(lambda: area().reset_zoom())
 
     def _build_block_inspector(self, right):
         """底部區塊屬性微調條：位置、旋轉 90°、出圖勾選、個別縮放與輸出標題。"""
@@ -1435,6 +1445,7 @@ class SheetLayoutComposer(QWidget):
         sc_row.addWidget(self.block_title_edit, 1)
         bot_v.addLayout(sc_row)
         right.addWidget(bot)
+        self.inspector = bot
 
     @staticmethod
     def _make_spin(lo: float, hi: float) -> QDoubleSpinBox:
@@ -1467,6 +1478,7 @@ class SheetLayoutComposer(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.refresh_list_pages()               # 預算書可能剛改過
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
             self._schedule_cad_preview(delay_ms=40, changed=self._checks is None)
 
@@ -1498,6 +1510,7 @@ class SheetLayoutComposer(QWidget):
                 'flow_plans': flow_plans,
                 'extension_lines': list(extension_lines) if extension_lines is not None else [],
             }
+            self.refresh_list_pages()
         elif self._cad_source is not None:
             if annotations is not None:
                 self._cad_source['annotations'] = list(annotations)
@@ -1645,6 +1658,8 @@ class SheetLayoutComposer(QWidget):
         if bridge_name != self._bridge_name:
             self._folds = {}
             self.set_tweaking(False)
+            self._list_table, self._list_pages = None, 0
+            self._leave_list_page()
         self._bridge_name = bridge_name
         photo_list = list(photos) if photos is not None else [
             {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
@@ -2283,13 +2298,16 @@ class SheetLayoutComposer(QWidget):
     def refresh_page_lights(self):
         """重讀上次匯出的內容紀錄並更新圖頁燈號（匯出後呼叫）。"""
         from ..core import dxf_status
-        self._exported = dxf_status.exported_pages(getattr((self._cad_source or {}).get('data'), 'folder', None))
-        self._update_page_rows()
+        self._exported = dxf_status.exported_pages(self._folder())
+        self.refresh_list_pages()
 
     def _update_page_rows(self):
         self.page_list.blockSignals(True)
         for i in range(self.page_list.count()):
             it = self.page_list.item(i)
+            if i >= max(1, self._plan.page_count):
+                self._set_list_row(it, i)
+                continue
             it.setText(self._page_row_text(i))
             it.setIcon(self._light_icons[self.page_state(i)])
             it.setToolTip(self._page_row_tip(i))
@@ -2297,7 +2315,7 @@ class SheetLayoutComposer(QWidget):
 
     def focus_issue(self, page: int, issue: dict):
         """前往問題所在的圖頁，選取相關圖塊並框出位置。"""
-        if page != self._page:
+        if page != self._page or self._list_at >= 0:
             self._select_page(page)
         bid = next((b for b in issue.get('blocks') or () if any(x.id == b for x in self._plan.blocks)), '')
         if bid:
@@ -2327,10 +2345,12 @@ class SheetLayoutComposer(QWidget):
         self.page_list.clear()
         for i in range(max(1, self._plan.page_count)):
             self.page_list.addItem(QListWidgetItem(page_code(i)))
-        self.page_list.setCurrentRow(min(self._page, self.page_list.count() - 1))
+        for i in range(self._list_pages):               # 維修一覽表接在圖面之後，增減圖頁時頁碼自動順延
+            self.page_list.addItem(QListWidgetItem(page_code(max(1, self._plan.page_count) + i)))
+        self.page_list.setCurrentRow(max(1, self._plan.page_count) + self._list_at if self._list_at >= 0 else min(self._page, self._plan.page_count - 1))
         self.page_list.blockSignals(False)
         self._update_page_rows()
-        self.remove_page_btn.setEnabled(self._plan.page_count > 1)
+        self.remove_page_btn.setEnabled(self._plan.page_count > 1 and self._list_at < 0)
         box = self.block_page_box
         box.blockSignals(True)
         box.clear()
@@ -2354,7 +2374,62 @@ class SheetLayoutComposer(QWidget):
         self.export_btn.setToolTip(
             f'依各圖頁配置匯出 .dxf 與 .scr（已確認 {n_conf}／{self._plan.page_count} 頁）')
 
+    # ------------------------------------------------------------ 維修一覽表圖頁（預算書產生，唯讀）
+    def _folder(self):
+        return getattr((self._cad_source or {}).get('data'), 'folder', None)
+
+    def refresh_list_pages(self):
+        """重讀預算書的維修一覽表，更新圖頁清單與正在檢視的一覽表。"""
+        from ..core import dxf_status
+        from ..core.budget.drawing import table_for_folder, table_page_count
+        try:
+            table = self.list_source() if self.list_source is not None else table_for_folder(self._folder(), self._bridge_name)
+            pages = table_page_count(self._plan, table)
+        except Exception:  # noqa: BLE001  預算書資料異常不影響排版
+            log.exception('無法讀取維修一覽表')
+            table, pages = None, 0
+        self._list_table, self._list_pages = table, pages
+        self._list_changed = dxf_status.list_changed(self._folder(), table)
+        was, self._syncing = self._syncing, True
+        try:
+            if self._list_at >= pages:
+                self._list_at = pages - 1
+            self._rebuild_page_combos()
+        finally:
+            self._syncing = was
+        self._sync_list_view()
+        self._refresh_status()
+
+    def _set_list_row(self, it: QListWidgetItem, row: int):
+        changed = self._list_changed
+        n = row - max(1, self._plan.page_count) + 1
+        it.setText(f'{page_code(row)}　維修一覽表{f"（{n}/{self._list_pages}）" if self._list_pages > 1 else ""}{"　需重新匯出" if changed else ""}')
+        it.setIcon(self._light_icons[PAGE_CHANGED if changed else PAGE_OK])
+        it.setToolTip(('一覽表與上次匯出的 DXF 不同，需重新匯出\n' if changed else '') + '依預算書自動產生，接在圖面最後一頁之後；新增圖頁時頁碼自動順延')
+
+    def _sync_list_view(self):
+        """在排版畫布與一覽表圖頁之間切換；檢視一覽表時停用只對圖面有效的按鈕。"""
+        on = self._list_at >= 0
+        if on:
+            self.set_tweaking(False)
+            from ..core.cad.primitives import default_sheet_no
+            self.list_view.show_page(self._list_table, self._list_at, max(1, self._plan.page_count), default_sheet_no(self._folder()))
+        self.canvas_zoom.setVisible(not on)
+        self.list_zoom.setVisible(on)
+        self.quick_scale_bar.setVisible(not on)
+        self.inspector.setVisible(not on)
+        for w in (self.drawing_list, self.arrange_btn, self.align_side_btn, self.leader_preset_btn, self.place_missing_btn):
+            w.setEnabled(not on)
+        self.remove_page_btn.setEnabled(self._plan.page_count > 1 and not on)
+        self.zoom_lbl.setText(f'{int(round((self.list_zoom if on else self.canvas_zoom).zoom() * 100))}%')
+
+    def _leave_list_page(self):
+        if self._list_at >= 0:
+            self._list_at = -1
+            self._sync_list_view()
+
     def _select_page(self, page: int):
+        self._leave_list_page()
         self._page = max(0, min(int(page), self._plan.page_count - 1))
         self._syncing = True
         try:
@@ -2375,6 +2450,11 @@ class SheetLayoutComposer(QWidget):
 
     def _on_page_row_changed(self, row: int):
         if self._syncing or row < 0:
+            return
+        if row >= max(1, self._plan.page_count):
+            self._list_at = row - max(1, self._plan.page_count)
+            self._sync_list_view()
+            self._refresh_status()
             return
         self._select_page(row)
 
@@ -2496,7 +2576,13 @@ class SheetLayoutComposer(QWidget):
         self.photo_links_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;' + ('color:#b91c1c; font-weight:bold;}' if n else '}'))
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
         self.status_lbl.setToolTip(self._cad_error)
-        if self._cad_error:                     # 不可顯示為「✓ 排版空間充足」
+        if self._list_at >= 0:
+            tag = page_code(max(1, self._plan.page_count) + self._list_at)
+            tail = '。<b>圖面沒有問題</b>，只是一覽表在上次匯出後有更新，重新匯出 DXF 即可' if self._list_changed else ''
+            self.status_frame.setStyleSheet('QFrame{background:#eff6ff; border:1px solid #2563eb; border-radius:4px;}')
+            self.status_lbl.setStyleSheet('color:#1e40af; font-size:9pt; border:none;')
+            self.status_lbl.setText(f'{tag} 維修一覽表：依預算書自動產生，匯出 DXF 時一併輸出{tail}。內容請到「預算書編制」修改；不附上請取消「出圖時附上維修一覽表」')
+        elif self._cad_error:                   # 不可顯示為「✓ 排版空間充足」
             self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
             self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
             self.status_lbl.setText(f'⚠ 實圖重繪失敗，目前只顯示圖塊外框；匯出也可能失敗。原因：{escape(self._cad_error)}')
@@ -2516,7 +2602,7 @@ class SheetLayoutComposer(QWidget):
             ph_cnt = sum(1 for b in self._plan.blocks if b.kind == BLOCK_PHOTO and b.visible)
             cad_ok = 'CAD 實圖無壓框／切邊／重疊' if self.canvas._live_cad_enabled else '排版空間充足'
             self.status_lbl.setText(
-                f'✓ {cad_ok}｜目前 {p_tag}（共 {self._plan.page_count} 頁）｜'
+                f'✓ {cad_ok}｜目前 {p_tag}（共 {self._plan.page_count} 頁{f"＋維修一覽表 {self._list_pages} 頁" if self._list_pages else ""}）｜'
                 f'比例 1:{self._plan.scale} 標準圖框 {sw:.1f}×{sh:.1f}m｜入圖照片 {ph_cnt} 張'
             )
 
@@ -2529,6 +2615,7 @@ class SheetLayoutComposer(QWidget):
         self.set_plan(self.plan_at_scale(new_scale), emit=True)
 
     def add_page(self):
+        self._leave_list_page()
         self._page = add_sheet_page(self._plan)
         self._after_page_content_changed()
 

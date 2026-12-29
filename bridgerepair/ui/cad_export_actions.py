@@ -208,7 +208,7 @@ class CadExportActionsMixin:
         st = self.overview_panel.dxf_status_of(self.current)
         self.dxf_btn.setVisible(st is not None)
         if st is not None:
-            self.dxf_btn.setText('⚠ DXF 需重新匯出' if st.stale else 'DXF 待確認')
+            self.dxf_btn.setText('⚠ 一覽表已更新，需重新匯出' if st.list_only else '⚠ DXF 需重新匯出' if st.stale else 'DXF 待確認')
             self.dxf_btn.setToolTip(f'{st.reason}\n點一下開啟匯出視窗')
 
     def _clean_stale_images(self):

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +36,7 @@ DRAW_REVISIONS = {BLOCK_PIER: 5, BLOCK_PIER_BACK: 5,       # 8.90 加畫上部�
 class DxfStatus:
     stale: bool                       # True＝內容已改，需重新匯出；False＝舊版匯出、無法確定
     reason: str
+    list_only: bool = False           # 圖面沒改，只有預算書的維修一覽表不同
 
 
 def _read(path: Path) -> dict:
@@ -130,6 +131,12 @@ def last_export(folder: Path | None) -> dict:
     return _read(Path(folder) / BASIC / STATE_FILE) if folder is not None else {}
 
 
+def list_changed(folder: Path | None, table) -> bool:
+    """匯出過，且當時附的維修一覽表與 table 不同。"""
+    parts = last_export(folder).get('parts')
+    return bool(parts) and parts.get(LIST_PART, '') != (replace(table, name='').digest() if table is not None else '')
+
+
 def exported_pages(folder: Path | None) -> list[str]:
     """上次匯出時各圖頁的內容指紋；沒有紀錄，或匯出設定與排版預覽不同（另選比例、不含照片或位置圖）而無法比對時為空。"""
     state = last_export(folder)
@@ -166,6 +173,8 @@ def check(folder: Path | None) -> DxfStatus | None:
         if any(k in kinds and int(old.get(k, 1)) != rev for k, rev in DRAW_REVISIONS.items()):
             return DxfStatus(True, f'程式更新後圖面畫法已變更（上次匯出 {state.get("exported_at", "")}）')
         return None
+    if changed == [LIST_PART]:
+        return DxfStatus(True, f'圖面沒有變更；預算書的維修一覽表在匯出後有增減或修改（上次匯出 {state.get("exported_at", "")}）', True)
     return DxfStatus(True, f'{"、".join(changed)}在匯出後已變更（上次匯出 {state.get("exported_at", "")}）')
 
 

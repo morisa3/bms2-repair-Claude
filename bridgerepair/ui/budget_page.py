@@ -17,6 +17,7 @@ from .wheel_guard import WheelSafeCombo
 class BudgetPage(QWidget):
     exported = Signal(str)          # 匯出完成的紀錄文字
     bridge_changed = Signal()       # 在這一頁改選另一座橋
+    edited = Signal()               # 內容有變動
     detach_toggled = Signal()       # 拆到副螢幕／收回主視窗
 
     def __init__(self, folder_of, parent=None):
@@ -84,6 +85,7 @@ class BudgetPage(QWidget):
         self.panel.exported.connect(self.exported)
         self.panel.reload_requested.connect(self._reload)
         self.panel.bridge_changed.connect(self.bridge_changed)
+        self.panel.edited.connect(self.edited)
         if tab >= 0:
             self.panel.tabs.setCurrentIndex(tab)
         self.message.hide()

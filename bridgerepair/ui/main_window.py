@@ -463,6 +463,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.cover_sheet_requested.connect(self.cover_sheet_dialog)
         self.overview_panel.budget_requested.connect(lambda: self.switch_workspace_track('budget'))
         self.overview_panel.section_diagram.layout_composer.backup_layout = self._backup_layout
+        self.overview_panel.section_diagram.layout_composer.list_source = self._attached_list
         self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
         self.overview_panel.save_diagram_state_requested.connect(self.save_bridge_diagram_state)
@@ -528,6 +529,11 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.budget_page.exported.connect(self.log)
         self.budget_page.detach_toggled.connect(lambda: self.reattach_budget() if self.is_budget_detached() else self.detach_budget())
         self.budget_page.bridge_changed.connect(self._on_budget_bridge)
+        self._list_timer = QTimer(self)         # 副螢幕改預算書：主視窗的一覽表圖頁跟著更新
+        self._list_timer.setSingleShot(True)
+        self._list_timer.setInterval(500)
+        self._list_timer.timeout.connect(self._refresh_list_pages)
+        self.budget_page.edited.connect(lambda: self._list_timer.start() if self._budget_detached else None)
         self._budget_detached = False
         self._budget_dirty: dict = {}           # 副螢幕的預算書待更新的橋
         self._budget_timer = QTimer(self)
@@ -1228,6 +1234,21 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.select_bridge(next((b for b in self.bridges if b.key == row.key), None))
         else:
             self.budget_page.follow(self.bridges, self.current)
+
+    def _attached_list(self):
+        """目前橋梁出圖時會附的維修一覽表；預算書拆在副螢幕時用畫面上的內容（匯出前會先存檔）。"""
+        from ..core.budget.drawing import table_for_folder
+        if self.current is None:
+            return None
+        page = self.budget_page
+        if self._budget_detached and page.panel is not None and page._key(self.current) in page.panel.budgets:
+            return page.panel.attached_table(page._key(self.current), self.current.name)
+        return table_for_folder(self.data.folder if self.data is not None else self.folder_of(self.current), self.current.name)
+
+    def _refresh_list_pages(self):
+        composer = self.overview_panel.section_diagram.layout_composer
+        if composer.isVisible():
+            composer.refresh_list_pages()
 
     def _touch_budget(self, bridge: BridgeRow | None):
         if self._budget_detached and bridge is not None:

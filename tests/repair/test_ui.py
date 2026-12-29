@@ -734,11 +734,19 @@ def test_budget_detached(tmp_path, profile, monkeypatch):
         assert window._budget_timer.isActive()
         window._sync_budget()
         assert page.panel.direct_table.rowCount() == 1 and page.panel.budget.direct[0].expr == '2*1.5' and page.panel.budget.assumed[0].item == '旗手'
+        # 出圖排版的一覽表圖頁：含副螢幕未存檔的修改，圖頁編號接在圖面之後
+        comp = window.overview_panel.section_diagram.layout_composer
+        assert window._list_timer.isActive()
+        comp.refresh_list_pages()
+        assert comp._list_table.name == window.current.name and comp._list_pages == 1
+        assert '維修一覽表' in comp.page_list.item(comp.page_list.count() - 1).text() and comp.page_list.count() == comp.plan().page_count + 1
         # 換橋：兩個方向
         if len(same) > 1:
             window.select_bridge(same[1])
             assert page.current_row().key == same[1].key
+            assert comp._list_table is None and comp.page_list.count() == comp.plan().page_count       # 另一座橋沒有工項，不列一覽表
             page.panel.bridge_table.setCurrentCell(0, 1)
+            assert comp._list_table is not None and comp._list_table.name == window.current.name
             assert window.current.key == page.current_row().key == page._rows[page.panel.bridges[0].key].key
         page.panel.days_spin.setValue(4)
         at = window.current

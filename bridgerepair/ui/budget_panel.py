@@ -59,6 +59,7 @@ class BudgetPanel(QWidget):
     exported = Signal(str)          # 匯出完成的紀錄文字
     reload_requested = Signal()     # 放棄修改，重新讀檔
     bridge_changed = Signal()       # 改選另一座橋
+    edited = Signal()               # 工項、工期或契約內容有變動
 
     def __init__(self, project: model.Project, bridges: list[BudgetBridge], sheet_dir: Path, out_dir: Path, *, current: str = '', parent=None):
         super().__init__(parent)
@@ -562,7 +563,13 @@ class BudgetPanel(QWidget):
         table.note_lbl.setText(f'⚠ {text}' if text else '')
         table.note_lbl.setVisible(bool(text))
 
+    def attached_table(self, key: str, name: str):
+        """該橋要附在圖說的維修一覽表（含尚未存檔的修改）；沒有時為 None。"""
+        b = self.budgets.get(key)
+        return drawing.attached_table(name, b, self.project) if b is not None else None
+
     def _refresh_sums(self):
+        self.edited.emit()
         if self.budget is not None:
             for t, v in zip((self.direct_table, self.assumed_table), model.bridge_totals(self.budget, self.project.contract)):
                 t.sum_lbl.setText(f'小計 {v:,} 元')

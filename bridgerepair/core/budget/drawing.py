@@ -72,12 +72,14 @@ def table_for_folder(folder: Path | str | None, name: str) -> ListTable | None:
         return None
     try:
         b = load_bridge(folder)
-        if b.empty or not b.in_drawing:
-            return None
-        project = load_project(Path(folder).parent)
+        project = load_project(Path(folder).parent) if b.in_drawing and not b.empty else None
     except (OSError, ValueError, TypeError, KeyError):
         return None
-    return list_table(name, b, project) if project.contract.items else None
+    return attached_table(name, b, project) if project is not None else None
+
+
+def attached_table(name: str, b: BridgeBudget, project: Project) -> ListTable | None:
+    return None if b.empty or not b.in_drawing or not project.contract.items else list_table(name, b, project)
 
 
 # ------------------------------------------------------------ 繪圖
