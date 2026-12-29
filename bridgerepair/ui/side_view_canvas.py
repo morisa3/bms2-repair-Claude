@@ -16,6 +16,7 @@ from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
     PierModel, pier_side_af_spans, pier_side_half, side_view_face,
 )
+from ..core import open_railing
 from ..core.section import SectionModel, fmt_num, side_railing_lines
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
 from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform, stack_tag
@@ -306,7 +307,11 @@ class SideElevationCanvas(QWidget):
             ext_l = max(ext_l, max(cap_l, pier_side_half(pier)) + 0.2)
         if not r_abut:
             ext_r = max(ext_r, max(cap_r, pier_side_half(pier)) + 0.2)
-        total_h = below + g_h + deck_t + rail_h
+        detail = sec.open_railing if self._show_railing else None
+        if detail is not None and detail.name_w > 0:           # 橋名柱在橋台端、橋長以外
+            ext_l = max(ext_l, detail.name_w + 0.1) if l_abut else ext_l
+            ext_r = max(ext_r, detail.name_w + 0.1) if r_abut else ext_r
+        total_h = below + g_h + deck_t + rail_h + open_railing.top_extra(detail, rail_h)
 
         compact = rect.height() < 240
         pad_l = 88.0 if compact else 112.0
@@ -517,7 +522,9 @@ class SideElevationCanvas(QWidget):
         p.setBrush(QColor('#e2e8f0'))
         p.setPen(QPen(_OUTLINE, 1.2))
         p.drawRect(QRectF(gx0, y_deck_top, gx1 - gx0, deck_h_px))
-        if self._show_railing and rail_h > 0.01:
+        if self._show_railing and st.sec.open_railing is not None:
+            self._draw_open_railing(p, st)
+        elif self._show_railing and rail_h > 0.01:
             rail_h_px = max(2.0, y_deck_top - y_rail_top)
             p.setBrush(QColor('#f1f5f9'))
             p.setPen(QPen(_OUTLINE, 1.3))
@@ -536,6 +543,33 @@ class SideElevationCanvas(QWidget):
 
         for r_lab, txt in labels:
             draw_label_in_block(p, r_lab, txt)
+
+    def _draw_open_railing(self, p, st):
+        """舊式穿透式護欄：各跨的基座、立柱與橫柱，橋台端另畫橋名柱。"""
+        d, fills = st.sec.open_railing, {'base': '#dbe3ec', 'rail': '#f1f5f9', 'post': '#e2e8f0', 'name': '#cbd5e1'}
+        spans, total = [], st.gx1 - st.gx0
+        if len(self._full_bridge_spans) >= 2:
+            lens = list(enumerate(self._full_bridge_spans, 1))
+            x = st.gx0
+            for i, length in lens[::-1] if st.start_right else lens:        # 由圖面左邊開始
+                w = total * length / sum(self._full_bridge_spans)
+                spans.append((x, w, i))
+                x += w
+        else:
+            spans.append((st.gx0, total, st.plan.span_index))
+        p.save()
+        p.setPen(QPen(_OUTLINE, 1.1))
+
+        def box(kind, x, w, y0, y1):
+            p.setBrush(QColor(fills[kind]))
+            p.drawRect(QRectF(x, st.y_deck_top - y1 * st.sy, w, (y1 - y0) * st.sy))
+        for x, w, i in spans:
+            for kind, (x0, y0, x1, y1) in open_railing.elevation(d, st.rail_h, w / st.sx, i).layers:
+                box(kind, x + x0 * st.sx, (x1 - x0) * st.sx, y0, y1)
+        for at_abut, x in ((st.l_abut, st.gx0 - d.name_w * st.sx), (st.r_abut, st.gx1)):
+            if at_abut and d.name_w > 0:
+                box('name', x, d.name_w * st.sx, 0.0, d.name_h)
+        p.restore()
 
     def _side_draw_dims(self, p, rect, st):
         """既有橋梁尺寸：左側上構／主梁高，下側跨長。"""

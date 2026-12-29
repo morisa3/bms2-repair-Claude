@@ -14,7 +14,10 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
+
+from . import open_railing
+from .open_railing import OpenRailing
 
 # 主梁編號起算模式
 ORIGIN_LEFT = 'left'       # 由左而右連續編號（G1, G2, ...）
@@ -998,6 +1001,7 @@ class SectionModel:
     railing_width: float = 0.0
     railing_height: float = 0.0
     railing_spacing: float = 0.0      # 塊狀護欄(間隔式) 淨距 (m)，預設 0.5
+    open_railing: OpenRailing | None = None    # 舊式穿透式護欄細部；沒填為 None（側視圖畫整塊）
     deck_thickness: float = 0.0
 
     girder_count: int = 0
@@ -1184,6 +1188,8 @@ class SectionModel:
         }
         if self.railing_type == RAILING_BLOCK_SPACED:
             out['railing_spacing'] = round(self.railing_spacing or DEFAULT_RAILING_SPACING, 3)
+        if self.open_railing is not None:
+            out['railing_spec']['detail'] = asdict(self.open_railing)
         if self.is_widened:
             out.update({
                 'section_group': self.section_group,
@@ -1437,6 +1443,7 @@ def compute_section_model(values: dict) -> SectionModel:
         railing_width=rail_w,
         railing_height=rail_h,
         railing_spacing=rail_spacing,
+        open_railing=open_railing.parse(values.get('railing_detail'))[0] if rail_type == RAILING_OPEN_OLD else None,
         deck_thickness=deck_t,
     )
 

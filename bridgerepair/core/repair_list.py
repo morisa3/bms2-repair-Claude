@@ -63,6 +63,7 @@ COLUMNS = {
     'railing_type': ('欄杆型式', '護欄型式', '欄杆樣式', '護欄樣式'),
     'railing': ('欄杆高度(m)', '護欄高度(m)'),
     'railing_spacing': ('護欄間隔(m)', '欄杆間隔(m)', '塊狀護欄間隔(m)', '護欄間距(m)'),
+    'railing_detail': ('護欄細部資料', '欄杆細部資料'),
     'deck': ('橋面板厚(m)', '頂板厚(m)'),
     'bottom_slab': ('底板厚(m)', '箱涵底板厚(m)', '底板厚度(m)'),
     'headwall_thickness': ('端牆厚度(m)', '端牆厚(m)', '箱涵端牆厚度(m)'),
@@ -112,7 +113,7 @@ CHECK_FILL = 'FFF8CBAD'                                          # 與系統不�
 GENERATED = '維修助手產生'
 GENERATED_RE = re.compile(r'(?:維修|填報)助手產生.*?識別碼 ([0-9a-f]{8})', re.S)
 WRAP_FIELDS = ('prior2', 'prior3', 'new2', 'new3', 'repairs', 'repaired', 'height_prior', 'height_now',
-               'girder_count', 'section', 'pci_dimensions', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data')
+               'girder_count', 'section', 'pci_dimensions', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data', 'railing_detail')
 
 # 新建總表範本（以最新待維修橋梁總表含斷面細部欄位為基底）
 TEMPLATE_HEADERS: tuple[str, ...] = (
@@ -174,7 +175,7 @@ TEMPLATE_WIDTHS: dict[str, float] = {
     'width_min': 10, 'width_max': 10, 'full_width': 9,
     'crossover': 14, 'landmark': 18, 'corrosion_steel': 15, 'corrosion_zinc': 13,
     'structure_type': 14, 'girder_type': 14, 'girder_material': 14, 'girder_count': 11, 'section_group': 11,
-    'railing_type': 22, 'railing': 12, 'railing_spacing': 12, 'deck': 12, 'bottom_slab': 12,
+    'railing_type': 22, 'railing': 12, 'railing_spacing': 12, 'railing_detail': 30, 'deck': 12, 'bottom_slab': 12,
     'headwall_thickness': 13, 'midwall_thickness': 14,
     'culvert_haunch_width': 14, 'culvert_haunch_height': 14,
     'culvert_haunch_bottom_width': 14, 'culvert_haunch_bottom_height': 14, 'girder_height': 12,

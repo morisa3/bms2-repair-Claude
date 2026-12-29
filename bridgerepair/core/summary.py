@@ -23,7 +23,7 @@ from bridgefill.site.pages import RepairRecord, cad_summary, with_bridge_labels
 from .diaphragm import compute_deck_plan_model
 from .abutment import compute_abutment_model, plan_support_kwargs
 from .pier import compute_pier_model, parse_clearance_m
-from .section import (RAILING_BLOCK_SPACED, compute_section_model, hidden_section_fields, is_box_culvert, is_solid_slab,
+from .section import (RAILING_BLOCK_SPACED, RAILING_OPEN_OLD, compute_section_model, hidden_section_fields, is_box_culvert, is_solid_slab,
                       parse_span_distribution, railing_spec_dict)
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
                       heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
@@ -346,7 +346,7 @@ def _cad_spans(basic):
 def _cad_dims(_pick, cad):
     """斷面／設計尺寸欄（總表優先，否則取掃描值），並補參考地標與腐蝕等級到橋梁資料。"""
     dims = {k: _pick(k) for k in ('length', 'distribution', 'spans', 'width_min', 'width_max',
-                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+                                  'full_width', 'railing_type', 'railing', 'railing_spacing', 'railing_detail', 'deck', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
                                   'culvert_haunch_width', 'culvert_haunch_height',
                                   'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height',
                                   'structure_type', 'girder_type', 'girder_material', 'girder_count',
@@ -419,6 +419,8 @@ def _cad_visible_dims(dims, sec_model):
         hidden_dims = set(hidden_dims) | {'section_group', 'widened_section'}
     if sec_model.railing_type != RAILING_BLOCK_SPACED:
         hidden_dims = set(hidden_dims) | {'railing_spacing'}
+    if sec_model.railing_type != RAILING_OPEN_OLD:
+        hidden_dims = set(hidden_dims) | {'railing_detail'}
     visible_dims = {k: v for k, v in dims.items() if k not in hidden_dims}
     return hidden_dims, visible_dims
 
@@ -519,6 +521,8 @@ def _cad_upper_geometry(dims, sec_model, span_lengths):
     }
     if sec_model.railing_type == RAILING_BLOCK_SPACED:
         upper_geom['railing_spacing'] = str(sec_model.railing_spacing)
+    if sec_model.open_railing is not None:
+        upper_geom['railing_spec']['detail'] = asdict(sec_model.open_railing)
     return upper_geom
 
 

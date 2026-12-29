@@ -34,7 +34,7 @@ from ..core.layout_owner import owner_key
 from ..core.sheet_layout import callout_block_kinds
 from ..core.section import (
     DEFAULT_RAILING_SPACING, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER,
-    ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, RAILING_BLOCK_SPACED, RAILING_TYPES, SectionModel,
+    ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, RAILING_BLOCK_SPACED, RAILING_OPEN_OLD, RAILING_TYPES, SectionModel,
     auto_distribute_widths, build_default_widened_spec,
     build_pci_spec, classify_section_kind, compute_section_model, fmt_num, format_pci_dimensions,
     format_widened_spec, hidden_section_fields, is_box_culvert, is_solid_slab, layout_girder_height, max_span_from_text,
@@ -45,7 +45,8 @@ from .diaphragm_editor import DiaphragmEditor
 from .abutment_editor import AbutmentEditor
 from .page_stack import CurrentPageStack
 from .pier_editor import PierEditor
-from .section_diagram import TAB_ABUT, TAB_PIER, TAB_PLAN, TAB_SECTION, SectionDiagramWidget
+from .railing_editor import RailingEditor
+from .section_diagram import TAB_ABUT, TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE, SectionDiagramWidget
 from .basic_preview import BasicPreviewWidget
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 from .widened_editor import WidenedSectionEditor
@@ -366,7 +367,7 @@ class _CollapsibleGroupBox(QGroupBox):
 
 _CAD_FALLBACK_KEYS: tuple[str, ...] = (
     'section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data', 'railing_type',
-    'railing_spacing', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
+    'railing_spacing', 'railing_detail', 'bottom_slab', 'headwall_thickness', 'midwall_thickness',
     'culvert_haunch_width', 'culvert_haunch_height',
     'culvert_haunch_bottom_width', 'culvert_haunch_bottom_height',
 )
@@ -383,6 +384,7 @@ _CULVERT_FIELDS: tuple[str, ...] = (
 )
 _DIAPHRAGM_GROUP = '橫隔梁配置（橋面板平面圖・圖 3.2-2 編碼）'
 _ABUT_GROUP = '橋台設計（橋台立面圖）'
+_RAIL_GROUP = '舊式穿透式護欄細部（側視圖）'
 
 
 class _DetachedDiagramWindow(QWidget):
@@ -462,6 +464,7 @@ class OverviewPanel(QWidget):
         self._collapsed_groups: set[str] = {'基本識別與定位'}
         self._group_boxes: dict[str, _CollapsibleGroupBox] = {}
         self._section_model = SectionModel()
+        self._rail_editor: RailingEditor | None = None
 
         # 斷面輔助控制項（於建立群組時綁定）
         self._pci_row_widget: QWidget | None = None
@@ -1458,6 +1461,7 @@ class OverviewPanel(QWidget):
         self._applied_section_group = ''
         self._widened_store_edit = None
         self._widened_editor = None
+        self._rail_editor = None
         self._diaphragm_store_edit = None
         self._diaphragm_editor = None
         self._pier_store_edit = None
@@ -1476,7 +1480,7 @@ class OverviewPanel(QWidget):
     def _add_field_groups(self, _val_of, by_key, headers, placed_cols):
         """依 FIELD_GROUPS 建立各欄位群組（斷面群組附橫隔梁／橋墩／橋台編輯區），其餘欄位歸入「其他總表欄位」。"""
         special_section_cols = {}
-        for sk in ('section_group', 'widened_section', 'diaphragm_data', 'pier_data', 'abutment_data'):
+        for sk in ('section_group', 'widened_section', 'railing_detail', 'diaphragm_data', 'pier_data', 'abutment_data'):
             if sk in by_key:
                 scol, slbl = by_key[sk]
                 special_section_cols[sk] = (scol, slbl)
@@ -1510,6 +1514,7 @@ class OverviewPanel(QWidget):
                     special_section_cols=special_section_cols if is_section_group else None,
                 )
                 if is_section_group:
+                    self._add_railing_group(_val_of, special_section_cols)
                     self._add_diaphragm_and_pier_groups(_val_of, special_section_cols)
 
         extras = [(col, k, lbl) for col, k, lbl in headers if col not in placed_cols]
@@ -2372,6 +2377,7 @@ class OverviewPanel(QWidget):
 
         # 依橋型與擴建模式動態隱藏不相關欄位並重新緊密排列網格（不留空白格）
         self._apply_section_field_visibility(model)
+        self._sync_railing_editor(model)
 
         if self._widened_hint_lbl is not None:
             if self._widened_hints and not model.is_widened:
@@ -2420,6 +2426,56 @@ class OverviewPanel(QWidget):
 
         # 同步更新橋面板平面圖（橫隔梁）與橋墩立面圖（防落設施）
         self._refresh_plan_and_pier_views(sync_editors=True)
+
+    def _add_railing_group(self, val_fn, special_cols: dict):
+        """舊式穿透式護欄細部；只在護欄型式為舊式穿透式時顯示。"""
+        col = special_cols.get('railing_detail', (0, ''))[0]
+        val = val_fn(col, 'railing_detail')
+        self._rail_store_edit = QLineEdit(val)
+        self._rail_store_edit.hide()
+        if col > 0:
+            self._original_values[col] = val
+            self._editors[col] = ('railing_detail', self._rail_store_edit)
+        else:
+            self._virtual_editors['railing_detail'] = self._rail_store_edit
+            self._virtual_originals['railing_detail'] = val
+        self._by_key['railing_detail'] = self._rail_store_edit
+        box = _CollapsibleGroupBox(_RAIL_GROUP, self.form_host, collapsed=_RAIL_GROUP in self._collapsed_groups)
+        self._group_boxes[_RAIL_GROUP] = box
+        box.toggled_collapse.connect(lambda c: self._on_group_collapse_toggled(_RAIL_GROUP, c, diagram_tab=TAB_SIDE))
+        lay = box.body_layout()
+        lay.addWidget(self._rail_store_edit)
+        box.mark_always_hidden(self._rail_store_edit)
+        self._rail_editor = RailingEditor(box)
+        self._rail_editor.set_text(val)
+        self._rail_editor.other_bridges = self._other_railings
+        self._rail_editor.text_changed.connect(self._on_railing_detail_changed)
+        lay.addWidget(self._rail_editor)
+        box.apply_initial_collapse()
+        self.form_layout.addWidget(box)
+
+    def _other_railings(self) -> list[tuple[str, str]]:
+        """同工作表其他橋存過的護欄細部。"""
+        cur = self._current_bridge
+        return [(b.name, str(b.values['railing_detail'])) for b in self._bridges
+                if cur is not None and b.sheet == cur.sheet and b.key != cur.key and str(b.values.get('railing_detail') or '').strip()]
+
+    def _on_railing_detail_changed(self, text: str):
+        if self._loading_form or self._syncing_fields:
+            return
+        self._set_text_of_key('railing_detail', text)
+        self._refresh_section_view()
+        if self._diagram_visible:
+            self._show_diagram_tab(TAB_SIDE)
+        self._set_dirty(bool(self._collect_edits()))
+
+    def _sync_railing_editor(self, model: SectionModel):
+        if self._rail_editor is None:
+            return
+        self._group_boxes[_RAIL_GROUP].setVisible(model.railing_type == RAILING_OPEN_OLD)
+        self._rail_editor.set_text(self._text_of_key('railing_detail'))
+        spans = parse_span_distribution(self._text_of_key('distribution')) or [model.span_m or 0.0]
+        self._rail_editor.set_context(model.railing_height, model.railing_width, float(spans[0] or 0.0))
 
     def _add_diaphragm_and_pier_groups(self, val_fn, special_cols: dict):
         """於橫斷面區下方建立「橫隔梁配置（橋面板平面圖）」與「橋墩與防落設施設計」兩個專屬表單群組。"""
@@ -2822,6 +2878,7 @@ class OverviewPanel(QWidget):
         self._applied_section_group = ''
         self._widened_store_edit = None
         self._widened_editor = None
+        self._rail_editor = None
         self._diaphragm_store_edit = None
         self._diaphragm_editor = None
         self._pier_store_edit = None

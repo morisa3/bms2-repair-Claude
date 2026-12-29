@@ -21,6 +21,7 @@ from ..core.annotations import (
     FLOW_NONE,
     VIEW_SECTION, mirror_flow_direction, normalize_flow_direction,
 )
+from ..core import open_railing
 from ..core.abutment import AbutmentModel
 from ..core.pier import girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x
 from ..core.section import (
@@ -428,7 +429,7 @@ def _railing_title_note(m: SectionModel) -> str:
 
 def _draw_railing(
     p: QPainter, x_left: float, deck_top_y: float, w_px: float, h_px: float,
-    railing_type: str, *, side: str = 'left', rail_w_m: float = 0.40,
+    railing_type: str, *, side: str = 'left', rail_w_m: float = 0.40, detail=None, scale: float = 0.0,
 ):
     """依 9 種工程標準欄杆型式繪製單側護欄橫斷面。"""
     if w_px <= 0.5 or h_px <= 0.5:
@@ -493,6 +494,14 @@ def _draw_railing(
             p, x_left, deck_top_y - curb_h, w_px, h_px - curb_h,
             (0.28, 0.58, 0.88), side=side, base_u_range=(0.18, 0.90), top_pipe_larger=True,
         )
+
+    elif railing_type == RAILING_OPEN_OLD and detail is not None and scale > 0:
+        # 舊式穿透式護欄（已填細部）：基座、後方立柱（虛線）、兩道橫柱
+        for kind, (x0, y0, x1, y1) in open_railing.section_parts(detail, w_px / scale, h_px / scale):
+            p.setPen(QPen(_DIM_SEC, 0.9, Qt.PenStyle.DashLine) if kind == 'post' else QPen(_OUTLINE, 1.2))
+            p.setBrush(QBrush(QColor('#f8fafc') if kind == 'post' else _RAIL_FILL if kind == 'base' else _CONCRETE_FILL))
+            x = x_left + x0 * scale if side == 'left' else x_left + w_px - x1 * scale
+            p.drawRect(QRectF(x, deck_top_y - y1 * scale, (x1 - x0) * scale, (y1 - y0) * scale))
 
     elif railing_type == RAILING_OPEN_OLD:
         # 舊式穿透式護欄（混凝土緣石 ＋ 方形混凝土立柱 ＋ 兩道方形混凝土橫梁）
@@ -862,8 +871,8 @@ class _BridgeCrossSectionCanvas(QWidget):
 
         # 1. 左右護欄（依 9 種工程標準欄杆型式繪製；可取消顯示）
         if self.show_railing():
-            _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
-            _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
+            _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w, detail=m.open_railing, scale=scale)
+            _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w, detail=m.open_railing, scale=scale)
 
         # 2. 橋面板
         p.setPen(QPen(_OUTLINE, 1.3))
@@ -1238,8 +1247,8 @@ class _BridgeCrossSectionCanvas(QWidget):
         origin_x, rail_h, rail_w, scale, total_h = ws.origin_x, ws.rail_h, ws.rail_w, ws.scale, ws.total_h
         # 1. 最左／最右側護欄（依 9 種工程標準欄杆型式繪製；可取消顯示）
         if self.show_railing():
-            _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w)
-            _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w)
+            _draw_railing(p, origin_x, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='left', rail_w_m=m.railing_width or rail_w, detail=m.open_railing, scale=scale)
+            _draw_railing(p, origin_x + (full_w - rail_w) * scale, deck_top_y, rail_w * scale, rail_h * scale, m.railing_type, side='right', rail_w_m=m.railing_width or rail_w, detail=m.open_railing, scale=scale)
 
         # 2. 逐段繪製獨立橋面板、大梁與主梁編號
         max_bot_y = deck_top_y + max_deck * scale + max_gh * scale

@@ -41,6 +41,7 @@ from ..abutment import (
     clip_polygon_y_min,
     profile_x_extent,
 )
+from .. import open_railing
 from ..local_detail import DetailDrawing, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
 from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, PIER_FOOT_PAD_M, pier_face_info, pier_face_name, pier_label_room, pier_side_info, pier_side_over, side_anti_fall, pier_side_af_spans, pier_side_half, side_view_face
@@ -450,8 +451,14 @@ def _draw_cross_section(
 
     # 護欄（可取消顯示）
     if show_railing:
-        _rect(msp, ox, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
-        _rect(msp, ox + full_w - rail_w, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
+        if sec.open_railing is not None:           # 舊式穿透式：基座、橫柱剖面與後方立柱（虛線）
+            for kind, (x0, y0, x1, y1) in open_railing.section_parts(sec.open_railing, rail_w, rail_h):
+                kw = {'linetype': 'DASHED'} if kind == 'post' else {}
+                for x in (ox + x0, ox + full_w - x1):
+                    _rect(msp, x, deck_top_y + y0, x1 - x0, y1 - y0, layer=STRUCT_LAYER, **kw)
+        else:
+            _rect(msp, ox, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
+            _rect(msp, ox + full_w - rail_w, deck_top_y, rail_w, rail_h, layer=STRUCT_LAYER)
 
     # 橋面板與主梁
     _draw_deck_and_girders(msp, sec, ox, deck_top_y, deck_t, g_h, at_end=abut is not None)
@@ -1493,7 +1500,15 @@ def _draw_side_elevation(
             _rect(msp, min(x_out, x_out - sgn * w), y0, w, h, layer='4', **({'linetype': 'DASHED'} if hidden else {}))
     # 上構：橋面板側面 + 護欄立面（可依 show_railing 隱藏橋護欄）
     _rect(msp, gx0, y_dbot, gx1 - gx0, deck_t, layer=STRUCT_LAYER)
-    if show_railing and rail_h > 0.01:
+    detail = sec.open_railing if show_railing else None
+    if detail is not None:
+        for x0, y0, x1, y1 in open_railing.elevation(detail, rail_h, gx1 - gx0, plan.span_index).lines():
+            msp.add_line((gx0 + x0, y_dtop + y0), (gx0 + x1, y_dtop + y1), dxfattribs={'layer': STRUCT_LAYER})
+        for lbl, x in ((l_lbl, gx0 - detail.name_w), (r_lbl, gx1)):       # 橋名柱只在橋台端
+            if detail.name_w > 0 and str(lbl).startswith('橋台'):
+                _rect(msp, x, y_dtop, detail.name_w, detail.name_h, layer=STRUCT_LAYER)
+                ext_left = min(ext_left, x)
+    elif show_railing and rail_h > 0.01:
         _rect(msp, gx0, y_dtop, gx1 - gx0, rail_h, layer=STRUCT_LAYER)
         # 紐澤西 TYPE-B：外凸折點水平線（距護欄頂 0.40m）
         for h_line in side_railing_lines(sec.railing_type, rail_h):
@@ -1547,7 +1562,7 @@ def _draw_side_elevation(
     ftag_suffix = f'（{ftag}）' if ftag else ''
     _draw_drawing_title(msp, title or f'{side_name}{ftag_suffix} (上／下構・第{plan.span_index}跨)', f'1:{scale}',
                         ox + span_l / 2.0, oy - 1.65 * k, k)
-    return span_l, (y_rtop - oy)
+    return span_l, (y_rtop + open_railing.top_extra(detail, rail_h) - oy)
 
 
 def _cell_lines(text: str, char_h: float, width: float) -> list[str]:
