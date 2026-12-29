@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core.qty_table import clean_method_label, contract_names, split_methods
 from ..core.leader_layout import AUTO_SIDE, dims_pos, leader_pos, set_leader_pos
 from ..core.annotations import (
     DEFAULT_LOCATIONS,
@@ -253,7 +256,7 @@ class AnnotationNoteDialog(QDialog):
         self.loc_edit.setPlaceholderText(ann.component_code or '例 S1、S2橋面板-中間（可按 Enter 斷句）')
         form.addRow('維修位置', self._with_break_btn(self.loc_edit))
         self.det_edit = _BreakableTextEdit(ann.deterioration, height=40)
-        self.meth_edit = _BreakableTextEdit(ann.method, height=44)
+        self.meth_edit = _BreakableTextEdit(ann.method, height=62)
         self.meth_preset_box = self._elastic_combo()
         self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於上方輸入框自由修改或按 Enter 斷句')
         self.meth_preset_box.activated.connect(self._apply_method_preset)
@@ -267,6 +270,15 @@ class AnnotationNoteDialog(QDialog):
         mx.setSpacing(4)
         mx.addWidget(self.meth_preset_box, 1)
         mx.addWidget(self.meth_edit_presets_btn)
+        self.meth_add_box = self._elastic_combo()
+        self.meth_add_box.setToolTip('同一處缺失要做兩種以上工法時使用：選取後接在下一行，預算書與數量統計會各列一項。\n可輸入關鍵字搜尋預設工法與契約工項')
+        self.meth_add_box.setEditable(True)
+        self.meth_add_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.meth_add_box.lineEdit().setPlaceholderText('＋ 加入下一個工法（可輸入關鍵字搜尋契約工項）')
+        comp = self.meth_add_box.completer()
+        comp.setFilterMode(Qt.MatchFlag.MatchContains)
+        comp.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.meth_add_box.activated.connect(self._add_method)
         self.det_preset_box = self._elastic_combo()
         self.det_preset_box.setToolTip('快速套用此樣態的劣化類型文字，套用後仍可修改')
         self.det_preset_box.activated.connect(self._apply_det_preset)
@@ -283,6 +295,7 @@ class AnnotationNoteDialog(QDialog):
         mv.setSpacing(4)
         mv.addWidget(self._with_break_btn(self.meth_edit))
         mv.addWidget(meth_extra)
+        mv.addWidget(self.meth_add_box)
         form.addRow('維修工法', meth_box)
 
     def _build_wrap_row(self, ann, form, plan_model):
@@ -474,6 +487,10 @@ class AnnotationNoteDialog(QDialog):
                 box.addItem(opt, opt)
             box.setVisible(len(opts) > 1)
             box.blockSignals(False)
+        every = [*method_options(rtype), *(m for k, *_ in menu_repair_types() for m in method_options(k)), *contract_names()]
+        self.meth_add_box.clear()
+        self.meth_add_box.addItems(list(dict.fromkeys(every)))
+        self.meth_add_box.setCurrentIndex(-1)
         self._refresh_preview()
 
     def _edit_method_presets(self):
@@ -496,6 +513,13 @@ class AnnotationNoteDialog(QDialog):
         if val:
             self.meth_edit.setText(val)
         self.meth_preset_box.setCurrentIndex(0)
+
+    def _add_method(self, idx: int):
+        """把選取的工法接在下一行；工法欄空白時先寫入預設工法。"""
+        new, now = self.meth_add_box.itemText(idx).strip(), self.meth_edit.text().rstrip() or default_method(self.kind_box.currentData())
+        if new and clean_method_label(new) not in [clean_method_label(x) for x in split_methods(now)]:
+            self.meth_edit.setText(f'{now}\n{new}' if now else new)
+        QTimer.singleShot(0, lambda: self.meth_add_box.setCurrentIndex(-1))        # 自動完成會在這之後填回文字
 
     def _keeps_side_location(self) -> bool:
         """側面缺失各自標示里程（1G1-0.7L~2.2L），仍是自動位置時不被照片／劣化紀錄的構件名稱蓋掉。"""

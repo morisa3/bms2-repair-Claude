@@ -320,6 +320,7 @@ class CadExportActionsMixin:
             self._sync_budget()
             if not self.budget_page.save():
                 raise OSError('副螢幕的預算書沒有存成功。')
+        self._load_contract_names(folder)       # 契約可能剛匯入
         fixed = self._fix_export_photos(layout_plan) if include_photos else []
         merged_vals = dict(self.current.values)
         for k, v in self.overview_panel.current_form_values().items():

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .annotations import (
     DefectAnnotation,
@@ -12,6 +13,9 @@ from .annotations import (
     UNIT_M2,
     UNIT_M3,
     normalize_repair_type,
+    REPAIR_TYPES,
+    builtin_method_options,
+    method_options,
     round_volume,
     unit_of,
 )
@@ -31,6 +35,59 @@ def clean_method_label(method_text: str) -> str:
     return re.sub(r'[，,]\s*詳圖[^\s，,。；;]*', '', s).strip() or s
 
 
+_contract_names: tuple[str, ...] = ()       # 目前工作表契約的工項名稱，供判斷工法欄寫了哪幾個工法
+
+
+def set_contract_names(names):
+    global _contract_names
+    _contract_names = tuple(names)
+
+
+def contract_names() -> tuple[str, ...]:
+    return _contract_names
+
+
+@lru_cache(maxsize=8)
+def _known_methods(names: tuple[str, ...]) -> frozenset[str]:
+    from .budget.contract import key
+    return frozenset(k for n in names if len(k := key(clean_method_label(n))) >= 2)
+
+
+_REF_END = re.compile(r'詳圖[A-Za-z]+-[0-9A-Za-z]+$')
+
+
+def split_methods(text: str, names=None) -> list[str]:
+    """維修工法欄 → 各個工法（含圖說附註，去掉空白與斷行）；沒有寫第二個工法時只有一項。
+
+    斷行可能只是斷句，符合下列之一才視為換一個工法：前面以「詳圖ST-9a」結尾、前面正好是已知工法、後面以已知工法開頭、
+    前面以分號結尾。同一行以頓號、逗號等相連時，前後都要是工法。names＝契約工項名稱（預設為目前工作表的契約），和預設工法一起作為已知工法。
+    """
+    from .budget.contract import key
+    parts = re.split(r'(\n|[、，,；;＋+])', re.sub(r'[ \t\r\u3000]+', '', str(text or '')).strip('\n'))
+    if len(parts) == 1:
+        return parts
+    known = _known_methods((*(_contract_names if names is None else names), *(m for t in REPAIR_TYPES for m in (*method_options(t), *builtin_method_options(t)))))
+    out, cur = [], parts[0]
+    for i in range(1, len(parts), 2):
+        sep, right = parts[i], re.sub(r'\n', '', ''.join(parts[i + 1:]))
+        left, after = key(clean_method_label(cur)), key(right)
+        whole = key(cur) + ('' if sep == '\n' else key(sep)) + after
+        begins = any(len(k) >= 6 and after.startswith(k) for k in known)      # 太短的名稱容易和斷句混淆，只比對整個相同
+        done = bool(_REF_END.search(cur)) or left in known
+        longer = any(len(k) > len(key(cur)) and k.startswith(key(cur)) and whole.startswith(k) for k in known)      # 名稱本身含逗號或被斷句
+        if sep == '\n':
+            new = (done or begins or cur.endswith(('；', ';'))) and not re.match(r'[，,、；;。(（]|詳圖', right)
+        else:
+            new = done and begins
+        if cur and right and new and not longer:
+            out.append(cur)
+            cur = parts[i + 1]
+        else:
+            cur += ('' if sep == '\n' else sep) + parts[i + 1]
+    out.append(cur)
+    return list(dict.fromkeys(t for s in out if (t := s.strip('、，,；;＋+')))) or ['']
+
+
 @dataclass
 class QtyTableRow:
     index: int
@@ -42,9 +99,32 @@ class QtyTableRow:
     count: int
 
 
+def _add_qty(buckets: dict, order: list, a: DefectAnnotation, item_name: str, rtype: str):
+    u_raw = a.unit if a.unit in _UNIT_DISPLAY else unit_of(rtype)
+    u_disp = _UNIT_DISPLAY.get(u_raw, u_raw)
+    key = (item_name, u_raw)
+    if key not in buckets:
+        order.append(key)
+        buckets[key] = {
+            'rtype': rtype,
+            'item_name': item_name,
+            'u_raw': u_raw,
+            'u_disp': u_disp,
+            'qty_sum': 0.0,
+            'count': 0,
+        }
+    b = buckets[key]
+    if u_raw == UNIT_M3:
+        b['qty_sum'] += float(a.volume_raw)
+    else:
+        b['qty_sum'] += float(a.quantity)
+    b['count'] += 1
+
+
 def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[QtyTableRow]:
     """將本橋所有缺失標註依（維修工法、計價單位）彙整為工程數量統計表列。
 
+    - 一處標註寫了多個工法時，每個工法各計一次數量。
     - 不同工法（如一般鋼筋外露修補 vs UHPC 修補）分列計算；工法相同者不分劣化種類合併成一列。
     - 體積（m³）先以完整小數加總再四捨五入至小數第 2 位，與引線算式一致。
     """
@@ -52,27 +132,9 @@ def build_repair_qty_rows(annotations: list[DefectAnnotation] | None) -> list[Qt
     order: list[tuple[str, str]] = []
     for a in (annotations or []):
         rtype = normalize_repair_type(a.repair_type)
-        _det, meth = a.texts()
-        item_name = clean_method_label(meth) or rtype
-        u_raw = a.unit if a.unit in _UNIT_DISPLAY else unit_of(rtype)
-        u_disp = _UNIT_DISPLAY.get(u_raw, u_raw)
-        key = (item_name, u_raw)
-        if key not in buckets:
-            order.append(key)
-            buckets[key] = {
-                'rtype': rtype,
-                'item_name': item_name,
-                'u_raw': u_raw,
-                'u_disp': u_disp,
-                'qty_sum': 0.0,
-                'count': 0,
-            }
-        b = buckets[key]
-        if u_raw == UNIT_M3:
-            b['qty_sum'] += float(a.volume_raw)
-        else:
-            b['qty_sum'] += float(a.quantity)
-        b['count'] += 1
+        methods = split_methods(a.texts()[1])
+        for meth in methods if len(methods) > 1 else [a.texts()[1]]:
+            _add_qty(buckets, order, a, clean_method_label(meth) or rtype, rtype)
 
     rows: list[QtyTableRow] = []
     for idx, key in enumerate(order, 1):

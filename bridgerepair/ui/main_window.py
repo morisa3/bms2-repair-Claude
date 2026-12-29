@@ -29,7 +29,8 @@ from bridgefill.ui import theme
 from bridgefill.ui.browser import SITE, SiteView, make_profile
 from bridgefill.ui.fetcher import PageFetcher
 
-from ..core import folders, repair_list, shortcuts, workspace
+from ..core import folders, qty_table, repair_list, shortcuts, workspace
+from ..core.budget import model as budget_model
 from ..core.photo_naming import position_tags
 from ..core.repair_list import BridgeRow, RepairListError
 from ..version import VERSION
@@ -994,6 +995,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         b = self.current
         folder = self.folder_of(b) if b else None
         self.data = workspace.load(folder) if folder else None
+        self._load_contract_names(folder)
         self._loading_bridge = True             # 載入途中畫面仍是前一座橋的排版，此時觸發的存檔會寫錯橋
         try:
             self.overview_panel.show_bridge_detail(b, self.data)
@@ -1006,6 +1008,11 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._sync_dxf_button()
         self.schedule_dxf_check()
         icons.iconize_tree(self)
+
+    @staticmethod
+    def _load_contract_names(folder):
+        """目前工作表契約的工項名稱：備註視窗選工法、圖面數量統計拆分工法時使用。"""
+        qty_table.set_contract_names(budget_model.contract_names(folder.parent) if folder else ())
 
     def update_explorer_bridge_context(self):
         b = self.current

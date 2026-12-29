@@ -229,6 +229,14 @@ def _read(path: Path) -> dict | None:
     return raw
 
 
+def contract_names(sheet_dir: Path | str) -> list[str]:
+    """工作表契約的工項名稱；尚未匯入或檔案無法讀取時為空。"""
+    try:
+        return [i.name for i in load_project(sheet_dir).contract.items]
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+
+
 def load_project(sheet_dir: Path | str) -> Project:
     raw = _read(Path(sheet_dir) / PROJECT_FILE)
     return Project.from_dict(raw) if raw else Project()
@@ -403,18 +411,20 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
     """圖面標註 → 維修工項列：同一維修工法合併成一列（編號與構件併列、數量加總後才取小數），依最小編號排序。
 
     同工法但計價單位不同時分列。契約單位與標註單位不同（例如以座計價）時數量留白；契約沒有的工法照寫原文字，由表格標紅提醒。
+    一處標註寫了多個工法時，每個工法各成一列；和上一列是同一批缺失的，編號、構件、劣化說明留空（延續上一列）。
     紐澤西護欄重作以長度計時，第一列寫工法與長度（不計價），下方依 ST-1 數量表列出工項。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
-    from ..qty_table import clean_method_label
+    from ..qty_table import clean_method_label, split_methods
     from . import barrier, components
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
     number = lambda a: re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I) or a.id  # noqa: E731
     groups: dict[tuple, list] = {}
+    names = [i.name for i in contract.items]
     for a in sorted(anns, key=lambda a: _no_key(number(a))):
-        method = re.sub(r'\s+', '', a.texts()[1])
-        groups.setdefault((method, units.get(a.unit or unit_of(a.repair_type), '')), []).append(a)
-    rows = []
+        for method in split_methods(a.texts()[1], names):
+            groups.setdefault((method, units.get(a.unit or unit_of(a.repair_type), '')), []).append(a)
+    rows, above = [], None
     for (method, unit), found in groups.items():
         item = match_item(contract, method)
         expr = _annotation_exprs(found, unit) if item is None or unit == item.unit.upper() else ''
@@ -425,8 +435,10 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
             rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration, title=re.sub(r'(?i)tpye', 'Type', clean_method_label(method)))
             if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:
                 rows.append(Row(extra.name, expr))
+            above = None
         else:
-            rows.append(r)
+            rows.append(replace(r, no='', component='', deterioration='') if found == above else r)
+            above = found
     return rows
 
 
