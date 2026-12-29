@@ -70,6 +70,14 @@ def test_list_sheet_row_height(contract, tmp_path):
     assert ws.row_dimensions[5].height > 49 and ws.row_dimensions[6].height is None and wb.read_lists(path)['甲橋'].direct == b.direct
 
 
+def test_barrier_wording(contract):
+    from bridgerepair.core.budget import barrier
+    assert [barrier.kind_of(t) for t in ('紐澤西式護欄(Tpye-B)施作，詳圖ST-1', '紐澤西式護欄(Type-A)施作', '紐澤西護欄 B型 新作', '活動式紐澤西護欄施作', '護欄(Type-B)修補')] == ['TYPE-B', 'TYPE-A', 'TYPE-B', '', '']
+    a = [ann(i, 'No.2', 'S1-L護欄', width=.3, height=28, repair_type=an.REPAIR_TYPE_OTHER, method='紐澤西式護欄(Tpye-B)施作，詳圖ST-1') for i in (1, 2)]
+    rows = m.rows_from_annotations(a, contract, barrier.MARINE)
+    assert len(rows) == 5 and rows[0].expr == '25.56*(28*2)' and rows[0].qty(0) == 1431.36
+
+
 def test_units_numbers_and_railing(contract):
     rows = m.rows_from_annotations([ann(1, '1', '1G1'), ann(2, '2', '1G1', unit='m3', depth_m=.1)], contract)
     assert [(r.no, r.expr) for r in rows] == [('1', '2*1.5'), ('2', '')]          # 單位不同：分列，不默默少算

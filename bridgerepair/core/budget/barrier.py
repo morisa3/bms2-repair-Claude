@@ -62,7 +62,7 @@ def rows(contract: Contract, kind: str, env: str, length, *, no='', component=''
 
 def kind_of(method: str) -> str:
     """維修工法文字是否為紐澤西護欄重作；是的話回傳型式（沒寫型式為 TYPE-A）。"""
-    s = name_key(method).upper()
-    if not ('護欄' in s and re.search('重作|重做|新設|改建', s) and ('紐澤西' in s or 'TYPE' in s)):
+    s = re.sub('T(?:YPE|PYE|YEP)', 'TYPE', name_key(method).upper())            # 常見的拼字錯誤 Tpye 也認得
+    if not ('護欄' in s and re.search('重作|重做|施作|新作|新設|改建', s) and ('紐澤西' in s or 'TYPE' in s)) or '活動' in s:
         return ''
-    return 'TYPE-B' if re.search(r'TYPE[-－]?B', s) else 'TYPE-A'
+    return 'TYPE-B' if re.search(r'TYPE[-－]?B|B型', s) else 'TYPE-A'
