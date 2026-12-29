@@ -2475,7 +2475,7 @@ class OverviewPanel(QWidget):
         self._group_boxes[_RAIL_GROUP].setVisible(model.railing_type == RAILING_OPEN_OLD)
         self._rail_editor.set_text(self._text_of_key('railing_detail'))
         spans = parse_span_distribution(self._text_of_key('distribution')) or [model.span_m or 0.0]
-        self._rail_editor.set_context(model.railing_height, model.railing_width, float(spans[0] or 0.0),
+        self._rail_editor.set_context(model.railing_height, model.railing_width,
                                       [(i, float(x)) for i, x in enumerate(spans, 1) if float(x or 0.0) > 0])
 
     def _add_diaphragm_and_pier_groups(self, val_fn, special_cols: dict):
