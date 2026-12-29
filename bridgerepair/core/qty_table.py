@@ -29,10 +29,13 @@ _UNIT_DISPLAY = {
 }
 
 
+REF = r'詳(?:見|如)?圖?\s*([A-Za-z]+-[0-9A-Za-z]+)'         # 圖說附註的寫法；群組 1＝標準圖號
+
+
 def clean_method_label(method_text: str) -> str:
-    """移除工法尾端的圖說附註（如「，詳圖ST-9a」），供同工項合併統計。"""
+    """移除工法尾端的圖說附註（如「，詳圖ST-9a」「，詳ST-9a」「，詳見圖ST-9a」），供同工項合併統計。"""
     s = str(method_text or '').strip()
-    return re.sub(r'[，,]\s*詳圖[^\s，,。；;]*', '', s).strip() or s
+    return re.sub(rf'[，,]\s*(?:詳圖[^\s，,。；;]*|{REF})', '', s).strip() or s
 
 
 _contract_names: tuple[str, ...] = ()       # 目前工作表契約的工項名稱，供判斷工法欄寫了哪幾個工法
@@ -53,7 +56,7 @@ def _known_methods(names: tuple[str, ...]) -> frozenset[str]:
     return frozenset(k for n in names if len(k := key(clean_method_label(n))) >= 2)
 
 
-_REF_END = re.compile(r'詳圖[A-Za-z]+-[0-9A-Za-z]+$')
+_REF_END = re.compile(rf'{REF}$')
 
 
 def split_methods(text: str, names=None) -> list[str]:
@@ -72,11 +75,11 @@ def split_methods(text: str, names=None) -> list[str]:
         sep, right = parts[i], re.sub(r'\n', '', ''.join(parts[i + 1:]))
         left, after = key(clean_method_label(cur)), key(right)
         whole = key(cur) + ('' if sep == '\n' else key(sep)) + after
-        begins = any(len(k) >= 6 and after.startswith(k) for k in known)      # 太短的名稱容易和斷句混淆，只比對整個相同
+        begins = after in known or any(len(k) >= 6 and after.startswith(k) for k in known)      # 太短的名稱容易和斷句混淆，只比對整個相同
         done = bool(_REF_END.search(cur)) or left in known
         longer = any(len(k) > len(key(cur)) and k.startswith(key(cur)) and whole.startswith(k) for k in known)      # 名稱本身含逗號或被斷句
         if sep == '\n':
-            new = (done or begins or cur.endswith(('；', ';'))) and not re.match(r'[，,、；;。(（]|詳圖', right)
+            new = (done or begins or cur.endswith(('；', ';'))) and not re.match(r'[，,、；;。(（]|詳', right)
         else:
             new = done and begins
         if cur and right and new and not longer:
@@ -85,7 +88,11 @@ def split_methods(text: str, names=None) -> list[str]:
         else:
             cur += ('' if sep == '\n' else sep) + parts[i + 1]
     out.append(cur)
-    return list(dict.fromkeys(t for s in out if (t := s.strip('、，,；;＋+')))) or ['']
+    found: dict[str, str] = {}                  # 同一工法重複寫時只算一次
+    for t in (s.strip('、，,；;＋+') for s in out):
+        if t:
+            found.setdefault(key(clean_method_label(t)), t)
+    return list(found.values()) or ['']
 
 
 @dataclass
@@ -102,7 +109,8 @@ class QtyTableRow:
 def _add_qty(buckets: dict, order: list, a: DefectAnnotation, item_name: str, rtype: str):
     u_raw = a.unit if a.unit in _UNIT_DISPLAY else unit_of(rtype)
     u_disp = _UNIT_DISPLAY.get(u_raw, u_raw)
-    key = (item_name, u_raw)
+    from .budget.contract import key as name_key
+    key = (name_key(item_name), u_raw)                      # 全形、半形寫法不同仍是同一工法
     if key not in buckets:
         order.append(key)
         buckets[key] = {

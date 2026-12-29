@@ -33,7 +33,8 @@ def ann(i, no, method, **k):
     (f'{REF}\n{B}', [REF, B]), (f'{B}\n{REF}', [B, REF]), (f'{REF}、{B}', [REF, B]), (f'{A}\n{B}\n{LONG}', [A, B, LONG]),
     (f'{A[:8]}\n{A[8:]}，\n詳圖ST-9a\n{B[:9]}\n{B[9:]}', [REF, B]), (LONG[:7] + '\n' + LONG[7:], [LONG]), (f'{LONG}\n{A}', [LONG, A]),
     (f'{REF}\n自訂工法', [REF, '自訂工法']), ('自訂甲；\n自訂乙', ['自訂甲', '自訂乙']), ('自訂的長\n工法名稱', ['自訂的長工法名稱']), (f'{A}\n(含防鏽)', [f'{A}(含防鏽)']),
-    (f'{REF}\n{REF}', [REF]), ('', [''])])
+    (f'{REF}\n{REF}', [REF]), ('', ['']), (f'{A}，詳ST-9a\n聚脲材塗裝', [f'{A}，詳ST-9a', '聚脲材塗裝']), (f'{A}，詳見圖ST-9a\n{B}', [f'{A}，詳見圖ST-9a', B]),
+    (f'{A}，\n詳ST-9a', [f'{A}，詳ST-9a'])])
 def test_split(text, want):
     assert qt.split_methods(text) == want
 
@@ -81,3 +82,27 @@ def test_half_width_slash_and_railing_side(slash):
     assert [(r.item, r.component) for r in rows] == [(A, 'S1橋護欄'), (B, '')]
     b = m.BridgeBudget(direct=rows)
     assert not m.bridge_issues(b, CONTRACT) and du.top_only(b) and du.work_of(b).normal == 6
+
+
+@pytest.mark.parametrize('ref', ['詳ST-9a', '詳圖ST-9a', '詳見圖ST-9a', '詳如ST-9a', '詳見ST-9a'])
+@pytest.mark.parametrize('names_', [NAMES, []])
+def test_reference_wording(ref, names_):
+    """v10.30.002：圖說附註的寫法不影響拆分；圖面數量表與預算書一致。"""
+    qt.set_contract_names(names_)
+    anns = [ann(1, 'No.2', f'{A}，{ref}\n聚脲材塗裝'), ann(2, 'No.3', f'{REF}\n聚脲材塗裝')]
+    rows = m.rows_from_annotations(anns, CONTRACT)
+    assert [(r.item, r.no, r.drawing, r.qty(0)) for r in rows] == [(A, '2、3', 'ST-9a', 12), ('聚脲材塗裝', '', '', 12)]
+    assert [(r.item_name, r.qty) for r in qt.build_repair_qty_rows(anns)] == [(A, 12), ('聚脲材塗裝', 12)]
+
+
+@pytest.mark.parametrize('text,want', [('1D1-3,2-1,2-2,3-1~3-4', 'S1橫隔梁'), ('1D1-3、2-1~2', 'S1橫隔梁'), ('2S1-1,1-2', 'S2橋面板'), ('1G1-3~5,8~9', 'S1主梁'), ('1D1-3、另詳現場', '1D1-3、另詳現場')])
+def test_short_component_list(text, want):
+    from bridgerepair.core.budget import components as cp
+    assert cp.label(cp.places(ann(1, 'No.4', REF, component_code='', location_text=text))) == want
+
+
+def test_same_item_twice_counts_once():
+    one, = m.rows_from_annotations([ann(1, 'No.2', f'{A}，詳ST-9a\n{REF}')], CONTRACT)
+    assert one.qty(0) == 6 and [r.qty for r in qt.build_repair_qty_rows([ann(1, 'No.2', f'{A}，詳ST-9a\n{REF}')])] == [6]
+    one, = m.rows_from_annotations([ann(1, 'No.2', f'{REF}\n{A}加強型；\n{A}')], CONTRACT)
+    assert one.qty(0) == 6

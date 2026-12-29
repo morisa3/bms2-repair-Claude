@@ -415,7 +415,7 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
     紐澤西護欄重作以長度計時，第一列寫工法與長度（不計價），下方依 ST-1 數量表列出工項。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
-    from ..qty_table import clean_method_label, split_methods
+    from ..qty_table import REF, clean_method_label, split_methods
     from . import barrier, components
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
     number = lambda a: re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I) or a.id  # noqa: E731
@@ -423,14 +423,19 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
     names = [i.name for i in contract.items]
     for a in sorted(anns, key=lambda a: _no_key(number(a))):
         for method in split_methods(a.texts()[1], names):
-            groups.setdefault((method, units.get(a.unit or unit_of(a.repair_type), '')), []).append(a)
+            item = None if barrier.kind_of(method) else match_item(contract, method)
+            same = item.no if item is not None else key(clean_method_label(method))        # 附註或斜線寫法不同仍是同一工法
+            hits = groups.setdefault((same, units.get(a.unit or unit_of(a.repair_type), '')), [])
+            if not hits or hits[-1][0] is not a:            # 同一處的兩個寫法都對到同一工項時只算一次
+                hits.append((a, method))
     rows, above = [], None
-    for (method, unit), found in groups.items():
+    for (_same, unit), hits in groups.items():
+        found, method = [a for a, _m in hits], hits[0][1]
         item = match_item(contract, method)
         expr = _annotation_exprs(found, unit) if item is None or unit == item.unit.upper() else ''
-        m = re.search(r'詳圖([A-Za-z]+-[0-9A-Za-z]+)', method)
+        refs = dict.fromkeys(m[1] for _a, t in hits if (m := re.search(REF, t)))
         r = Row(item.name if item is not None else clean_method_label(method), expr, _no_text(number(a) for a in found), components.label([p for a in found for p in components.places(a)]),
-                '、'.join(dict.fromkeys(re.sub(r'\s+', '', a.texts()[0]) for a in found)), m[1] if m else '')
+                '、'.join(dict.fromkeys(re.sub(r'\s+', '', a.texts()[0]) for a in found)), '、'.join(refs))
         if barrier.kind_of(method) and unit == 'M':
             rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration, title=re.sub(r'(?i)tpye', 'Type', clean_method_label(method)))
             if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:

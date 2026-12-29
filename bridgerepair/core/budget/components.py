@@ -7,6 +7,7 @@ from .. import annotations as an
 
 _ORDER = ('主梁', '橫隔梁', '橋面板', '頂板', '底板', '橋面', '橋護欄')
 _RANGE = re.compile(r'\d+(?:\.\d+)?[LR]?(?:~\d+(?:\.\d+)?[LR]?)?')         # 同一主梁的第二段里程，例 15~15.5
+_MORE = re.compile(r'(\d+)-\d+(?:~(?:\d+-)?\d+)?')                 # 省略前面編號的橫隔梁、橋面板，例 1D1-3,2-1,3-1~3-4 的後兩段
 
 
 def _split(code: str) -> tuple[int, str] | None:
@@ -28,8 +29,8 @@ def _parts(text: str) -> list[tuple[int, str]] | None:
     out = []
     for t in re.split(r'[、，,；;\n]+', text):
         t = t.strip()
-        if not t or out and _RANGE.fullmatch(t):
-            continue
+        if not t or out and (_RANGE.fullmatch(t) or out[-1][1] in ('橫隔梁', '橋面板') and _MORE.fullmatch(t)):
+            continue                            # 接續前一個構件
         if (p := _split(t)) is None:
             return None
         out.append(p)
