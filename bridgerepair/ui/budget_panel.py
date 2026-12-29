@@ -95,6 +95,10 @@ class BudgetPanel(QWidget):
         self.warn_lbl.setWordWrap(True)
         self.warn_lbl.setStyleSheet('color:#b45309;')
         root.addWidget(self.warn_lbl)
+        self.brought_lbl = QLabel()
+        self.brought_lbl.setWordWrap(True)
+        self.brought_lbl.setStyleSheet('color:#0369a1;')
+        root.addWidget(self.brought_lbl)
         bar = QHBoxLayout()
         self.export_list_btn = _btn('匯出假設工程 Excel', self.export_lists, '每座橋一張維修一覽表，可交承包商核對')
         self.import_list_btn = _btn('讀回假設工程 Excel…', self.import_lists, '承包商核對修改後，把數量讀回來')
@@ -110,6 +114,7 @@ class BudgetPanel(QWidget):
         bar.addWidget(self.revert_btn)
         bar.addWidget(self.save_btn)
         root.addLayout(bar)
+        self._bring_all()
         self._fill_contract()
         self._fill_bridges()
         at = next((i for i, b in enumerate(self.bridges) if b.key == current), 0)
@@ -289,6 +294,7 @@ class BudgetPanel(QWidget):
         if lost and QMessageBox.question(self, '更換契約', f'有 {len(lost)} 個已使用的工項不在新契約內，更換後需重新選擇：\n' + '\n'.join(lost[:8]) + '\n\n仍要更換？') != QMessageBox.StandardButton.Yes:
             return False
         apply(self.project)
+        self._bring_all()
         self._fill_contract()
         self._fill_bridges()
         self._show_bridge(self._row)
@@ -549,6 +555,11 @@ class BudgetPanel(QWidget):
         if self.budget is not None:
             for t, v in zip((self.direct_table, self.assumed_table), model.bridge_totals(self.budget, self.project.contract)):
                 t.sum_lbl.setText(f'小計 {v:,} 元')
+            b = self.budget
+            if self.bridge.key in self._stale:
+                self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#b45309">圖面標註已變動，這裡改過所以沒有自動更新</span>')
+            elif b.drawn and [r for r in b.direct if not r.empty] == b.drawn:
+                self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#64748b">由圖面標註帶入，會隨圖面更新</span>')
         self._paint_amounts()
         self._refresh_totals()
 
@@ -569,16 +580,47 @@ class BudgetPanel(QWidget):
         if dlg.exec():
             self.direct_table.add_rows(dlg.rows)
 
+    def _drawn_rows(self, b: BudgetBridge) -> list[model.Row]:
+        return model.rows_from_annotations(load_annotations(b.folder), self.project.contract, self._env())
+
+    def _bring_all(self):
+        """圖面已有標註的橋直接帶入維修工項：還沒填的，以及上次帶入後沒改過的。自己填或改過的不動。"""
+        names, self._stale = [], set()
+        for b in self.bridges if self.project.contract.items else ():
+            v = self.budgets[b.key]
+            new = v.empty
+            state = model.sync_drawn(v, self._drawn_rows(b))
+            if state == 'filled':
+                names.append(b.name)
+                if new and self.project.checked is not None and b.key not in self.project.checked:
+                    self.project.checked.append(b.key)
+            elif state:
+                self._stale.add(b.key)
+        self.brought_lbl.setText(f'已由圖面標註帶入或更新 {len(names)} 座橋的維修工項：{"、".join(names)}。本次不派工的橋請在 ② 取消勾選。' if names else '')
+        self.brought_lbl.setVisible(bool(names))
+
     def bring_annotations(self):
-        anns = load_annotations(self.bridge.folder)
-        rows = model.rows_from_annotations(anns, self.project.contract, lambda a: (a.custom_location or a.component_code or '').replace('\n', ''), self._env())
+        rows, b = self._drawn_rows(self.bridge), self.budget
         if not rows:
             QMessageBox.information(self, '帶入圖面標註', '本橋圖面上還沒有缺失標註。')
             return
-        if any(not r.empty for r in self.budget.direct) and QMessageBox.question(
-                self, '帶入圖面標註', f'表格已有工項。要把 {len(rows)} 列標註加到最後嗎？\n（先前帶入過的缺失會重複，請自行刪除）') != QMessageBox.StandardButton.Yes:
-            return
-        self.direct_table.add_rows(rows)
+        add = False
+        if any(not r.empty for r in b.direct):
+            box = QMessageBox(self)
+            box.setWindowTitle('帶入圖面標註')
+            box.setText(f'圖面標註有 {len(rows)} 列工項，表格已有內容。\n\n取代：清掉目前的維修工項，改用圖面內容。\n加到最後：保留目前內容，已帶入過的缺失會重複。')
+            swap = box.addButton('取代', QMessageBox.ButtonRole.AcceptRole)
+            tail = box.addButton('加到最後', QMessageBox.ButtonRole.AcceptRole)
+            box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() not in (swap, tail):
+                return
+            add = box.clickedButton() is tail
+        b.drawn = rows
+        self._stale.discard(self.bridge.key)
+        if not add:
+            self.direct_table.clear_rows()
+        self.direct_table.add_rows([model.replace(r) for r in rows])
 
     def apply_common(self):
         rows = model.common_assumed(self.project)

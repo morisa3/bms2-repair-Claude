@@ -46,7 +46,7 @@ def test_barrier_length_expression_drain_and_missing_item(contract):
 def test_annotation_expands_barrier_and_estimates_length(contract):
     a = lambda i, method, unit: an.DefectAnnotation(id=i, view='plan', x=0, y=0, target_no=f'No.{i}', width=.5, height=14.4, repair_type=an.REPAIR_TYPE_OTHER, method=method, unit=unit)  # noqa: E731
     rows = m.rows_from_annotations([a('1', '紐澤西式護欄(TYPE-B)重作，詳圖ST-1', 'm'), a('2', '紐澤西護欄重作+金屬橋欄杆，鋼管(單管)加高', 'm'), a('3', '金屬橋欄杆，鋼管(單管)加高', 'm')],
-                                   contract, lambda x: 'S1-L護欄', barrier.MARINE)
+                                   contract, barrier.MARINE)
     assert [r.no for r in rows if r.no] == ['1', '2', '3'] and len(rows) == 5 + 6 + 1
     assert rows[0].expr == '25.56*14.4' and rows[5].expr == '28.49*14.4' and '單管' in rows[10].item and rows[10].expr == '14.4'
     assert duration.work_of(m.BridgeBudget(direct=rows, work={'barrier': 3})).barrier == pytest.approx(43.2)

@@ -208,9 +208,8 @@ def test_table_pages_fit_and_keep_all_rows(project):
 
 def test_rows_from_annotations(project):
     a = lambda i, no, **k: an.DefectAnnotation(id=i, view='plan', x=0, y=0, target_no=no, **{'width': 2, 'height': 1.5, 'repair_type': an.REPAIR_TYPE_REBAR, **k})  # noqa: E731
-    rows = m.rows_from_annotations([a('1', 'No.1', component_code='S1'), a('2', 'No.1', component_code='S2'), a('3', 'No.2', method='自訂工法，詳圖ST-3')], project.contract,
-                                   lambda x: x.component_code)
-    assert [(r.no, r.component, r.item, r.expr, r.drawing) for r in rows] == [('1', 'S1、S2', '混凝土剝落(鋼筋裸露)修補', '2*1.5+2*1.5', 'ST-9a'), ('2', '', '', '2*1.5', 'ST-3')]
+    rows = m.rows_from_annotations([a('1', 'No.1', component_code='S1'), a('2', 'No.1', component_code='S2'), a('3', 'No.2', method='自訂工法，詳圖ST-3')], project.contract)
+    assert [(r.no, r.component, r.item, r.expr, r.drawing) for r in rows] == [('1', 'S1、S2橋面板', '混凝土剝落(鋼筋裸露)修補', '2*1.5+2*1.5', 'ST-9a'), ('2', '', '自訂工法', '2*1.5', 'ST-3')]
 
 
 def test_dialog(project, tmp_path, monkeypatch):
@@ -221,9 +220,8 @@ def test_dialog(project, tmp_path, monkeypatch):
     an.save_annotations(folders_[0], [an.DefectAnnotation(id='1', view='plan', x=0, y=0, width=2, height=1.5, repair_type=an.REPAIR_TYPE_REBAR, target_no='No.1', component_code='S1')])
     dlg = BudgetPanel(m.load_project(folders_[0].parent), [BudgetBridge(f'k{i}', n, f, '東勢鄉') for i, (n, f) in enumerate(zip(('甲橋', '乙橋'), folders_))],
                        folders_[0].parent, tmp_path / 'out', current='k0')
-    assert dlg.tabs.currentIndex() == 1 and not dlg.dirty() and not dlg.export_budget_btn.isEnabled()
-    dlg.bring_annotations()
-    assert dlg.project.checked == ['k0'] and dlg.budget.direct[0].expr == '2*1.5'
+    assert dlg.tabs.currentIndex() == 1 and dlg.dirty() and dlg.export_budget_btn.isEnabled()      # 圖面標註直接帶入
+    assert dlg._is_checked(dlg.bridges[0]) and not dlg._is_checked(dlg.bridges[1]) and dlg.budget.direct[0].expr == '2*1.5'
     dlg.days_spin.setValue(4)
     dlg._set_active(dlg.assumed_table)
     dlg.search_edit.setText('貨車 3.9')

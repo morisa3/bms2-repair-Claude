@@ -8,7 +8,7 @@ import ast
 import json
 import operator
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from ..folders import BASIC, atomic_write_json
@@ -99,6 +99,7 @@ class BridgeBudget:
     clearance_from: str = ''        # 上次由基本資料帶入的淨高；沒被改過時隨基本資料更新
     in_drawing: bool = True
     direct: list[Row] = field(default_factory=list)
+    drawn: list[Row] = field(default_factory=list)          # 上次由圖面標註帶入的維修工項；表格沒被改過時隨圖面更新
     assumed: list[Row] = field(default_factory=list)
     work: dict = field(default_factory=dict)                # 估算工期的條件（施工方式、護欄長度、其他天數）
 
@@ -111,7 +112,7 @@ class BridgeBudget:
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ('direct', 'assumed'):
+        for k in ('direct', 'drawn', 'assumed'):
             d[k] = [{f: v for f, v in r.items() if v} for r in d[k] if any(r.values())]
         return d
 
@@ -122,7 +123,7 @@ class BridgeBudget:
         except (TypeError, ValueError):
             days = 0.0
         return cls(str(raw.get('place') or ''), str(raw.get('clearance') or ''), days, str(raw.get('note') or ''), str(raw.get('clearance_from') or ''),
-                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('assumed')),
+                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('drawn')), _rows(raw.get('assumed')),
                    dict(raw['work']) if isinstance(raw.get('work'), dict) else {})
 
 
@@ -343,45 +344,61 @@ def clearance_text(value) -> str:
     return '/'.join(f'{n}:{v}m' if n else f'{v}m' for n, v in found)
 
 
-def rows_from_annotations(anns: list, contract: Contract, location=None, env: str = '') -> list[Row]:
-    """圖面標註 → 維修工項列；同編號、同工法合併成一列（算式相加）。
+def _no_key(no: str) -> tuple:
+    """編號排序：1、2、10；沒有數字的排最後。"""
+    m = re.match(r'\d+', no)
+    return (0, int(m[0]), no) if m else (1, 0, no)
 
-    契約單位與標註單位不同（例如以座計價）時數量留白，由使用者填寫。紐澤西護欄重作以長度計時，依 ST-1 數量表展開。
+
+def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list[Row]:
+    """圖面標註 → 維修工項列，依編號排序；同編號、同工法合併成一列（構件併列、算式相加）。
+
+    契約單位與標註單位不同（例如以座計價）時數量留白；契約沒有的工法照寫原文字，由表格標紅提醒。紐澤西護欄重作以長度計時，依 ST-1 數量表展開。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
-    from . import barrier
+    from ..qty_table import clean_method_label
+    from . import barrier, components
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
-    out: dict[tuple, Row] = {}
-    lengths = set()
+    groups: dict[tuple, list] = {}
     for a in anns:
-        det, method = a.texts()
-        item, no = match_item(contract, method), re.sub(r'^No\.?\s*', '', str(a.target_no or ''), flags=re.I)
-        unit = units.get(a.unit or unit_of(a.repair_type), '')
-        qty = '' if item is not None and unit != item.unit.upper() else _annotation_expr(a, unit)
-        where = location(a) if location else ''
-        k = (no or a.id, method)
-        if k in out:
-            r = out[k]
-            r.expr = '+'.join(t for t in (r.expr, qty) if t)
-            if where and where not in r.component.split('、'):
-                r.component = '、'.join(t for t in (r.component, where) if t)
-            continue
-        if unit == 'M' and barrier.kind_of(method):
-            lengths.add(k)
-        m = re.search(r'詳圖\s*([A-Za-z]+-[0-9A-Za-z]+)', method)
-        out[k] = Row(item.name if item is not None else '', qty, no, where, det, m[1] if m else '')
+        no = re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I)
+        groups.setdefault((no or a.id, a.texts()[1]), []).append(a)
     rows, last = [], None
-    for (no, method), r in out.items():
-        if no == last:                      # 同一缺失的第二種工法：不重複列出編號與位置
-            r.no = r.component = r.deterioration = ''
-        if (no, method) in lengths:
+    for (no, method), found in sorted(groups.items(), key=lambda g: _no_key(g[0][0])):
+        item, exprs = match_item(contract, method), []
+        kinds = [units.get(a.unit or unit_of(a.repair_type), '') for a in found]
+        for a, unit in zip(found, kinds):
+            if item is None or unit == item.unit.upper():
+                exprs.append(_annotation_expr(a, unit))
+        m = re.search(r'詳圖\s*([A-Za-z]+-[0-9A-Za-z]+)', method)
+        r = Row(item.name if item is not None else ' '.join(clean_method_label(method).split()), '+'.join(exprs), no, components.label([p for a in found for p in components.places(a)]),
+                '、'.join(dict.fromkeys(' '.join(a.texts()[0].split()) for a in found)), m[1] if m else '')
+        if last is not None and no == last.no:              # 同一缺失的第二種工法：不重複列出相同的編號與位置
+            same = (r.component, r.deterioration) == (last.component, last.deterioration)
+            last = replace(r)
+            r.no = ''
+            if same:
+                r.component = r.deterioration = ''
+        else:
+            last = replace(r)
+        if barrier.kind_of(method) and set(kinds) == {'M'}:
             rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, r.expr, no=r.no, component=r.component, deterioration=r.deterioration)
             if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:
                 rows.append(Row(extra.name, r.expr))
         else:
             rows.append(r)
-        last = no
     return rows
+
+
+def sync_drawn(b: BridgeBudget, rows: list[Row]) -> str:
+    """把圖面標註的工項放進維修工項。'filled'＝已帶入或更新；'stale'＝圖面變了，但表格是自己填或改過的，不覆蓋；''＝不必處理。"""
+    if not rows or rows == b.drawn:
+        return ''
+    mine = [r for r in b.direct if not r.empty]
+    if mine != b.drawn:                                     # 自己填的、改過的，或帶入後清空的
+        return 'stale' if b.drawn else ''
+    b.direct, b.drawn = [replace(r) for r in rows], rows
+    return 'filled'
 
 
 def common_assumed(project: Project) -> list[Row]:
