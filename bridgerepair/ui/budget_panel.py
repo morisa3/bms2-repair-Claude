@@ -426,6 +426,11 @@ class BudgetPanel(QWidget):
             for b in (*extra, _btn('＋ 空白列', table.add_blank), _btn('－ 刪除列', table.remove_selected), _btn('↑', lambda t=table: t.move(-1)), _btn('↓', lambda t=table: t.move(1))):
                 row.addWidget(b)
             lay.addLayout(row)
+            table.note_lbl = QLabel()               # 提醒另起一行並可換行，不擠壓左側橋梁清單
+            table.note_lbl.setWordWrap(True)
+            table.note_lbl.setStyleSheet('color:#b45309;')
+            table.note_lbl.hide()
+            lay.addWidget(table.note_lbl)
             lay.addWidget(table, 1)
             table.changed.connect(self._on_rows_changed)
             table.activated_here.connect(lambda t=table: self._set_active(t))
@@ -551,19 +556,22 @@ class BudgetPanel(QWidget):
             self._set_checked(self.bridge)
         self._refresh_sums()
 
+    @staticmethod
+    def _note(table: RowTable, text: str):
+        table.note_lbl.setText(f'⚠ {text}' if text else '')
+        table.note_lbl.setVisible(bool(text))
+
     def _refresh_sums(self):
         if self.budget is not None:
             for t, v in zip((self.direct_table, self.assumed_table), model.bridge_totals(self.budget, self.project.contract)):
                 t.sum_lbl.setText(f'小計 {v:,} 元')
             b = self.budget
-            if self.bridge.key in self._stale:
-                self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#b45309">圖面標註已變動，這裡改過所以沒有自動更新</span>')
-            elif b.drawn and [r for r in b.direct if not r.empty] == b.drawn:
+            if self.bridge.key not in self._stale and b.drawn and [r for r in b.direct if not r.empty] == b.drawn:
                 self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#64748b">由圖面標註帶入，會隨圖面更新</span>')
             if b.guessed and [r for r in b.assumed if not r.empty] == b.guessed:
                 self.assumed_table.sum_lbl.setText(self.assumed_table.sum_lbl.text() + '　<span style="color:#64748b">依過去編法帶入</span>')
-            if note := duration.access_note(b, self.access_box.currentText()):
-                self.assumed_table.sum_lbl.setText(self.assumed_table.sum_lbl.text() + f'　<span style="color:#b45309">⚠ {note}</span>')
+            self._note(self.assumed_table, duration.access_note(b, self.access_box.currentText()))
+            self._note(self.direct_table, '圖面標註已變動，這裡改過所以沒有自動更新' if self.bridge.key in self._stale else '')
         self._paint_amounts()
         self._refresh_totals()
 

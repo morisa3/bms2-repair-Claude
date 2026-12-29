@@ -159,7 +159,7 @@ def test_panel(contract, tmp_path, monkeypatch):
     assert len(panel.budget.direct) == 2 and panel.budget.direct[1].item == FIX and panel.save()
     an.save_annotations(fs[0], [ann(1, 'No.1', '2S1-1')])
     panel = make(m.load_project(fs[0].parent))
-    assert len(panel.budget.direct) == 2 and '沒有自動更新' in panel.direct_table.sum_lbl.text()
+    assert len(panel.budget.direct) == 2 and '沒有自動更新' in panel.direct_table.note_lbl.text()
 
     pick = []
     monkeypatch.setattr(QMessageBox, 'exec', lambda self: 0)

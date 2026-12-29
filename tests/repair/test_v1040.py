@@ -50,18 +50,22 @@ def test_panel_follows_clearance(tmp_path):
     m.save_bridge(f, bridge(REPAIR))
     panel = bp.BudgetPanel(project('斗六'), [bp.BudgetBridge('k', '甲橋', f, '', '2.4')], f.parent, tmp_path)
     has = lambda n: n in [r.item for r in panel.budget.assumed]  # noqa: E731
-    assert has(a.SCAFFOLD_ITEM) and '⚠' not in panel.assumed_table.sum_lbl.text()
+    assert has(a.SCAFFOLD_ITEM) and '⚠' not in panel.assumed_table.note_lbl.text()
     panel.clear_edit.setText('1.5')
     panel.clear_edit.editingFinished.emit()
-    assert not has(a.SCAFFOLD_ITEM) and panel.access_box.currentText() == du.HAND and '水流較大' in panel.assumed_table.sum_lbl.text()
+    assert not has(a.SCAFFOLD_ITEM) and panel.access_box.currentText() == du.HAND and '水流較大' in panel.assumed_table.note_lbl.text()
     dlg = DurationDialog('甲橋', panel.budget, panel.project)
     assert dlg.access_box.currentText() == du.HAND and '水流' in dlg.notes.text()
     dlg.accept()
     assert 'access' not in panel.budget.work
     panel.access_box.setCurrentText(du.BOAT)
-    assert has(a.BOAT_ITEM) and '⚠' not in panel.assumed_table.sum_lbl.text()
+    assert has(a.BOAT_ITEM) and '⚠' not in panel.assumed_table.note_lbl.text()
     panel.access_box.setCurrentText(du.SCAFFOLD)
-    assert has(a.SCAFFOLD_ITEM) and '無法安裝' in panel.assumed_table.sum_lbl.text()
+    assert has(a.SCAFFOLD_ITEM) and '無法安裝' in panel.assumed_table.note_lbl.text()
+    panel.resize(1500, 860)
+    panel.show()
+    app.processEvents()
+    assert panel.bridge_table.width() >= 380                # 提醒不擠壓左側清單
     panel.budget.assumed[0].expr = '99'                     # 改過的表格不換，但提醒仍更新
     panel.access_box.setCurrentText(du.HAND)
-    assert has(a.SCAFFOLD_ITEM) and '無法安裝' not in panel.assumed_table.sum_lbl.text() and app is not None
+    assert has(a.SCAFFOLD_ITEM) and '無法安裝' not in panel.assumed_table.note_lbl.text() and app is not None
