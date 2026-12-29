@@ -419,7 +419,7 @@ class BudgetPanel(QWidget):
             if table is self.assumed_table:
                 self.access_box = WheelSafeCombo()
                 self.access_box.addItems(duration.ACCESS)
-                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具；人工直接施作（淨高不足、水流不大時）與僅上構維修不編工作船、橋檢車與施工架')
+                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具；CTR膠筏船用於淨高不足的窄空間；人工直接施作（淨高不足、水流不大時）與僅上構維修不編工作船、橋檢車與施工架')
                 self.access_box.currentTextChanged.connect(self._on_access)
                 row.addWidget(QLabel('施工方式'))
                 row.addWidget(self.access_box)

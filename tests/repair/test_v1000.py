@@ -13,7 +13,7 @@ from bridgerepair.core.budget.contract import Contract, Item  # noqa: E402
 BOARDS = tuple(n for n, _e in m.DEFAULT_SAFETY)
 FIX = '混凝土剝落(鋼筋裸露)修補'
 NAMES = (FIX, '橋面清理費', '鋼筋，植筋', '結構用混凝土，預拌，210kgf/cm2，第1型水泥，含澆置及搗實', a.CONE, a.LAMP, a.FLAG, a.HORSE, a.SIGN, a.LED, a.BLOCK, a.VAN, a.TRUCK6, a.TRUCK10, a.CRANE, a.DIGGER,
-         a.BOAT_ITEM, a.TRUCK_ITEM, a.LOW_BED, a.SCAFFOLD_ITEM, a.GUARD, a.PULL, a.CYLINDER, a.MORTAR, *BOARDS)
+         a.BOAT_ITEM, a.RAFT_ITEM, a.TRUCK_ITEM, a.LIFT_ITEM, a.LOW_BED, a.SCAFFOLD_ITEM, a.GUARD, a.PULL, a.CYLINDER, a.MORTAR, *BOARDS)
 
 
 def project(where, skip=()):
@@ -32,6 +32,10 @@ REPAIR = m.Row(FIX, '20', '1', 'S1主梁')
     ('北港', '', {a.BOAT_ITEM: 12, a.CRANE: 16, a.LED: 6, a.FLAG: 6, a.VAN: 48, a.MORTAR: 1}, (a.SCAFFOLD_ITEM, a.TRUCK6, a.SIGN, a.PULL)),
     ('北港', '橋檢車', {a.TRUCK_ITEM: 6, a.LOW_BED: 2, a.FLAG: 12}, (a.BOAT_ITEM, a.CRANE)),
     ('斗六', '', {a.SCAFFOLD_ITEM: None, a.TRUCK6: 48, a.SIGN: 2, a.LAMP: 6}, (a.BOAT_ITEM, a.LED)),
+    ('斗六', '高空作業車', {a.LIFT_ITEM: 6, a.FLAG: 12, a.VAN: 48}, (a.SCAFFOLD_ITEM, a.LOW_BED, a.CRANE)),
+    ('北港', 'CTR膠筏船', {a.RAFT_ITEM: 12, a.CRANE: 16}, (a.BOAT_ITEM,)),
+    ('斗六', 'CTR膠筏船', {a.RAFT_ITEM: 6, a.CRANE: 16}, (a.BOAT_ITEM, a.SCAFFOLD_ITEM)),
+    ('北港', '高空作業車', {a.LIFT_ITEM: 6, a.FLAG: 12, a.LED: 6}, (a.BOAT_ITEM, a.CRANE)),
     ('斗六', '工作船', {a.BOAT_ITEM: 6, a.CRANE: 16}, (a.SCAFFOLD_ITEM,))])
 def test_by_vendor_and_access(where, way, has, lacks):
     got = {r.item: r.qty(6) for r in a.suggest(project(where), bridge(REPAIR, work={'access': way} if way else {}))}

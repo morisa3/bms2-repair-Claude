@@ -127,6 +127,6 @@ class DurationDialog(QDialog):
     def accept(self):
         self.project.vendor, self.project.work_rates = self.vendor_box.currentText(), self._own
         self.budget.work = {'barrier': self.work.barrier, 'other': self.work.other}
-        if not (self.work.access == self._auto and self._auto in (du.TOP, du.HAND)):      # 自動判斷的不存，之後加了下構修補或改了淨高才會重新判斷
+        if not (self.work.access == self._auto and self._auto in (du.TOP, du.HAND, du.RAFT)):      # 自動判斷的不存，之後加了下構修補或改了淨高才會重新判斷
             self.budget.work |= {'access': self.work.access, 'picked': True}
         super().accept()

@@ -13,20 +13,21 @@ from .contract import key as name_key
 from .model import BridgeBudget, Project
 
 # 人工直接施作：站在河床或岸邊就能施作；僅上構：在橋面施作。兩者都不需船機與施工架
-BOAT, TRUCK, SCAFFOLD, HAND, TOP = ACCESS = ('工作船', '橋檢車', '施工架', '人工直接施作', '僅上構維修')
+# 工作船：一般船隻；CTR膠筏船：平板船身低，師傅可躺著施作，用於淨高不足的窄空間
+BOAT, RAFT, TRUCK, LIFT, SCAFFOLD, HAND, TOP = ACCESS = ('工作船', 'CTR膠筏船', '橋檢車', '高空作業車', '施工架', '人工直接施作', '僅上構維修')
 LOW = 1.8                               # 橋下淨高小於這個值（m）時施工架無法安裝
 VENDORS = ('北港', '斗六')
 # 天數 = max(最少天數, 固定天數 + 面積 ÷ 每日面積)
 FIELDS = (('setup', '固定天數'), ('rate', '每日面積(m²)'), ('least', '最少天數'))
 _W = lambda setup, rate, least=3.0: {'setup': setup, 'rate': rate, 'least': least}  # noqa: E731
 DEFAULTS = {
-    '北港': {BOAT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), HAND: _W(0.0, 4.0), TOP: _W(0.0, 6.9), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
-    '斗六': {BOAT: _W(0.0, 2.4), TRUCK: _W(0.0, 2.4), SCAFFOLD: _W(0.0, 2.9), HAND: _W(0.0, 2.9), TOP: _W(0.0, 2.9), 'uhpc': 70.0, 'barrier': 1.3, 'calendar': 1.24},
+    '北港': {BOAT: _W(4.0, 11.0), RAFT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), LIFT: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), HAND: _W(0.0, 4.0), TOP: _W(0.0, 6.9), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
+    '斗六': {BOAT: _W(0.0, 2.4), RAFT: _W(0.0, 2.4), TRUCK: _W(0.0, 2.4), LIFT: _W(0.0, 1.4), SCAFFOLD: _W(0.0, 2.9), HAND: _W(0.0, 2.9), TOP: _W(0.0, 2.9), 'uhpc': 70.0, 'barrier': 1.3, 'calendar': 1.24},
 }
-NO_DATA = {('北港', SCAFFOLD), ('斗六', BOAT), *((v, a) for v in ('北港', '斗六') for a in (HAND, TOP))}
-FEW_DATA = {('北港', TRUCK), ('斗六', TRUCK)}
+NO_DATA = {('北港', SCAFFOLD), ('北港', LIFT), ('斗六', BOAT), *((v, a) for v in ('北港', '斗六') for a in (RAFT, HAND, TOP))}
+FEW_DATA = {('北港', TRUCK), ('斗六', TRUCK), ('斗六', LIFT)}
 BOATS = {'北港': 2, '斗六': 1}          # 工率對應的每日船數
-_ITEMS = {BOAT: ('工作船',), TRUCK: ('橋梁檢測車', '橋檢車'), SCAFFOLD: ('施工架',), HAND: (), TOP: ()}
+_ITEMS = {BOAT: ('工作船',), RAFT: ('膠筏',), TRUCK: ('橋梁檢測車', '橋檢車'), LIFT: ('高空作業車',), SCAFFOLD: ('施工架',), HAND: (), TOP: ()}
 
 
 def vendor_of(project: Project) -> str:
@@ -100,9 +101,13 @@ def access_note(b: BridgeBudget, way: str) -> str:
     v = clearances(b)
     if not v or min(v) >= LOW or not needs_access(b):
         return ''
-    if way == SCAFFOLD:
-        return f'橋下淨高 {min(v):g} m，小於 {LOW} m {"" if max(v) < LOW else "的位置"}無法安裝施工架，請改用人工直接施作或工作船'
-    return '淨高不足，已設為人工直接施作；水流較大時請改選工作船' if way == HAND and not chosen_access(b) else ''
+    if way in (SCAFFOLD, LIFT):
+        return f'橋下淨高 {min(v):g} m，小於 {LOW} m {"" if max(v) < LOW else "的位置"}無法{"安裝施工架" if way == SCAFFOLD else "使用高空作業車"}，請改用人工直接施作或CTR膠筏船'
+    if chosen_access(b):
+        return ''
+    return {HAND: '淨高不足，已設為人工直接施作；水流較大時請改選CTR膠筏船',
+            RAFT: '淨高不足，已設為CTR膠筏船；水流不大、不需船隻時可改選人工直接施作',
+            BOAT: f'部分位置淨高只有 {min(v):g} m，窄空間可改選CTR膠筏船'}.get(way, '')
 
 
 def top_only(b: BridgeBudget) -> bool:
@@ -133,7 +138,7 @@ def work_of(b: BridgeBudget) -> Work:
     if not w.normal + w.uhpc:
         w.normal, w.railing = w.railing, 0
     items = [name_key(r.item) for r in b.assumed]
-    used = [a for a in ACCESS if any(t in i for i in items for t in _ITEMS[a])]
+    used = [a for a in ACCESS if any(t in i and (a != BOAT or '膠筏' not in i) for i in items for t in _ITEMS[a])]
     saved = b.work
     w.access = chosen_access(b) or (used[0] if used else TOP if top_only(b) else HAND if too_low(b) else BOAT)
     w.barrier = round(w.barrier, 2) or _num(saved.get('barrier'))
@@ -176,8 +181,8 @@ def estimate(w: Work, vendor: str, rates: dict) -> Estimate:
             e.notes.append(f'{vendor}沒有{ {TOP: "在橋面", HAND: "人工直接"}.get(w.access, f"用{w.access}")}修補鋼筋外露的資料，這是暫估值')
         elif (vendor, w.access) in FEW_DATA:
             e.notes.append(f'{vendor}用{w.access}的樣本只有 1 座橋，僅供參考')
-        if w.access == BOAT and BOATS[vendor] > 1:
-            e.notes.append(f'以 1 天 {BOATS[vendor]} 艘船估算，假設工程的工作船數量請填 {BOATS[vendor]}*工期')
+        if w.access in (BOAT, RAFT) and BOATS[vendor] > 1:
+            e.notes.append(f'以 1 天 {BOATS[vendor]} 艘船估算，假設工程的{w.access}數量請填 {BOATS[vendor]}*工期')
     if w.railing:
         e.notes.append(f'護欄另有 {w.railing:g} m² 鋼筋外露修補，視為同時施作，未另計天數')
     if w.barrier > 0:

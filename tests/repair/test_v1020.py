@@ -45,7 +45,7 @@ def test_menus(tmp_path):
     m.save_bridge(fs[1], bridge(m.Row(FIX, '1', '1', 'S1橋護欄')))
     panel = bp.BudgetPanel(project('北港'), [bp.BudgetBridge(str(i), f.name, f) for i, f in enumerate(fs)], fs[0].parent, tmp_path)
     has = lambda n: n in [r.item for r in panel.budget.assumed]  # noqa: E731
-    assert has(a.BOAT_ITEM) and panel.access_box.findText(du.TOP) == 4
+    assert has(a.BOAT_ITEM) and panel.access_box.findText(du.TOP) == 6
     panel.access_box.setCurrentText(du.TOP)
     assert not has(a.BOAT_ITEM) and not has(a.CRANE) and has(a.FLAG) and panel.save() and m.load_bridge(fs[0]).work['access'] == du.TOP
     panel.bridge_table.setCurrentCell(1, 1)
