@@ -223,6 +223,8 @@ def test_dialog(project, tmp_path, monkeypatch):
     assert dlg.tabs.currentIndex() == 1 and dlg.dirty() and dlg.export_budget_btn.isEnabled()      # 圖面標註直接帶入
     assert dlg._is_checked(dlg.bridges[0]) and not dlg._is_checked(dlg.bridges[1]) and dlg.budget.direct[0].expr == '2*1.5'
     dlg.days_spin.setValue(4)
+    assert dlg.assumed_table.rowCount() and all(r.item for r in dlg.budget.assumed)      # 假設工程依過去編法帶入
+    dlg.assumed_table.clear_rows()
     dlg._set_active(dlg.assumed_table)
     dlg.search_edit.setText('貨車 3.9')
     assert dlg.item_table.rowCount() == 1

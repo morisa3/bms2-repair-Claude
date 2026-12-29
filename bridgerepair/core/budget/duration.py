@@ -61,6 +61,11 @@ class Work:
     railing: float = 0              # 護欄的鋼筋外露修補 m²（通常與下構同時施作，只供提醒）
 
 
+def only_railing(component: str) -> bool:
+    """構件欄只有護欄；和其他構件併列時不算。"""
+    return bool(component) and all('護欄' in t for t in component.split('、') if not re.fullmatch(r'S\d+(~S\d+)?', t))
+
+
 def work_of(b: BridgeBudget) -> Work:
     """由工項表帶出面積與施工方式；其他天數（與工項表看不出的護欄長度）用上次填的值。"""
     w, where, draw = Work(), '', ''
@@ -71,7 +76,7 @@ def work_of(b: BridgeBudget) -> Work:
             continue
         k, q = name_key(r.item), r.qty(b.days) or 0
         if '鋼筋裸露' in k and '修補' in k:
-            if where and all('護欄' in t for t in re.split('、', where) if not re.fullmatch(r'S\d+(~S\d+)?', t)):     # 和其他構件併列時算在下構
+            if only_railing(where):
                 w.railing += q
             elif 'UHPC' in k.upper():
                 w.uhpc += q

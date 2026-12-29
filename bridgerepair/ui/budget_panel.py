@@ -19,13 +19,14 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 from ..core import folders
 from ..core.annotations import load_annotations
-from ..core.budget import barrier, drawing, duration, model, workbooks, xlsx_tools
+from ..core.budget import assumed, barrier, drawing, duration, model, workbooks, xlsx_tools
 from ..core.budget.contract import read_contract
 from ..core.budget.contract import key as name_key
 from ..core.budget.template import read_template
 from .barrier_dialog import BarrierDialog
 from .budget_tables import ASSUMED_COLS, DIRECT_COLS, RowTable
 from .duration_dialog import DurationDialog
+from .wheel_guard import WheelSafeCombo
 
 SELF_LABELS = (('sampling', '材料抽驗費（檢驗費的 %）'), ('air', '空氣汙染防制費（壹.一的 %）'), ('manage', '工程管理費 500 萬以下 %'), ('manage_over', '工程管理費 超過 500 萬 %'),
                ('design', '委託設計監造費 500 萬以下 %'), ('design_over', '委託設計監造費 超過 500 萬 %'))
@@ -402,7 +403,7 @@ class BudgetPanel(QWidget):
         self._active = self.direct_table
         for title, table, extra in (
                 ('一、維修工項', self.direct_table, (_btn('護欄重作…', self.add_barrier, '紐澤西式護欄 TYPE-A／TYPE-B，依標準圖 ST-1 每公尺數量表展開工項'), _btn('帶入圖面標註', self.bring_annotations, '把本橋圖面上的缺失與數量加到表格最後，契約工項可再修改'),)),
-                ('二、假設工程', self.assumed_table, (_btn('套用常用組合', self.apply_common), _btn('存為常用組合', self.save_common, '之後各橋套用時使用目前這張表')))):
+                ('二、假設工程', self.assumed_table, (_btn('補上常用工項', self.apply_common, '依過去編法與施工方式，加入表格還沒有的假設工程'), _btn('存為常用組合', self.save_common, '之後各橋套用時使用目前這張表')))):
             w = QWidget()
             lay = QVBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -413,6 +414,13 @@ class BudgetPanel(QWidget):
             table.sum_lbl = QLabel()
             row.addWidget(table.sum_lbl)
             row.addStretch(1)
+            if table is self.assumed_table:
+                self.access_box = WheelSafeCombo()
+                self.access_box.addItems(duration.ACCESS)
+                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具')
+                self.access_box.currentTextChanged.connect(self._on_access)
+                row.addWidget(QLabel('施工方式'))
+                row.addWidget(self.access_box)
             for b in (*extra, _btn('＋ 空白列', table.add_blank), _btn('－ 刪除列', table.remove_selected), _btn('↑', lambda t=table: t.move(-1)), _btn('↓', lambda t=table: t.move(1))):
                 row.addWidget(b)
             lay.addLayout(row)
@@ -528,6 +536,7 @@ class BudgetPanel(QWidget):
         self.days_spin.setValue(b.days)
         self.draw_chk.setChecked(b.in_drawing)
         self._filling = False
+        self._show_access()
         for t, rows in ((self.direct_table, b.direct), (self.assumed_table, b.assumed)):
             t.load(rows, b.days, self.project.contract)
         self._refresh_sums()
@@ -560,6 +569,8 @@ class BudgetPanel(QWidget):
                 self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#b45309">圖面標註已變動，這裡改過所以沒有自動更新</span>')
             elif b.drawn and [r for r in b.direct if not r.empty] == b.drawn:
                 self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#64748b">由圖面標註帶入，會隨圖面更新</span>')
+            if b.guessed and [r for r in b.assumed if not r.empty] == b.guessed:
+                self.assumed_table.sum_lbl.setText(self.assumed_table.sum_lbl.text() + '　<span style="color:#64748b">依過去編法帶入</span>')
         self._paint_amounts()
         self._refresh_totals()
 
@@ -567,6 +578,7 @@ class BudgetPanel(QWidget):
         dlg = DurationDialog(self.bridge.name, self.budget, self.project, self)
         if dlg.exec():
             self.days_spin.setValue(dlg.estimate.total)
+            self._refill_assumed()
 
     def _env(self) -> str:
         """護欄環境的預設值：北港案沿海，用海洋鹽害。"""
@@ -579,6 +591,7 @@ class BudgetPanel(QWidget):
         dlg = BarrierDialog(self.project.contract, self._env(), self)
         if dlg.exec():
             self.direct_table.add_rows(dlg.rows)
+            self._refill_assumed()
 
     def _drawn_rows(self, b: BudgetBridge) -> list[model.Row]:
         return model.rows_from_annotations(load_annotations(b.folder), self.project.contract, self._env())
@@ -596,8 +609,11 @@ class BudgetPanel(QWidget):
                     self.project.checked.append(b.key)
             elif state:
                 self._stale.add(b.key)
-        self.brought_lbl.setText(f'已由圖面標註帶入或更新 {len(names)} 座橋的維修工項：{"、".join(names)}。本次不派工的橋請在 ② 取消勾選。' if names else '')
-        self.brought_lbl.setVisible(bool(names))
+        lines = [f'已由圖面標註帶入或更新 {len(names)} 座橋的維修工項：{"、".join(names)}。本次不派工的橋請在 ② 取消勾選。'] if names else []
+        if more := self._fill_assumed():
+            lines.append(f'已依過去編法帶入或更新 {len(more)} 座橋的假設工程：{"、".join(more)}。請確認施工方式並填寫工期。')
+        self.brought_lbl.setText('\n'.join(lines))
+        self.brought_lbl.setVisible(bool(lines))
 
     def bring_annotations(self):
         rows, b = self._drawn_rows(self.bridge), self.budget
@@ -621,13 +637,43 @@ class BudgetPanel(QWidget):
         if not add:
             self.direct_table.clear_rows()
         self.direct_table.add_rows([model.replace(r) for r in rows])
+        self._refill_assumed()
+
+    def _fill_assumed(self) -> list[str]:
+        """依過去編法帶入假設工程：還沒填的，以及上次帶入後沒改過的。告示牌優先編在列入派工的橋。"""
+        order = sorted(self.bridges, key=lambda b: not self._is_checked(b))
+        done = assumed.fill(self.project, [self.budgets[b.key] for b in order])
+        return [b.name for b in self.bridges if any(self.budgets[b.key] is x for x in done)]
+
+    def _refill_assumed(self):
+        """維修工項、施工方式或工期條件變動後更新目前這座橋的假設工程（改過的不動）。"""
+        self._fill_assumed()
+        self.assumed_table.load(self.budget.assumed, self.budget.days, self.project.contract)
+        self._show_access()
+        self._refresh_sums()
+
+    def _show_access(self):
+        was, self._filling = self._filling, True
+        self.access_box.setCurrentText(assumed.access_of(self.budget, duration.vendor_of(self.project)))
+        self._filling = was
+
+    def _on_access(self, way: str):
+        b = self.budget
+        if self._filling or b is None:
+            return
+        b.work = {**b.work, 'access': way}
+        if [r for r in b.assumed if not r.empty] == b.guessed:
+            self._refill_assumed()
+        else:
+            theme.show_toast(self, '假設工程已改過，沒有自動更換；可按「補上常用工項」加入，再刪除不用的', kind='info')
 
     def apply_common(self):
-        rows = model.common_assumed(self.project)
+        b = self.budget
+        rows = assumed.suggest(self.project, b, not any(assumed.has_once(x) for x in self.budgets.values() if x is not b))
         if not rows:
-            QMessageBox.information(self, '套用常用組合', '請先匯入契約；常用組合只會帶入契約內有的工項。')
+            QMessageBox.information(self, '補上常用工項', '請先匯入契約；只會帶入契約內有的工項。')
             return
-        have = {name_key(r.item) for r in self.budget.assumed}
+        have = {name_key(r.item) for r in b.assumed}
         self.assumed_table.add_rows([r for r in rows if name_key(r.item) not in have])
 
     def save_common(self):

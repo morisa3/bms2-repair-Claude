@@ -102,6 +102,7 @@ class BridgeBudget:
     direct: list[Row] = field(default_factory=list)
     drawn: list[Row] = field(default_factory=list)          # 上次由圖面標註帶入的維修工項；表格沒被改過時隨圖面更新
     assumed: list[Row] = field(default_factory=list)
+    guessed: list[Row] = field(default_factory=list)        # 上次依過去編法帶入的假設工程；沒被改過時隨維修工項與施工方式更新
     work: dict = field(default_factory=dict)                # 估算工期的條件（施工方式、護欄長度、其他天數）
 
     @property
@@ -113,7 +114,7 @@ class BridgeBudget:
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ('direct', 'drawn', 'assumed'):
+        for k in ('direct', 'drawn', 'assumed', 'guessed'):
             d[k] = [{f: v for f, v in r.items() if v} for r in d[k] if any(r.values())]
         return d
 
@@ -124,7 +125,7 @@ class BridgeBudget:
         except (TypeError, ValueError):
             days = 0.0
         return cls(str(raw.get('place') or ''), str(raw.get('clearance') or ''), days, str(raw.get('note') or ''), str(raw.get('clearance_from') or ''),
-                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('drawn')), _rows(raw.get('assumed')),
+                   bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('drawn')), _rows(raw.get('assumed')), _rows(raw.get('guessed')),
                    dict(raw['work']) if isinstance(raw.get('work'), dict) else {})
 
 
