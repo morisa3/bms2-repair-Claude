@@ -81,7 +81,7 @@ def test_half_width_slash_and_railing_side(slash):
     rows = m.rows_from_annotations([ann(1, 'No.2', text, component_code='', location_text='S1-LO')], CONTRACT)
     assert [(r.item, r.component) for r in rows] == [(A, 'S1橋護欄'), (B, '')]
     b = m.BridgeBudget(direct=rows)
-    assert not m.bridge_issues(b, CONTRACT) and du.top_only(b) and du.work_of(b).normal == 6
+    assert not m.bridge_issues(b, CONTRACT) and du.top_only(b) and du.work_of(b, '北港').normal == 6
 
 
 @pytest.mark.parametrize('ref', ['詳ST-9a', '詳圖ST-9a', '詳見圖ST-9a', '詳如ST-9a', '詳見ST-9a'])

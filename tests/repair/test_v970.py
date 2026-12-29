@@ -116,7 +116,7 @@ def test_units_numbers_and_railing(contract):
     rows = m.rows_from_annotations([ann(1, '1', '1G1'), ann(2, '2', '1G1', unit='m3', depth_m=.1)], contract)
     assert [(r.no, r.expr) for r in rows] == [('1', '2*1.5'), ('2', '')]          # 單位不同：分列，不默默少算
     assert m._no_text(['3', '1', '2', '5', '7', '8', 'x']) == '1~3、5、7、8、x'
-    work = lambda c: duration.work_of(m.BridgeBudget(direct=[m.Row(FIX, '5', '1', c), m.Row(FIX, '2', '2', 'S1主梁')]))  # noqa: E731
+    work = lambda c: duration.work_of(m.BridgeBudget(direct=[m.Row(FIX, '5', '1', c), m.Row(FIX, '2', '2', 'S1主梁')]), '北港')  # noqa: E731
     assert (work('S1、S2橋護欄').railing, work('S1主梁、S1橋護欄').railing) == (5, 0)
 
 

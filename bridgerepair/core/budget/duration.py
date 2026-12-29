@@ -13,7 +13,7 @@ from .contract import key as name_key
 from .model import BridgeBudget, Project
 
 # 人工直接施作：站在河床或岸邊就能施作；僅上構：在橋面施作。兩者都不需船機與施工架
-# 工作船：一般船隻；CTR膠筏船：平板船身低，師傅可躺著施作，用於淨高不足的窄空間
+# 工作船：一般船隻，照斗六的編法；CTR膠筏船：平板船身低，可用於窄空間，北港過去編的「工作船」都是膠筏船
 BOAT, RAFT, TRUCK, LIFT, SCAFFOLD, HAND, TOP = ACCESS = ('工作船', 'CTR膠筏船', '橋檢車', '高空作業車', '施工架', '人工直接施作', '僅上構維修')
 LOW = 1.8                               # 橋下淨高小於這個值（m）時施工架無法安裝
 VENDORS = ('北港', '斗六')
@@ -21,12 +21,12 @@ VENDORS = ('北港', '斗六')
 FIELDS = (('setup', '固定天數'), ('rate', '每日面積(m²)'), ('least', '最少天數'))
 _W = lambda setup, rate, least=3.0: {'setup': setup, 'rate': rate, 'least': least}  # noqa: E731
 DEFAULTS = {
-    '北港': {BOAT: _W(4.0, 11.0), RAFT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), LIFT: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), HAND: _W(0.0, 4.0), TOP: _W(0.0, 6.9), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
+    '北港': {BOAT: _W(0.0, 2.4), RAFT: _W(4.0, 11.0), TRUCK: _W(0.0, 6.9), LIFT: _W(0.0, 6.9), SCAFFOLD: _W(0.0, 4.0), HAND: _W(0.0, 4.0), TOP: _W(0.0, 6.9), 'uhpc': 70.0, 'barrier': 2.9, 'calendar': 1.24},
     '斗六': {BOAT: _W(0.0, 2.4), RAFT: _W(0.0, 2.4), TRUCK: _W(0.0, 2.4), LIFT: _W(0.0, 1.4), SCAFFOLD: _W(0.0, 2.9), HAND: _W(0.0, 2.9), TOP: _W(0.0, 2.9), 'uhpc': 70.0, 'barrier': 1.3, 'calendar': 1.24},
 }
-NO_DATA = {('北港', SCAFFOLD), ('北港', LIFT), ('斗六', BOAT), *((v, a) for v in ('北港', '斗六') for a in (RAFT, HAND, TOP))}
+NO_DATA = {('北港', SCAFFOLD), ('北港', LIFT), ('斗六', RAFT), *((v, a) for v in ('北港', '斗六') for a in (BOAT, HAND, TOP))}
 FEW_DATA = {('北港', TRUCK), ('斗六', TRUCK), ('斗六', LIFT)}
-BOATS = {'北港': 2, '斗六': 1}          # 工率對應的每日船數
+BOATS = {('北港', RAFT): 2}             # 工率對應的每日船數，其餘 1 艘
 _ITEMS = {BOAT: ('工作船',), RAFT: ('膠筏',), TRUCK: ('橋梁檢測車', '橋檢車'), LIFT: ('高空作業車',), SCAFFOLD: ('施工架',), HAND: (), TOP: ()}
 
 
@@ -99,15 +99,18 @@ def too_low(b: BridgeBudget) -> bool:
 def access_note(b: BridgeBudget, way: str) -> str:
     """淨高不足時的提醒；沒有問題為空白。"""
     v = clearances(b)
+    if way == RAFT and any('工作船' in name_key(r.item) and '膠筏' not in r.item for r in b.assumed):
+        return '假設工程編的是一般工作船，請確認是否改為「工作船，CTR膠筏船，租用」（單價不同）'
     if not v or min(v) >= LOW or not needs_access(b):
         return ''
     if way in (SCAFFOLD, LIFT):
         return f'橋下淨高 {min(v):g} m，小於 {LOW} m {"" if max(v) < LOW else "的位置"}無法{"安裝施工架" if way == SCAFFOLD else "使用高空作業車"}，請改用人工直接施作或CTR膠筏船'
-    if chosen_access(b):
+    if way == BOAT:
+        return f'橋下淨高 {min(v):g} m，窄空間請改選CTR膠筏船'
+    if chosen_access(b) or max(v) >= LOW:
         return ''
     return {HAND: '淨高不足，已設為人工直接施作；水流較大時請改選CTR膠筏船',
-            RAFT: '淨高不足，已設為CTR膠筏船；水流不大、不需船隻時可改選人工直接施作',
-            BOAT: f'部分位置淨高只有 {min(v):g} m，窄空間可改選CTR膠筏船'}.get(way, '')
+            RAFT: '淨高不足，水流不大、不需船隻時可改選人工直接施作'}.get(way, '')
 
 
 def top_only(b: BridgeBudget) -> bool:
@@ -115,7 +118,26 @@ def top_only(b: BridgeBudget) -> bool:
     return any(not r.empty for r in b.direct) and not needs_access(b)
 
 
-def work_of(b: BridgeBudget) -> Work:
+def default_access(b: BridgeBudget, vendor: str) -> str:
+    """沒選過時：只在橋面施作的為僅上構維修；北港用 CTR 膠筏船，斗六用施工架（淨高裝不下時人工直接施作）。"""
+    return TOP if top_only(b) else RAFT if vendor != '斗六' else HAND if too_low(b) else SCAFFOLD
+
+
+def split_boats(project: Project, budgets: list[BridgeBudget]):
+    """10.60 以前北港的「工作船」就是膠筏船：存過的施工方式與工率改記為 CTR 膠筏船。raft 標記代表已區分船種。"""
+    if vendor_of(project) != '北港':
+        return
+    for b in budgets:
+        if b.work.get('access') == BOAT and not b.work.get('raft'):
+            b.work = {**b.work, 'access': RAFT}
+    mine = project.work_rates.get('北港') or {}
+    if BOAT in mine and not mine.get('raft'):
+        mine = {**mine}
+        old = mine.pop(BOAT)
+        project.work_rates = {**project.work_rates, '北港': {RAFT: old, **mine}}
+
+
+def work_of(b: BridgeBudget, vendor: str) -> Work:
     """由工項表帶出面積與施工方式；其他天數（與工項表看不出的護欄長度）用上次填的值。"""
     w, where, draw = Work(), '', ''
     for r in b.direct:
@@ -140,7 +162,9 @@ def work_of(b: BridgeBudget) -> Work:
     items = [name_key(r.item) for r in b.assumed]
     used = [a for a in ACCESS if any(t in i and (a != BOAT or '膠筏' not in i) for i in items for t in _ITEMS[a])]
     saved = b.work
-    w.access = chosen_access(b) or (used[0] if used else TOP if top_only(b) else HAND if too_low(b) else BOAT)
+    w.access = chosen_access(b) or (used[0] if used else default_access(b, vendor))
+    if w.access == BOAT and vendor == '北港' and not chosen_access(b):            # 讀回的舊檔
+        w.access = RAFT
     w.barrier = round(w.barrier, 2) or _num(saved.get('barrier'))
     w.other = _num(saved.get('other'))
     return w
@@ -181,8 +205,8 @@ def estimate(w: Work, vendor: str, rates: dict) -> Estimate:
             e.notes.append(f'{vendor}沒有{ {TOP: "在橋面", HAND: "人工直接"}.get(w.access, f"用{w.access}")}修補鋼筋外露的資料，這是暫估值')
         elif (vendor, w.access) in FEW_DATA:
             e.notes.append(f'{vendor}用{w.access}的樣本只有 1 座橋，僅供參考')
-        if w.access in (BOAT, RAFT) and BOATS[vendor] > 1:
-            e.notes.append(f'以 1 天 {BOATS[vendor]} 艘船估算，假設工程的{w.access}數量請填 {BOATS[vendor]}*工期')
+        if (n := BOATS.get((vendor, w.access), 1)) > 1:
+            e.notes.append(f'以 1 天 {n} 艘船估算，假設工程的{w.access}數量請填 {n}*工期')
     if w.railing:
         e.notes.append(f'護欄另有 {w.railing:g} m² 鋼筋外露修補，視為同時施作，未另計天數')
     if w.barrier > 0:

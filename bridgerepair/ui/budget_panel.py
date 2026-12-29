@@ -74,6 +74,7 @@ class BudgetPanel(QWidget):
             v = self.budgets[b.key]
             v.place = v.place or b.place
         before = self._snapshot()
+        duration.split_boats(project, list(self.budgets.values()))
         for b in self.bridges:
             v = self.budgets[b.key]
             if b.clearance and v.clearance in ('', v.clearance_from):
@@ -677,7 +678,7 @@ class BudgetPanel(QWidget):
         b = self.budget
         if self._filling or b is None:
             return
-        b.work = {**b.work, 'access': way, 'picked': True}
+        b.work = {**b.work, 'access': way, 'picked': True, 'raft': True}
         if [r for r in b.assumed if not r.empty] == b.guessed:
             self._refill_assumed()
         else:

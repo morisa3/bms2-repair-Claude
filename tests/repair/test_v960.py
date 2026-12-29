@@ -51,7 +51,7 @@ def test_annotation_expands_barrier_and_estimates_length(contract):
                                    contract, barrier.MARINE)
     assert [r.no for r in rows if r.no] == ['1', '2', '3'] and len(rows) == 6 + 7 + 1
     assert rows[2].expr == '25.56*14.4' and rows[8].expr == '28.49*14.4' and '單管' in rows[12].item and rows[12].expr == '14.4'
-    assert duration.work_of(m.BridgeBudget(direct=rows, work={'barrier': 3})).barrier == pytest.approx(43.2)
+    assert duration.work_of(m.BridgeBudget(direct=rows, work={'barrier': 3}), '北港').barrier == pytest.approx(43.2)
     assert [barrier.kind_of(t) for t in ('既有護欄整修，改建成紐澤西護欄(TYPE-A)', '紐澤西護欄，活動式', '金屬護欄損傷修復(更換)', '橋面、橋台、護欄洩水孔泥沙清理')] == ['TYPE-A', '', '', '']
 
 

@@ -20,19 +20,19 @@ names = lambda p, b: {r.item for r in a.suggest(p, b)}  # noqa: E731
     ('1.8', du.SCAFFOLD, ''), ('2.4', du.SCAFFOLD, ''), ('', du.SCAFFOLD, ''), ('P1:3.2m/P2:1.5m', du.SCAFFOLD, '的位置')])
 def test_default_by_clearance(text, douliu, note):
     b = bridge(REPAIR, clearance=text)
-    assert a.access_of(b, '斗六') == douliu and a.access_of(b, '北港') == (du.RAFT if douliu == du.HAND else du.BOAT)
+    assert a.access_of(b, '斗六') == douliu and a.access_of(b, '北港') == du.RAFT
     got = du.access_note(b, douliu)
     assert note in got and bool(got) == bool(note)
     assert (a.SCAFFOLD_ITEM in names(project('斗六'), b)) == (douliu == du.SCAFFOLD)
     if douliu == du.HAND:
-        assert not GEAR & names(project('斗六'), b) and du.work_of(b).access == du.HAND
+        assert not GEAR & names(project('斗六'), b) and du.work_of(b, '斗六').access == du.HAND
 
 
 def test_chosen_way_is_kept():
     b = bridge(REPAIR, clearance='1.5', work={'access': du.SCAFFOLD, 'picked': True})
     assert a.access_of(b, '斗六') == du.SCAFFOLD and '無法安裝施工架' in du.access_note(b, du.SCAFFOLD)
     b.work['access'] = du.BOAT
-    assert a.BOAT_ITEM in names(project('斗六'), b) and not du.access_note(b, du.BOAT)
+    assert a.BOAT_ITEM in names(project('斗六'), b) and '膠筏船' in du.access_note(b, du.BOAT)
     b = bridge(REPAIR, clearance='3', work={'access': du.HAND, 'picked': True})           # 淨高足夠也可自行選人工
     assert not GEAR & names(project('北港'), b) and a.MORTAR in names(project('北港'), b)
     top = bridge(m.Row(FIX, '1', '1', 'S1橋護欄'), clearance='1.5')
@@ -59,7 +59,7 @@ def test_panel_follows_clearance(tmp_path):
     dlg.accept()
     assert 'access' not in panel.budget.work
     panel.access_box.setCurrentText(du.BOAT)
-    assert has(a.BOAT_ITEM) and '⚠' not in panel.assumed_table.note_lbl.text()
+    assert has(a.BOAT_ITEM) and '窄空間請改選' in panel.assumed_table.note_lbl.text()
     panel.access_box.setCurrentText(du.SCAFFOLD)
     assert has(a.SCAFFOLD_ITEM) and '無法安裝' in panel.assumed_table.note_lbl.text()
     panel.resize(1500, 860)
@@ -74,23 +74,40 @@ def test_panel_follows_clearance(tmp_path):
 def test_lift_truck():
     """v10.50：高空作業車。"""
     b = bridge(REPAIR, clearance='4.6', work={'access': du.LIFT, 'picked': True})
-    assert not du.access_note(b, du.LIFT) and du.work_of(b).access == du.LIFT
+    assert not du.access_note(b, du.LIFT) and du.work_of(b, '北港').access == du.LIFT
     b.clearance = '1.5'
     assert '無法使用高空作業車' in du.access_note(b, du.LIFT)
-    assert du.work_of(m.BridgeBudget(direct=[REPAIR], assumed=[m.Row(a.LIFT_ITEM, '10')])).access == du.LIFT        # 讀回的舊檔依機具判斷
+    assert du.work_of(m.BridgeBudget(direct=[REPAIR], assumed=[m.Row(a.LIFT_ITEM, '10')]), '北港').access == du.LIFT        # 讀回的舊檔依機具判斷
     assert du.estimate(du.Work(du.LIFT, 13.5), '斗六', du.DEFAULTS['斗六']).repair == 10
 
 
-def test_raft_for_narrow_space():
-    """v10.50：一般工作船與 CTR 膠筏船分開。"""
+def test_two_kinds_of_boat():
+    """v10.60：北港過去的工作船就是膠筏船；一般工作船照斗六的編法。"""
     p, b = project('北港'), bridge(REPAIR, clearance='1.6')
-    got = names(p, b)
-    assert a.RAFT_ITEM in got and a.BOAT_ITEM not in got and 'CTR膠筏船' in du.access_note(b, du.RAFT)
-    for item, way in ((a.RAFT_ITEM, du.RAFT), (a.BOAT_ITEM, du.BOAT)):                       # 讀回的舊檔依船種判斷
-        assert du.work_of(m.BridgeBudget(direct=[REPAIR], assumed=[m.Row(item, '10')])).access == way
+    assert a.RAFT_ITEM in names(p, b) and a.BOAT_ITEM not in names(p, b) and '人工直接施作' in du.access_note(b, du.RAFT)
+    old = m.BridgeBudget(direct=[REPAIR], assumed=[m.Row(a.BOAT_ITEM, '10')])                  # 讀回的舊檔
+    assert (du.work_of(old, '北港').access, du.work_of(old, '斗六').access) == (du.RAFT, du.BOAT) and '單價不同' in du.access_note(old, du.RAFT)
     b.clearance = 'P1:3.2m/P2:1.5m'
-    assert a.access_of(b, '北港') == du.BOAT and '膠筏船' in du.access_note(b, du.BOAT)
+    assert a.access_of(b, '北港') == du.RAFT and not du.access_note(b, du.RAFT) and '膠筏船' in du.access_note(b, du.BOAT)
     p.assumed = [m.Row(a.FLAG, '3'), m.Row(a.BOAT_ITEM, '5')]                                 # 常用組合有另一種船時不重複編
-    b.work = {'access': du.RAFT, 'picked': True}
-    assert a.RAFT_ITEM in names(p, b) and a.BOAT_ITEM not in names(p, b) and not du.access_note(b, du.RAFT)
+    assert a.BOAT_ITEM not in names(p, b) and a.RAFT_ITEM in names(p, b)
     assert any('CTR膠筏船數量請填 2*工期' in n for n in du.estimate(du.Work(du.RAFT, 20), '北港', du.DEFAULTS['北港']).notes)
+    assert du.DEFAULTS['北港'][du.BOAT] == du.DEFAULTS['斗六'][du.BOAT]
+
+
+def test_saved_boats_become_rafts(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from bridgerepair.ui import budget_panel as bp
+    fs = [tmp_path / n for n in ('01.甲橋', '02.乙橋')]
+    for f, raft in zip(fs, ({}, {'raft': True})):
+        m.save_bridge(f, bridge(REPAIR, work={'access': du.BOAT, 'picked': True, **raft}))
+    p = project('北港')
+    p.work_rates = {'北港': {du.BOAT: {'rate': 9}, 'uhpc': 80}}
+    panel = bp.BudgetPanel(p, [bp.BudgetBridge(str(i), f.name, f) for i, f in enumerate(fs)], tmp_path, tmp_path)
+    assert [panel.budgets[k].work['access'] for k in '01'] == [du.RAFT, du.BOAT] and p.work_rates == {'北港': {du.RAFT: {'rate': 9}, 'uhpc': 80}}
+    assert panel.save() and m.load_bridge(fs[0]).work['access'] == du.RAFT and app is not None
+    q = project('斗六')
+    b = bridge(REPAIR, work={'access': du.BOAT, 'picked': True})
+    du.split_boats(q, [b])
+    assert b.work['access'] == du.BOAT

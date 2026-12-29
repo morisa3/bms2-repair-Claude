@@ -25,8 +25,7 @@ class DurationDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f'估算工期：{name}')
         self.budget, self.project = budget, project
-        self.work = du.work_of(budget)
-        self._auto = self.work.access if not du.chosen_access(budget) else ''
+        self.work = du.work_of(budget, du.vendor_of(project))
         self._own = copy.deepcopy(project.work_rates)
         self._filling = False
         root, form = QVBoxLayout(self), QFormLayout()
@@ -104,6 +103,8 @@ class DurationDialog(QDialog):
         mine = self._own.setdefault(self.vendor_box.currentText(), {})
         if isinstance(k, tuple):
             mine.setdefault(k[0], {})[k[1]] = value
+            if k[0] == du.BOAT:
+                mine['raft'] = True                 # 新版改的一般工作船工率，不再當成膠筏船
         else:
             mine[k] = value
         self._refresh()
@@ -126,7 +127,8 @@ class DurationDialog(QDialog):
 
     def accept(self):
         self.project.vendor, self.project.work_rates = self.vendor_box.currentText(), self._own
+        chosen = du.chosen_access(self.budget)
         self.budget.work = {'barrier': self.work.barrier, 'other': self.work.other}
-        if not (self.work.access == self._auto and self._auto in (du.TOP, du.HAND, du.RAFT)):      # 自動判斷的不存，之後加了下構修補或改了淨高才會重新判斷
-            self.budget.work |= {'access': self.work.access, 'picked': True}
+        if chosen or self.work.access != du.default_access(self.budget, self.project.vendor):      # 與自動判斷相同的不存，之後加了下構修補或改了淨高才會重新判斷
+            self.budget.work |= {'access': self.work.access, 'picked': True, 'raft': True}
         super().accept()

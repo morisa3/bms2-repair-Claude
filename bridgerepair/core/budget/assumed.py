@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .contract import key as name_key
-from .duration import BOAT, BOATS, HAND, LIFT, RAFT, SCAFFOLD, TOP, TRUCK, chosen_access, needs_access, too_low, top_only, vendor_of, work_of
+from .duration import BOAT, BOATS, HAND, LIFT, RAFT, SCAFFOLD, TOP, TRUCK, chosen_access, default_access, needs_access, vendor_of, work_of
 from .model import DAYS, DEFAULT_ASSUMED, DEFAULT_SAFETY, BridgeBudget, Project, Row, is_safety, replace
 
 CONE, LAMP, FLAG, HORSE = '交通維持，交通錐，高70cm，含連桿，租用', '交通維持，施工警告燈號，支架式，租用', '旗手', '交通維持，活動型拒馬，租用'
@@ -21,17 +21,17 @@ CYLINDER = _TEST + '土木工程及建築類檢驗，A3045混凝土圓柱試體�
 
 
 def access_of(b: BridgeBudget, vendor: str) -> str:
-    """施工方式：選過的優先；沒選過時，只在橋面施作的為僅上構維修，其餘北港用工作船、斗六用施工架；
-    淨高不足時北港改用 CTR 膠筏船、斗六改為人工直接施作。"""
-    low, usual = (HAND, SCAFFOLD) if vendor == '斗六' else (RAFT, BOAT)
-    return chosen_access(b) or (TOP if top_only(b) else low if too_low(b) else usual)
+    """施工方式：選過的優先，沒選過時依廠商與工項判斷。"""
+    return chosen_access(b) or default_access(b, vendor)
 
 
 def suggest(project: Project, b: BridgeBudget) -> list[Row]:
     """使用者存過常用組合時以該組合為底，再補上施工方式與護欄需要的工項；契約沒有的工項略過，告示牌不在各橋編列。"""
-    vendor, w = vendor_of(project), work_of(b)
+    vendor = vendor_of(project)
+    w = work_of(b, vendor)
     names = [name_key(r.item) for r in b.direct if not r.unit]
-    way, boats = access_of(b, vendor), BOATS[vendor]
+    way = access_of(b, vendor)
+    boats = BOATS.get((vendor, way), 1)
     flags = f'2*{DAYS}' if way in (TRUCK, LIFT) else DAYS
     hours, own = f'8*{DAYS}', [(r.item, r.expr) for r in project.assumed]
     out: list[tuple[str, str]] = []
@@ -43,8 +43,8 @@ def suggest(project: Project, b: BridgeBudget) -> list[Row]:
         out += [(CONE, '20'), (LAMP, '6'), (FLAG, flags), (HORSE, '2'), (SIGN, '2'), (VAN, hours), (TRUCK6, hours)]
     else:
         out += [(CONE, '20'), (LAMP, '2'), (FLAG, flags), (HORSE, '2'), (LED, DAYS), (VAN, hours)]
-    if way in (BOAT, RAFT):
-        out += [(BOAT_ITEM if way == BOAT else RAFT_ITEM, f'{boats}*{DAYS}' if boats > 1 else DAYS), (CRANE, '16')]
+    if way in (BOAT, RAFT):                                 # 有船就要吊卡車；一般工作船照斗六：每天 1 艘、吊卡車每天 8 小時
+        out += [(BOAT_ITEM, DAYS), (CRANE, hours)] if way == BOAT else [(RAFT_ITEM, f'{boats}*{DAYS}' if boats > 1 else DAYS), (CRANE, '16')]
     elif way == TRUCK:
         out += [(TRUCK_ITEM, DAYS), (LOW_BED, '2')]
     elif way == LIFT:
