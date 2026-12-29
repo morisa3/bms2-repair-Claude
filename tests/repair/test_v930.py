@@ -235,7 +235,7 @@ def test_dialog(project, tmp_path, monkeypatch):
     assert dlg.budget.empty and dlg.assumed_table.rowCount() == 0
     dlg.bridge_table.setCurrentCell(0, 1)
     assert dlg.assumed_table.rowCount() == 1
-    dlg.tabs.setCurrentIndex(2)
+    dlg.tabs.setCurrentIndex(3)
     assert dlg.used_table.rowCount() == 2
     path = wb.export_lists(tmp_path / 'l', dlg.project, dlg.chosen())
     dlg.budget.assumed.clear()

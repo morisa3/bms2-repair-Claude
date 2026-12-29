@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .contract import key as name_key
 from .duration import BOAT, BOATS, SCAFFOLD, TRUCK, only_railing, vendor_of, work_of
-from .model import DAYS, DEFAULT_ASSUMED, BridgeBudget, Project, Row, replace
+from .model import DAYS, DEFAULT_ASSUMED, DEFAULT_SAFETY, BridgeBudget, Project, Row, is_safety, replace
 
 CONE, LAMP, FLAG, HORSE = '交通維持，交通錐，高70cm，含連桿，租用', '交通維持，施工警告燈號，支架式，租用', '旗手', '交通維持，活動型拒馬，租用'
 SIGN, LED = '交通維持，施工標誌，標準型邊長70cm，租用', '交通維持，LED交維警示車，租用'
@@ -16,8 +16,6 @@ GUARD = '職業安全衛生，一般器材，橋面板安全護欄，GIP材質(�
 _TEST = '品質管理，試驗規範及標準，'
 MORTAR, PULL = _TEST + '水泥墁料方塊試驗法', _TEST + '土木工程及建築類檢驗，化學植筋拉拔試驗'
 CYLINDER = _TEST + '土木工程及建築類檢驗，A3045混凝土圓柱試體抗壓強度之檢驗法'
-# 過去每次派工只在一座橋編列
-ONCE = ('工程告示牌及工地標誌，移動式工程告示牌，鋁質，長120x寬75cm，租用', '職業安全衛生，一般器材，安全衛生告示牌，租用')
 
 
 def access_of(b: BridgeBudget, vendor: str) -> str:
@@ -25,13 +23,8 @@ def access_of(b: BridgeBudget, vendor: str) -> str:
     return b.work['access'] if b.work.get('access') in (BOAT, TRUCK, SCAFFOLD) else SCAFFOLD if vendor == '斗六' else BOAT
 
 
-def has_once(b: BridgeBudget) -> bool:
-    keys = {name_key(n) for n in ONCE}
-    return any(name_key(r.item) in keys for r in (*b.assumed, *b.guessed))
-
-
-def suggest(project: Project, b: BridgeBudget, once: bool = True) -> list[Row]:
-    """once：這座橋是否編列告示牌。使用者存過常用組合時以該組合為底，再補上施工方式與護欄需要的工項；契約沒有的工項略過。"""
+def suggest(project: Project, b: BridgeBudget) -> list[Row]:
+    """使用者存過常用組合時以該組合為底，再補上施工方式與護欄需要的工項；契約沒有的工項略過，告示牌不在各橋編列。"""
     vendor, w = vendor_of(project), work_of(b)
     names = [name_key(r.item) for r in b.direct if not r.unit]
     under, where = False, ''                                # 有沒有需要接近下構的修補
@@ -59,18 +52,16 @@ def suggest(project: Project, b: BridgeBudget, once: bool = True) -> list[Row]:
         out += [(TRUCK10, '8'), (BLOCK, f'{int(w.barrier) or 1}')] if vendor == '斗六' else [(TRUCK6, '8'), (GUARD, f'{w.barrier:g}')]
         if not under:
             out += [(CRANE, '16')]
-    if once:
-        out += [(n, '1') for n in ONCE]
     if under:
         out += [(MORTAR, '1')]
     if any('植筋' in n for n in names):
         out += [(PULL, '2')]
     if any(n.startswith('結構用混凝土') for n in names):
         out += [(CYLINDER, '1')]
-    rows, seen, skip = [], set(), () if once else {name_key(n) for n in ONCE}
+    rows, seen = [], set()
     for name, expr in out:
         item = project.contract.find(name)
-        if item is not None and item.no not in seen and name_key(name) not in skip:
+        if item is not None and item.no not in seen and not is_safety(name):
             seen.add(item.no)
             rows.append(Row(item.name, expr))
     order = {i.no: n for n, i in enumerate(project.contract.items)}
@@ -87,9 +78,16 @@ def sync(b: BridgeBudget, rows: list[Row]) -> bool:
     return True
 
 
+def safety_rows(project: Project) -> list[Row]:
+    """每次派工的職業安全衛生器材：安全帽、反光背心、急救箱與兩種告示牌。"""
+    return [Row(i.name, e) for n, e in DEFAULT_SAFETY if (i := project.contract.find(n)) is not None]
+
+
 def fill(project: Project, budgets: list[BridgeBudget]) -> list[BridgeBudget]:
-    """逐橋帶入，回傳有變動的橋。告示牌編在第一座（已有橋編列時不重複）。"""
+    """帶入各橋的假設工程與本次派工的職業安全衛生器材，回傳有變動的橋。"""
     if not project.contract.items:
         return []
-    holder = next((b for b in budgets if has_once(b)), None) or next((b for b in budgets if any(not r.empty for r in b.direct) and not b.assumed), None)
-    return [b for b in budgets if sync(b, suggest(project, b, b is holder))]
+    s, rows = project.safety, safety_rows(project)
+    if rows != s.guessed and [r for r in s.assumed if not r.empty] == s.guessed and any(not b.empty for b in budgets):
+        s.assumed, s.guessed = [replace(r) for r in rows], rows
+    return [b for b in budgets if sync(b, suggest(project, b))]

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from ..folders import BASIC, atomic_write_json
-from .contract import Contract, Item, round_half
+from .contract import Contract, Item, key, round_half
 
 PROJECT_FILE = '預算書.json'
 BRIDGE_FILE = '預算.json'
@@ -22,9 +22,15 @@ DEFAULT_NOTE = '說明：依據維修項目及其各階段分項作業所需時�
 DEFAULT_ASSUMED = (
     ('交通維持，交通錐，高70cm，含連桿，租用', '20'), ('交通維持，施工警告燈號，支架式，租用', '2'), ('旗手', '工期'),
     ('交通維持，活動型拒馬，租用', '2'), ('交通維持，LED交維警示車，租用', '工期'), ('小型貨車，總重3~3.9t，租用', '8*工期'),
-    ('吊卡車，15米-噸，租用', '16'), ('工程告示牌及工地標誌，移動式工程告示牌，鋁質，長120x寬75cm，租用', '1'),
-    ('職業安全衛生，一般器材，安全衛生告示牌，租用', '1'), ('品質管理，試驗規範及標準，水泥墁料方塊試驗法', '1'),
+    ('吊卡車，15米-噸，租用', '16'), ('品質管理，試驗規範及標準，水泥墁料方塊試驗法', '1'),
 )
+# 每次派工編列一次、不分橋的項目：數量計算表在各橋之後另列一區塊
+DEFAULT_SAFETY = (
+    ('職業安全衛生，保護器材，頭部，安全帽，租用', '6'), ('職業安全衛生，保護器材，身體，反光背心，租用', '6'),
+    ('職業安全衛生，保護器材，意外傷害救護設備，急救箱，租用', '1'),
+    ('工程告示牌及工地標誌，移動式工程告示牌，鋁質，長120x寬75cm，租用', '1'), ('職業安全衛生，一般器材，安全衛生告示牌，租用', '1'),
+)
+SAFETY = '職業安全衛生器材'
 SELF_RATES = {'sampling': 10.0, 'air': 0.3, 'manage': 3.0, 'manage_over': 1.5, 'design': 8.925, 'design_over': 8.5}
 SELF_STEP = 5_000_000               # 工程管理費、委託設計監造費的分級金額
 
@@ -91,6 +97,11 @@ def _rows(raw) -> list[Row]:
     return [Row(**{k: str(v or '') for k, v in r.items() if k in known}) for r in raw or [] if isinstance(r, dict)]
 
 
+def is_safety(item: str) -> bool:
+    """告示牌等每次派工只編一次的項目。"""
+    return key(item) in {key(n) for n, _e in DEFAULT_SAFETY}
+
+
 @dataclass
 class BridgeBudget:
     place: str = ''
@@ -144,6 +155,7 @@ class Project:
     stat_digits: int = 1                                    # 數量統計的小數位數（北港四派為 1）
     note: str = DEFAULT_NOTE
     assumed: list[Row] = field(default_factory=lambda: [Row(n, e) for n, e in DEFAULT_ASSUMED])
+    safety: BridgeBudget = field(default_factory=BridgeBudget)      # 本次派工的職業安全衛生器材（只用 assumed、guessed）
     checked: list[str] | None = None                        # 列入本次派工的橋；None＝尚未選過
     vendor: str = ''                                        # 估算工期用的廠商（北港／斗六）；空白＝依工程名稱
     work_rates: dict[str, dict] = field(default_factory=dict)   # 改過的工率 {北港: {工作船: {rate: 10}, uhpc: 80}}
@@ -152,6 +164,10 @@ class Project:
     def cap(self) -> int:
         """派工金額上限。"""
         return self.limit * self.limit_times
+
+    @property
+    def safety_title(self) -> str:
+        return f'{self.dispatch}{SAFETY}'
 
     def rate(self, no: str) -> float:
         base = next((p.rate for p in self.contract.percents if p.no == no), 0.0)
@@ -164,7 +180,7 @@ class Project:
         self.contract, self.rates = c, {}
 
     def to_dict(self) -> dict:
-        return {'schema': 'bridgerepair.budget/1', **asdict(self), 'contract': self.contract.to_dict()}
+        return {'schema': 'bridgerepair.budget/1', **asdict(self), 'contract': self.contract.to_dict(), 'safety': self.safety.to_dict()}
 
     @classmethod
     def from_dict(cls, raw: dict) -> 'Project':
@@ -185,7 +201,9 @@ class Project:
         p.rates = {str(k): float(v) for k, v in (raw.get('rates') or {}).items()}
         p.self_rates = {**SELF_RATES, **{k: float(v) for k, v in (raw.get('self_rates') or {}).items() if k in SELF_RATES}}
         if 'assumed' in raw:
-            p.assumed = _rows(raw['assumed'])
+            p.assumed = [r for r in _rows(raw['assumed']) if not is_safety(r.item)]
+        if isinstance(raw.get('safety'), dict):
+            p.safety = BridgeBudget.from_dict(raw['safety'])
         p.vendor = str(raw.get('vendor') or '')
         if isinstance(raw.get('work_rates'), dict):
             p.work_rates = {str(k): v for k, v in raw['work_rates'].items() if isinstance(v, dict)}
@@ -287,7 +305,7 @@ def build_scope(project: Project) -> list[str]:
 
 def compute(project: Project, bridges: list[BridgeBudget]) -> Totals:
     c, t, raw = project.contract, Totals(), {}
-    for b in bridges:
+    for b in (*bridges, project.safety):
         for r in b.rows():
             item, q = c.find(r.item), r.qty(b.days)
             if item is not None and q is not None:
@@ -314,7 +332,6 @@ def compute(project: Project, bridges: list[BridgeBudget]) -> Totals:
 def match_item(contract: Contract, method: str) -> Item | None:
     """維修工法文字 → 契約工項：同名，或其中一方是另一方的開頭（取重疊最長者）；都不符合為 None。"""
     from ..qty_table import clean_method_label
-    from .contract import key
     k = key(clean_method_label(method))
     if not k:
         return None

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core import workspace
 from ..core.budget import model
@@ -16,6 +16,8 @@ from .wheel_guard import WheelSafeCombo
 
 class BudgetPage(QWidget):
     exported = Signal(str)          # 匯出完成的紀錄文字
+    bridge_changed = Signal()       # 在這一頁改選另一座橋
+    detach_toggled = Signal()       # 拆到副螢幕／收回主視窗
 
     def __init__(self, folder_of, parent=None):
         super().__init__(parent)
@@ -37,6 +39,10 @@ class BudgetPage(QWidget):
         hint.setStyleSheet('color:#64748b;')
         row.addWidget(hint)
         row.addStretch(1)
+        self.detach_btn = QPushButton()
+        self.detach_btn.clicked.connect(self.detach_toggled)
+        self.set_detached_state(False)
+        row.addWidget(self.detach_btn)
         self._lay.addLayout(row)
         self.message = QLabel()
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -77,6 +83,7 @@ class BudgetPage(QWidget):
         self.panel = BudgetPanel(project, ready, sheet_dir, out, current=self._key(current) if current is not None else '')
         self.panel.exported.connect(self.exported)
         self.panel.reload_requested.connect(self._reload)
+        self.panel.bridge_changed.connect(self.bridge_changed)
         if tab >= 0:
             self.panel.tabs.setCurrentIndex(tab)
         self.message.hide()
@@ -111,6 +118,24 @@ class BudgetPage(QWidget):
         if self.panel is not None and bridge is not None:
             self.panel.select(self._key(bridge))
 
+    def follow(self, bridges: list[BridgeRow], bridge: BridgeRow | None):
+        """拆到副螢幕時跟著主視窗換橋；橋在另一張工作表時先儲存再換工作表。"""
+        if bridge is None:
+            return
+        if bridge.sheet == self.sheet:
+            self.select(bridge)
+        elif self.save():
+            self.open(bridges, bridge.sheet, bridge)
+
+    def refresh(self, bridge: BridgeRow):
+        """主視窗改了這座橋的標註或基本資料。"""
+        if self.panel is not None:
+            self.panel.refresh_bridge(self._key(bridge), model.clearance_text(bridge.values.get('height_now')))
+
+    def set_detached_state(self, detached: bool):
+        self.detach_btn.setText('↩ 收回主視窗' if detached else '🗗 拆到副螢幕')
+        self.detach_btn.setToolTip('儲存並收回主視窗' if detached else '移到獨立視窗，主視窗可同時看圖、標註；換橋與標註修改會同步')
+
     def step(self, delta: int):
         if self.panel is not None and self.panel.bridges:
             self.panel.bridge_table.setCurrentCell((self.panel._row + delta) % len(self.panel.bridges), 1)
@@ -121,6 +146,7 @@ class BudgetPage(QWidget):
             return
         if self.save():
             self.open(self._bridges, name, None)
+            self.bridge_changed.emit()
         else:
             self.sheet_box.setCurrentText(self.sheet)
 

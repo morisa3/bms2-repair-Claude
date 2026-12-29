@@ -1,4 +1,4 @@
-"""預算書編制（一個工作表）：① 契約與派工、② 各橋工項、③ 派工金額；匯出預算書、假設工程 Excel 與讀回承包商核對的假設工程。
+"""預算書編制（一個工作表）：① 契約與派工、② 各橋工項、③ 職業安全衛生器材、④ 派工金額；匯出預算書、假設工程 Excel 與讀回承包商核對的假設工程。
 
 計算見 core/budget/model.py，Excel 見 core/budget/workbooks.py，圖說頁見 core/budget/drawing.py。
 """
@@ -24,7 +24,7 @@ from ..core.budget.contract import read_contract
 from ..core.budget.contract import key as name_key
 from ..core.budget.template import read_template
 from .barrier_dialog import BarrierDialog
-from .budget_tables import ASSUMED_COLS, DIRECT_COLS, RowTable
+from .budget_tables import ASSUMED_COLS, DIRECT_COLS, ItemSearch, RowTable
 from .duration_dialog import DurationDialog
 from .wheel_guard import WheelSafeCombo
 
@@ -61,6 +61,7 @@ def _spin(value: float, digits=3, top=100.0) -> QDoubleSpinBox:
 class BudgetPanel(QWidget):
     exported = Signal(str)          # 匯出完成的紀錄文字
     reload_requested = Signal()     # 放棄修改，重新讀檔
+    bridge_changed = Signal()       # 改選另一座橋
 
     def __init__(self, project: model.Project, bridges: list[BudgetBridge], sheet_dir: Path, out_dir: Path, *, current: str = '', parent=None):
         super().__init__(parent)
@@ -83,13 +84,15 @@ class BudgetPanel(QWidget):
         self._saved = self._snapshot()
         # 已填工項的橋帶入新的淨高要存檔（圖說由檔案讀取）；空白的橋不必
         self._saved.update({b.key: before[b.key] for b in self.bridges if not self.budgets[b.key].empty})
-        self._filling, self._row = False, -1
+        self._filling, self._row, self._stale = False, -1, set()
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_contract_tab(), '① 契約與派工')
         self.tabs.addTab(self._build_items_tab(), '② 各橋工項')
-        self.tabs.addTab(self._build_total_tab(), '③ 派工金額')
+        self.tabs.addTab(self._build_safety_tab(), f'③ {model.SAFETY}')
+        self.total_tab = self._build_total_tab()
+        self.tabs.addTab(self.total_tab, '④ 派工金額')
         self.tabs.currentChanged.connect(lambda _i: self._refresh_totals())
         root.addWidget(self.tabs, 1)
         self.warn_lbl = QLabel()
@@ -117,6 +120,8 @@ class BudgetPanel(QWidget):
         root.addLayout(bar)
         self._bring_all()
         self._fill_contract()
+        self._filter_items()
+        self._load_safety()
         self._fill_bridges()
         at = next((i for i, b in enumerate(self.bridges) if b.key == current), 0)
         if self.bridges:
@@ -290,7 +295,7 @@ class BudgetPanel(QWidget):
         return self._use_contract(c, lambda p: p.use_contract(c))
 
     def _use_contract(self, c, apply) -> bool:
-        used = {r.item for b in self.budgets.values() for r in b.rows()}
+        used = {r.item for b in (*self.budgets.values(), self.project.safety) for r in b.rows()}
         lost = sorted(n for n in used if self.project.contract.find(n) is not None and c.find(n) is None)
         if lost and QMessageBox.question(self, '更換契約', f'有 {len(lost)} 個已使用的工項不在新契約內，更換後需重新選擇：\n' + '\n'.join(lost[:8]) + '\n\n仍要更換？') != QMessageBox.StandardButton.Yes:
             return False
@@ -300,6 +305,7 @@ class BudgetPanel(QWidget):
         self._fill_bridges()
         self._show_bridge(self._row)
         self._filter_items()
+        self._load_safety()
         self._refresh_totals()
         return True
 
@@ -365,7 +371,7 @@ class BudgetPanel(QWidget):
         self.bridge_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         for c, w in enumerate((28, 124, 74, 74, 80)):
             self.bridge_table.setColumnWidth(c, w)
-        self.bridge_table.currentCellChanged.connect(lambda r, _c, was, _p: self._show_bridge(r) if r != was else None)
+        self.bridge_table.currentCellChanged.connect(lambda r, _c, was, _p: self._on_bridge_row(r) if r != was else None)
         self.bridge_table.itemChanged.connect(self._on_checked)
         ll.addWidget(self.bridge_table, 1)
         split.addWidget(left)
@@ -429,29 +435,14 @@ class BudgetPanel(QWidget):
             table.activated_here.connect(lambda t=table: self._set_active(t))
             tables.addWidget(w)
         rl.addWidget(tables, 1)
-        row = QHBoxLayout()
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText('搜尋契約工項，例如：剝落、小型貨車（可用空白分隔多個關鍵字）')
-        self.search_edit.textChanged.connect(lambda _t: self._filter_items())
-        row.addWidget(self.search_edit, 1)
-        self.target_lbl = QLabel()
-        row.addWidget(self.target_lbl)
-        rl.addLayout(row)
-        self.item_table = QTableWidget(0, 4)
-        self.item_table.setHorizontalHeaderLabels(('契約項次', '工項', '單位', '單價'))
-        self.item_table.verticalHeader().hide()
-        self.item_table.verticalHeader().setDefaultSectionSize(24)
-        self.item_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.item_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.item_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.item_table.setMaximumHeight(190)
-        self.item_table.cellDoubleClicked.connect(lambda r, _c: self._active.add_item(self.item_table.item(r, 1).text()))
-        rl.addWidget(self.item_table)
+        self.search = ItemSearch()
+        self.search.picked.connect(lambda name: self._active.add_item(name))
+        self.search_edit, self.item_table, self.target_lbl = self.search.edit, self.search.table, self.search.hint
+        rl.addWidget(self.search)
         split.addWidget(self.editor)
         split.setStretchFactor(1, 1)
         split.setSizes([410, 950])
         self._set_active(self.direct_table)
-        self._filter_items()
         return split
 
     def _set_active(self, table: RowTable):
@@ -459,15 +450,8 @@ class BudgetPanel(QWidget):
         self.target_lbl.setText(f'連點兩下加入「{"一、維修工項" if table is self.direct_table else "二、假設工程"}」')
 
     def _filter_items(self):
-        words = name_key(self.search_edit.text()) and [name_key(w) for w in self.search_edit.text().split()]
-        found = [i for i in self.project.contract.items if not words or all(w in name_key(i.name) or w in i.no for w in words)]
-        self.item_table.setRowCount(len(found))
-        for r, i in enumerate(found):
-            for c, v in enumerate((i.no, i.name, i.unit, f'{i.price:,}')):
-                it = QTableWidgetItem(v)
-                if c == 3:
-                    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                self.item_table.setItem(r, c, it)
+        self.search.set_contract(self.project.contract)
+        self.safety_search.set_contract(self.project.contract)
 
     def _is_checked(self, b: BudgetBridge) -> bool:
         ck = self.project.checked
@@ -522,6 +506,10 @@ class BudgetPanel(QWidget):
     @property
     def budget(self) -> model.BridgeBudget | None:
         return self.budgets[self.bridge.key] if self.bridge is not None else None
+
+    def _on_bridge_row(self, r: int):
+        self._show_bridge(r)
+        self.bridge_changed.emit()
 
     def _show_bridge(self, r: int):
         self._row = r
@@ -596,10 +584,25 @@ class BudgetPanel(QWidget):
     def _drawn_rows(self, b: BudgetBridge) -> list[model.Row]:
         return model.rows_from_annotations(load_annotations(b.folder), self.project.contract, self._env())
 
-    def _bring_all(self):
+    def refresh_bridge(self, key: str, clearance: str):
+        """預算書在副螢幕、主視窗改了標註或基本資料時，更新這座橋沒改過的內容。"""
+        b = next((x for x in self.bridges if x.key == key), None)
+        if b is None:
+            return
+        before, v, b.clearance = self._snapshot(), self.budgets[key], clearance
+        stale = set(self._stale)
+        if clearance and v.clearance in ('', v.clearance_from):
+            v.clearance = v.clearance_from = clearance
+        self._bring_all(b)
+        if self._snapshot() != before or self._stale != stale:
+            self._fill_bridges()
+            self._load_safety()
+            self._show_bridge(self._row)
+
+    def _bring_all(self, only: BudgetBridge | None = None):
         """圖面已有標註的橋直接帶入維修工項：還沒填的，以及上次帶入後沒改過的。自己填或改過的不動。"""
-        names, self._stale = [], set()
-        for b in self.bridges if self.project.contract.items else ():
+        names, self._stale = [], self._stale - {only.key} if only is not None else set()
+        for b in ([only] if only is not None else self.bridges) if self.project.contract.items else ():
             v = self.budgets[b.key]
             new = v.empty
             state = model.sync_drawn(v, self._drawn_rows(b))
@@ -640,14 +643,14 @@ class BudgetPanel(QWidget):
         self._refill_assumed()
 
     def _fill_assumed(self) -> list[str]:
-        """依過去編法帶入假設工程：還沒填的，以及上次帶入後沒改過的。告示牌優先編在列入派工的橋。"""
-        order = sorted(self.bridges, key=lambda b: not self._is_checked(b))
-        done = assumed.fill(self.project, [self.budgets[b.key] for b in order])
+        """依過去編法帶入假設工程與職業安全衛生器材：還沒填的，以及上次帶入後沒改過的。"""
+        done = assumed.fill(self.project, [self.budgets[b.key] for b in self.bridges])
         return [b.name for b in self.bridges if any(self.budgets[b.key] is x for x in done)]
 
     def _refill_assumed(self):
         """維修工項、施工方式或工期條件變動後更新目前這座橋的假設工程（改過的不動）。"""
         self._fill_assumed()
+        self._load_safety()
         self.assumed_table.load(self.budget.assumed, self.budget.days, self.project.contract)
         self._show_access()
         self._refresh_sums()
@@ -669,7 +672,7 @@ class BudgetPanel(QWidget):
 
     def apply_common(self):
         b = self.budget
-        rows = assumed.suggest(self.project, b, not any(assumed.has_once(x) for x in self.budgets.values() if x is not b))
+        rows = assumed.suggest(self.project, b)
         if not rows:
             QMessageBox.information(self, '補上常用工項', '請先匯入契約；只會帶入契約內有的工項。')
             return
@@ -677,7 +680,7 @@ class BudgetPanel(QWidget):
         self.assumed_table.add_rows([r for r in rows if name_key(r.item) not in have])
 
     def save_common(self):
-        rows = [model.Row(r.item, r.expr) for r in self.budget.assumed if r.item.strip()]
+        rows = [model.Row(r.item, r.expr) for r in self.budget.assumed if r.item.strip() and not model.is_safety(r.item)]
         if rows:
             self.project.assumed = rows
             theme.show_toast(self, f'✓ 已存為常用組合（{len(rows)} 項）')
@@ -709,7 +712,54 @@ class BudgetPanel(QWidget):
         lay.addWidget(area)
         dlg.exec()
 
-    # ------------------------------------------------------------ ③ 派工金額
+    # ------------------------------------------------------------ ③ 職業安全衛生器材
+    def _build_safety_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        hint = QLabel('每次派工編列一次、不分橋的項目（安全帽、告示牌等）。匯出預算書時，在數量計算表各橋之後另列一個區塊。')
+        hint.setWordWrap(True)
+        hint.setStyleSheet('color:#64748b;')
+        lay.addWidget(hint)
+        t = self.safety_table = RowTable((('item', '契約工項', 0), *ASSUMED_COLS[1:]))
+        row = QHBoxLayout()
+        self.safety_lbl = QLabel()
+        self.safety_lbl.setStyleSheet('font-weight:bold;')
+        row.addWidget(self.safety_lbl)
+        t.sum_lbl = QLabel()
+        row.addWidget(t.sum_lbl)
+        row.addStretch(1)
+        self.dedupe_btn = _btn('移除各橋重複的項目', self.remove_repeated, '各橋假設工程內的安全帽、反光背心、急救箱與告示牌改由這裡編列')
+        for b in (self.dedupe_btn, _btn('補上預設項目', self.add_safety, '加入表格還沒有的安全帽、反光背心、急救箱與告示牌'), _btn('＋ 空白列', t.add_blank), _btn('－ 刪除列', t.remove_selected),
+                  _btn('↑', lambda: t.move(-1)), _btn('↓', lambda: t.move(1))):
+            row.addWidget(b)
+        lay.addLayout(row)
+        lay.addWidget(t, 1)
+        self.safety_search = ItemSearch()
+        self.safety_search.picked.connect(t.add_item)
+        lay.addWidget(self.safety_search)
+        t.changed.connect(self._refresh_totals)
+        return w
+
+    def _load_safety(self):
+        self.safety_table.load(self.project.safety.assumed, 0, self.project.contract)
+
+    def add_safety(self):
+        have = {name_key(r.item) for r in self.project.safety.assumed}
+        self.safety_table.add_rows([r for r in assumed.safety_rows(self.project) if name_key(r.item) not in have])
+
+    def _repeated(self) -> list[BudgetBridge]:
+        """假設工程仍編有告示牌等項目的橋（9.30～10.00 或承包商檔案的編法），會和 ③ 重複計價。"""
+        here = {name_key(r.item) for r in self.project.safety.rows()}
+        return [b for b in self.bridges if any(model.is_safety(r.item) and name_key(r.item) in here for r in self.budgets[b.key].assumed)]
+
+    def remove_repeated(self):
+        here = {name_key(r.item) for r in self.project.safety.rows()}
+        for b in self._repeated():
+            v = self.budgets[b.key]
+            v.assumed = [r for r in v.assumed if not (model.is_safety(r.item) and name_key(r.item) in here)]
+        self._show_bridge(self._row)
+
+    # ------------------------------------------------------------ ④ 派工金額
     def _build_total_tab(self) -> QWidget:
         w = QWidget()
         lay = QHBoxLayout(w)
@@ -738,6 +788,15 @@ class BudgetPanel(QWidget):
             warns.append('尚未填寫契約金額上限（在 ① 契約與派工）')
         elif c.items and left < 0:
             warns.append(f'累計派工超過派工上限 {-left:,} 元')
+        s = p.safety
+        self.safety_lbl.setText(p.safety_title)
+        self.safety_table.sum_lbl.setText(f'小計 {model.bridge_totals(s, c)[1]:,} 元')
+        again = self._repeated()
+        self.dedupe_btn.setVisible(bool(again))
+        if again := [b.name for b in again if self._is_checked(b)]:
+            warns.append(f'告示牌等項目已列在 ③，{"、".join(again)}的假設工程又編一次，會重複計價（可在 ③ 移除）')
+        if c.items and (wrong := model.bridge_issues(s, c)):
+            warns.append('③ ' + '；'.join(x.removeprefix('假設工程') for x in wrong))
         bad = [n for n, b in rows if model.bridge_issues(b, c)]
         if c.items and bad:
             warns.append(f'工項或數量待補：{"、".join(bad)}（游標移到橋名可看明細）')
@@ -749,7 +808,7 @@ class BudgetPanel(QWidget):
         for b in (self.export_budget_btn, self.export_list_btn):
             b.setEnabled(ready and bool(rows))
         self.import_list_btn.setEnabled(ready)
-        if self.tabs.currentIndex() != 2:
+        if self.tabs.currentWidget() is not self.total_tab:
             return
         lines = [(f'壹.{no}', name, t.groups[no]) for no, name in c.groups]
         lines += [(f'壹.{x.no}', f'{re.sub(r"[(（].*", "", x.name)}（{p.rate(x.no):g}%）', t.percents[x.no]) for x in c.percents]
@@ -860,13 +919,14 @@ class BudgetPanel(QWidget):
             return False
         by_name = {name_key(b.name): b for b in self.bridges}
         hits = {n: by_name[name_key(n)] for n in found if name_key(n) in by_name}
-        missing = [n for n in found if n not in hits]
-        if not hits:
+        safety = next((b for n, b in found.items() if n.endswith(model.SAFETY)), None)
+        missing = [n for n in found if n not in hits and not n.endswith(model.SAFETY)]
+        if not hits and safety is None:
             QMessageBox.information(self, '讀回假設工程', f'檔案內的橋名都不在目前工作表：{"、".join(missing)}')
             return False
         box = QMessageBox(self)
         box.setWindowTitle('讀回假設工程')
-        box.setText(f'將以檔案內容取代 {len(hits)} 座橋：{"、".join(b.name for b in hits.values())}' + (f'\n找不到對應的橋（略過）：{"、".join(missing)}' if missing else ''))
+        box.setText(f'將以檔案內容取代 {len(hits)} 座橋：{"、".join(b.name for b in hits.values())}' + (f'\n並取代 ③ {model.SAFETY}' if safety is not None else '') + (f'\n找不到對應的橋（略過）：{"、".join(missing)}' if missing else ''))
         only = box.addButton('只更新假設工程與工期', QMessageBox.ButtonRole.AcceptRole)
         both = box.addButton('連同維修工項', QMessageBox.ButtonRole.AcceptRole)
         box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
@@ -874,6 +934,10 @@ class BudgetPanel(QWidget):
         if box.clickedButton() not in (only, both):
             return False
         self._apply_lists({b.key: found[n] for n, b in hits.items()}, with_direct=box.clickedButton() is both)
+        if safety is not None:
+            self.project.safety.assumed = safety.assumed
+            self._load_safety()
+            self._refresh_totals()
         return True
 
     def _apply_lists(self, found: dict[str, model.BridgeBudget], with_direct: bool):

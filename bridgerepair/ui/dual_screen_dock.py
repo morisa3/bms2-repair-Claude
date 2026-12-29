@@ -16,10 +16,10 @@ from ..core.wording import roc_year, uninspected_lines
 
 
 class SecondaryWindow(QWidget):
-    """副螢幕視窗：「比對資料」與「照片挑選」共用，兩項都拆出時以上方分頁切換，只有一項時不顯示分頁列。"""
+    """副螢幕視窗：「比對資料」「照片挑選」「預算書編制」共用，拆出兩項以上時以上方分頁切換，只有一項時不顯示分頁列。"""
 
     closed = Signal()
-    ORDER = ('compare', 'photos')
+    ORDER = ('compare', 'photos', 'budget')
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.Window)

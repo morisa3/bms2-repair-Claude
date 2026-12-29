@@ -68,6 +68,7 @@ class CadExportActionsMixin:
                 defect_annotations=items,
             )
         self.schedule_dxf_check()
+        self._touch_budget(self.current)
 
     def regenerate_cad(self):
         if not self.data or not self.current:
@@ -315,6 +316,10 @@ class CadExportActionsMixin:
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
             raise OSError('無法建立本橋工作資料夾。')
+        if self.is_budget_detached():           # 副螢幕的預算書：先存檔，圖說的維修一覽表才是最新內容
+            self._sync_budget()
+            if not self.budget_page.save():
+                raise OSError('副螢幕的預算書沒有存成功。')
         fixed = self._fix_export_photos(layout_plan) if include_photos else []
         merged_vals = dict(self.current.values)
         for k, v in self.overview_panel.current_form_values().items():

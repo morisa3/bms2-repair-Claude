@@ -8,7 +8,7 @@ from openpyxl import load_workbook
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .contract import round_half
-from .model import DAYS, SELF_ITEMS, SELF_STEP, BridgeBudget, Project, Row, build_scope, common_assumed, compute, evaluate, expr_text, normal_expr, row_amount
+from .model import DAYS, SAFETY, SELF_ITEMS, SELF_STEP, BridgeBudget, Project, Row, build_scope, common_assumed, compute, evaluate, expr_text, normal_expr, row_amount
 from .xlsx_tools import BUDGET_BASE, GRID, LIST_BASE, NONE, NUM, NUM1, Book, border, chinese_amount
 
 S_TOTAL, S_STAT, S_CALC, S_ITEMS, S_COST = '總派工額', '數量統計', '數量計算', '合約項目與金額', '總經費'
@@ -184,7 +184,7 @@ def _budget_stat(book: Book, ws, p: Project, t, bridges, calc_end: int, macros: 
         if height:
             ws.row_dimensions[r].height = height
     texts: dict[str, list[str]] = {}
-    for _name, b in bridges:
+    for b in (*(b for _name, b in bridges), p.safety):
         for x in b.rows():
             if (i := c.find(x.item)) is not None and x.qty(b.days) is not None:
                 texts.setdefault(i.no, []).append(expr_text(x.expr, b.days))
@@ -226,10 +226,13 @@ def _budget_calc(book: Book, ws, p: Project, bridges, detail: str, last: int, ma
     r, first_blank = 4, 0
     side = lambda col, top='', bottom='': border('medium' if col == 'A' else '', 'medium' if col == 'F' else '', top, bottom)  # noqa: E731
     blocks = [(n, b, None) for n, b in bridges] + [(f'（橋名{k + 1}）', BridgeBudget(), 25) for k in range(blank_blocks)]
+    blocks = [(f'{cn_no(k)}、{n}', b, blanks) for k, (n, b, blanks) in enumerate(blocks, 1)]
+    if p.safety.rows():                         # 不分橋的項目排在最後，不編橋的序號
+        blocks.append((p.safety_title, p.safety, None))
     pick = DataValidation(type='list', formula1=f'{detail}!$B$10:$B${last}', allow_blank=True, showErrorMessage=False)
     for k, (name, b, blanks) in enumerate(blocks, 1):
         for col in 'ABCDEF':
-            book.put(ws, f'{col}{r}', f'{cn_no(k)}、{name}' if col == 'A' else None, bold=True, box=side(col, 'medium'))
+            book.put(ws, f'{col}{r}', name if col == 'A' else None, bold=True, box=side(col, 'medium'))
         if k == 1:
             book.put(ws, 'I4', '單價', h='center')
             book.put(ws, 'J4', '複價', h='center')
@@ -325,6 +328,9 @@ def export_lists(path: Path | str, project: Project, bridges: list[tuple[str, Br
     for name, b, blank in blocks:
         ws = book.sheet(_sheet_title(name, used))
         sums.append((name, b, ws.title, *_list_sheet(book, ws, project, name, b, last, blank)))
+    if project.safety.rows():
+        ws = book.sheet(_sheet_title(project.safety_title, used))
+        sums.append((project.safety_title, project.safety, ws.title, *_list_sheet(book, ws, project, project.safety_title, project.safety, last, False, shared=True)))
     _cost_sheet(book, cost, project, sums)
     book.wb.active = min(2, len(book.wb.sheetnames) - 1)
     for ws in book.wb:
@@ -350,13 +356,14 @@ def _item_sheet(book: Book, ws, p: Project) -> int:
     return last
 
 
-def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: int, blank: bool) -> tuple[int, int, int, int]:
+def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: int, blank: bool, shared: bool = False) -> tuple[int, int, int, int]:
     """回傳 (維修小計, 假設小計, 合計, 工期) 的列號。"""
     c = p.contract
     for col, w in zip('ABCDEFGHIJ', (9, 23.75, 26, 55, 8.4, 6.75, 11.4, 9, 11.8, 11)):
         ws.column_dimensions[col].width = w
-    book.put(ws, 'A1', f'地點：{b.place}')
-    book.put(ws, 'A2', f'橋名：{name}')
+    if not shared:
+        book.put(ws, 'A1', f'地點：{b.place}')
+    book.put(ws, 'A2', f'{"項目" if shared else "橋名"}：{name}')
     if b.clearance:
         book.put(ws, 'D2', f'橋下淨高:{b.clearance}{"" if re.search("[mM公]", b.clearance) else "m"}')
     for col, text in zip('ABCDEFGHIJ', HEADS):
@@ -403,7 +410,7 @@ def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: in
                 book.put(ws, f'{col}{r}', x.unit if col == 'F' else None, h='center', box=GRID)
     # 只加總資料列；從分類標題列起算，沒有工項或在最前、最後插入列時公式仍正確
     band(r_sub1, '小計', 'center', f'=SUM(I4:I{r_sub1 - 1})', sum(row_amount(x, b.days, c) for x in direct))
-    band(r_sub1 + 1, ' 二、假設工程')
+    band(r_sub1 + 1, f' {SAFETY}' if shared else ' 二、假設工程')
     for r, x in enumerate(assumed, r_sub1 + 2):
         for col in 'ABCDE':
             book.put(ws, f'{col}{r}', x.item or None if col == 'B' else None, h='left', box=border('thin' if col in 'AB' else '', 'thin' if col in 'AE' else ''))
@@ -421,6 +428,9 @@ def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: in
         book.put(ws, f'A{r_days + 1}', note, h='left', v='top', wrap=True)
     ws.merge_cells(f'A{r_days + 1}:J{r_days + 1}')
     ws.row_dimensions[r_days + 1].height = 18 * max(1, -(-len(note) // 75) + note.count('\n')) + 4
+    if shared:                                                  # 沒有維修工項與工期：公式照舊，用不到的列不顯示
+        for r in (1, 4, r_sub1, r_sub2 + 1, r_days, r_days + 1):
+            ws.row_dimensions[r].hidden = True
     pick = DataValidation(type='list', formula1=f'{S_ITEMS}!$B$4:$B${last}', allow_blank=True, showErrorMessage=False)
     if direct:
         pick.add(f'D5:D{r_sub1 - 1}')
@@ -446,10 +456,12 @@ def _cost_sheet(book: Book, ws, p: Project, sums: list):
         c, sheet = p.contract, "'" + title.replace("'", "''") + "'"
         a1, a2 = (sum(row_amount(x, b.days, c) for x in rows) for rows in (b.direct, b.assumed))
         tot = [tot[0] + a1, tot[1] + a2, tot[2] + a1 + a2]
-        book.put(ws, f'A{r}', r - 2, h='center', box=GRID)
+        book.put(ws, f'A{r}', r - 2 if b is not p.safety else None, h='center', box=GRID)
         book.put(ws, f'B{r}', name, box=GRID)
         book.put(ws, f'C{r}', b.place, box=GRID)
-        for col, row, v in zip('DEFG', (s1, s2, s3, sd), (a1, a2, a1 + a2, b.days)):
+        if b is p.safety:
+            book.put(ws, f'G{r}', None, box=GRID)
+        for col, row, v in zip('DEF' if b is p.safety else 'DEFG', (s1, s2, s3, sd), (a1, a2, a1 + a2, b.days)):
             book.put(ws, f'{col}{r}', f'={sheet}!{"B" if col == "G" else "I"}{row}', v, fmt='#,##0_ ' if col != 'G' else '0.##', box=GRID)
     r = 3 + len(sums)
     for col in 'ABCDEFG':
@@ -460,7 +472,7 @@ def _cost_sheet(book: Book, ws, p: Project, sums: list):
 
 # ------------------------------------------------------------ 讀回假設工程 Excel
 def read_lists(path: Path | str) -> dict[str, BridgeBudget]:
-    """讀回維修一覽表：{橋名: 工項}。北港四派格式的舊檔也可讀；數量公式盡量還原成算式，引用其他儲存格者取數值。"""
+    """讀回維修一覽表：{橋名: 工項}；職業安全衛生器材以「○○派工職業安全衛生器材」為名。北港四派格式的舊檔也可讀；數量公式盡量還原成算式，引用其他儲存格者取數值。"""
     path = Path(path)
     if path.suffix.lower() not in ('.xlsx', '.xlsm'):
         raise ValueError('請選擇 .xlsx 或 .xlsm')
@@ -492,8 +504,8 @@ def _read_list(ws, val) -> tuple[str, BridgeBudget] | None:
     for r in range(1, top + 1):
         a = _text(val[f'A{r}'].value)
         flat = re.sub(r'\s+', '', a)
-        if m := re.match(r'(地點|橋名)\s*[:：]\s*(.*)', a):
-            if m[1] == '橋名':
+        if m := re.match(r'(地點|橋名|項目)\s*[:：]\s*(.*)', a):
+            if m[1] != '地點':
                 name = m[2].strip()
             else:
                 b.place = m[2].strip()
@@ -502,7 +514,7 @@ def _read_list(ws, val) -> tuple[str, BridgeBudget] | None:
                     b.clearance = n[1]
         elif '維修工項' in flat and len(flat) < 10:
             part = b.direct
-        elif '假設工程' in flat and len(flat) < 10:
+        elif '假設工程' in flat and len(flat) < 10 or flat == SAFETY:
             part = b.assumed
         elif flat.startswith(('小計', '合計')) or '項合計' in flat:
             part = None

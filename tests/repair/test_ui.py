@@ -675,7 +675,7 @@ def test_budget_track_page(tmp_path, profile, monkeypatch):
         window.select_bridge(same[0])
         window.rail_btns['budget'].click()
         page = window.budget_page
-        assert window.tabs.currentWidget() is page and window._bridge_nav_wrap.isHidden() and window.rail_btns['budget'].isChecked()
+        assert window.tabs.currentWidget() is window._budget_dock and page.isVisible() and window._bridge_nav_wrap.isHidden() and window.rail_btns['budget'].isChecked()
         assert page.sheet == sheet and page.current_row().key == same[0].key
         window.step_bridge(-1)
         at = page.current_row()
@@ -695,3 +695,92 @@ def test_budget_track_page(tmp_path, profile, monkeypatch):
     finally:
         window.close()
     assert m.load_bridge(window.folder_of(at)).days == 8
+
+
+def test_budget_detached(tmp_path, profile, monkeypatch):
+    """v10.10 預算書編制拆到副螢幕：換橋、標註修改兩邊同步；匯出、收回與關閉時存檔。"""
+    from bridgerepair.core import annotations as an
+    from bridgerepair.core import folders, workspace
+    from bridgerepair.core.budget import model as m
+    from bridgerepair.core.budget.contract import Contract, Item
+    from bridgerepair.ui.main_window import RepairWindow
+    from bridgerepair.ui.settings import Settings
+    lst = tmp_path / '115年待維修橋梁總表.xlsx'
+    make_list(lst)
+    settings = Settings(list_path=str(lst), work_root=str(tmp_path / 'work'))
+    settings.save = lambda *a, **k: None
+    window = RepairWindow(settings, profile=profile, start_url=None)
+    try:
+        c = Contract('北港', 'X', groups=[['一', '工程']], items=[Item('壹.一.1', '混凝土剝落(鋼筋裸露)修補', 'M2', 100, '一'), Item('壹.一.2', '旗手', '工', 100, '一')])
+        for b in window.bridges:
+            f = window.folder_of(b, create=True)
+            workspace.save_meta(f, inventory_id='1', county=folders.DEFAULT_COUNTY)
+            workspace.save_basic(f, '1', {}, basic())
+            m.save_project(f.parent, m.Project(contract=c))
+        window.reload_list(quiet=True)
+        window.show()
+        sheet = window.bridges[-1].sheet
+        same, other = [b for b in window.bridges if b.sheet == sheet], next(b for b in window.bridges if b.sheet != sheet)
+        window.select_bridge(same[0])
+        window.switch_workspace_track('budget')
+        page = window.budget_page
+        page.detach_btn.click()
+        win = window._second_win
+        assert window.is_budget_detached() and page.window() is win and page.isVisible() and '收回' in page.detach_btn.text()
+        assert window._active_track == 'draw' and window.rail_btns['budget'].isHidden() and '預算書編制' in win.windowTitle()
+        assert page.current_row().key == window.current.key == same[0].key
+        # 標註在主視窗新增後，副螢幕的維修工項跟著出現
+        window.save_bridge_annotations([an.DefectAnnotation(id='1', view='plan', x=0, y=0, width=2, height=1.5, repair_type=an.REPAIR_TYPE_REBAR, target_no='No.1', component_code='S1')])
+        assert window._budget_timer.isActive()
+        window._sync_budget()
+        assert page.panel.direct_table.rowCount() == 1 and page.panel.budget.direct[0].expr == '2*1.5' and page.panel.budget.assumed[0].item == '旗手'
+        # 換橋：兩個方向
+        if len(same) > 1:
+            window.select_bridge(same[1])
+            assert page.current_row().key == same[1].key
+            page.panel.bridge_table.setCurrentCell(0, 1)
+            assert window.current.key == page.current_row().key == page._rows[page.panel.bridges[0].key].key
+        page.panel.days_spin.setValue(4)
+        at = window.current
+        window.select_bridge(other)                         # 另一張工作表：先存檔再換
+        assert page.sheet == other.sheet and page.current_row().key == other.key and m.load_bridge(window.folder_of(at)).days == 4
+        page.sheet_box.setCurrentText(sheet)
+        page._pick_sheet()
+        assert window.current.sheet == sheet and window.current.key == page.current_row().key
+        window.switch_workspace_track('budget')             # 已拆出：帶到最前，主視窗不變
+        assert window._active_track == 'draw'
+        # 與照片、比對共用視窗；「副螢幕」按鈕只管那兩項
+        window.dual_screen_btn.click()
+        assert win.tabs.count() == 3
+        window.dual_screen_btn.click()
+        assert win.tabs.count() == 1 and window.is_budget_detached()
+        window.reload_list(quiet=True)
+        assert window.is_budget_detached() and page.current_row().key == window.current.key
+        page.panel.days_spin.setValue(9)
+        win.close()                                         # 關閉副螢幕視窗＝存檔並收回
+        at = window.current
+        assert not window.is_budget_detached() and window._second_win is None and page.window() is window and m.load_bridge(window.folder_of(at)).days == 9
+        assert not window.rail_btns['budget'].isHidden() and window._active_track == 'draw'
+        ask = []                                            # 表單有未儲存的修改時先詢問；取消就不拆出
+        monkeypatch.setattr(window.overview_panel, '_confirm_discard_if_dirty', lambda: bool(ask))
+        window.detach_budget()
+        assert not window.is_budget_detached() and window._active_track == 'draw'
+        ask.append(1)
+        window.detach_budget()                              # 從其他頁直接拆出
+        assert window.is_budget_detached() and page.panel.budget.days == 9
+        page.panel.days_spin.setValue(10)
+        monkeypatch.setattr(page.panel, 'save', lambda: False)
+        window.reattach_budget()                            # 沒存成功：留在預算書頁，內容還在
+        assert window._active_track == 'budget' and page.isVisible() and page.panel.budget.days == 10
+        monkeypatch.undo()
+        window.overview_panel._set_dirty(False)
+        window.switch_workspace_track('draw')
+        window.detach_budget()
+        first, asked = window.current, []                   # 在副螢幕換橋但取消離開：退回原本的橋
+        monkeypatch.setattr(window.overview_panel, '_confirm_discard_if_dirty', lambda: bool(asked.append(1)))
+        page.step(1)
+        assert window.current.key == page.current_row().key == first.key and (asked or len(same) == 1)
+        page.panel.days_spin.setValue(11)
+    finally:
+        window.close()
+    assert m.load_bridge(window.folder_of(at)).days == 11 and window._second_win is None

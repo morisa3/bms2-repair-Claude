@@ -10,9 +10,10 @@ from bridgerepair.core.budget import barrier  # noqa: E402
 from bridgerepair.core.budget import model as m  # noqa: E402
 from bridgerepair.core.budget.contract import Contract, Item  # noqa: E402
 
+BOARDS = tuple(n for n, _e in m.DEFAULT_SAFETY)
 FIX = '混凝土剝落(鋼筋裸露)修補'
 NAMES = (FIX, '橋面清理費', '鋼筋，植筋', '結構用混凝土，預拌，210kgf/cm2，第1型水泥，含澆置及搗實', a.CONE, a.LAMP, a.FLAG, a.HORSE, a.SIGN, a.LED, a.BLOCK, a.VAN, a.TRUCK6, a.TRUCK10, a.CRANE, a.DIGGER,
-         a.BOAT_ITEM, a.TRUCK_ITEM, a.LOW_BED, a.SCAFFOLD_ITEM, a.GUARD, a.PULL, a.CYLINDER, a.MORTAR, *a.ONCE)
+         a.BOAT_ITEM, a.TRUCK_ITEM, a.LOW_BED, a.SCAFFOLD_ITEM, a.GUARD, a.PULL, a.CYLINDER, a.MORTAR, *BOARDS)
 
 
 def project(where, skip=()):
@@ -34,7 +35,7 @@ REPAIR = m.Row(FIX, '20', '1', 'S1主梁')
     ('斗六', '工作船', {a.BOAT_ITEM: 6, a.CRANE: 16}, (a.SCAFFOLD_ITEM,))])
 def test_by_vendor_and_access(where, way, has, lacks):
     got = {r.item: r.qty(6) for r in a.suggest(project(where), bridge(REPAIR, work={'access': way} if way else {}))}
-    assert all(got[k] == v for k, v in has.items()) and not set(lacks) & set(got) and set(a.ONCE) <= set(got)
+    assert all(got[k] == v for k, v in has.items()) and not set(lacks) & set(got) and not set(BOARDS) & set(got)
 
 
 def test_barrier_cleaning_and_railing_only():
@@ -44,22 +45,22 @@ def test_barrier_cleaning_and_railing_only():
         assert all(got[k] == v for k, v in has.items()) and got[a.PULL] == 2 and got[a.CYLINDER] == 1
         assert not {a.BOAT_ITEM, a.SCAFFOLD_ITEM, a.MORTAR} & set(got)
     p = project('北港', skip=(a.LED,))
-    names = [r.item for r in a.suggest(p, bridge(m.Row('橋面清理費', '1')), once=False)]
-    assert names == [a.CONE, a.LAMP, a.FLAG, a.HORSE, a.VAN]                # 契約沒有的略過，不編告示牌
+    names = [r.item for r in a.suggest(p, bridge(m.Row('橋面清理費', '1')))]
+    assert names == [a.CONE, a.LAMP, a.FLAG, a.HORSE, a.VAN]                # 契約沒有的略過
     assert a.BOAT_ITEM not in [r.item for r in a.suggest(p, bridge(m.Row(FIX, '1', '1', 'S1橋護欄')))]
 
 
-def test_fill_once_and_keep_edits():
+def test_fill_and_keep_edits():
     p = project('北港')
     bs = [bridge(), bridge(REPAIR), bridge(m.replace(REPAIR)), bridge(REPAIR, assumed=[m.Row(a.FLAG, '1')])]
     assert a.fill(p, bs) == bs[1:3] and not bs[0].assumed and [r.expr for r in bs[3].assumed] == ['1']
-    assert [a.has_once(b) for b in bs] == [False, True, False, False] and a.fill(p, bs) == []
+    assert a.fill(p, bs) == []
     bs = [m.BridgeBudget.from_dict(b.to_dict()) for b in bs]
     bs[1].work, bs[2].work = {'access': '橋檢車'}, {'access': '橋檢車'}
     bs[2].assumed[0].expr = '30'
-    assert a.fill(p, bs) == bs[1:2] and a.TRUCK_ITEM in [r.item for r in bs[1].assumed] and a.has_once(bs[1])
+    assert a.fill(p, bs) == bs[1:2] and a.TRUCK_ITEM in [r.item for r in bs[1].assumed]
     assert bs[2].assumed[0].expr == '30' and a.BOAT_ITEM in [r.item for r in bs[2].assumed]
-    bs[1].assumed = []                                      # 清空後不再自動帶入，告示牌也不會跑到別座
+    bs[1].assumed = []                                      # 清空後不再自動帶入
     assert a.fill(p, bs) == [] and not bs[1].assumed
 
 
@@ -82,7 +83,7 @@ def test_panel_access(tmp_path):
     assert has(a.BOAT_ITEM) and panel.access_box.currentText() == '工作船' and '假設工程' in panel.brought_lbl.text() and '依過去編法' in panel.assumed_table.sum_lbl.text()
     panel.access_box.setCurrentText('橋檢車')
     assert has(a.TRUCK_ITEM) and not has(a.BOAT_ITEM) and panel.assumed_table.rowCount() == len(panel.budget.assumed) and panel.save()
-    panel = make(project('北港'))
+    panel = make(m.load_project(folder.parent))
     assert panel.access_box.currentText() == '橋檢車' and not panel.dirty()
     panel.budget.assumed[0].expr = '99'
     panel.access_box.setCurrentText('施工架')

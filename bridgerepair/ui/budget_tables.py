@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import QStringListModel, Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QCompleter, QHeaderView, QLineEdit, QStyledItemDelegate, QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import QAbstractItemView, QCompleter, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from ..core.budget.contract import Contract
+from ..core.budget.contract import key as name_key
 from ..core.budget.model import Row, row_amount
 
 _CALC = (('qty', '數量', 62), ('unit', '單位', 42), ('price', '單價', 62), ('amount', '複價', 76), ('item_no', '契約項次', 82))
@@ -168,3 +169,48 @@ class RowTable(QTableWidget):
             self.remove_selected()
             return
         super().keyPressEvent(event)
+
+
+class ItemSearch(QWidget):
+    """契約工項搜尋：連點兩下送出工項名稱。"""
+
+    picked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._contract = Contract()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText('搜尋契約工項，例如：剝落、小型貨車（可用空白分隔多個關鍵字）')
+        self.edit.textChanged.connect(lambda _t: self._filter())
+        row.addWidget(self.edit, 1)
+        self.hint = QLabel('連點兩下加入')
+        row.addWidget(self.hint)
+        lay.addLayout(row)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(('契約項次', '工項', '單位', '單價'))
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setMaximumHeight(190)
+        self.table.cellDoubleClicked.connect(lambda r, _c: self.picked.emit(self.table.item(r, 1).text()))
+        lay.addWidget(self.table)
+
+    def set_contract(self, contract: Contract):
+        self._contract = contract
+        self._filter()
+
+    def _filter(self):
+        words = [name_key(w) for w in self.edit.text().split()]
+        found = [i for i in self._contract.items if all(w in name_key(i.name) or w in i.no for w in words)]
+        self.table.setRowCount(len(found))
+        for r, i in enumerate(found):
+            for c, v in enumerate((i.no, i.name, i.unit, f'{i.price:,}')):
+                it = QTableWidgetItem(v)
+                if c == 3:
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.table.setItem(r, c, it)

@@ -525,7 +525,19 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
     def _build_budget_tab(self):
         self.budget_page = BudgetPage(self.folder_of)
         self.budget_page.exported.connect(self.log)
-        self.tabs.addTab(self.budget_page, '📝 預算書編制')
+        self.budget_page.detach_toggled.connect(lambda: self.reattach_budget() if self.is_budget_detached() else self.detach_budget())
+        self.budget_page.bridge_changed.connect(self._on_budget_bridge)
+        self._budget_detached = False
+        self._budget_dirty: dict = {}           # 副螢幕的預算書待更新的橋
+        self._budget_timer = QTimer(self)
+        self._budget_timer.setSingleShot(True)
+        self._budget_timer.setInterval(500)     # 拖曳標註時會連續存檔，停下來再更新
+        self._budget_timer.timeout.connect(self._sync_budget)
+        self._budget_dock = QWidget()
+        lay = QVBoxLayout(self._budget_dock)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.budget_page)
+        self.tabs.addTab(self._budget_dock, '📝 預算書編制')
 
     def _open_budget_page(self):
         """以清單目前的工作表開啟；清單在「全部工作表」時用目前橋梁所在的工作表。"""
@@ -566,16 +578,25 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         """內容已拆到副螢幕的滑軌先隱藏（避免誤點到空白提示頁），收回後恢復。"""
         self.rail_btns['compare'].setVisible(not self.is_compare_detached())
         self.rail_btns['photos'].setVisible(not self.is_own_photos_detached())
+        self.rail_btns['budget'].setVisible(not self.is_budget_detached())
         self.dual_screen_btn.setChecked(self.is_compare_detached() and self.is_own_photos_detached())
 
     def switch_workspace_track(self, track: str):
         """滑軌切換：'basic'（基本資料）／'draw'（繪圖工作）／'compare'（比對資料）／'photos'（照片挑選）／'budget'（預算書編制）。"""
         if track not in self.rail_btns:
             return
+        if track == 'budget' and self.is_budget_detached():
+            self._focus_second('budget')
+            return
         was = self._active_track
         if (track == 'budget' != was and not self.overview_panel._confirm_discard_if_dirty()) or (was == 'budget' != track and not self._leave_budget_page()):
             self._apply_rail_styles()
             return
+        self._show_track(track)
+        if track == 'budget' != was:
+            self._open_budget_page()
+
+    def _show_track(self, track: str):
         self._active_track = track
         # v3.30 方案A：基本資料軌保留左側清單、隱藏頂部選橋器；其餘各軌隱藏清單、顯示頂部選橋器（預算書頁有自己的橋梁清單）
         if hasattr(self, '_bridge_nav_wrap'):
@@ -589,9 +610,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         elif track == 'photos':
             self.tabs.setCurrentWidget(self._own_tab_stack)
         elif track == 'budget':
-            self.tabs.setCurrentWidget(self.budget_page)
-            if was != 'budget':
-                self._open_budget_page()
+            self.tabs.setCurrentWidget(self._budget_dock)
         self._apply_rail_styles()
 
     @staticmethod
@@ -842,7 +861,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
                     QMessageBox.warning(self, '總表', str(error))
                 self.log(str(error))
 
-        at = (self.budget_page.current_row() if self._active_track == 'budget' else None) or self.current
+        at = (self.budget_page.current_row() if self._budget_in_use() else None) or self.current
         keep = at.key if at else None
         if not keep and prefer_last and len(self.settings.last_bridge) == 2:
             keep = (self.settings.last_bridge[0], self.settings.last_bridge[1])
@@ -863,7 +882,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.current = None
             self.data = None
             self.show_bridge()
-        if self._active_track == 'budget' and self.budget_page.save():
+        if self._budget_in_use() and self.budget_page.save():
             self._open_budget_page()
 
     def reload_links(self, refresh_explorer=True):
@@ -913,6 +932,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.show_bridge()
         if self._active_track == 'budget':
             self.budget_page.select(self.current)
+        elif self.is_budget_detached():
+            self.budget_page.follow(self.bridges, self.current)
 
     def _refresh_steps(self):
         """步驟條：依目前橋梁資料標示 ①②③ 完成狀態。"""
@@ -1008,7 +1029,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
     def toggle_dual_screen(self):
         """「📺 副螢幕」：兩項一起拆出（只拆了一項時補上另一項）；兩項都已拆出則一起收回。"""
         if self.is_compare_detached() and self.is_own_photos_detached():
-            self._on_second_closed()
+            self.reattach_own_photos()
+            self.reattach_compare()
             return
         self.detach_own_photos()
         self.detach_compare()
@@ -1036,6 +1058,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
     def _on_second_closed(self):
         self.reattach_own_photos()
         self.reattach_compare()
+        self.reattach_budget()
 
     def _focus_second(self, key: str):
         if self._second_win is not None:
@@ -1143,10 +1166,77 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
     def _focus_detached_compare(self):
         self._focus_second('compare')
 
+    # ------------------------------------------------------------ 預算書編制拆出至副螢幕
+    def is_budget_detached(self) -> bool:
+        return self._budget_detached
+
+    def _budget_in_use(self) -> bool:
+        return self._active_track == 'budget' or self._budget_detached
+
+    def detach_budget(self):
+        """拆到副螢幕，主視窗切到「繪圖工作」；之後換橋與標註修改兩邊同步。"""
+        if self._budget_detached:
+            self._focus_second('budget')
+            return
+        if self._active_track != 'budget':
+            self.switch_workspace_track('budget')
+            if self._active_track != 'budget':  # 取消離開目前的編輯
+                return
+        self.switch_workspace_track('draw')
+        if self._active_track != 'draw':        # 存檔失敗
+            return
+        self._budget_detached = True
+        self._add_second_page('budget', self.budget_page, '📝 預算書編制')
+        self.budget_page.show()
+        self.budget_page.set_detached_state(True)
+        icons.iconize_tree(self.budget_page)
+        self._sync_rail_visibility()
+        self._update_second_title()
+        self._bring_to_front(self._second_win)
+        self._on_budget_bridge()
+
+    def reattach_budget(self, save: bool = True):
+        if not self._budget_detached:
+            return
+        self._sync_budget()
+        ok = not save or self.budget_page.save()
+        self._budget_detached = False
+        self._take_second_page('budget')
+        self._budget_dock.layout().addWidget(self.budget_page)
+        self.budget_page.show()
+        self.budget_page.set_detached_state(False)
+        icons.iconize_tree(self.budget_page)
+        self._sync_rail_visibility()
+        self._update_second_title()
+        self.schedule_dxf_check(all_bridges=True)
+        if not ok:                              # 沒存成功：留在預算書頁，內容不會因重新開啟而遺失
+            self._show_track('budget')
+
+    def _on_budget_bridge(self):
+        """在副螢幕的預算書改選橋梁：主視窗跟著換，方便對照圖面。"""
+        row = self.budget_page.current_row() if self._budget_detached else None
+        if row is None or self.current is not None and row.key == self.current.key:
+            return
+        if self.overview_panel._confirm_discard_if_dirty():
+            self.select_bridge(next((b for b in self.bridges if b.key == row.key), None))
+        else:
+            self.budget_page.follow(self.bridges, self.current)
+
+    def _touch_budget(self, bridge: BridgeRow | None):
+        if self._budget_detached and bridge is not None:
+            self._budget_dirty[bridge.key] = bridge
+            self._budget_timer.start()
+
+    def _sync_budget(self):
+        self._budget_timer.stop()
+        todo, self._budget_dirty = self._budget_dirty, {}
+        for b in todo.values():
+            self.budget_page.refresh(b)
+
     def _update_second_title(self):
         if self._second_win is None:
             return
-        what = '＋'.join(n for n, on in (('比對資料', self.is_compare_detached()), ('照片挑選', self.is_own_photos_detached())) if on)
+        what = '＋'.join(n for n, on in (('比對資料', self.is_compare_detached()), ('照片挑選', self.is_own_photos_detached()), ('預算書編制', self.is_budget_detached())) if on)
         b = self.current
         self._second_win.setWindowTitle(f'📺 {what} — ' + (f'{b.name}（{b.sheet}）' if b is not None else APP_TITLE))
 
@@ -1401,6 +1491,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             return
         if self.busy:
             self.stop_requested = True
+        self.reattach_budget(save=False)        # 上面已存過
         self._on_second_closed()
         if self.overview_panel.is_diagram_detached():
             self.overview_panel.reattach_diagram()
