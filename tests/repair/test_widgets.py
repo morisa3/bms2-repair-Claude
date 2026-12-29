@@ -2628,7 +2628,7 @@ def test_v330_option_a_basic_preview_railing_details_and_cad_notes_wrap(tmp_path
     # 2. 基本資料獨立精簡預覽（6 分頁：橫斷面／橋跨平面／橋台立面、側視／橋墩立面、側視）與「看橋台圖」直達
     panel = OverviewPanel()
     assert isinstance(panel.basic_preview, BasicPreviewWidget)
-    assert panel.basic_preview.tabs.count() == 6
+    assert panel.basic_preview.tabs.count() == 7
     assert panel.form_toggle_btn.isHidden() and panel.folder_btn.isHidden() and panel.more_btn.isHidden()
     panel.set_workspace_mode('basic')
     assert panel._diagram_stack.currentWidget() is panel.basic_preview

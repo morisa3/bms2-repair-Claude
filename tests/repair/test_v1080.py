@@ -101,7 +101,7 @@ def test_full_bridge_side_view_draws_each_span(monkeypatch):
     c.set_models(sec, compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[20.0]))
     c.set_full_bridge_spans([10.0, 10.0])
     seen, orig = [], rail.elevation
-    monkeypatch.setattr(rail, 'elevation', lambda d, h, n, i=1, inner=False: seen.append((i, round(n, 1))) or orig(d, h, n, i, inner))
+    monkeypatch.setattr(rail, 'elevation', lambda d, h, n, i=1, *rest: seen.append((i, round(n, 1))) or orig(d, h, n, i, *rest))
     img = QImage(900, 480, QImage.Format.Format_RGB32)
     p = QPainter(img)
     c.render_to(p, QRect(0, 0, 900, 480))

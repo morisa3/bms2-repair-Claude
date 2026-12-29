@@ -1723,7 +1723,7 @@ class OverviewPanel(QWidget):
         """切換右側圖面分頁（tab 為繪圖工作的分頁編號）：基本資料頁換成即時幾何預覽的對應分頁。"""
         if self._workspace_mode == 'basic' and hasattr(self, 'basic_preview'):
             bp = BasicPreviewWidget
-            basic_tab = {TAB_SECTION: bp.TAB_SECTION, TAB_PLAN: bp.TAB_PLAN, TAB_PIER: bp.TAB_PIER, TAB_ABUT: bp.TAB_ABUT}.get(tab)
+            basic_tab = {TAB_SECTION: bp.TAB_SECTION, TAB_PLAN: bp.TAB_PLAN, TAB_PIER: bp.TAB_PIER, TAB_ABUT: bp.TAB_ABUT, TAB_SIDE: bp.TAB_RAIL}.get(tab)
             if basic_tab is not None:
                 self.basic_preview.show_tab(basic_tab)
         else:
@@ -2681,6 +2681,8 @@ class OverviewPanel(QWidget):
         self.section_diagram.set_abut_end_plans(plan_of(1), plan_of(max(1, span_count)))
         if hasattr(self, 'basic_preview'):
             self.basic_preview.set_abut_end_plans(plan_of(1), plan_of(max(1, span_count)))
+            self.basic_preview.set_span_plans(plan_of, [
+                float(span_lengths[i] if i < len(span_lengths or ()) else plan_model.span_length_m) for i in range(max(1, span_count))])
 
         if pier_model is not None:
             self.section_diagram.set_pier_model(model, pier_model, plan_of=plan_of)

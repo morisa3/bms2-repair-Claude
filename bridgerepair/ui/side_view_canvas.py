@@ -65,6 +65,7 @@ class SideElevationCanvas(QWidget):
         self._girder_code = ''  # '' (全橋外側) | '1G1' / '1G2' ... (指定主梁側視圖)
         self._show_railing = True
         self._inner = False      # 護欄內側視圖：從車道往外看，只畫護欄與橋面板
+        self._outer_only = False # 護欄外側視圖：從橋外看，只畫護欄與橋面板（基本資料預覽用）
         self._break_m = 1.2      # 水平折斷線：主梁底以下顯示深度（m；0＝不截斷）
         self._flow_dir = FLOW_NONE
         self._full_bridge_spans: list[float] = []
@@ -81,12 +82,16 @@ class SideElevationCanvas(QWidget):
         self._inner = bool(inner)
         self.update()
 
+    def set_outer_only(self, on: bool):
+        self._outer_only = bool(on)
+        self.update()
+
     def is_inner(self) -> bool:
         return self._inner
 
     def _rail_side(self) -> str:
         """內側視圖畫的是哪一側護欄；看左護欄時圖面方向與右側視圖相同。"""
-        return 'left' if self._side == 'right' else 'right'
+        return self._side if not self._inner else 'left' if self._side == 'right' else 'right'
 
     def inner_shapes(self) -> list:
         """護欄內側視圖可點選的構件（整面護欄，高度自橋面起算）。"""
@@ -229,7 +234,7 @@ class SideElevationCanvas(QWidget):
     def render_to(self, p: QPainter, rect: QRect):
         st = SimpleNamespace()
         self._side_draw_frame(p, rect, st)
-        if self._inner:
+        if self._inner or self._outer_only:
             self._inner_layout(p, rect, st)
         else:
             self._side_layout(p, rect, st)
@@ -258,9 +263,9 @@ class SideElevationCanvas(QWidget):
             side_lbl = '左側視圖（上／下構）' if self._side == 'left' else '右側視圖（上／下構）'
             if self._girder_code:
                 side_lbl = f'主梁 {self._girder_code} {"左側視圖" if self._side == "left" else "右側視圖"}'
-        if self._inner:
-            side_lbl = f'{"全橋" if is_full else ""}{"左" if self._rail_side() == "left" else "右"}護欄內側視圖'
-        flow_tag = side_flow_tag(self._flow_dir, self._rail_side() if self._inner else self._side)
+        if self._inner or self._outer_only:
+            side_lbl = f'{"全橋" if is_full else ""}{"左" if self._rail_side() == "left" else "右"}護欄{"內" if self._inner else "外"}側視圖'
+        flow_tag = side_flow_tag(self._flow_dir, self._rail_side())
         if is_full:
             title_txt = f'{side_lbl}（{flow_tag}）' if flow_tag else side_lbl
         else:
@@ -603,7 +608,7 @@ class SideElevationCanvas(QWidget):
             if lbl_rect.height() >= 12.0:
                 p.setPen(QColor('#334155'))
                 p.setFont(QFont('Microsoft JhengHei', 7.5 if compact else 7.8, QFont.Weight.Bold))
-                p.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, '護欄內側面' if self._inner else '上構：橋護欄＋橋面板側面')
+                p.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, '護欄內側面' if self._inner else '護欄外側面' if self._outer_only else '上構：橋護欄＋橋面板側面')
 
         for r_lab, txt in labels:
             draw_label_in_block(p, r_lab, txt)
@@ -627,8 +632,9 @@ class SideElevationCanvas(QWidget):
         def box(kind, x, w, y0, y1):
             p.setBrush(QColor(fills[kind]))
             p.drawRect(QRectF(x, st.y_deck_top - y1 * st.sy, w, (y1 - y0) * st.sy))
-        for x, w, i in spans:
-            for kind, (x0, y0, x1, y1) in open_railing.elevation(d, st.rail_h, w / st.sx, i, self._inner).layers:
+        for n, (x, w, i) in enumerate(spans):
+            ends = (n == 0 and st.l_abut, n == len(spans) - 1 and st.r_abut)
+            for kind, (x0, y0, x1, y1) in open_railing.elevation(d, st.rail_h, w / st.sx, i, self._inner, ends).layers:
                 box(kind, x + x0 * st.sx, (x1 - x0) * st.sx, y0, y1)
         for at_abut, x in ((st.l_abut, st.gx0 - d.name_w * st.sx), (st.r_abut, st.gx1)):
             if at_abut and d.name_w > 0:

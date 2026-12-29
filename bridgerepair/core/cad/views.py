@@ -1415,7 +1415,8 @@ def _draw_railing_inner(msp, sec: SectionModel, plan: DeckPlanModel, ox: float, 
     gx0, gx1, y0, ext_left, detail = ox + geo['off_l'], ox + span_l - geo['off_r'], oy + deck_t, ox, sec.open_railing
     _rect(msp, gx0, oy, gx1 - gx0, deck_t, layer=STRUCT_LAYER)
     if detail is not None:
-        for xa, ya, xb, yb in open_railing.elevation(detail, rail_h, gx1 - gx0, plan.span_index, inner=True).lines():
+        for xa, ya, xb, yb in open_railing.elevation(detail, rail_h, gx1 - gx0, plan.span_index, inner=True,
+                                                       ends=tuple(str(t).startswith('橋台') for t in ends)).lines():
             msp.add_line((gx0 + xa, y0 + ya), (gx0 + xb, y0 + yb), dxfattribs={'layer': STRUCT_LAYER})
         for lbl, x in zip(ends, (gx0 - detail.name_w, gx1)):
             if detail.name_w > 0 and str(lbl).startswith('橋台'):
@@ -1547,7 +1548,8 @@ def _draw_side_elevation(
     _rect(msp, gx0, y_dbot, gx1 - gx0, deck_t, layer=STRUCT_LAYER)
     detail = sec.open_railing if show_railing else None
     if detail is not None:
-        for x0, y0, x1, y1 in open_railing.elevation(detail, rail_h, gx1 - gx0, plan.span_index).lines():
+        for x0, y0, x1, y1 in open_railing.elevation(detail, rail_h, gx1 - gx0, plan.span_index,
+                                                       ends=tuple(str(t).startswith('橋台') for t in (l_lbl, r_lbl))).lines():
             msp.add_line((gx0 + x0, y_dtop + y0), (gx0 + x1, y_dtop + y1), dxfattribs={'layer': STRUCT_LAYER})
         for lbl, x in ((l_lbl, gx0 - detail.name_w), (r_lbl, gx1)):       # 橋名柱只在橋台端
             if detail.name_w > 0 and str(lbl).startswith('橋台'):

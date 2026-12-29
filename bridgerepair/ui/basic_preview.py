@@ -1,12 +1,13 @@
 """基本資料頁專用的精簡幾何預覽區（BasicPreviewWidget）。
 
-與「📐 繪圖工作」的完整 SectionDiagramWidget 分離，僅提供純檢視用途的 6 個分頁：
+與「📐 繪圖工作」的完整 SectionDiagramWidget 分離，僅提供純檢視用途的 7 個分頁：
 - 0: 📐 橫斷面圖（不含橋台，即時檢核全寬／淨寬／護欄／主梁／懸臂配置）
 - 1: 🗺 橋跨平面圖（即時檢核跨徑與橫隔梁配置）
 - 2: 🏗 橋台立面圖（橫橋向正面：主梁、頭尾橫隔梁、支承與防落位置；支援「看橋台圖」按鈕直達與 A1/A2 切換）
 - 3: 🏗 橋台側視圖（縱向剖面：橋座、背牆與梁下淨高尺寸）
 - 4: 🏛 橋墩立面圖（多跨才顯示，支援「看橋墩圖」按鈕直達）
 - 5: 🏛 橋墩側視圖（順橋向：上／下帽梁短邊投影、單／雙排樁柱；多跨才顯示）
+- 6: 📏 護欄側視圖（左護欄外側與內側，只畫護欄與橋面板；多跨可選跨或全橋）
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from .cross_section_canvas import _BridgeCrossSectionCanvas, _GirderDetailCanvas
 from .deck_plan_canvas import DeckPlanCanvas
 from .pier_canvas import PierElevationCanvas
 from .pier_side_canvas import PierSideCanvas
+from .side_view_canvas import SideElevationCanvas
 from .wheel_guard import WheelSafeCombo
 from .zoom_area import ZoomArea
 
@@ -31,7 +33,7 @@ from .zoom_area import ZoomArea
 class BasicPreviewWidget(QWidget):
     """基本資料右側精簡即時幾何預覽（無標註／排版工具干擾）。"""
 
-    TAB_SECTION, TAB_PLAN, TAB_ABUT, TAB_ABUT_SIDE, TAB_PIER, TAB_PIER_SIDE = range(6)
+    TAB_SECTION, TAB_PLAN, TAB_ABUT, TAB_ABUT_SIDE, TAB_PIER, TAB_PIER_SIDE, TAB_RAIL = range(7)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -39,6 +41,7 @@ class BasicPreviewWidget(QWidget):
         self._abut = AbutmentModel()
         self._diaph_thk = 0.30
         self._diaph_h = 0.0
+        self._plan_of, self._spans = None, []
         self._plan: DeckPlanModel | None = None
         self._af_blocks: list = []
         self._end_plans: tuple[DeckPlanModel | None, DeckPlanModel | None] = (None, None)
@@ -74,6 +77,12 @@ class BasicPreviewWidget(QWidget):
         self.abut_end_box.currentIndexChanged.connect(self._sync_abut_label)
         self.abut_end_box.hide()
         head.addWidget(self.abut_end_box)
+
+        self.rail_span_box = WheelSafeCombo()
+        self.rail_span_box.setToolTip('護欄側視圖顯示的橋跨')
+        self.rail_span_box.currentIndexChanged.connect(self._refresh_railing)
+        self.rail_span_box.hide()
+        head.addWidget(self.rail_span_box)
 
         zm_out = QPushButton('-')
         zm_rst = QPushButton('100%')
@@ -132,22 +141,40 @@ class BasicPreviewWidget(QWidget):
         self.tabs.addTab(self.pier_side_zoom, '🏛 橋墩側視圖')
         self.set_pier_tab_visible(False)
 
+        # 6. 護欄側視圖：上為外側、下為內側（左右護欄尺寸相同，以左護欄表示）
+        self.rail_outer_canvas, self.rail_inner_canvas = SideElevationCanvas(), SideElevationCanvas()
+        self.rail_outer_canvas.set_outer_only(True)
+        self.rail_inner_canvas.set_inner(True)
+        self.rail_inner_canvas.set_side('right')
+        self.rail_split = QSplitter(Qt.Orientation.Vertical)
+        self.rail_zooms = []
+        for c in (self.rail_outer_canvas, self.rail_inner_canvas):
+            c.setMinimumHeight(230)
+            c.overlay.set_enabled(False)
+            self.rail_zooms.append(ZoomArea(c, self))
+            self.rail_split.addWidget(self.rail_zooms[-1])
+        self.tabs.addTab(self.rail_split, '📏 護欄側視圖')
+
         self.tabs.currentChanged.connect(self._on_tab_changed)
         outer.addWidget(self.tabs, 1)
 
     def _active_zoom(self) -> ZoomArea:
         idx = self.tabs.currentIndex()
-        return (self.sec_zoom, self.plan_zoom, self.abut_elev_zoom, self.abut_zoom, self.pier_zoom, self.pier_side_zoom)[max(0, min(5, idx))]
+        return (self.sec_zoom, self.plan_zoom, self.abut_elev_zoom, self.abut_zoom, self.pier_zoom, self.pier_side_zoom, self.rail_zooms[0])[max(0, min(6, idx))]
+
+    def _set_zoom(self, value: float):
+        for za in self.rail_zooms if self.tabs.currentIndex() == self.TAB_RAIL else [self._active_zoom()]:
+            za.set_zoom(value)
 
     def _step_zoom(self, delta: float):
-        za = self._active_zoom()
-        za.set_zoom(za.zoom() + delta)
+        self._set_zoom(self._active_zoom().zoom() + delta)
 
     def _reset_zoom(self):
-        self._active_zoom().set_zoom(1.0)
+        self._set_zoom(1.0)
 
     def _on_tab_changed(self, idx: int):
         self.abut_end_box.setVisible(idx in (self.TAB_ABUT, self.TAB_ABUT_SIDE))
+        self.rail_span_box.setVisible(idx == self.TAB_RAIL and self.rail_span_box.count() > 1)
         self.show_diaph_cb.setVisible(idx == self.TAB_SECTION)
         self.show_detail_cb.setVisible(idx == self.TAB_SECTION)
 
@@ -176,6 +203,7 @@ class BasicPreviewWidget(QWidget):
         self.girder_detail.set_model(model)
         self.abut_elev_canvas.set_model(model)
         self._refresh_abut()
+        self._refresh_railing()
 
     def set_plan_model(self, plan_model: DeckPlanModel):
         self._plan = plan_model
@@ -189,6 +217,27 @@ class BasicPreviewWidget(QWidget):
         self.sec_canvas._diaph_h = max(0.0, self._diaph_h)
         self.sec_canvas.update()
         self._refresh_abut()
+
+    def set_span_plans(self, plan_of, span_lengths: list[float]):
+        """護欄側視圖各跨的平面模型 plan_of(跨號) 與跨長。"""
+        self._plan_of, self._spans = plan_of, [float(x) for x in span_lengths]
+        n, cur = len(self._spans), self.rail_span_box.currentData()
+        items = [(f'第 {i} 跨（{x:g} m）', i) for i, x in enumerate(self._spans, 1)] + ([('全橋', 0)] if n >= 2 else [])
+        self.rail_span_box.blockSignals(True)
+        self.rail_span_box.clear()
+        for t, d in items:
+            self.rail_span_box.addItem(t, d)
+        self.rail_span_box.setCurrentIndex(max(0, self.rail_span_box.findData(cur)) if cur is not None else 0)
+        self.rail_span_box.blockSignals(False)
+        self._on_tab_changed(self.tabs.currentIndex())
+        self._refresh_railing()
+
+    def _refresh_railing(self, *_):
+        no = self.rail_span_box.currentData()
+        plan = self._plan_of(no or 1) if self._plan_of is not None else DeckPlanModel()
+        for c in (self.rail_outer_canvas, self.rail_inner_canvas):
+            c.set_models(self._sec, plan)
+            c.set_full_bridge_spans(self._spans if no == 0 else [])
 
     def set_pier_model(self, sec: SectionModel, pier: PierModel):
         """橋墩立面圖：與繪圖工作的橋墩圖同一組資料（頭尾橫隔梁高度與懸臂隔梁取自平面模型）。"""

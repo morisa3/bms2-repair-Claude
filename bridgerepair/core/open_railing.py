@@ -8,10 +8,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-FIELDS = ('基座', '立柱數', '立柱寬', '橫柱高', '凸出', '前後', '內側前後', '偏心', '橋名柱')
+FIELDS = ('基座', '立柱數', '立柱寬', '橫柱高', '凸出', '前後', '內側前後', '偏心', '橋名柱', '端柱')
 REQUIRED = FIELDS[:4]
 POST_FRONT, RAIL_FRONT = FRONTS = ('立柱在前', '橫柱在前')
 SAME = '同外側'
+END_POST, NO_END_POST = END_POSTS = ('有立柱', '無立柱')       # 端柱：緊鄰橋名柱處
 OUT, MID, IN = OFFSETS = ('靠外', '置中', '靠內')
 MAX_POSTS = 200
 DEFAULT_HEIGHT_M = 0.85
@@ -34,6 +35,7 @@ class OpenRailing:
     offset: str = MID
     name_w: float = 0.0             # 橋名柱（全橋兩端、橋長以外）
     name_h: float = 0.0
+    no_end_post: bool = False       # 橋名柱旁沒有立柱，橫柱直接接橋名柱
 
     def posts_of(self, span_index: int) -> int:
         return self.posts[min(max(1, int(span_index or 1)), len(self.posts)) - 1]
@@ -83,7 +85,8 @@ def parse(text) -> tuple[OpenRailing | None, list[str]]:
         return None, bad
     return OpenRailing(base[0] / 100, tuple(int(n) for n in posts), width[0] / 100, rails[0] / 100, rails[-1] / 100, rise[0] / 100,
                        f.get('前後') == RAIL_FRONT, (f.get('內側前後') if f.get('內側前後') in FRONTS else f.get('前後')) == RAIL_FRONT, f.get('偏心') if f.get('偏心') in OFFSETS else MID,
-                       *((name[0] / 100, name[1] / 100) if min(name) > 0 else (0.0, 0.0))), []
+                       *((name[0] / 100, name[1] / 100) if min(name) > 0 else (0.0, 0.0)),
+                       no_end_post=min(name) > 0 and f.get('端柱') == NO_END_POST), []
 
 
 @dataclass
@@ -163,13 +166,18 @@ def _levels(d: OpenRailing, height: float) -> tuple[float, tuple[float, float], 
     return base, (base + gap, base + gap + low), (height - top, height)
 
 
-def elevation(d: OpenRailing, height: float, length: float, span_index: int = 1, inner: bool = False) -> Elevation:
-    """inner：從車道側看（內側視圖）。"""
+def elevation(d: OpenRailing, height: float, length: float, span_index: int = 1, inner: bool = False,
+              ends: tuple[bool, bool] = (False, False)) -> Elevation:
+    """inner：從車道側看（內側視圖）；ends：(左端, 右端) 是否為橋台端（橋名柱所在）。"""
     base, low, top = _levels(d, height)
     n, w = d.posts_of(span_index), d.post_w
     if n * w >= length - 1e-6:
         w = length * 0.9 / n
-    xs = [(length - w) / 2] if n == 1 else [(length - w) * i / (n - 1) for i in range(n)]
+    open_l, open_r = (d.no_end_post and e for e in ends)            # 這一端橫柱直接接橋名柱
+    bays = n - 1 + open_l + open_r
+    bay = (length - n * w) / bays if bays else 0.0                  # 立柱間淨距相等
+    x0 = bay if open_l else 0.0 if bays else (length - w) / 2
+    xs = [x0 + (w + bay) * i for i in range(n)]
     return Elevation((0.0, 0.0, length, base) if base > 0 else None, [(0.0, low[0], length, low[1]), (0.0, top[0], length, top[1])],
                      [(x, base, x + w, height + d.rise) for x in xs], d.inner_rail_front if inner else d.rail_front)
 

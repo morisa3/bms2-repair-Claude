@@ -10,7 +10,7 @@ from .wheel_guard import WheelSafeCombo
 
 _FILL = {'base': '#dbe3ec', 'rail': '#f1f5f9', 'post': '#e2e8f0', 'name': '#cbd5e1', 'deck': '#94a3b8'}
 _EDITS = (('基座', '基座高(cm)', '25', '沒有基座填 0；有填時畫成三道橫柱'),
-          ('立柱數', '立柱數量', '8', '每跨單側的支數，含兩端、不含橋名柱，等距排列；各跨不同時以逗號分開，由 A1 端起，例如 8,10,8'),
+          ('立柱數', '立柱數量', '8', '每跨單側的支數，含兩端、不含橋名柱，等距排列；橋名柱旁沒有立柱時填實際支數；各跨不同時以逗號分開，由 A1 端起，例如 8,10,8'),
           ('立柱寬', '立柱寬(cm)', '30', '沿橋長方向的寬度'),
           ('橫柱高', '橫柱高(cm)', '24/18', '上下相同填一個數字；不同時填「上/下」'),
           ('凸出', '立柱凸出(cm)', '0', '立柱高出上橫柱頂的高度；護欄高度量到上橫柱頂'),
@@ -23,9 +23,11 @@ class RailingPreview(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumHeight(118)
-        self._detail, self._height, self._width, self._length = None, 0.85, 0.40, 10.0
+        self._detail, self._height, self._width, self._length, self._single = None, 0.85, 0.40, 10.0, True
 
-    def set_data(self, detail, height: float, width: float, length: float):
+    def set_data(self, detail, height: float, width: float, length: float, single: bool = True):
+        """single：單跨橋，兩端都是橋台；多跨時第 1 跨只有左端（A1）有橋名柱。"""
+        self._single = single
         self._detail, self._height, self._width, self._length = detail, height, width, length
         self.update()
 
@@ -48,10 +50,10 @@ class RailingPreview(QWidget):
         def box(kind, x, w, y_lo, y_hi, scale_y):
             p.setBrush(QColor(_FILL[kind]))
             p.drawRect(QRectF(x, ground - y_hi * scale_y, w, (y_hi - y_lo) * scale_y))
-        for kind, (a, lo, b, hi) in rail.elevation(d, self._height, self._length).layers:
+        for kind, (a, lo, b, hi) in rail.elevation(d, self._height, self._length, ends=(True, self._single)).layers:
             box(kind, x0 + a * sx, (b - a) * sx, lo, hi, sy)
         if d.name_w > 0:
-            for x in (8.0, x0 + self._length * sx):
+            for x in (8.0, x0 + self._length * sx)[:2 if self._single else 1]:
                 box('name', x, d.name_w * sx, 0.0, d.name_h, sy)
         p.fillRect(QRectF(x0, ground, self._length * sx, 4.0), QColor(_FILL['deck']))
         s = min(room_h / top, (side_w - 20.0) / max(0.1, self._width))
@@ -94,10 +96,13 @@ class RailingEditor(QWidget):
         self.inner_box.setToolTip('從車道側看，立柱與橫柱誰在前面；用於護欄內側視圖')
         self.front_box.addItems(rail.FRONTS)
         self.front_box.setToolTip('從橋外側看，立柱與橫柱誰在前面；橫柱一路通過、遮住立柱時選「橫柱在前」')
+        self.end_box = WheelSafeCombo()
+        self.end_box.addItems(rail.END_POSTS)
+        self.end_box.setToolTip('緊鄰橋名柱處有沒有立柱；選「無立柱」時橫柱直接接橋名柱，立柱數量填實際看到的支數。有填橋名柱才能選')
         self.offset_box.addItems(rail.OFFSETS)
         self.offset_box.setCurrentText(rail.MID)
         self.offset_box.setToolTip('立柱在基座上偏橋外側、置中或偏車道側，影響橫斷面圖')
-        for i, (label, box) in enumerate((('外側前後關係', self.front_box), ('內側前後關係', self.inner_box), ('偏心', self.offset_box))):
+        for i, (label, box) in enumerate((('外側前後關係', self.front_box), ('內側前後關係', self.inner_box), ('偏心', self.offset_box), ('橋名柱旁', self.end_box))):
             grid.addWidget(QLabel(label), 3 + i // 2, i % 2 * 2)
             grid.addWidget(box, 3 + i // 2, i % 2 * 2 + 1)
             box.currentIndexChanged.connect(self._changed)
@@ -128,6 +133,8 @@ class RailingEditor(QWidget):
             v['內側前後'] = self.inner_box.currentText()
         if self.offset_box.currentText() != rail.MID:
             v['偏心'] = self.offset_box.currentText()
+        if self.end_box.currentText() != rail.END_POST and v['橋名柱'].strip():
+            v['端柱'] = self.end_box.currentText()
         return rail.write_fields(v)
 
     def set_text(self, text: str):
@@ -139,6 +146,7 @@ class RailingEditor(QWidget):
         for k, e in self.edits.items():
             e.setText(want.get(k, ''))
         self.front_box.setCurrentText(want.get('前後') if want.get('前後') in rail.FRONTS else rail.POST_FRONT)
+        self.end_box.setCurrentText(want.get('端柱') if want.get('端柱') in rail.END_POSTS else rail.END_POST)
         self.inner_box.setCurrentText(want.get('內側前後') if want.get('內側前後') in rail.FRONTS else rail.SAME)
         self.offset_box.setCurrentText(want.get('偏心') if want.get('偏心') in rail.OFFSETS else rail.MID)
         self._loading = False
@@ -162,7 +170,8 @@ class RailingEditor(QWidget):
             issues = [f'⚠ {t}' for t in rail.conflicts(detail, *self._check)]
         self.hint_lbl.setStyleSheet(f'color:{"#dc2626" if detail is not None else "#b45309"}; font-size:9pt;')
         self.hint_lbl.setText('\n'.join(issues))
-        self.preview.set_data(detail, height, width, length)
+        self.end_box.setEnabled(bool(self.edits['橋名柱'].text().strip()))
+        self.preview.set_data(detail, height, width, length, len(self._check[1]) <= 1)
 
     def _show_others(self):
         menu = QMenu(self)
