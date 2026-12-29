@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 from .barrier import DRAWING, HOLES
@@ -68,7 +69,7 @@ def work_of(b: BridgeBudget) -> Work:
             where, draw = r.component, r.drawing.strip()
         k, q = name_key(r.item), r.qty(b.days) or 0
         if '鋼筋裸露' in k and '修補' in k:
-            if '護欄' in where:
+            if where and all('護欄' in t for t in re.split('、', where) if not re.fullmatch(r'S\d+(~S\d+)?', t)):     # 和其他構件併列時算在下構
                 w.railing += q
             elif 'UHPC' in k.upper():
                 w.uhpc += q

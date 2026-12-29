@@ -48,21 +48,23 @@ def places(a) -> list[tuple[int, str]]:
     return (_parts(text) or [(0, re.sub(r'\s*\n\s*', '', text))]) if text else []
 
 
-def _spans(nos: list[int]) -> str:
-    """S1、S2；連續三跨以上寫 S1~S4。"""
+def _spans(nos: list[int]) -> list[str]:
+    """[S1, S2]；連續三跨以上寫成 S1~S4。"""
     out, run = [], []
     for n in [*sorted(set(nos)), None]:
         if run and (n is None or n != run[-1] + 1):
             out += [f'S{run[0]}~S{run[-1]}'] if len(run) > 2 else [f'S{x}' for x in run]
             run = []
         run.append(n)
-    return '、'.join(out)
+    return out
 
 
 def label(found: list[tuple[int, str]]) -> str:
-    """S1主梁、S1橫隔梁、S2橋面板；同構件不同跨合併成「S1、S2主梁」。"""
+    """S1主梁、S1橫隔梁、S2橋面板；只有一種構件時不同跨合併成「S1、S2主梁」，多種構件時逐一寫出，避免看錯跨號。"""
     names: dict[str, list[int]] = {}
     for span, name in found:
         names.setdefault(name, []).append(span)
     order = sorted(names, key=lambda n: _ORDER.index(n) if n in _ORDER else len(_ORDER))
-    return '、'.join((_spans(names[n]) if names[n][0] else '') + n for n in order)
+    if len(order) == 1 and names[order[0]][0]:
+        return '、'.join(_spans(names[order[0]])) + order[0]
+    return '、'.join(t + n for n in order for t in (_spans(names[n]) if names[n][0] else ['']))

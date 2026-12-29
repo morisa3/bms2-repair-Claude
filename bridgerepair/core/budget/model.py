@@ -322,14 +322,33 @@ def match_item(contract: Contract, method: str) -> Item | None:
     return max(found, key=lambda i: min(len(key(i.name)), len(k)), default=None)
 
 
-def _annotation_expr(a, unit: str) -> str:
-    """標註的數量算式：長×寬（×深）算得出計價數量時寫成算式，有展開或轉折的寫數量。"""
-    want = round_half(a.volume_raw if unit == 'M3' else a.quantity, 2)
-    if unit in ('M2', 'M3'):
-        text = '*'.join(f'{v:.4g}' for v in ((a.width, a.height) if unit == 'M2' else (a.width, a.height, a.depth_m)))
-        if (v := evaluate(text)) is not None and round_half(v, 2) == want:
-            return text
-    return f'{want:g}'
+def _annotation_exprs(anns: list, unit: str) -> str:
+    """同一工法各處標註的數量算式，相同尺寸寫成 1.2*0.8*3；合計取 2 位後與圖面數量統計一致。
+
+    長×寬（×深）算得出計價數量時寫成算式，有展開或轉折的寫數量。各處尾數累積會差 0.01 時，有尾數的那幾處改寫圖面上的數量。
+    """
+    from ..annotations import round_volume
+    solid = unit == 'M3'
+    qtys = [round(a.volume_raw, 6) if solid else a.quantity for a in anns]
+    want = round_volume(sum(a.volume_raw for a in anns)) if solid else round_half(sum(qtys), 2)
+
+    def term(a, q, exact):
+        if unit in ('M2', 'M3'):
+            text = '*'.join(f'{v:.4g}' for v in ((a.width, a.height) if unit == 'M2' else (a.width, a.height, a.depth_m)))
+            v = evaluate(text)
+            if v is not None and (abs(v - q) < 1e-6 or not exact and round_half(v, 2) == round_half(q, 2)):
+                return text
+        return f'{q:.10g}'
+
+    def join(exact):
+        n: dict[str, int] = {}
+        for a, q in zip(anns, qtys):
+            t = term(a, q, exact)
+            n[t] = n.get(t, 0) + 1
+        return '+'.join(t if k == 1 else f'{t}*{k}' for t, k in n.items())
+
+    text = join(False)
+    return text if (v := evaluate(text)) is not None and round_half(v, 2) == want else join(True)
 
 
 def clearance_text(value) -> str:
@@ -350,41 +369,43 @@ def _no_key(no: str) -> tuple:
     return (0, int(m[0]), no) if m else (1, 0, no)
 
 
-def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list[Row]:
-    """圖面標註 → 維修工項列，依編號排序；同編號、同工法合併成一列（構件併列、算式相加）。
+def _no_text(nos) -> str:
+    """併成一列的編號：1、2、5；連續三個以上寫 1~3。"""
+    out, run = [], []
+    for no in [*sorted(set(nos), key=_no_key), None]:
+        if run and not (no and no.isdigit() and run[-1].isdigit() and int(no) == int(run[-1]) + 1):
+            out += [f'{run[0]}~{run[-1]}'] if len(run) > 2 else run
+            run = []
+        run.append(no)
+    return '、'.join(out)
 
-    契約單位與標註單位不同（例如以座計價）時數量留白；契約沒有的工法照寫原文字，由表格標紅提醒。紐澤西護欄重作以長度計時，依 ST-1 數量表展開。
+
+def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list[Row]:
+    """圖面標註 → 維修工項列：同一維修工法合併成一列（編號與構件併列、數量加總後才取小數），依最小編號排序。
+
+    同工法但計價單位不同時分列。契約單位與標註單位不同（例如以座計價）時數量留白；契約沒有的工法照寫原文字，由表格標紅提醒。
+    紐澤西護欄重作以長度計時，依 ST-1 數量表展開。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
     from ..qty_table import clean_method_label
     from . import barrier, components
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
+    number = lambda a: re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I) or a.id  # noqa: E731
     groups: dict[tuple, list] = {}
-    for a in anns:
-        no = re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I)
-        groups.setdefault((no or a.id, a.texts()[1]), []).append(a)
-    rows, last = [], None
-    for (no, method), found in sorted(groups.items(), key=lambda g: _no_key(g[0][0])):
-        item, exprs = match_item(contract, method), []
-        kinds = [units.get(a.unit or unit_of(a.repair_type), '') for a in found]
-        for a, unit in zip(found, kinds):
-            if item is None or unit == item.unit.upper():
-                exprs.append(_annotation_expr(a, unit))
-        m = re.search(r'詳圖\s*([A-Za-z]+-[0-9A-Za-z]+)', method)
-        r = Row(item.name if item is not None else ' '.join(clean_method_label(method).split()), '+'.join(exprs), no, components.label([p for a in found for p in components.places(a)]),
-                '、'.join(dict.fromkeys(' '.join(a.texts()[0].split()) for a in found)), m[1] if m else '')
-        if last is not None and no == last.no:              # 同一缺失的第二種工法：不重複列出相同的編號與位置
-            same = (r.component, r.deterioration) == (last.component, last.deterioration)
-            last = replace(r)
-            r.no = ''
-            if same:
-                r.component = r.deterioration = ''
-        else:
-            last = replace(r)
-        if barrier.kind_of(method) and set(kinds) == {'M'}:
-            rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, r.expr, no=r.no, component=r.component, deterioration=r.deterioration)
+    for a in sorted(anns, key=lambda a: _no_key(number(a))):
+        method = re.sub(r'\s+', '', a.texts()[1])
+        groups.setdefault((method, units.get(a.unit or unit_of(a.repair_type), '')), []).append(a)
+    rows = []
+    for (method, unit), found in groups.items():
+        item = match_item(contract, method)
+        expr = _annotation_exprs(found, unit) if item is None or unit == item.unit.upper() else ''
+        m = re.search(r'詳圖([A-Za-z]+-[0-9A-Za-z]+)', method)
+        r = Row(item.name if item is not None else clean_method_label(method), expr, _no_text(number(a) for a in found), components.label([p for a in found for p in components.places(a)]),
+                '、'.join(dict.fromkeys(re.sub(r'\s+', '', a.texts()[0]) for a in found)), m[1] if m else '')
+        if barrier.kind_of(method) and unit == 'M':
+            rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration)
             if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:
-                rows.append(Row(extra.name, r.expr))
+                rows.append(Row(extra.name, expr))
         else:
             rows.append(r)
     return rows

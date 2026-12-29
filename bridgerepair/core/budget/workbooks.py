@@ -393,7 +393,10 @@ def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: in
     band(4, ' 一、維修工項')
     for r, x in enumerate(direct, 5):
         for col, v, h in zip('ABCDE', (x.no, x.component, x.deterioration, x.item, x.drawing), ('center', 'left', 'left', 'left', 'center')):
-            book.put(ws, f'{col}{r}', int(v) if col == 'A' and v.isdigit() else v or None, h=h, wrap=col in 'BCD', box=GRID)
+            book.put(ws, f'{col}{r}', int(v) if col == 'A' and v.isdigit() else v or None, h=h, wrap=col in 'ABCD', box=GRID)
+        n = max(-(-sum(1 if ch.isascii() else 2 for ch in v) // room) for v, room in ((x.no, 7), (x.component, 20), (x.deterioration, 22), (x.item, 50)))
+        if n > 1:                                               # 合併的編號、構件較長：列高依行數放大
+            ws.row_dimensions[r].height = 16.5 * n + 2
         item_row(r, x, 'D')
     # 只加總資料列；從分類標題列起算，沒有工項或在最前、最後插入列時公式仍正確
     band(r_sub1, '小計', 'center', f'=SUM(I4:I{r_sub1 - 1})', sum(row_amount(x, b.days, c) for x in direct))

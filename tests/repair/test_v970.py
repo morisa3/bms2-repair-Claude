@@ -7,6 +7,7 @@ import pytest  # noqa: E402
 
 from bridgerepair.core import annotations as an  # noqa: E402
 from bridgerepair.core.budget import components as cp  # noqa: E402
+from bridgerepair.core.budget import duration  # noqa: E402
 from bridgerepair.core.budget import model as m  # noqa: E402
 from bridgerepair.core.budget.contract import Contract, Item  # noqa: E402
 
@@ -25,7 +26,7 @@ def ann(i, no, code='', **k):
 
 @pytest.mark.parametrize('codes,want', [
     (['2S1-1', '1G8', '1D2-1'], 'S1主梁、S1橫隔梁、S2橋面板'), (['1G1', '2G3', '1G4'], 'S1、S2主梁'), (['4G1', '2G1', '3G1', '1D2'], 'S2~S4主梁、S1橫隔梁'),
-    (['S1-L', '1S1'], 'S1橋面板'), (['S2-R護欄', 'S1橋面'], 'S1橋面、S2橋護欄'), (['A1橋台', 'P1墩柱-2', 'P1帽梁'], 'A1橋台、P1墩柱、P1帽梁'), (['樓梯底板'], '樓梯底板')])
+    (['1D1', '3D1', '2S1'], 'S1橫隔梁、S3橫隔梁、S2橋面板'), (['S1-L', '1S1'], 'S1橋面板'), (['S2-R護欄', 'S1橋面'], 'S1橋面、S2橋護欄'), (['A1橋台', 'P1墩柱-2', 'P1帽梁'], 'A1橋台、P1墩柱、P1帽梁'), (['樓梯底板'], '樓梯底板')])
 def test_component_names(codes, want):
     assert cp.label([p for i, c in enumerate(codes) for p in cp.places(ann(i, '1', c))]) == want
 
@@ -41,8 +42,40 @@ def test_rows(contract):
     rows = m.rows_from_annotations([ann(1, 'No.10', '1G1'), ann(2, 'No.2', '2S1-1'), ann(3, 'No.2', '1G8'), ann(4, 'No.2', '1D2'), ann(5, 'No.3', '1G1'),
                                     ann(6, 'No.3', '1G1', method='特殊工法，詳圖ST-3'), ann(7, 'No.4', repair_type=an.REPAIR_TYPE_CLEAN)], contract)
     assert [(r.no, r.component, r.deterioration, r.item, r.drawing, r.expr) for r in rows] == [
-        ('2', 'S1主梁、S1橫隔梁、S2橋面板', '混凝土剝落鋼筋外露', FIX, 'ST-9a', '2*1.5+2*1.5+2*1.5'), ('3', 'S1主梁', '混凝土剝落鋼筋外露', FIX, 'ST-9a', '2*1.5'), ('', '', '', '特殊工法', 'ST-3', '2*1.5'),
-        ('4', '橋梁路面', '橋面與伸縮縫積土、兩側排水孔阻塞', '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理費', '', '1'), ('10', 'S1主梁', '混凝土剝落鋼筋外露', FIX, 'ST-9a', '2*1.5')]
+        ('2、3、10', 'S1主梁、S1橫隔梁、S2橋面板', '混凝土剝落鋼筋外露', FIX, 'ST-9a', '2*1.5*5'), ('3', 'S1主梁', '混凝土剝落鋼筋外露', '特殊工法', 'ST-3', '2*1.5'),
+        ('4', '橋梁路面', '橋面與伸縮縫積土、兩側排水孔阻塞', '橋面、橋台、護欄洩水孔泥沙及伸縮縫清理費', '', '1')]
+
+
+def test_merged_quantity_matches_drawing_total(contract):
+    from bridgerepair.core.qty_table import build_repair_qty_rows
+    import random
+    rnd = random.Random(1)
+    for n in range(1, 60):
+        anns = [ann(i, f'No.{i}', '1G1', width=round(rnd.uniform(.1, 2), 2), height=round(rnd.uniform(.1, 2), 2), wrap_left_m=rnd.choice((0, 0, .35)), depth_m=.05) for i in range(1, n + 1)]
+        [row] = m.rows_from_annotations(anns, contract)
+        assert row.qty(0) == build_repair_qty_rows(anns)[0].qty
+        solid = [an.replace(a, unit='m3') for a in anns]
+        [row] = m.rows_from_annotations(solid, Contract())
+        assert row.qty(0) == build_repair_qty_rows(solid)[0].qty
+    [row] = m.rows_from_annotations([ann(i, f'{i}', '1G1', width=.35, height=.35) for i in (1, 2)], contract)
+    assert row.qty(0) == .24 and row.expr == '0.12*2'                   # 圖面每處 0.12，不寫成 0.35*0.35*2＝0.25
+
+
+def test_list_sheet_row_height(contract, tmp_path):
+    from openpyxl import load_workbook
+    from bridgerepair.core.budget import workbooks as wb
+    b = m.BridgeBudget(direct=[m.Row(FIX, '1', '1~4、6~8', 'S1主梁、S1橫隔梁、S3橫隔梁、S2橋面板、S3橋面板、S1橋護欄'), m.Row(FIX, '1', '9', 'S1主梁')])
+    path = wb.export_lists(tmp_path / 'l', m.Project(contract=contract), [('甲橋', b)])
+    ws = next(s for s in load_workbook(path) if s['A2'].value == '橋名：甲橋')
+    assert ws.row_dimensions[5].height > 49 and ws.row_dimensions[6].height is None and wb.read_lists(path)['甲橋'].direct == b.direct
+
+
+def test_units_numbers_and_railing(contract):
+    rows = m.rows_from_annotations([ann(1, '1', '1G1'), ann(2, '2', '1G1', unit='m3', depth_m=.1)], contract)
+    assert [(r.no, r.expr) for r in rows] == [('1', '2*1.5'), ('2', '')]          # 單位不同：分列，不默默少算
+    assert m._no_text(['3', '1', '2', '5', '7', '8', 'x']) == '1~3、5、7、8、x'
+    work = lambda c: duration.work_of(m.BridgeBudget(direct=[m.Row(FIX, '5', '1', c), m.Row(FIX, '2', '2', 'S1主梁')]))  # noqa: E731
+    assert (work('S1、S2橋護欄').railing, work('S1主梁、S1橋護欄').railing) == (5, 0)
 
 
 def test_sync(contract):
@@ -50,9 +83,9 @@ def test_sync(contract):
     b = m.BridgeBudget()
     assert m.sync_drawn(b, []) == '' and m.sync_drawn(b, one) == 'filled' and b.direct == one and m.sync_drawn(b, one) == ''
     b = m.BridgeBudget.from_dict(b.to_dict())
-    assert m.sync_drawn(b, two) == 'filled' and len(b.direct) == 2 and m.sync_drawn(b, []) == ''
+    assert m.sync_drawn(b, two) == 'filled' and b.direct[0].no == '1、2' and m.sync_drawn(b, []) == ''
     b.direct[0].expr = '9'                                  # 自己改過：不覆蓋
-    assert b.drawn[0].expr == '2*1.5' and m.sync_drawn(b, two) == '' and m.sync_drawn(b, one) == 'stale' and b.direct[0].expr == '9'
+    assert b.drawn[0].expr == '2*1.5*2' and m.sync_drawn(b, two) == '' and m.sync_drawn(b, one) == 'stale' and b.direct[0].expr == '9'
     b.direct = []                                           # 帶入後清空：不再自動帶入
     assert m.sync_drawn(b, one) == 'stale' and not b.direct
     old = m.BridgeBudget(direct=[m.Row(FIX, '1')])

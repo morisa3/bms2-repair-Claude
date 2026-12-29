@@ -9,7 +9,7 @@ from ..core.budget.contract import Contract
 from ..core.budget.model import Row, row_amount
 
 _CALC = (('qty', '數量', 62), ('unit', '單位', 42), ('price', '單價', 62), ('amount', '複價', 76), ('item_no', '契約項次', 82))
-DIRECT_COLS = (('no', '編號', 42), ('component', '構件', 150), ('deterioration', '劣化說明', 132), ('item', '維修工法（契約工項）', 0), ('drawing', '標準圖', 58),
+DIRECT_COLS = (('no', '編號', 62), ('component', '構件', 150), ('deterioration', '劣化說明', 132), ('item', '維修工法（契約工項）', 0), ('drawing', '標準圖', 58),
                ('expr', '數量算式', 104), *_CALC)
 ASSUMED_COLS = (('item', '假設工程項目（契約工項）', 0), ('expr', '數量算式', 104), *_CALC)
 _BAD, _BAD_TEXT = QColor('#fee2e2'), QColor('#7f1d1d')
@@ -96,7 +96,7 @@ class RowTable(QTableWidget):
             it.setData(Qt.ItemDataRole.BackgroundRole, _BAD if bad else None)
             it.setData(Qt.ItemDataRole.ForegroundRole, _BAD_TEXT if bad else None)
             tip = ('不在契約工項內，不計價；請從下方清單選擇' if row.item.strip() else '尚未選工項') if bad and key == 'item' else '數量空白、為 0 或算式無法計算' if bad else it.text()
-            it.setToolTip(tip or (it.text() if key in ('component', 'deterioration', 'item', 'expr') else ''))      # 欄位窄時可看全文
+            it.setToolTip(tip or (it.text() if key in ('no', 'component', 'deterioration', 'item', 'expr') else ''))      # 欄位窄時可看全文
 
     def _on_changed(self, it: QTableWidgetItem):
         if self._filling:

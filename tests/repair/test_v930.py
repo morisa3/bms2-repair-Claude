@@ -209,7 +209,7 @@ def test_table_pages_fit_and_keep_all_rows(project):
 def test_rows_from_annotations(project):
     a = lambda i, no, **k: an.DefectAnnotation(id=i, view='plan', x=0, y=0, target_no=no, **{'width': 2, 'height': 1.5, 'repair_type': an.REPAIR_TYPE_REBAR, **k})  # noqa: E731
     rows = m.rows_from_annotations([a('1', 'No.1', component_code='S1'), a('2', 'No.1', component_code='S2'), a('3', 'No.2', method='自訂工法，詳圖ST-3')], project.contract)
-    assert [(r.no, r.component, r.item, r.expr, r.drawing) for r in rows] == [('1', 'S1、S2橋面板', '混凝土剝落(鋼筋裸露)修補', '2*1.5+2*1.5', 'ST-9a'), ('2', '', '自訂工法', '2*1.5', 'ST-3')]
+    assert [(r.no, r.component, r.item, r.expr, r.drawing) for r in rows] == [('1', 'S1、S2橋面板', '混凝土剝落(鋼筋裸露)修補', '2*1.5*2', 'ST-9a'), ('2', '', '自訂工法', '2*1.5', 'ST-3')]
 
 
 def test_dialog(project, tmp_path, monkeypatch):
