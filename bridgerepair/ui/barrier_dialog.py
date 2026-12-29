@@ -60,11 +60,11 @@ class BarrierDialog(QDialog):
         self.table.setRowCount(len(self.rows))
         total, missing = 0, []
         for r, x in enumerate(self.rows):
-            item, amount = self.contract.find(x.item), row_amount(x, 0, self.contract)
+            item, amount = None if x.unit else self.contract.find(x.item), row_amount(x, 0, self.contract)
             total += amount
-            if item is None:
+            if item is None and not x.unit:
                 missing.append(x.item)
-            for c, v in enumerate((x.item, x.expr, f'{x.qty(0):,.2f}', item.unit if item else '', f'{amount:,}' if item else '不在契約內')):
+            for c, v in enumerate((x.item, x.expr, f'{x.qty(0):,.2f}', item.unit if item else x.unit, f'{amount:,}' if item else '' if x.unit else '不在契約內')):
                 it = QTableWidgetItem(v)
                 if c in (2, 4):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

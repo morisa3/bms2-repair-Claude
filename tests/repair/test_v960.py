@@ -27,28 +27,30 @@ def contract():
 
 
 @pytest.mark.parametrize('kind,env,want', [
-    ('TYPE-A', '一般環境', [('SD280W', 284.9), ('210kgf/cm2，第1型', 2.43), ('鋼製模板', 18.5), ('植筋', 100)]),
-    ('TYPE-A', '海洋鹽害環境', [('SD280W', 284.9), ('280kgf/cm2，第2型', 2.43), ('鋼製模板', 18.5), ('植筋', 100), ('鍍鋅', 284.9)]),
-    ('TYPE-B', '一般環境', [('SD280W', 255.6), ('210kgf/cm2，第1型', 2.4), ('普通模板', 18.7), ('植筋', 100)]),
-    ('TYPE-B', '海洋鹽害環境', [('SD280W', 255.6), ('280kgf/cm2，第2型', 2.4), ('普通模板', 18.7), ('植筋', 100), ('鍍鋅', 255.6)])])
+    ('TYPE-A', '一般環境', [('植筋', 100), ('SD280W', 284.9), ('210kgf/cm2，第1型', 2.43), ('鋼製模板', 18.5)]),
+    ('TYPE-A', '海洋鹽害環境', [('植筋', 100), ('SD280W', 284.9), ('鍍鋅', 284.9), ('280kgf/cm2，第2型', 2.43), ('鋼製模板', 18.5)]),
+    ('TYPE-B', '一般環境', [('植筋', 100), ('SD280W', 255.6), ('210kgf/cm2，第1型', 2.4), ('普通模板', 18.7)]),
+    ('TYPE-B', '海洋鹽害環境', [('植筋', 100), ('SD280W', 255.6), ('鍍鋅', 255.6), ('280kgf/cm2，第2型', 2.4), ('普通模板', 18.7)])])
 def test_barrier_table_per_metre(contract, kind, env, want):
     rows = barrier.rows(contract, kind, env, '10', no='1', component='橋護欄')
+    head = rows.pop(0)
+    assert (head.item, head.expr, head.unit, head.no, head.drawing, head.component) == (f'紐澤西式護欄({kind})施作', '10', 'M', '1', 'ST-1', '橋護欄')
     assert len(rows) == len(want) and all(n in r.item and r.qty(0) == q for r, (n, q) in zip(rows, want))
-    assert (rows[0].no, rows[0].drawing, rows[1].no) == ('1', 'ST-1', '') and all(contract.find(r.item) for r in rows)
+    assert not any(r.no or r.drawing or r.unit for r in rows) and all(contract.find(r.item) for r in rows)
 
 
 def test_barrier_length_expression_drain_and_missing_item(contract):
     rows = barrier.rows(contract, 'TYPE-A', barrier.GENERAL, '7.2*2', drain=True)
-    assert rows[3].expr == '10*(7.2*2)' and rows[3].qty(0) == 144 and rows[-1].qty(0) == 4
-    assert barrier.rows(Contract(), 'TYPE-B', barrier.GENERAL, 5)[3].item == '16φ鋼筋植筋'
+    assert rows[1].expr == '10*(7.2*2)' and rows[1].qty(0) == 144 and rows[-1].qty(0) == 4
+    assert barrier.rows(Contract(), 'TYPE-B', barrier.GENERAL, 5)[1].item == '16φ鋼筋植筋'
 
 
 def test_annotation_expands_barrier_and_estimates_length(contract):
     a = lambda i, method, unit: an.DefectAnnotation(id=i, view='plan', x=0, y=0, target_no=f'No.{i}', width=.5, height=14.4, repair_type=an.REPAIR_TYPE_OTHER, method=method, unit=unit)  # noqa: E731
     rows = m.rows_from_annotations([a('1', '紐澤西式護欄(TYPE-B)重作，詳圖ST-1', 'm'), a('2', '紐澤西護欄重作+金屬橋欄杆，鋼管(單管)加高', 'm'), a('3', '金屬橋欄杆，鋼管(單管)加高', 'm')],
                                    contract, barrier.MARINE)
-    assert [r.no for r in rows if r.no] == ['1', '2', '3'] and len(rows) == 5 + 6 + 1
-    assert rows[0].expr == '25.56*14.4' and rows[5].expr == '28.49*14.4' and '單管' in rows[10].item and rows[10].expr == '14.4'
+    assert [r.no for r in rows if r.no] == ['1', '2', '3'] and len(rows) == 6 + 7 + 1
+    assert rows[2].expr == '25.56*14.4' and rows[8].expr == '28.49*14.4' and '單管' in rows[12].item and rows[12].expr == '14.4'
     assert duration.work_of(m.BridgeBudget(direct=rows, work={'barrier': 3})).barrier == pytest.approx(43.2)
     assert [barrier.kind_of(t) for t in ('既有護欄整修，改建成紐澤西護欄(TYPE-A)', '紐澤西護欄，活動式', '金屬護欄損傷修復(更換)', '橋面、橋台、護欄洩水孔泥沙清理')] == ['TYPE-A', '', '', '']
 
@@ -103,5 +105,5 @@ def test_panel(contract, tmp_path, monkeypatch):
     assert '工程不同' in asked[0] and '保留目前設定' in asked[0]
     monkeypatch.setattr(bp.BarrierDialog, 'exec', lambda self: self.length.setText('10') or 1)
     panel.add_barrier()
-    assert panel.budget.direct[-4].expr == '28.49*10' and panel.budget.direct[-4].component == '橋護欄'
+    assert panel.budget.direct[-4].expr == '10*10' and panel.budget.direct[-5].component == '橋護欄'
     assert app is not None

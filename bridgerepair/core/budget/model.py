@@ -68,13 +68,14 @@ def evaluate(text, days: float = 0) -> float | None:
 # ------------------------------------------------------------ 資料
 @dataclass
 class Row:
-    """一列工項；編號、構件、劣化說明空白＝延續上一列的缺失。"""
+    """一列工項；編號、構件、劣化說明空白＝延續上一列的缺失。unit 有填＝拆項工法的標題列：只寫工法、數量與單位，不計價。"""
     item: str = ''
     expr: str = ''
     no: str = ''
     component: str = ''
     deterioration: str = ''
     drawing: str = ''
+    unit: str = ''
 
     def qty(self, days: float) -> float | None:
         v = evaluate(self.expr, days)
@@ -108,7 +109,7 @@ class BridgeBudget:
         return all(r.empty for r in (*self.direct, *self.assumed))
 
     def rows(self) -> list[Row]:
-        return [r for r in (*self.direct, *self.assumed) if r.item.strip()]
+        return [r for r in (*self.direct, *self.assumed) if r.item.strip() and not r.unit]
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -230,7 +231,7 @@ def save_bridge(folder: Path | str, budget: BridgeBudget) -> Path:
 # ------------------------------------------------------------ 計算
 def row_amount(row: Row, days: float, contract: Contract) -> int:
     """單列複價＝數量（2 位小數）×契約單價，四捨五入到元；沒有對應工項或數量時為 0。"""
-    item, qty = contract.find(row.item), row.qty(days)
+    item, qty = None if row.unit else contract.find(row.item), row.qty(days)
     return int(round_half(qty * item.price)) if item is not None and qty is not None else 0
 
 
@@ -243,11 +244,11 @@ def bridge_issues(b: BridgeBudget, contract: Contract) -> list[str]:
     out = []
     for title, rows in (('維修工項', b.direct), ('假設工程', b.assumed)):
         for i, r in enumerate(rows, 1):
-            if r.empty:
+            if r.empty or r.unit and r.qty(b.days):
                 continue
             if not r.item.strip():
                 out.append(f'{title}第 {i} 列沒有選工項')
-            elif contract.find(r.item) is None:
+            elif contract.find(r.item) is None and not r.unit:
                 out.append(f'{title}第 {i} 列「{r.item}」不在契約工項內，不計價')
             elif r.qty(b.days) is None:
                 out.append(f'{title}第 {i} 列「{r.item}」數量空白或算式無法計算')
@@ -384,7 +385,7 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
     """圖面標註 → 維修工項列：同一維修工法合併成一列（編號與構件併列、數量加總後才取小數），依最小編號排序。
 
     同工法但計價單位不同時分列。契約單位與標註單位不同（例如以座計價）時數量留白；契約沒有的工法照寫原文字，由表格標紅提醒。
-    紐澤西護欄重作以長度計時，依 ST-1 數量表展開。
+    紐澤西護欄重作以長度計時，第一列寫工法與長度（不計價），下方依 ST-1 數量表列出工項。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
     from ..qty_table import clean_method_label
@@ -403,7 +404,7 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
         r = Row(item.name if item is not None else clean_method_label(method), expr, _no_text(number(a) for a in found), components.label([p for a in found for p in components.places(a)]),
                 '、'.join(dict.fromkeys(re.sub(r'\s+', '', a.texts()[0]) for a in found)), m[1] if m else '')
         if barrier.kind_of(method) and unit == 'M':
-            rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration)
+            rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration, title=re.sub(r'(?i)tpye', 'Type', clean_method_label(method)))
             if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:
                 rows.append(Row(extra.name, expr))
         else:

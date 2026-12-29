@@ -75,7 +75,41 @@ def test_barrier_wording(contract):
     assert [barrier.kind_of(t) for t in ('紐澤西式護欄(Tpye-B)施作，詳圖ST-1', '紐澤西式護欄(Type-A)施作', '紐澤西護欄 B型 新作', '活動式紐澤西護欄施作', '護欄(Type-B)修補')] == ['TYPE-B', 'TYPE-A', 'TYPE-B', '', '']
     a = [ann(i, 'No.2', 'S1-L護欄', width=.3, height=28, repair_type=an.REPAIR_TYPE_OTHER, method='紐澤西式護欄(Tpye-B)施作，詳圖ST-1') for i in (1, 2)]
     rows = m.rows_from_annotations(a, contract, barrier.MARINE)
-    assert len(rows) == 5 and rows[0].expr == '25.56*(28*2)' and rows[0].qty(0) == 1431.36
+    assert len(rows) == 6 and rows[2].expr == '25.56*(28*2)' and rows[2].qty(0) == 1431.36
+    assert (rows[0].item, rows[0].qty(0), rows[0].unit, rows[0].drawing) == ('紐澤西式護欄(Type-B)施作', 56, 'M', 'ST-1')
+
+
+def test_heading_row(contract, tmp_path):
+    from openpyxl import load_workbook
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from bridgerepair.core.budget import drawing
+    from bridgerepair.core.budget import workbooks as wb
+    from bridgerepair.ui.budget_tables import DIRECT_COLS, RowTable
+    p, head = m.Project(contract=contract), m.Row('紐澤西式護欄(Type-B)施作', '28*2', '1', 'S1橋護欄', '高度不足', 'ST-1', 'M')
+    b = m.BridgeBudget(direct=[head, m.Row(FIX, '2')])
+    assert m.bridge_issues(b, contract) == [] and m.bridge_totals(b, contract) == (2000, 0) and [r.item for r in b.rows()] == [FIX]
+    assert m.BridgeBudget.from_dict(b.to_dict()).direct == b.direct
+    line = drawing.list_table('甲橋', b, p).lines[1].cells
+    assert line[5:] == ['M', '56.0', '', '', '']
+    path = wb.export_lists(tmp_path / 'l', p, [('甲橋', b)])
+    ws = next(s for s in load_workbook(path) if s['A2'].value == '橋名：甲橋')
+    assert [ws[f'{c}5'].value for c in 'DFGHIJ'] == ['紐澤西式護欄(Type-B)施作', 'M', '=ROUND(28*2,2)', None, None, None] and wb.read_lists(path)['甲橋'].direct == b.direct
+
+    t = RowTable(DIRECT_COLS)
+    t.load(b.direct, 0, contract)
+    show = lambda r: [t.item(r, t.keys.index(k)).text() for k in ('qty', 'unit', 'price', 'amount', 'item_no')]  # noqa: E731
+    assert show(0) == ['56.00', 'M', '', '', ''] and 'M2' == show(1)[1]
+    t.setCurrentCell(0, 0)
+    t.add_item(FIX)                                         # 標題列不被取代，工項插在下方
+    assert b.direct[0] is head and b.direct[1].item == FIX and len(b.direct) == 3
+    t.item(1, t.keys.index('item')).setText('自訂工法')
+    assert m.bridge_issues(b, contract)
+    t.item(1, t.keys.index('unit')).setText('處')
+    t.item(1, t.keys.index('expr')).setText('1')
+    assert b.direct[1].unit == '處' and not m.bridge_issues(b, contract)
+    t.item(1, t.keys.index('item')).setText(FIX)
+    assert b.direct[1].unit == '' and show(1)[1] == 'M2' and app is not None
 
 
 def test_units_numbers_and_railing(contract):

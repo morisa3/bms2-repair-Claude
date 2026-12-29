@@ -67,6 +67,8 @@ def work_of(b: BridgeBudget) -> Work:
     for r in b.direct:
         if r.component.strip() or r.no.strip():
             where, draw = r.component, r.drawing.strip()
+        if r.unit:                                  # 拆項工法的標題列，數量由下方工項計
+            continue
         k, q = name_key(r.item), r.qty(b.days) or 0
         if '鋼筋裸露' in k and '修補' in k:
             if where and all('護欄' in t for t in re.split('、', where) if not re.fullmatch(r'S\d+(~S\d+)?', t)):     # 和其他構件併列時算在下構

@@ -78,9 +78,10 @@ class RowTable(QTableWidget):
         self._filling = False
 
     def _paint(self, r: int):
-        row, item = self._rows[r], self._contract.find(self._rows[r].item)
+        row = self._rows[r]
+        item = None if row.unit else self._contract.find(row.item)
         q = row.qty(self._days)
-        calc = {'qty': '' if q is None else f'{q:,.2f}', 'unit': item.unit if item else '', 'price': f'{item.price:,}' if item else '',
+        calc = {'qty': '' if q is None else f'{q:,.2f}', 'unit': item.unit if item else row.unit, 'price': f'{item.price:,}' if item else '',
                 'amount': f'{row_amount(row, self._days, self._contract):,}' if item and q is not None else '', 'item_no': item.no if item else ''}
         for c, key in enumerate(self.keys):
             it = self.item(r, c)
@@ -91,11 +92,13 @@ class RowTable(QTableWidget):
                     it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 if key in ('qty', 'price', 'amount'):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if key == 'unit':                                   # 契約沒有的工法可自填單位，成為不計價的標題列
+                it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | (Qt.ItemFlag.ItemIsEditable if item is None and row.item.strip() and 'component' in self.keys else Qt.ItemFlag.NoItemFlags))
             it.setText(calc[key] if key in calc else getattr(row, key))
-            bad = not row.empty and (key == 'item' and item is None or key == 'expr' and not q)
+            bad = not row.empty and (key == 'item' and item is None and not row.unit or key == 'expr' and not q)
             it.setData(Qt.ItemDataRole.BackgroundRole, _BAD if bad else None)
             it.setData(Qt.ItemDataRole.ForegroundRole, _BAD_TEXT if bad else None)
-            tip = ('不在契約工項內，不計價；請從下方清單選擇' if row.item.strip() else '尚未選工項') if bad and key == 'item' else '數量空白、為 0 或算式無法計算' if bad else it.text()
+            tip = ('不在契約工項內，不計價；請從下方清單選擇，或填寫單位當作標題列，工項列在下方' if row.item.strip() else '尚未選工項') if bad and key == 'item' else '數量空白、為 0 或算式無法計算' if bad else it.text()
             it.setToolTip(tip or (it.text() if key in ('no', 'component', 'deterioration', 'item', 'expr') else ''))      # 欄位窄時可看全文
 
     def _on_changed(self, it: QTableWidgetItem):
@@ -104,6 +107,8 @@ class RowTable(QTableWidget):
         key = self.keys[it.column()]
         if key in Row.__dataclass_fields__ and getattr(self._rows[it.row()], key) != it.text().strip():
             setattr(self._rows[it.row()], key, it.text().strip())
+            if key == 'item' and self._contract.find(it.text()) is not None:
+                self._rows[it.row()].unit = ''
             self._filling = True
             self._paint(it.row())
             self._filling = False
@@ -123,7 +128,7 @@ class RowTable(QTableWidget):
     def add_item(self, name: str):
         """目前列還沒選工項、或工項不在契約內時填入該列，否則在下方插入一列。"""
         r = self.currentRow()
-        if 0 <= r < len(self._rows) and self._contract.find(self._rows[r].item) is None:
+        if 0 <= r < len(self._rows) and not self._rows[r].unit and self._contract.find(self._rows[r].item) is None:
             self._rows[r].item = name
         else:
             r = r + 1 if 0 <= r < len(self._rows) else len(self._rows)

@@ -398,6 +398,9 @@ def _list_sheet(book: Book, ws, p: Project, name: str, b: BridgeBudget, last: in
         if n > 1:                                               # 合併的編號、構件較長：列高依行數放大
             ws.row_dimensions[r].height = 16.5 * n + 2
         item_row(r, x, 'D')
+        if x.unit:                                              # 拆項工法的標題列：只有數量與單位
+            for col in 'FHIJ':
+                book.put(ws, f'{col}{r}', x.unit if col == 'F' else None, h='center', box=GRID)
     # 只加總資料列；從分類標題列起算，沒有工項或在最前、最後插入列時公式仍正確
     band(r_sub1, '小計', 'center', f'=SUM(I4:I{r_sub1 - 1})', sum(row_amount(x, b.days, c) for x in direct))
     band(r_sub1 + 1, ' 二、假設工程')
@@ -509,6 +512,9 @@ def _read_list(ws, val) -> tuple[str, BridgeBudget] | None:
             row = Row(item, _read_expr(ws[f'G{r}'].value, val[f'G{r}'].value, days_row))
             if part is b.direct:
                 row.no, row.component, row.deterioration, row.drawing = get('A'), get('B'), get('C'), get('E')
+                typed = ws[f'F{r}'].value
+                if row.expr and isinstance(typed, str) and not typed.startswith('=') and not get('H') and not get('J') and get('I') in ('', '0'):
+                    row.unit = typed.strip()                    # 只有單位、沒有單價與項次＝拆項工法的標題列
             if not row.empty:
                 part.append(row)
     return (name, b) if name and (b.direct or b.assumed) else None

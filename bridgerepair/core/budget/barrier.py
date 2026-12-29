@@ -30,10 +30,11 @@ def parts(kind: str, env: str) -> list[Part]:
     steel, conc, form = PER_M[kind]
     sea = env == MARINE
     strength, cement = ('280', '第2型') if sea else ('210', '第1型')
-    out = [Part('鋼筋（13φ＋16φ）', steel, 'KG', ('鋼筋，', 'SD280')), Part(f'{strength}kgf/cm² 結構用混凝土', conc, 'M3', ('結構用混凝土', f'{strength}kgf', cement)),
-           Part('鋼製模板', form, 'M2', ('鋼製模板',)) if kind == 'TYPE-A' else Part('普通模板，一般工程用', form, 'M2', ('普通模板', '一般工程')),
-           Part('16φ鋼筋植筋', HOLES, '孔', ('鋼筋，', '植筋'))]
-    return out + ([Part('鋼料熱浸鍍鋅', steel, 'KG', ('鋼料', '鍍鋅'))] if sea else [])
+    out = [Part('16φ鋼筋植筋', HOLES, '孔', ('鋼筋，', '植筋')), Part('鋼筋（13φ＋16φ）', steel, 'KG', ('鋼筋，', 'SD280'))]
+    if sea:
+        out.append(Part('鋼料熱浸鍍鋅', steel, 'KG', ('鋼料', '鍍鋅')))
+    return out + [Part(f'{strength}kgf/cm² 結構用混凝土', conc, 'M3', ('結構用混凝土', f'{strength}kgf', cement)),
+                  Part('鋼製模板', form, 'M2', ('鋼製模板',)) if kind == 'TYPE-A' else Part('普通模板，一般工程用', form, 'M2', ('普通模板', '一般工程'))]
 
 
 def _find(contract: Contract, words) -> Item | None:
@@ -46,17 +47,16 @@ def _times(per_m: float, length: str) -> str:
     return f'{per_m:g}*{length if re.fullmatch(r"[0-9.]+", length) else f"({length})"}'
 
 
-def rows(contract: Contract, kind: str, env: str, length, *, no='', component='', deterioration='', drain=False) -> list[Row]:
-    """length＝公尺數或算式。契約沒有的工項照列名稱，由表格標紅提醒。"""
+def rows(contract: Contract, kind: str, env: str, length, *, no='', component='', deterioration='', drain=False, title='') -> list[Row]:
+    """第一列為工法名稱與長度（單價、複價、項次留空），以下為工項。length＝公尺數或算式。契約沒有的工項照列名稱，由表格標紅提醒。"""
     length = normal_expr(length)
-    out = []
+    out = [Row(title or f'紐澤西式護欄({kind})施作', length, no, component, deterioration, DRAWING, 'M')]
     for p in parts(kind, env):
         item = _find(contract, p.words)
         out.append(Row(item.name if item is not None else p.label, _times(p.per_m, length)))
     if drain:
         item, v = _find(contract, ('排水孔', '不銹鋼')), evaluate(length) or 0
         out.append(Row(item.name if item is not None else '不銹鋼排水孔', str(math.ceil(round(v / DRAIN_STEP, 6)))))
-    out[0].no, out[0].component, out[0].deterioration, out[0].drawing = no, component, deterioration, DRAWING
     return out
 
 

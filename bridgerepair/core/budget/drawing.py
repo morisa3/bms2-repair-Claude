@@ -53,8 +53,8 @@ def list_table(name: str, b: BridgeBudget, project: Project) -> ListTable:
     t, sums = ListTable(name, b.place, clear, note), []
 
     def tail(x):
-        i, q = c.find(x.item), x.qty(b.days)
-        return [i.unit if i else '', _qty(q), f'{i.price:,}' if i else '', f'{row_amount(x, b.days, c):,}' if i and q is not None else '', i.no if i else '']
+        i, q = None if x.unit else c.find(x.item), x.qty(b.days)
+        return [i.unit if i else x.unit, _qty(q), f'{i.price:,}' if i else '', f'{row_amount(x, b.days, c):,}' if i and q is not None else '', i.no if i else '']
 
     for title, rows, kind in (('一、維修工項', b.direct, 'item'), ('二、假設工程', b.assumed, 'assumed')):
         t.lines.append(Line('section', [title]))
