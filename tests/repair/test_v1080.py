@@ -41,10 +41,10 @@ def test_elevation_openings_equal_and_posts_even():
     assert low[1] - 0.25 == pytest.approx(top[1] - low[3])                   # 上下開口等高
     assert e.posts[0][0] == 0 and e.posts[-1][2] == pytest.approx(10.0)
     gaps = [b[0] - a[0] for a, b in zip(e.posts, e.posts[1:])]
-    assert max(gaps) == pytest.approx(min(gaps)) and not e.issues
+    assert max(gaps) == pytest.approx(min(gaps))
     assert rail.elevation(_d('基座=0；立柱數=5；立柱寬=30；橫柱高=20'), 0.85, 10.0).base is None
     crowded = rail.elevation(_d('基座=80；立柱數=60；立柱寬=30；橫柱高=40'), 0.85, 10.0)
-    assert len(crowded.issues) == 3 and crowded.rails[0][1] > crowded.base[3] and crowded.posts[0][2] < crowded.posts[1][0]
+    assert crowded.rails[0][1] > crowded.base[3] and crowded.posts[0][2] < crowded.posts[1][0]
 
 
 def _inside(seg, r):
@@ -101,7 +101,7 @@ def test_full_bridge_side_view_draws_each_span(monkeypatch):
     c.set_models(sec, compute_deck_plan_model(sec, None, span_index=1, span_count=1, span_lengths=[20.0]))
     c.set_full_bridge_spans([10.0, 10.0])
     seen, orig = [], rail.elevation
-    monkeypatch.setattr(rail, 'elevation', lambda d, h, n, i=1: seen.append((i, round(n, 1))) or orig(d, h, n, i))
+    monkeypatch.setattr(rail, 'elevation', lambda d, h, n, i=1, inner=False: seen.append((i, round(n, 1))) or orig(d, h, n, i, inner))
     img = QImage(900, 480, QImage.Format.Format_RGB32)
     p = QPainter(img)
     c.render_to(p, QRect(0, 0, 900, 480))

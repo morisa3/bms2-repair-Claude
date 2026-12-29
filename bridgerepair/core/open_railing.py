@@ -6,13 +6,15 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-FIELDS = ('基座', '立柱數', '立柱寬', '橫柱高', '凸出', '前後', '偏心', '橋名柱')
+FIELDS = ('基座', '立柱數', '立柱寬', '橫柱高', '凸出', '前後', '內側前後', '偏心', '橋名柱')
 REQUIRED = FIELDS[:4]
 POST_FRONT, RAIL_FRONT = FRONTS = ('立柱在前', '橫柱在前')
+SAME = '同外側'
 OUT, MID, IN = OFFSETS = ('靠外', '置中', '靠內')
 MAX_POSTS = 200
+DEFAULT_HEIGHT_M = 0.85
 _WIDE = str.maketrans('０１２３４５６７８９．／，；＝×＊、：', '0123456789./,;=xx,=')
 
 Rect = tuple[float, float, float, float]          # (x0, y0, x1, y1)，y 由橋面起算
@@ -27,7 +29,8 @@ class OpenRailing:
     top: float                      # 上橫柱高
     low: float                      # 下橫柱高
     rise: float = 0.0               # 立柱高出上橫柱頂
-    rail_front: bool = False        # 橫柱一路通過，立柱被遮住
+    rail_front: bool = False        # 從橋外側看，橫柱一路通過、立柱被遮住
+    inner_rail_front: bool = False  # 從車道側看
     offset: str = MID
     name_w: float = 0.0             # 橋名柱（全橋兩端、橋長以外）
     name_h: float = 0.0
@@ -79,7 +82,7 @@ def parse(text) -> tuple[OpenRailing | None, list[str]]:
     if bad:
         return None, bad
     return OpenRailing(base[0] / 100, tuple(int(n) for n in posts), width[0] / 100, rails[0] / 100, rails[-1] / 100, rise[0] / 100,
-                       f.get('前後') == RAIL_FRONT, f.get('偏心') if f.get('偏心') in OFFSETS else MID,
+                       f.get('前後') == RAIL_FRONT, (f.get('內側前後') if f.get('內側前後') in FRONTS else f.get('前後')) == RAIL_FRONT, f.get('偏心') if f.get('偏心') in OFFSETS else MID,
                        *((name[0] / 100, name[1] / 100) if min(name) > 0 else (0.0, 0.0))), []
 
 
@@ -90,7 +93,6 @@ class Elevation:
     rails: list[Rect]                           # 下、上
     posts: list[Rect]
     rail_front: bool
-    issues: list[str] = field(default_factory=list)
 
     @property
     def layers(self) -> list[tuple[str, Rect]]:
@@ -126,30 +128,50 @@ class Elevation:
         return out
 
 
-def _levels(d: OpenRailing, height: float) -> tuple[float, tuple[float, float], tuple[float, float], list[str]]:
-    """(基座高, 下橫柱上下緣, 上橫柱上下緣, 問題)；下橫柱放在中間，使上下兩個開口等高。"""
-    issues, base, top, low = [], d.base, d.top, d.low
-    if base > height * 0.6:
-        base = height * 0.6
-        issues.append(f'基座高超過護欄高度的六成，暫以 {base * 100:.0f} cm 繪製')
-    room = height - base
-    if top + low > room * 0.9:
-        f = room * 0.9 / (top + low)
-        top, low = top * f, low * f
-        issues.append(f'基座與橫柱合計超過護欄高度 {height * 100:.0f} cm，橫柱已縮小繪製，請確認尺寸')
-    gap = (room - top - low) / 2
-    return base, (base + gap, base + gap + low), (height - top, height), issues
+MIN_OPENING_M = 0.05
+MAX_RISE_M = 0.30
 
 
-def elevation(d: OpenRailing, height: float, length: float, span_index: int = 1) -> Elevation:
-    base, low, top, issues = _levels(d, height)
+def conflicts(d: OpenRailing, height: float, spans: list[tuple[int, float]] = ()) -> list[str]:
+    """尺寸互相衝突之處；height 為 0 表示沒填護欄高度，spans＝[(跨號, 護欄長)]。"""
+    def cm(v: float) -> str:
+        return f'{v * 100:.1f}'.rstrip('0').rstrip('.')
+    out, h, parts = [], height or DEFAULT_HEIGHT_M, d.base + d.low + d.top
+    if height <= 0:
+        out.append(f'護欄高度未填，暫以 {cm(h)} cm 繪製')
+    names = f'{f"基座 {cm(d.base)}＋" if d.base > 0 else ""}下橫柱 {cm(d.low)}＋上橫柱 {cm(d.top)}＝{cm(parts)} cm'
+    if parts >= h - 1e-6:
+        out.append(f'{names}，已達護欄高度 {cm(h)} cm，沒有開口；圖面先縮小繪製')
+    elif (h - parts) / 2 < MIN_OPENING_M - 1e-6:
+        out.append(f'{names}，護欄高度 {cm(h)} cm，上下開口各只剩 {cm((h - parts) / 2)} cm')
+    if d.rise > MAX_RISE_M + 1e-6:
+        out.append(f'立柱凸出 {cm(d.rise)} cm 偏大；護欄高度量到上橫柱頂，立柱凸出只填高出的部分')
+    if d.name_w > 0 and d.name_h < h - 1e-6:
+        out.append(f'橋名柱高 {cm(d.name_h)} cm 低於護欄高度 {cm(h)} cm')
+    for i, length in spans:
+        if d.posts_of(i) * d.post_w >= length - 1e-6:
+            out.append(f'第 {i} 跨 {d.posts_of(i)} 支立柱合計 {cm(d.posts_of(i) * d.post_w)} cm，超過護欄長度 {cm(length)} cm；圖面先縮窄繪製')
+    return out
+
+
+def _levels(d: OpenRailing, height: float) -> tuple[float, tuple[float, float], tuple[float, float]]:
+    """(基座高, 下橫柱上下緣, 上橫柱上下緣)；下橫柱放在中間，使上下兩個開口等高。放不下時同比例縮小（見 conflicts）。"""
+    parts = d.base + d.top + d.low
+    f = 1.0 if parts < height - 1e-6 else height * 0.9 / parts
+    base, top, low = d.base * f, d.top * f, d.low * f
+    gap = (height - base - top - low) / 2
+    return base, (base + gap, base + gap + low), (height - top, height)
+
+
+def elevation(d: OpenRailing, height: float, length: float, span_index: int = 1, inner: bool = False) -> Elevation:
+    """inner：從車道側看（內側視圖）。"""
+    base, low, top = _levels(d, height)
     n, w = d.posts_of(span_index), d.post_w
-    if n * w > length * 0.9:
+    if n * w >= length - 1e-6:
         w = length * 0.9 / n
-        issues.append(f'{n} 支立柱超過護欄長度，立柱已縮窄繪製，請確認數量與寬度')
     xs = [(length - w) / 2] if n == 1 else [(length - w) * i / (n - 1) for i in range(n)]
     return Elevation((0.0, 0.0, length, base) if base > 0 else None, [(0.0, low[0], length, low[1]), (0.0, top[0], length, top[1])],
-                     [(x, base, x + w, height + d.rise) for x in xs], d.rail_front, issues)
+                     [(x, base, x + w, height + d.rise) for x in xs], d.inner_rail_front if inner else d.rail_front)
 
 
 def top_extra(d: OpenRailing | None, height: float) -> float:
@@ -162,9 +184,15 @@ def section_parts(d: OpenRailing, width: float, height: float) -> list[tuple[str
 
     有基座時立柱、橫柱厚度取護欄寬的 78%、66%；沒有基座時立柱就是護欄寬。
     """
-    base, low, top, _issues = _levels(d, height)
+    base, low, top = _levels(d, height)
     pw, rw = (width * 0.78, width * 0.66) if base > 0 else (width, width * 0.85)
-    px = {OUT: 0.0, MID: (width - pw) / 2, IN: width - pw}[d.offset]
-    rx = px if d.rail_front else px + (pw - rw) / 2
+    x0 = {OUT: 0.0, MID: (width - pw) / 2, IN: width - pw}[d.offset]
+    px, rx = x0, x0 + (pw - rw) / 2
+    if d.rail_front and d.inner_rail_front:             # 兩側都是橫柱在前：橫柱比立柱厚
+        px, rx, pw, rw = rx, px, rw, pw
+    elif d.rail_front:
+        rx = px
+    elif d.inner_rail_front:
+        rx = px + pw - rw
     return ([('base', (0.0, 0.0, width, base))] if base > 0 else []) + [('post', (px, base, px + pw, height + d.rise))] + [
         ('rail', (rx, y0, rx + rw, y1)) for y0, y1 in (low, top)]

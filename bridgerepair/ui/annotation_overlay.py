@@ -42,6 +42,7 @@ from ..core.annotations import (
     side_ann_tag,
     side_group_match,
     side_out_group,
+    RAIL_INNER,
     side_note_on_plan,
     side_notes_for_plan,
     snap_val,
@@ -612,7 +613,8 @@ class InteractiveAnnotationOverlay(QObject):
 
     def visible_extension_lines(self) -> list[ExtensionLine]:
         if self._view_kind in (VIEW_PLAN, 'plan_upper', 'side_left', 'side_right'):
-            return [ln for ln in self._ext_lines if ln.view == self._view_kind and ln.span_index == self._span_index]
+            grp = RAIL_INNER if self._group_filter == RAIL_INNER else ''
+            return [ln for ln in self._ext_lines if ln.view == self._view_kind and ln.span_index == self._span_index and ln.group == grp]
         if self._view_kind in PIER_VIEWS:
             return [ln for ln in self._ext_lines if ln.view == self._view_kind and on_pier(ln, self._span_index, self.pier_count)]
         return [ln for ln in self._ext_lines if ln.view == self._view_kind]

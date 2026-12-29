@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field, replace
 
 from .annotations import (
-    VIEW_PLAN, VIEW_SECTION, VIEW_SIDE_LEFT, DefectAnnotation, callout_group_key, is_girder_group, is_section_abut_group,
+    VIEW_PLAN, VIEW_SECTION, VIEW_SIDE_LEFT, DefectAnnotation, callout_group_key, is_girder_group, is_rail_inner, is_section_abut_group,
     plan_group_parts, plan_part_of, side_group_match, side_note_on_plan,
 )
 from .sheet_layout import (
@@ -45,7 +45,7 @@ def _home(a: DefectAnnotation, span_count: int) -> tuple[str, int]:
 def _fits(item: DrawingItem, a: DefectAnnotation, parts) -> bool:
     """同種類、同跨的圖面是否會寫到這筆缺失（不考慮是否已畫在其他分組圖面）。"""
     if not item.out_group or item.kind == BLOCK_SECTION_ABUT:
-        return True
+        return not is_rail_inner(a)           # 護欄內側只畫在護欄內側視圖
     if item.kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
         return side_group_match(a, item.out_group)
     return a.output_group == item.out_group or (a.view == VIEW_PLAN and plan_part_of(a, parts) in plan_group_parts(item.out_group))

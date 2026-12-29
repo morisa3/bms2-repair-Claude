@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.annotations import (
-    PIER_FACES, PIER_VIEWS, PLAN_VIEWS, is_section_abut_group, plan_part_of, side_out_group, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    PIER_FACES, PIER_VIEWS, PLAN_VIEWS, RAIL_INNER, is_rail_inner, is_section_abut_group, plan_part_of, side_out_group, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     BUILTIN_REPAIR_TYPES, REPAIR_TYPE_REBAR, DefectAnnotation, menu_repair_types, short_name, ExtensionLine, auto_merge_same_defects, callout_group_key,
     PART_BOTTOM_SLAB, detect_plan_component, detect_upper_component, extract_rebar_targets, refresh_abut_group, merge_annotations_leader, mirror_annotation,
     next_annotation_id, next_extension_line_id, next_target_no, normalize_repair_type, number_conflicts, number_peers, number_targets, shares_callout, side_note_on_plan, summary_text, synced_output_group, unit_of, unmerge_annotations_leader,
@@ -313,8 +313,13 @@ class AnnotationActionsMixin:
             return self.pier_canvas.overlay.visible_extension_lines()
         si = self.current_span_index()
         if v in (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
-            return [ln for ln in self._extension_lines if ln.view == v and ln.span_index == si]
+            grp = self._ext_line_group()
+            return [ln for ln in self._extension_lines if ln.view == v and ln.span_index == si and ln.group == grp]
         return [ln for ln in self._extension_lines if ln.view == v]
+
+    def _ext_line_group(self) -> str:
+        """目前圖面的延伸線段歸屬；護欄內側視圖與橋跨側視圖分開。"""
+        return RAIL_INNER if self._current_view_kind() in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and self._side_girder_code() == RAIL_INNER else ''
 
     def _populate_ext_line_menu(self):
         self._ann_ext_menu.clear()
@@ -368,6 +373,7 @@ class AnnotationActionsMixin:
             y2=round(float(y2), 2),
             label=label,
             dashed=dashed,
+            group=self._ext_line_group(),
         )
         self._extension_lines.append(ln)
         self._sync_overlays()
@@ -389,6 +395,7 @@ class AnnotationActionsMixin:
                 span_index=si,
                 x1=x1, y1=y1, x2=x2, y2=y2,
                 dashed=True,
+                group=self._ext_line_group(),
             )
             self._extension_lines.append(ln)
             added.append(ln)
@@ -504,7 +511,7 @@ class AnnotationActionsMixin:
         ann = next((a for a in self._annotations if a.id == ann_id), None)
         if ann is None:
             return
-        from .section_diagram import TAB_GIRDER_SIDE, TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
+        from .section_diagram import INNER_MODE, TAB_GIRDER_SIDE, TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
 
         def pick(box, value):
             i = box.findData(value)
@@ -532,7 +539,11 @@ class AnnotationActionsMixin:
                 side, gc = ('right' if v == VIEW_SIDE_RIGHT else 'left'), side_out_group(ann)
                 codes = [g.code for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)]
                 outer = codes[-1 if side == 'right' else 0] if codes else ''
-                if self.girder_only_box.findData(gc) >= 0 and gc != outer:
+                if is_rail_inner(ann):
+                    self.show_tab(TAB_SIDE)
+                    if self.side_view_box.currentData() not in ('in_both', INNER_MODE[side]):
+                        pick(self.side_view_box, INNER_MODE[side])
+                elif self.girder_only_box.findData(gc) >= 0 and gc != outer:
                     self.show_tab(TAB_GIRDER_SIDE)
                     pick(self.girder_only_box, gc)
                     if self.girder_view_box.currentData() not in ('both', side):
@@ -1270,6 +1281,8 @@ class AnnotationActionsMixin:
         if view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT):
             side = 'right' if view == VIEW_SIDE_RIGHT else 'left'
             canvas = self._side_canvas_and_zoom(side)[0]
+            if canvas.is_inner():
+                return canvas.inner_shapes()
             g_h = self._effective_girder_height()
             return side_component_shapes(
                 self._plan_model, side, girder_code=self._side_girder_code() or canvas.outer_girder_code(), girder_h=g_h,

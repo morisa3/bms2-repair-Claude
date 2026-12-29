@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from ..core.annotations import (
     PIER_SIDE_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT, DefectAnnotation,
-    is_section_abut_group, shown_group,
+    is_rail_inner, is_section_abut_group, shown_group,
 )
 from ..core.cad.callouts import auto_location_text
 
@@ -28,6 +28,8 @@ def drawing_name(ann: DefectAnnotation) -> str:
         return f'P{n} 橋墩側視圖（{"左側" if ann.view == PIER_SIDE_VIEWS[0] else "右側"}）'
     if ann.view in (VIEW_PIER, VIEW_PIER_BACK):
         return f'P{n} 橋墩立面圖（{"背面" if ann.view == VIEW_PIER_BACK else "正面"}）'
+    if is_rail_inner(ann):
+        return f'S{n} {"左" if ann.view == VIEW_SIDE_RIGHT else "右"}護欄內側視圖'
     return f'S{n} {_PLACE.get(ann.view, ann.view)}'
 
 

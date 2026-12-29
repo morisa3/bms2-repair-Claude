@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from ..core.annotations import (
     FLOW_CHOICES, FLOW_L2R, FLOW_NONE, FLOW_R2L, mirror_flow_direction, rotate_flow_direction,
-    PIER_FACES, PIER_SIDE_VIEWS, PIER_VIEWS, PLAN_VIEWS, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
+    PIER_FACES, PIER_SIDE_VIEWS, PIER_VIEWS, PLAN_VIEWS, RAIL_INNER, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
     DefectAnnotation, ExtensionLine, extract_rebar_targets, normalize_flow_direction, normalize_plan_flows, plan_flow_key, plan_flow_of,
     SECTION_ABUT_GROUPS, end_diaphragm_wrap_shapes, flip_annotation_x, PART_SLAB, plan_lower_text, plan_part_of, plan_parts_for, side_flow_tag, side_wrap_strips, wrap_side_labels, wrap_strip_tag,
 )
@@ -27,6 +27,7 @@ from ..core.pier import PierModel, max_anti_fall_height, pier_face_info, pier_si
 from ..core.section import (
     KIND_SOLID_SLAB, SectionModel, fmt_num,
 )
+from ..core import open_railing
 from ..core.sheet_layout import BLOCK_SECTION_DETAIL, DEFAULT_SIDE_BREAK_M, SheetLayoutPlan, normalize_side_break_m, output_groups_of
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .zoom_area import ZoomArea
@@ -51,6 +52,7 @@ from .annotation_actions import AnnotationActionsMixin
 
 _FLOW_ALL, _FLOW_CLEAR = '#all', '#none'       # 水流選單的動作項目（不是方向）
 TAB_PLAN, TAB_SIDE, TAB_GIRDER_SIDE, TAB_SECTION, TAB_PIER, TAB_ABUT, TAB_LAYOUT = range(7)
+INNER_MODE = {'right': 'in_left', 'left': 'in_right'}      # 圖面方向 → 選單：看左護欄內側時，方向與右側視圖相同
 
 
 class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
@@ -336,6 +338,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         sb_lay = QHBoxLayout(side_bar)
         sb_lay.setContentsMargins(8, 4, 8, 4)
         self.side_status_lbl = QLabel('縱向側視圖（上構：護欄＋橋面板側面；下構：外緣主梁＋支承）— 可標註 xL/xR 與 Z 劣化位置')
+        self._side_status_text = self.side_status_lbl.text()
         self.side_status_lbl.setWordWrap(True)
         self.side_status_lbl.setStyleSheet('color:#0f2c4c; border:none;')
         self.side_girder_box = WheelSafeCombo()
@@ -346,6 +349,10 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_view_box.addItem('左側視圖 (L)', 'left')
         self.side_view_box.addItem('右側視圖 (R)', 'right')
         self.side_view_box.addItem('左＋右側並覽 (L+R)', 'both')
+        self.side_view_box.addItem('左護欄內側視圖 (LI)', 'in_left')
+        self.side_view_box.addItem('右護欄內側視圖 (RI)', 'in_right')
+        self.side_view_box.addItem('左＋右護欄內側並覽', 'in_both')
+        self.side_view_box.setToolTip('護欄內側視圖：從車道往外看，只畫護欄與橋面板')
         self.side_view_box.currentIndexChanged.connect(self._on_side_view_changed)
         self.side_railing_chk = QCheckBox('顯示護欄')
         self.side_railing_chk.setChecked(True)
@@ -363,9 +370,11 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self.side_break_spin.valueChanged.connect(self._on_side_break_changed)
         sb_lay.addWidget(self.side_status_lbl, 1)
         sb_lay.addWidget(self.side_railing_chk)
-        sb_lay.addWidget(QLabel('折斷:'))
+        brk_lbl, obj_lbl = QLabel('折斷:'), QLabel('對象:')
+        self._side_outer_only = (self.side_railing_chk, brk_lbl, self.side_break_spin, obj_lbl, self.side_girder_box)      # 護欄內側視圖用不到
+        sb_lay.addWidget(brk_lbl)
         sb_lay.addWidget(self.side_break_spin)
-        sb_lay.addWidget(QLabel('對象:'))
+        sb_lay.addWidget(obj_lbl)
         sb_lay.addWidget(self.side_girder_box)
         sb_lay.addWidget(self.side_view_box)
         sb_lay.addWidget(self._make_save_btn())
@@ -850,20 +859,23 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             mode = str(self.girder_view_box.currentData() or 'both')
         else:
             mode = str(self.side_view_box.currentData() or 'left')
-            if mode != 'both':
+            if mode not in ('both', 'in_both'):
                 return self.side_canvas.side()
+            mode = 'both'
         return self._active_side_pane if mode == 'both' else mode
 
     def _side_canvas_and_zoom(self, side: str) -> tuple[SideElevationCanvas, ZoomArea]:
         """目前側視圖分頁中，顯示 side（left／right）的畫布與縮放區。"""
         if self.diagram_tabs.currentIndex() == TAB_GIRDER_SIDE:
             return (self.girder_right_canvas, self.girder_right_zoom) if side == 'right' else (self.girder_left_canvas, self.girder_left_zoom)
-        if side == 'right' and self.side_canvas.side() != 'right':
+        if self.side_canvas_right.side() == side != self.side_canvas.side():
             return self.side_canvas_right, self.side_zoom_right
         return self.side_canvas, self.side_zoom
 
     def _side_girder_code(self) -> str:
         """側視圖分頁目前指定的主梁；橋跨側視圖選「全橋外側」時為空白。"""
+        if self.diagram_tabs.currentIndex() != TAB_GIRDER_SIDE and self.side_canvas.is_inner():
+            return RAIL_INNER
         box = self.girder_only_box if self.diagram_tabs.currentIndex() == TAB_GIRDER_SIDE else self.side_girder_box
         return str(box.currentData() or '').strip()
 
@@ -1144,14 +1156,22 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _on_side_view_changed(self, _idx: int):
         mode = str(self.side_view_box.currentData() or 'left')
-        if mode == 'both':
-            self.side_canvas.set_side('left')
-            self.side_canvas_right.set_side('right')
+        inner = mode.startswith('in_')
+        for c in (self.side_canvas, self.side_canvas_right):
+            c.set_inner(inner)
+        for w in self._side_outer_only:
+            w.setVisible(not inner)
+        self.side_status_lbl.setText('護欄內側視圖（從車道往外看；只畫護欄與橋面板）— 標註高度自橋面起算' if inner else self._side_status_text)
+        if mode in ('both', 'in_both'):
+            self.side_canvas.set_side('right' if inner else 'left')          # 內側並覽：左護欄在上
+            self.side_canvas_right.set_side('left' if inner else 'right')
             self.side_zoom_right.show()
         else:
             self.side_zoom_right.hide()
-            self.side_canvas.set_side(mode)
-            self._active_side_pane = mode
+            side = {v: k for k, v in INNER_MODE.items()}.get(mode, mode)
+            self.side_canvas.set_side(side)
+            self.side_canvas_right.set_side('left' if side == 'right' else 'right')
+            self._active_side_pane = side
         self._refresh_wrap_strips()
         self._sync_overlays()
         self._refresh_ann_inspector()
@@ -2281,6 +2301,12 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             return max(2.0, float(self._pier_model.pier_height_m or 3.5) + float(self._pier_model.cap_height_m or 0.8))
         return max(1.5, self._effective_girder_height() + (self._model.deck_thickness or 0.25) + (self._model.railing_height or 0.85))
 
+    def railing_conflicts(self) -> list[str]:
+        """舊式穿透式護欄細部的尺寸衝突（匯出前檢查用）。"""
+        d = self._model.open_railing
+        spans = getattr(self, '_span_lengths_cache', None) or [float(self._plan_model.span_length_m or 0.0)]
+        return open_railing.conflicts(d, self._model.railing_height, [(i, x) for i, x in enumerate(spans, 1) if x > 0]) if d is not None else []
+
     def _effective_girder_height(self) -> float:
         """與 SideElevationCanvas 一致的主梁高度（實心板梁＝0；擴建取最大梁高；未填預設 0.90m）。"""
         sec = self._model
@@ -2347,8 +2373,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         )
         codes = [g.code for g in sorted(self._plan_model.girders or [], key=lambda g: g.center_x)]
         for box, canvases in ((self.side_girder_box, self._side_canvases()[:2]), (self.girder_only_box, self._side_canvases()[2:])):
-            gc = str(box.currentData() or '').strip()
             for sc in canvases:
+                gc = RAIL_INNER if sc.is_inner() else str(box.currentData() or '').strip()
                 inner = codes[:-1] if sc.side() == 'right' else codes[1:]
                 sc.overlay.component_detector = lambda x, y, w, h, _c=sc, _g=gc: _c.detect_component(x, y, w, h, _g)
                 sc.overlay.snap_edges_provider = self._side_snap_edges
@@ -2356,7 +2382,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
                 sc.overlay.set_context(
                     self._annotations, span_index=si, selected_id=self._selected_ann_id, selected_ids=sel_ids,
                     extension_lines=exts, group_filter=gc or None,
-                    exclude_groups=None if gc else inner,        # 從外側只看得到該側最外側主梁
+                    exclude_groups=None if gc else [*inner, RAIL_INNER],        # 從外側只看得到該側最外側主梁
                 )
         self.plan_side_canvas.overlay.set_context(
             self._annotations, span_index=si, selected_id='', selected_ids=[],
@@ -2507,8 +2533,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
 
     def _refresh_wrap_strips(self):
         gc = str(self.side_girder_box.currentData() or '') if hasattr(self, 'side_girder_box') else ''
-        self.side_canvas.set_wrap_strips(self._wrap_strips_for(self.side_canvas.side(), gc))
-        self.side_canvas_right.set_wrap_strips(self._wrap_strips_for('right', gc))
+        for c in (self.side_canvas, self.side_canvas_right):
+            c.set_wrap_strips([] if c.is_inner() else self._wrap_strips_for(c.side(), gc))
         g_only = str(self.girder_only_box.currentData() or '')
         self.girder_left_canvas.set_wrap_strips(self._wrap_strips_for('left', g_only))
         self.girder_right_canvas.set_wrap_strips(self._wrap_strips_for('right', g_only))

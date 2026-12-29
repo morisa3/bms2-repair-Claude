@@ -26,12 +26,13 @@ class ExportReport:
     overlaps: list = field(default_factory=list)    # 同上
     unsaved: bool = False
     photos: list = field(default_factory=list)      # 無法判斷編號的照片 [(頁, 檔名)]
+    conflicts: list = field(default_factory=list)   # 基本資料尺寸互相衝突的說明
     foreign: str = ''                               # 疑似混入的別座橋內容
     ref_width_of: Callable[[str], float] = lambda _view: 0.0
 
     @property
     def needs_confirm(self) -> bool:
-        return bool(self.foreign or self.missing or self.overflows or self.overlaps or self.photos or self.unsaved)
+        return bool(self.foreign or self.missing or self.overflows or self.overlaps or self.photos or self.conflicts or self.unsaved)
 
 
 def build_report(anns, plan, doc, active, *, unsaved: bool = False, ref_width_of=lambda _view: 0.0) -> ExportReport:
@@ -77,6 +78,7 @@ class ExportCheckDialog(QDialog):
             lay.addWidget(tip)
         self._section(f'照片沒有對應編號（{len(report.photos)}）— 到出圖排版按「🔗 照片編號」指定',
                       [(f'{page_code(p)}：{fn}', '', '') for p, fn in report.photos])
+        self._section(f'護欄尺寸衝突（{len(report.conflicts)}）— 到基本資料的「舊式穿透式護欄細部」修正', [(t, '', '') for t in report.conflicts])
         self._section('基本資料尚未儲存', [('圖面會採用畫面上的數值，但總表還沒更新', '', '')] if report.unsaved else [])
         btns = QDialogButtonBox()
         self.back_btn = btns.addButton('返回修改', QDialogButtonBox.ButtonRole.RejectRole)

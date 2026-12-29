@@ -243,6 +243,13 @@ def railing_outline(sec: SectionModel) -> tuple[list[tuple[float, float]], dict]
     return [(float(x), float(y)) for x, y in pts], m
 
 
+def inner_railing_lines(sec: SectionModel) -> list[float]:
+    """護欄內側視圖需另畫的水平線高度（m，自橋面起算）：紐澤西內側斜面折線、有鋼管時的混凝土頂。"""
+    pts, m = railing_outline(sec)
+    out = [y for _x, y in pts[-3:-1]] if m['kind'] in ('nj_a', 'nj_b') else []
+    return [round(y, 4) for y in out + ([m['conc_h']] if m['pipe_h'] > 0 else [])]
+
+
 def rail_segments(sec: SectionModel) -> list[RailSegment]:
     """護欄可點選的線段（不含貼在橋面上的底邊）；id 帶護欄型式，換型式後舊選取自動失效。"""
     pts, m = railing_outline(sec)

@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .annotations import ABUT_GROUPS, PLAN_PARTS, VIEW_PLAN, is_girder_group, is_plan_page_group, plan_group_parts, plan_part_pairs, side_note_on_plan, side_out_group
+from .annotations import ABUT_GROUPS, PLAN_PARTS, RAIL_INNER, VIEW_PLAN, is_girder_group, is_plan_page_group, plan_group_parts, plan_part_pairs, side_note_on_plan, side_out_group
 from .folders import BASIC, atomic_write_json
 from .leader_layout import TIP_DOT, load_leader_tip
 from .qty_table import load_edits
@@ -1138,6 +1138,8 @@ def group_drawing_title(kind: str, ref: int, group: str, span_count: int = 1) ->
         return f'P{max(1, ref)}{group}修復立面示意圖' + ('(背面)' if kind == BLOCK_PIER_BACK else '')
     if kind in (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT):
         side = '左' if kind == BLOCK_SIDE_LEFT else '右'
+        if group == RAIL_INNER:            # 看左護欄內側時，圖面方向與右側視圖相同
+            return f'{s}{"右" if kind == BLOCK_SIDE_LEFT else "左"}護欄內側視圖'
         return f'{s}{group}修復{side}側視示意圖'
     return group
 
@@ -1178,8 +1180,11 @@ def drawing_catalog(span_count: int = 1, photos: list[dict] | None = None,
                 for p in (*plan_parts, *plan_part_pairs(plan_parts)):
                     items.append(DrawingItem(block_id_for(kind, ref, p), kind, ref, grp,
                                              f'{drawing_title(kind, ref, sc)}（{p}）', out_group=p))
+        if BLOCK_SIDE_LEFT in kinds:
+            for kind in (BLOCK_SIDE_RIGHT, BLOCK_SIDE_LEFT):
+                items.append(DrawingItem(block_id_for(kind, ref, RAIL_INNER), kind, ref, grp, group_drawing_title(kind, ref, RAIL_INNER, sc), out_group=RAIL_INNER))
         for kind, g_ref, g in groups or []:
-            if kind in kinds and g_ref == ref and not (kind == BLOCK_PLAN_LOWER and (g in plan_parts or plan_group_parts(g))):
+            if kind in kinds and g_ref == ref and g != RAIL_INNER and not (kind == BLOCK_PLAN_LOWER and (g in plan_parts or plan_group_parts(g))):
                 items.append(DrawingItem(block_id_for(kind, ref, g), kind, ref, grp,
                                          f'🔁 {group_drawing_title(kind, ref, g, sc)}', out_group=g))
 

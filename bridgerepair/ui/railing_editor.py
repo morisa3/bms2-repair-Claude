@@ -73,6 +73,7 @@ class RailingEditor(QWidget):
         super().__init__(parent)
         self.other_bridges = lambda: []             # 由外部提供 [(橋名, 欄位文字)]
         self._loading, self._ctx = False, (0.85, 0.40, 10.0)
+        self._check: tuple[float, list[tuple[int, float]]] = (0.85, [])
         lay, grid = QVBoxLayout(self), QGridLayout()
         lay.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(6)
@@ -88,15 +89,17 @@ class RailingEditor(QWidget):
             lbl.setToolTip(tip)
             grid.addWidget(lbl, i // 2, i % 2 * 2)
             grid.addWidget(ed, i // 2, i % 2 * 2 + 1)
-        self.front_box, self.offset_box = WheelSafeCombo(), WheelSafeCombo()
+        self.front_box, self.offset_box, self.inner_box = WheelSafeCombo(), WheelSafeCombo(), WheelSafeCombo()
+        self.inner_box.addItems((rail.SAME, *rail.FRONTS))
+        self.inner_box.setToolTip('從車道側看，立柱與橫柱誰在前面；用於護欄內側視圖')
         self.front_box.addItems(rail.FRONTS)
         self.front_box.setToolTip('從橋外側看，立柱與橫柱誰在前面；橫柱一路通過、遮住立柱時選「橫柱在前」')
         self.offset_box.addItems(rail.OFFSETS)
         self.offset_box.setCurrentText(rail.MID)
         self.offset_box.setToolTip('立柱在基座上偏橋外側、置中或偏車道側，影響橫斷面圖')
-        for c, (label, box) in enumerate((('前後關係', self.front_box), ('偏心', self.offset_box))):
-            grid.addWidget(QLabel(label), 3, c * 2)
-            grid.addWidget(box, 3, c * 2 + 1)
+        for i, (label, box) in enumerate((('外側前後關係', self.front_box), ('內側前後關係', self.inner_box), ('偏心', self.offset_box))):
+            grid.addWidget(QLabel(label), 3 + i // 2, i % 2 * 2)
+            grid.addWidget(box, 3 + i // 2, i % 2 * 2 + 1)
             box.currentIndexChanged.connect(self._changed)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
@@ -121,6 +124,8 @@ class RailingEditor(QWidget):
             return ''
         if self.front_box.currentText() != rail.POST_FRONT:
             v['前後'] = self.front_box.currentText()
+        if self.inner_box.currentText() != rail.SAME:
+            v['內側前後'] = self.inner_box.currentText()
         if self.offset_box.currentText() != rail.MID:
             v['偏心'] = self.offset_box.currentText()
         return rail.write_fields(v)
@@ -134,11 +139,14 @@ class RailingEditor(QWidget):
         for k, e in self.edits.items():
             e.setText(want.get(k, ''))
         self.front_box.setCurrentText(want.get('前後') if want.get('前後') in rail.FRONTS else rail.POST_FRONT)
+        self.inner_box.setCurrentText(want.get('內側前後') if want.get('內側前後') in rail.FRONTS else rail.SAME)
         self.offset_box.setCurrentText(want.get('偏心') if want.get('偏心') in rail.OFFSETS else rail.MID)
         self._loading = False
         self._refresh()
 
-    def set_context(self, height: float, width: float, length: float):
+    def set_context(self, height: float, width: float, length: float, spans: list[tuple[int, float]] = ()):
+        """height 為 0＝沒填護欄高度；spans＝[(跨號, 跨長)] 供檢查立柱是否放得下。"""
+        self._check = (height, list(spans))
         self._ctx = (height if height > 0 else 0.85, width if width >= 0.12 else 0.35, max(3.0, length or 10.0))
         self._refresh()
 
@@ -151,8 +159,9 @@ class RailingEditor(QWidget):
         height, width, length = self._ctx
         detail, issues = rail.parse(self.text())
         if detail is not None:
-            issues = rail.elevation(detail, height, length).issues
-        self.hint_lbl.setText('；'.join(issues))
+            issues = [f'⚠ {t}' for t in rail.conflicts(detail, *self._check)]
+        self.hint_lbl.setStyleSheet(f'color:{"#dc2626" if detail is not None else "#b45309"}; font-size:9pt;')
+        self.hint_lbl.setText('\n'.join(issues))
         self.preview.set_data(detail, height, width, length)
 
     def _show_others(self):

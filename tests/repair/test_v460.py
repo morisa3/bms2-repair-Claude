@@ -152,7 +152,8 @@ def test_catalog_grouped_by_span():
     s1 = [i.key for i in items if i.group == order[2]]
     assert s1 == ['section_abut_a1', 'plan_upper', 'plan_upper__護欄', 'plan_lower', 'plan_lower__主梁', 'plan_lower__橫隔梁',
                   'plan_lower__橋面板', 'plan_lower__主梁＋橫隔梁', 'plan_lower__主梁＋橋面板', 'plan_lower__橫隔梁＋橋面板',
-                  'pier', 'pier__橋墩', 'pier_back', 'pier_left', 'pier_right', 'abut_elev_a1', 'side_left', 'side_right']
+                  'pier', 'pier__橋墩', 'pier_back', 'pier_left', 'pier_right', 'abut_elev_a1', 'side_left', 'side_right',
+                  'side_right__護欄內側', 'side_left__護欄內側']
     assert len({i.key for i in items}) == len(items)
     assert sl.drawing_catalog(1)[1].group == 'S1（A1、S1、A2）'
 

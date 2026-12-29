@@ -278,6 +278,7 @@ class CadExportActionsMixin:
                 extension_lines=sd.extension_lines(), include_location=include_location, include_photos=include_photos, layout_plan=layout_plan)
             report = build_report(anns, layout_plan, doc, active, unsaved=bool(self.overview_panel._dirty),
                                   ref_width_of=sd._ref_width_for_view)
+            report.conflicts = sd.railing_conflicts()
             report.photos = sd.layout_composer.unsure_photos() if include_photos else []
             foreign = sd.layout_composer.foreign() if layout_plan is not None else None
             report.foreign = foreign.text() if foreign is not None else ''
@@ -504,6 +505,7 @@ class CadExportActionsMixin:
         lost = missing_annotations(diagram.annotations())
         warnings = [f'{len(lost)} 處缺失沒有出現在圖面：{"、".join(dict.fromkeys(a.target_no or "未編號" for a, _w in lost))}'] if lost else []
         warnings += [f'{page_code(p, res.sheet_no)} {i["text"].removeprefix("CAD實測：")}' for p, c in enumerate(res.page_checks) for i in c.issues()]
+        warnings += [f'護欄尺寸衝突：{t}' for t in diagram.railing_conflicts()]
         if (foreign := diagram.layout_composer.foreign()) is not None:
             warnings.insert(0, f'可能混入別座橋的內容：{foreign.text()}')
         if res.stale_images:

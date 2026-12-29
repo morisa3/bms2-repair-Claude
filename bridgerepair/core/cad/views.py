@@ -21,6 +21,7 @@ from ..annotations import (
     VIEW_SECTION,
     VIEW_SIDE_LEFT,
     VIEW_SIDE_RIGHT,
+    RAIL_INNER,
     DefectAnnotation,
     ExtensionLine,
     mirror_flow_direction,
@@ -42,7 +43,7 @@ from ..abutment import (
     profile_x_extent,
 )
 from .. import open_railing
-from ..local_detail import DetailDrawing, railing_detail_metrics
+from ..local_detail import DetailDrawing, inner_railing_lines, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
 from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, PIER_FOOT_PAD_M, pier_face_info, pier_face_name, pier_label_room, pier_side_info, pier_side_over, side_anti_fall, pier_side_af_spans, pier_side_half, side_view_face
 from ..section import (
@@ -1402,6 +1403,48 @@ def _draw_side_tags(msp, tags, boxes, k: float, x_lo: float, x_hi: float):
         _add_text(msp, txt, cx, base, th, layer='TEXT', align=TextEntityAlignment.BOTTOM_CENTER)
 
 
+def _draw_railing_inner(msp, sec: SectionModel, plan: DeckPlanModel, ox: float, oy: float, anns: list[DefectAnnotation], *, side: str,
+                        scale: int, k: float, title: str, flow_direction: str, ext_lines, abut, pier) -> tuple[float, float]:
+    """護欄內側視圖：從車道往外看，只畫護欄內側面與橋面板；side＝人所在的一側（看左護欄時為 right）。標註高度自橋面起算。"""
+    span_l = max(3.0, float(plan.span_length_m or 15.0))
+    rail_h = sec.railing_height if sec.railing_height > 0 else 0.85
+    deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
+    left_is_start = side == 'right'
+    ends = (plan.start_support, plan.end_support) if left_is_start else (plan.end_support, plan.start_support)
+    geo = side_support_geometry(plan, abut, pier, span_l=span_l, left_is_start=left_is_start, break_m=1.2)
+    gx0, gx1, y0, ext_left, detail = ox + geo['off_l'], ox + span_l - geo['off_r'], oy + deck_t, ox, sec.open_railing
+    _rect(msp, gx0, oy, gx1 - gx0, deck_t, layer=STRUCT_LAYER)
+    if detail is not None:
+        for xa, ya, xb, yb in open_railing.elevation(detail, rail_h, gx1 - gx0, plan.span_index, inner=True).lines():
+            msp.add_line((gx0 + xa, y0 + ya), (gx0 + xb, y0 + yb), dxfattribs={'layer': STRUCT_LAYER})
+        for lbl, x in zip(ends, (gx0 - detail.name_w, gx1)):
+            if detail.name_w > 0 and str(lbl).startswith('橋台'):
+                _rect(msp, x, y0, detail.name_w, detail.name_h, layer=STRUCT_LAYER)
+                ext_left = min(ext_left, x)
+    else:
+        _rect(msp, gx0, y0, gx1 - gx0, rail_h, layer=STRUCT_LAYER)
+        for h in inner_railing_lines(sec):
+            msp.add_line((gx0, y0 + h), (gx1, y0 + h), dxfattribs={'layer': STRUCT_LAYER})
+    for lbl, x in zip(ends, (ox, ox + span_l)):
+        txt = support_end_label(lbl, upper=False) if str(lbl).startswith('橋台') else str(lbl)
+        _add_text(msp, txt, x, oy - 0.25 * k, 0.30 * k, layer='TEXT', align=TextEntityAlignment.TOP_CENTER)
+    dim_x = ext_left - 0.95 * k
+    _draw_hdim(msp, ox, ox + span_l, oy - 0.95 * k, f'{int(round(span_l * 100))}', ext_y=oy, k=k, above=False)
+    _draw_vdim(msp, dim_x, y0, y0 + rail_h, f'護欄{int(round(rail_h * 100))}', ext_x=gx0, k=k, right=False)
+    _draw_vdim(msp, dim_x, oy, y0, f'板厚{int(round(deck_t * 100))}', ext_x=gx0, k=k, right=False)
+    view = VIEW_SIDE_RIGHT if side == 'right' else VIEW_SIDE_LEFT
+    here = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3)),
+                    leader_line={**a.leader_line, 'u': 1.0 - a.leader_line['u']} if 'u' in a.leader_line else a.leader_line)
+            for a in anns if a.view == view and a.span_index == plan.span_index]
+    exts = [replace(ln, x1=round(span_l - ln.x1, 3), x2=round(span_l - ln.x2, 3)) for ln in ext_lines or []
+            if ln.view == view and ln.span_index == plan.span_index and ln.group == RAIL_INNER]
+    _draw_annotations_in_view(msp, here, ox, y0, span_l, k=k, ref_height_m=rail_h, ext_lines=exts, text_x=ox + span_l + 1.8 * k)
+    ftag = side_flow_tag(flow_direction, 'left' if side == 'right' else 'right')         # 上、下游以這道護欄所在的一側為準
+    name = title or f'{"左" if side == "right" else "右"}護欄內側視圖{f"（{ftag}）" if ftag else ""} (第{plan.span_index}跨)'
+    _draw_drawing_title(msp, name, f'1:{scale}', ox + span_l / 2.0, oy - 1.65 * k, k)
+    return span_l, deck_t + rail_h + open_railing.top_extra(detail, rail_h)
+
+
 def _draw_side_elevation(
     msp,
     sec: SectionModel,
@@ -1428,6 +1471,8 @@ def _draw_side_elevation(
 
     break_m＞0 時主梁底以下 break_m 處以水平折斷線截斷下部結構（0＝畫至地面／橋台截斷線）。
     """
+    if girder_code == RAIL_INNER:
+        return _draw_railing_inner(msp, sec, plan, ox, oy, anns, side=side, scale=scale, k=k, title=title, flow_direction=flow_direction, ext_lines=ext_lines, abut=abut, pier=pier)
     span_l = max(3.0, float(plan.span_length_m or 15.0))
     rail_h = (sec.railing_height if sec.railing_height > 0 else 0.85) if show_railing else 0.0
     deck_t = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
@@ -1529,7 +1574,7 @@ def _draw_side_elevation(
     tags = [(a.x, a.y, a.width, a.height, side_ann_tag(a, span_l)) for a in side_anns if side_note_on_plan(a)]
     side_anns = [replace(a, x=max(0.0, round(span_l - a.x - a.width, 3)),
                          leader_line={**a.leader_line, 'u': 1.0 - a.leader_line['u']} if 'u' in a.leader_line else a.leader_line) for a in side_anns]
-    side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index]
+    side_exts = [ln for ln in (ext_lines or []) if ln.view == target_view and ln.span_index == plan.span_index and not ln.group]
     side_exts = [replace(ln, x1=round(span_l - ln.x1, 3), x2=round(span_l - ln.x2, 3)) for ln in side_exts]
     _draw_annotations_in_view(
         msp, side_anns, ox, y_gbot, span_l, k=k, ref_height_m=g_h + deck_t + rail_h,

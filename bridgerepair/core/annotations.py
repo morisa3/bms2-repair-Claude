@@ -265,6 +265,7 @@ PIER_VIEWS = (VIEW_PIER, VIEW_PIER_BACK) + PIER_SIDE_VIEWS
 PIER_FACES = {'front': VIEW_PIER, 'back': VIEW_PIER_BACK, 'left': VIEW_PIER_LEFT, 'right': VIEW_PIER_RIGHT}
 VIEW_SIDE_LEFT = 'side_left'
 VIEW_SIDE_RIGHT = 'side_right'
+RAIL_INNER = '護欄內側'      # 側視圖的輸出分組：護欄內側視圖（從車道往外看，只畫上構）
 PLAN_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER)
 ELEVATION_VIEWS = (VIEW_SECTION, *PIER_VIEWS, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
 VALID_VIEWS = (VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, *PIER_VIEWS, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT)
@@ -1277,13 +1278,13 @@ def side_note_on_plan(ann: 'DefectAnnotation') -> bool:
 def shares_callout(a: 'DefectAnnotation', b: 'DefectAnnotation') -> bool:
     """兩筆標註是否寫在同一則引線說明：側面缺失（不分左、右側視圖）與平面圖同編號者併成一則。"""
     def home(x):
-        return VIEW_PLAN if side_note_on_plan(x) else x.view
+        return VIEW_PLAN if side_note_on_plan(x) else (x.view, is_rail_inner(x))
     return a.span_index == b.span_index and home(a) == home(b) and callout_group_key(a) == callout_group_key(b)
 
 
 def synced_output_group(ann: 'DefectAnnotation', new: 'DefectAnnotation', plan_model=None) -> str:
     """備註同步時 ann 的輸出分組：平面圖與側視圖各自分組；單根主梁、橋台的分組不套到其他構件。"""
-    if abut_group_of(ann, plan_model) != abut_group_of(new, plan_model):
+    if abut_group_of(ann, plan_model) != abut_group_of(new, plan_model) or RAIL_INNER in (ann.output_group, new.output_group):
         return ann.output_group
     if (ann.view == VIEW_PLAN) != (new.view == VIEW_PLAN):
         return ann.output_group
@@ -1356,6 +1357,16 @@ def side_group_match(ann: 'DefectAnnotation', group: str) -> bool:
     return ann.output_group == group or side_out_group(ann) == group
 
 
+def rail_inner_code(span_index: int, view: str) -> str:
+    """護欄內側的構件編號 S1-LI、S1-RI；看左護欄內側時人面向左側，圖面方向與右側視圖相同。"""
+    return f'S{max(1, int(span_index or 1))}-{"L" if view == VIEW_SIDE_RIGHT else "R"}I'
+
+
+def is_rail_inner(ann) -> bool:
+    """畫在護欄內側視圖的標註。"""
+    return ann.view in (VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT) and ann.output_group == RAIL_INNER
+
+
 def is_girder_group(group: str) -> bool:
     """輸出分組是單根主梁（1G2、3G4…），對應該主梁自己的側視圖。"""
     return bool(_GIRDER_CODE_RE.match(str(group or '').strip()))
@@ -1378,7 +1389,7 @@ def callout_group_key(ann: DefectAnnotation) -> str:
 
 def _callout_sheet(ann: DefectAnnotation) -> tuple[str, int]:
     """引線說明所在的圖面 (視圖, 跨／墩)；側視圖的側面標註算在下構平面圖。"""
-    return (VIEW_PLAN if side_note_on_plan(ann) else ann.view), ann.span_index
+    return (VIEW_PLAN if side_note_on_plan(ann) else f'{ann.view}:{RAIL_INNER}' if is_rail_inner(ann) else ann.view), ann.span_index
 
 
 def number_peers(items: list[DefectAnnotation], ann: DefectAnnotation) -> list[DefectAnnotation]:
@@ -1752,6 +1763,7 @@ class ExtensionLine:
     y2: float = 0.0
     label: str = ''
     dashed: bool = True
+    group: str = ''               # RAIL_INNER＝畫在護欄內側視圖
 
     @property
     def length_m(self) -> float:
@@ -1768,6 +1780,7 @@ class ExtensionLine:
             'y2': _round2(self.y2),
             'label': self.label,
             'dashed': bool(self.dashed),
+            **({'group': self.group} if self.group else {}),
         }
 
     @classmethod
@@ -1785,6 +1798,7 @@ class ExtensionLine:
             y2=_round2(_float(raw.get('y2'))),
             label=str(raw.get('label') or '').strip(),
             dashed=bool(raw.get('dashed', True)),
+            group=RAIL_INNER if raw.get('group') == RAIL_INNER else '',
         )
 
 

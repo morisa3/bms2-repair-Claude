@@ -16,6 +16,8 @@ from ..annotations import (
     VIEW_PLAN,
     side_group_match,
     side_out_group,
+    RAIL_INNER,
+    is_rail_inner,
     side_note_on_plan,
     side_notes_for_plan,
     VIEW_PLAN_UPPER,
@@ -490,13 +492,13 @@ class _SheetBuilder:
                     continue
                 for sv_kind, s_bkind in ((VIEW_SIDE_LEFT, BLOCK_SIDE_LEFT), (VIEW_SIDE_RIGHT, BLOCK_SIDE_RIGHT)):
                     for sb in active_plan.blocks_of(s_bkind):
-                        if not sb.visible or sb.page != pb.page or sb.ref_no != pb.ref_no:
+                        if not sb.visible or sb.page != pb.page or sb.ref_no != pb.ref_no or sb.group == RAIL_INNER:
                             continue
                         s_ox, s_oy = active_plan.block_model_origin(sb)
                         if abs(p_ox - s_ox) <= 0.6 and p_oy > s_oy:
                             s_keys = {
                                 _ann_key(a) for a in anns
-                                if a.view == sv_kind and a.span_index == sb.ref_no and a.target_no.strip() and not side_note_on_plan(a)
+                                if a.view == sv_kind and a.span_index == sb.ref_no and a.target_no.strip() and not side_note_on_plan(a) and not is_rail_inner(a)
                             }
                             shared = p_keys & s_keys
                             if shared:
@@ -660,7 +662,7 @@ class _SheetBuilder:
             if blk.group:
                 return [a for a in anns if side_group_match(a, blk.group)]
             # 橋跨側視圖只畫外側看得到的：最外側主梁、橋面板與護欄；其他主梁畫在各自的主梁側視圖
-            hidden = placed | self._inner_girders(blk)
+            hidden = placed | self._inner_girders(blk) | {RAIL_INNER}
             return [a for a in anns if a.output_group not in placed and side_out_group(a) not in hidden]
         if blk.group:
             return [a for a in anns if a.output_group == blk.group or part_of(a) in own_parts]
@@ -1169,7 +1171,7 @@ class _SheetBuilder:
                 self._own(blk_sd)
                 bx, by = active_plan.block_model_origin(blk_sd)
                 sx, sy = bx + 2.4 * k, by + 2.8 * k
-                skip_s = cross_skip_side.get((blk_sd.page, blk_sd.ref_no, sv_key), set())
+                skip_s = set() if blk_sd.group == RAIL_INNER else cross_skip_side.get((blk_sd.page, blk_sd.ref_no, sv_key), set())
                 side_c_out: dict[str, list[tuple[float, float]]] = {}
                 self._set_page_ctx(blk_sd.page, skip_keys=skip_s, centers_out=side_c_out)
                 _state.ACTIVE_TEXT_OUT = texts = []
@@ -1186,7 +1188,8 @@ class _SheetBuilder:
                             abut=self.abut, pier=self.pier, abut_af_blocks=self._abut_af_blocks(),
                             break_m=float(getattr(active_plan, 'side_break_m', DEFAULT_SIDE_BREAK_M)),
                         )
-                        drawn_sides.append((blk_sd.page, sx, sy, sw_s, sh_s, blk_sd.ref_no, sv_key))
+                        if blk_sd.group != RAIL_INNER:
+                            drawn_sides.append((blk_sd.page, sx, sy, sw_s, sh_s, blk_sd.ref_no, sv_key))
                         for sk in skip_s:
                             if sk in side_c_out:
                                 cross_centers.setdefault((blk_sd.page, blk_sd.ref_no, sk), []).extend(side_c_out[sk])

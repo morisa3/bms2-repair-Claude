@@ -43,6 +43,7 @@ from ..core.annotations import (
     wrap_side_labels,
     callout_group_key,
     number_peers,
+    is_rail_inner,
     default_deterioration,
     default_method,
     holds_group_location,
@@ -203,6 +204,7 @@ class AnnotationNoteDialog(QDialog):
         self.group_box.setCurrentText(shown_group(ann.view, ann.output_group) or (abut_group_of(ann, self._plan_model) if ann.view != VIEW_SECTION else ''))
         self.group_box.setToolTip('輸出分組：空白＝畫在預設圖面；填入分組名稱（例 橋面板、橫隔梁）後，出圖排版的圖面清單會多出\n'
                                   '「橋面板修復平面示意圖」等可另外插入的同一張圖，只畫該分組的缺失。相同名稱＝合併輸出，不同名稱＝分開輸出')
+        self.group_box.setEnabled(not is_rail_inner(ann))          # 護欄內側視圖的標註固定畫在該圖
         form.addRow('輸出分組', self.group_box)
 
     def _fill_kind_box(self, rtype: str):
