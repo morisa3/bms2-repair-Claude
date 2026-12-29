@@ -50,4 +50,6 @@ python -m pytest -q -ra
 
 ## 封裝成 Windows 執行檔
 
+**在自己的電腦打包（不用 GitHub 額度）**：雙擊 `打包.bat`（需要 Python 3.12）。完成後成品在 `release\公路橋梁維修助手-v版本號\`，並有同名 `.zip` 可直接交付；已自動測試能否啟動，不含個人的 `user_data`。`release` 已有同版本的資料夾時會改名保留。
+
 在 GitHub Actions 手動執行「建置 Windows 單一執行檔（維修助手）」，完成後從 Artifacts 下載。
