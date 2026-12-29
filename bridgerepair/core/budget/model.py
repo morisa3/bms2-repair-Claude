@@ -96,6 +96,7 @@ class BridgeBudget:
     clearance: str = ''
     days: float = 0
     note: str = ''                  # 空白＝使用派工設定的說明文字
+    clearance_from: str = ''        # 上次由基本資料帶入的淨高；沒被改過時隨基本資料更新
     in_drawing: bool = True
     direct: list[Row] = field(default_factory=list)
     assumed: list[Row] = field(default_factory=list)
@@ -120,7 +121,7 @@ class BridgeBudget:
             days = max(0.0, float(raw.get('days') or 0))
         except (TypeError, ValueError):
             days = 0.0
-        return cls(str(raw.get('place') or ''), str(raw.get('clearance') or ''), days, str(raw.get('note') or ''),
+        return cls(str(raw.get('place') or ''), str(raw.get('clearance') or ''), days, str(raw.get('note') or ''), str(raw.get('clearance_from') or ''),
                    bool(raw.get('in_drawing', True)), _rows(raw.get('direct')), _rows(raw.get('assumed')),
                    dict(raw['work']) if isinstance(raw.get('work'), dict) else {})
 
@@ -330,14 +331,28 @@ def _annotation_expr(a, unit: str) -> str:
     return f'{want:g}'
 
 
-def rows_from_annotations(anns: list, contract: Contract, location=None) -> list[Row]:
+def clearance_text(value) -> str:
+    """基本資料的梁下淨高 → 一覽表文字：單一值「2.4」；多處「P1:3.2m/P2:3.5m」；沒有數字時空白。"""
+    found = []
+    for line in str(value or '').splitlines():
+        name, _sep, v = line.rpartition('=')
+        if m := re.search(r'\d+(?:\.\d+)?', v):
+            found.append((re.sub(r'^([A-Za-z]+)0+(?=\d)', r'\1', name.strip()), m[0]))
+    if len(found) == 1:
+        return found[0][1]
+    return '/'.join(f'{n}:{v}m' if n else f'{v}m' for n, v in found)
+
+
+def rows_from_annotations(anns: list, contract: Contract, location=None, env: str = '') -> list[Row]:
     """圖面標註 → 維修工項列；同編號、同工法合併成一列（算式相加）。
 
-    契約單位與標註單位不同（例如以座計價）時數量留白，由使用者填寫。
+    契約單位與標註單位不同（例如以座計價）時數量留白，由使用者填寫。紐澤西護欄重作以長度計時，依 ST-1 數量表展開。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
+    from . import barrier
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
     out: dict[tuple, Row] = {}
+    lengths = set()
     for a in anns:
         det, method = a.texts()
         item, no = match_item(contract, method), re.sub(r'^No\.?\s*', '', str(a.target_no or ''), flags=re.I)
@@ -351,13 +366,20 @@ def rows_from_annotations(anns: list, contract: Contract, location=None) -> list
             if where and where not in r.component.split('、'):
                 r.component = '、'.join(t for t in (r.component, where) if t)
             continue
+        if unit == 'M' and barrier.kind_of(method):
+            lengths.add(k)
         m = re.search(r'詳圖\s*([A-Za-z]+-[0-9A-Za-z]+)', method)
         out[k] = Row(item.name if item is not None else '', qty, no, where, det, m[1] if m else '')
     rows, last = [], None
-    for (no, _m), r in out.items():
+    for (no, method), r in out.items():
         if no == last:                      # 同一缺失的第二種工法：不重複列出編號與位置
             r.no = r.component = r.deterioration = ''
-        rows.append(r)
+        if (no, method) in lengths:
+            rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, r.expr, no=r.no, component=r.component, deterioration=r.deterioration)
+            if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:
+                rows.append(Row(extra.name, r.expr))
+        else:
+            rows.append(r)
         last = no
     return rows
 

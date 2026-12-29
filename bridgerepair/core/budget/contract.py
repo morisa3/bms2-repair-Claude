@@ -87,7 +87,7 @@ def _child(el, name: str) -> str:
 
 def _scope(el, name: str, no_of_key: dict[str, str]) -> list[str]:
     """計算基礎包含哪幾類：先看 XML 的公式，沒有公式時看名稱的「壹.一~壹.三」。"""
-    refs = [no_of_key[t] for c in el.iter() if _tag(c) == 'ci' and (t := (c.text or '').strip()) in no_of_key]
+    refs = [no_of_key[t] for c in (el.iter() if no_of_key else ()) if _tag(c) == 'ci' and (t := (c.text or '').strip()) in no_of_key]
     if refs:
         return list(dict.fromkeys(refs))
     m = re.search(rf'壹\.([{_CN}]+)(?:\s*[~～]\s*壹?\.?([{_CN}]+))?', name)

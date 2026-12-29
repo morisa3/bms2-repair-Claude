@@ -73,7 +73,7 @@ class BudgetPage(QWidget):
         repair = workspace.repair_root_for(first.book, first.sheet)
         out = (Path(repair) if repair and Path(repair).is_dir() else sheet_dir) / '預算書'
         self._rows = {self._key(b): b for b, _f in found}
-        ready = [BudgetBridge(self._key(b), b.name, f, str(b.values.get('township') or '')) for b, f in found]
+        ready = [BudgetBridge(self._key(b), b.name, f, str(b.values.get('township') or ''), model.clearance_text(b.values.get('height_now'))) for b, f in found]
         self.panel = BudgetPanel(project, ready, sheet_dir, out, current=self._key(current) if current is not None else '')
         self.panel.exported.connect(self.exported)
         self.panel.reload_requested.connect(self._reload)

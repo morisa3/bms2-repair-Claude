@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 from ..core import folders
 from ..core.annotations import load_annotations
-from ..core.budget import drawing, model, workbooks, xlsx_tools
+from ..core.budget import barrier, drawing, duration, model, workbooks, xlsx_tools
 from ..core.budget.contract import read_contract
 from ..core.budget.contract import key as name_key
+from ..core.budget.template import read_template
+from .barrier_dialog import BarrierDialog
 from .budget_tables import ASSUMED_COLS, DIRECT_COLS, RowTable
 from .duration_dialog import DurationDialog
 
@@ -35,6 +37,7 @@ class BudgetBridge:
     name: str
     folder: Path
     place: str = ''
+    clearance: str = ''             # 基本資料的本期梁下淨高
 
 
 def _btn(text, fn, tip='') -> QPushButton:
@@ -71,7 +74,14 @@ class BudgetPanel(QWidget):
         for b in self.bridges:
             v = self.budgets[b.key]
             v.place = v.place or b.place
+        before = self._snapshot()
+        for b in self.bridges:
+            v = self.budgets[b.key]
+            if b.clearance and v.clearance in ('', v.clearance_from):
+                v.clearance = v.clearance_from = b.clearance
         self._saved = self._snapshot()
+        # 已填工項的橋帶入新的淨高要存檔（圖說由檔案讀取）；空白的橋不必
+        self._saved.update({b.key: before[b.key] for b in self.bridges if not self.budgets[b.key].empty})
         self._filling, self._row = False, -1
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -115,6 +125,13 @@ class BudgetPanel(QWidget):
         w = QWidget()
         lay = QHBoxLayout(w)
         left, right = QVBoxLayout(), QVBoxLayout()
+        row = QHBoxLayout()
+        self.template_btn = _btn('一次匯入 115 年預算書板型…', self.pick_template, '選擇「115年-預算書.xlsm」：契約工項、單價、比率、契約金額上限、派工次別與巨集一起帶入')
+        theme.primary(self.template_btn)
+        row.addWidget(self.template_btn)
+        row.addWidget(QLabel('或在下方分別匯入契約 XML 與巨集'))
+        row.addStretch(1)
+        left.addLayout(row)
         row = QHBoxLayout()
         self.contract_lbl = QLabel()
         self.contract_lbl.setWordWrap(True)
@@ -197,7 +214,7 @@ class BudgetPanel(QWidget):
     def _fill_contract(self):
         self._filling = True
         p, c = self.project, self.project.contract
-        self.contract_lbl.setText(f'<b>契約：</b>{c.title}（{c.number}）<br>得標金額 {c.total:,} 元，{len(c.items)} 個計價工項' if c.items
+        self.contract_lbl.setText(f'<b>契約：</b>{c.title}（{c.number or c.source}）<br>{f"得標金額 {c.total:,} 元，" if c.total else ""}{len(c.items)} 個計價工項' if c.items
                                   else '<b>契約：</b>尚未匯入。請選擇 PCCES 的契約 XML。')
         self.macro_lbl.setText('<b>巨集：</b>' + ('已取用，預算書匯出為 .xlsm（含自動分頁、刪除格線）' if xlsx_tools.MACRO_FILE.is_file()
                                                  else '未取用，預算書匯出為 .xlsx（公式可用，沒有自動分頁按鈕）'))
@@ -264,11 +281,14 @@ class BudgetPanel(QWidget):
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, '無法匯入契約', str(err))
             return False
+        return self._use_contract(c, lambda p: p.use_contract(c))
+
+    def _use_contract(self, c, apply) -> bool:
         used = {r.item for b in self.budgets.values() for r in b.rows()}
         lost = sorted(n for n in used if self.project.contract.find(n) is not None and c.find(n) is None)
         if lost and QMessageBox.question(self, '更換契約', f'有 {len(lost)} 個已使用的工項不在新契約內，更換後需重新選擇：\n' + '\n'.join(lost[:8]) + '\n\n仍要更換？') != QMessageBox.StandardButton.Yes:
             return False
-        self.project.use_contract(c)
+        apply(self.project)
         self._fill_contract()
         self._fill_bridges()
         self._show_bridge(self._row)
@@ -276,17 +296,52 @@ class BudgetPanel(QWidget):
         self._refresh_totals()
         return True
 
+    def pick_template(self):
+        path, _f = QFileDialog.getOpenFileName(self, '選擇 115 年預算書', '', '預算書 (*.xlsm *.xlsx)')
+        if path:
+            self.load_template(path)
+
+    def load_template(self, path) -> bool:
+        try:
+            t = read_template(path)
+        except (OSError, ValueError) as err:
+            QMessageBox.warning(self, '無法匯入板型', str(err))
+            return False
+        try:
+            vba = xlsx_tools.read_macros(path)
+        except (OSError, ValueError):
+            vba = None
+        c, here = t.contract, self.sheet_dir.name
+        lines = [c.title, f'{len(c.items)} 個工項、{len(c.percents)} 項比率費用', f'派工次別：{t.dispatch}', f'契約金額上限：{t.limit * t.limit_times:,}' if t.limit else '契約金額上限：檔案沒填，保留目前設定',
+                 '巨集：一起取用' if vba else '巨集：檔案沒有，保留目前設定']
+        if (mine := next((v for v in duration.VENDORS if v in here), '')) and any(v in c.title for v in duration.VENDORS if v != mine):
+            lines.append(f'⚠ 目前工作表是「{here}」，和檔案的工程不同')
+        if QMessageBox.question(self, '匯入 115 年預算書板型', '將帶入這個工作表：\n\n' + '\n'.join(lines) + '\n\n各橋已填的工項不會變動。要匯入嗎？') != QMessageBox.StandardButton.Yes:
+            return False
+        if not self._use_contract(c, t.apply):
+            return False
+        if vba:
+            self._keep_macros(vba)
+        return True
+
+    def _keep_macros(self, data: bytes):
+        try:
+            xlsx_tools.MACRO_FILE.parent.mkdir(parents=True, exist_ok=True)
+            xlsx_tools.MACRO_FILE.write_bytes(data)
+        except OSError as err:
+            QMessageBox.warning(self, '無法儲存巨集', str(err))
+        self._fill_contract()
+
     def pick_macros(self):
         path, _f = QFileDialog.getOpenFileName(self, '選擇含巨集的舊預算書', '', 'Excel 巨集活頁簿 (*.xlsm)')
         if not path:
             return
         try:
             data = xlsx_tools.read_macros(path)
-            xlsx_tools.MACRO_FILE.parent.mkdir(parents=True, exist_ok=True)
-            xlsx_tools.MACRO_FILE.write_bytes(data)
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, '無法取用巨集', str(err))
-        self._fill_contract()
+            return
+        self._keep_macros(data)
 
     # ------------------------------------------------------------ ② 各橋工項
     def _build_items_tab(self) -> QWidget:
@@ -318,7 +373,7 @@ class BudgetPanel(QWidget):
         self.place_edit, self.clear_edit, self.days_spin = QLineEdit(), QLineEdit(), _spin(0, 1, 9999)
         self.days_spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.UpDownArrows)
         self.days_spin.setToolTip('算式可直接寫「工期」，例如 8*工期')
-        for label, wdg, width in (('地點', self.place_edit, 90), ('橋下淨高(m)', self.clear_edit, 60), ('工期(天)', self.days_spin, 70)):
+        for label, wdg, width in (('地點', self.place_edit, 90), ('橋下淨高(m)', self.clear_edit, 90), ('工期(天)', self.days_spin, 70)):
             wdg.setFixedWidth(width)
             head.addWidget(QLabel(label))
             head.addWidget(wdg)
@@ -331,6 +386,7 @@ class BudgetPanel(QWidget):
         head.addStretch(1)
         rl.addLayout(head)
         self.place_edit.editingFinished.connect(self._collect_bridge)
+        self.clear_edit.setToolTip('由基本資料的本期梁下淨高帶入；改過後以這裡的值為準，清空可恢復自動帶入')
         self.clear_edit.editingFinished.connect(self._collect_bridge)
         self.days_spin.valueChanged.connect(lambda _v: self._collect_bridge(days=True))
         self.draw_chk.toggled.connect(lambda _v: self._collect_bridge())
@@ -339,7 +395,7 @@ class BudgetPanel(QWidget):
         self.direct_table, self.assumed_table = RowTable(DIRECT_COLS), RowTable(ASSUMED_COLS)
         self._active = self.direct_table
         for title, table, extra in (
-                ('一、維修工項', self.direct_table, (_btn('帶入圖面標註', self.bring_annotations, '把本橋圖面上的缺失與數量加到表格最後，契約工項可再修改'),)),
+                ('一、維修工項', self.direct_table, (_btn('護欄重作…', self.add_barrier, '紐澤西式護欄 TYPE-A／TYPE-B，依標準圖 ST-1 每公尺數量表展開工項'), _btn('帶入圖面標註', self.bring_annotations, '把本橋圖面上的缺失與數量加到表格最後，契約工項可再修改'),)),
                 ('二、假設工程', self.assumed_table, (_btn('套用常用組合', self.apply_common), _btn('存為常用組合', self.save_common, '之後各橋套用時使用目前這張表')))):
             w = QWidget()
             lay = QVBoxLayout(w)
@@ -475,6 +531,9 @@ class BudgetPanel(QWidget):
         if self._filling or b is None:
             return
         b.place, b.clearance, b.in_drawing, b.days = self.place_edit.text().strip(), self.clear_edit.text().strip(), self.draw_chk.isChecked(), self.days_spin.value()
+        if not b.clearance and self.bridge.clearance:
+            b.clearance = b.clearance_from = self.bridge.clearance
+            self.clear_edit.setText(b.clearance)
         if days:
             self.direct_table.set_days(b.days)
             self.assumed_table.set_days(b.days)
@@ -498,9 +557,21 @@ class BudgetPanel(QWidget):
         if dlg.exec():
             self.days_spin.setValue(dlg.estimate.total)
 
+    def _env(self) -> str:
+        """護欄環境的預設值：北港案沿海，用海洋鹽害。"""
+        return barrier.MARINE if duration.vendor_of(self.project) == '北港' else barrier.GENERAL
+
+    def add_barrier(self):
+        if not self.project.contract.items:
+            QMessageBox.information(self, '護欄重作', '請先匯入契約。')
+            return
+        dlg = BarrierDialog(self.project.contract, self._env(), self)
+        if dlg.exec():
+            self.direct_table.add_rows(dlg.rows)
+
     def bring_annotations(self):
         anns = load_annotations(self.bridge.folder)
-        rows = model.rows_from_annotations(anns, self.project.contract, lambda a: (a.custom_location or a.component_code or '').replace('\n', ''))
+        rows = model.rows_from_annotations(anns, self.project.contract, lambda a: (a.custom_location or a.component_code or '').replace('\n', ''), self._env())
         if not rows:
             QMessageBox.information(self, '帶入圖面標註', '本橋圖面上還沒有缺失標註。')
             return

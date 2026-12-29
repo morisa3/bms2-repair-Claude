@@ -1556,7 +1556,7 @@ def test_v29_rotated_plan_and_girder_dual_side_views():
     d_rebar = AnnotationNoteDialog(DefectAnnotation(id='a1', view=VIEW_PLAN, repair_type=REPAIR_TYPE_REBAR))
     assert not d_rebar.meth_preset_box.isHidden() and d_rebar.meth_preset_box.count() == 3
     d_other = AnnotationNoteDialog(DefectAnnotation(id='a2', view=VIEW_PLAN, repair_type=REPAIR_TYPE_OTHER))
-    assert not d_other.meth_preset_box.isHidden() and d_other.meth_preset_box.count() == 4
+    assert not d_other.meth_preset_box.isHidden() and d_other.meth_preset_box.count() == 6
     d_clean = AnnotationNoteDialog(DefectAnnotation(id='a3', view=VIEW_PLAN, repair_type=REPAIR_TYPE_CLEAN))
     assert d_clean.loc_edit.placeholderText() == '橋梁路面'
 

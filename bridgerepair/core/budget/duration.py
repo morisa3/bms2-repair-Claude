@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from .barrier import DRAWING, HOLES
 from .contract import key as name_key
 from .model import BridgeBudget, Project
 
@@ -60,11 +61,11 @@ class Work:
 
 
 def work_of(b: BridgeBudget) -> Work:
-    """由工項表帶出面積與施工方式；護欄長度與其他天數用上次填的值。"""
-    w, where = Work(), ''
+    """由工項表帶出面積與施工方式；其他天數（與工項表看不出的護欄長度）用上次填的值。"""
+    w, where, draw = Work(), '', ''
     for r in b.direct:
         if r.component.strip() or r.no.strip():
-            where = r.component
+            where, draw = r.component, r.drawing.strip()
         k, q = name_key(r.item), r.qty(b.days) or 0
         if '鋼筋裸露' in k and '修補' in k:
             if '護欄' in where:
@@ -73,7 +74,9 @@ def work_of(b: BridgeBudget) -> Work:
                 w.uhpc += q
             else:
                 w.normal += q
-        elif '金屬橋欄杆' in k:
+        elif draw == DRAWING and '植筋' in k:     # 紐澤西護欄重作：由植筋孔數反算長度
+            w.barrier += q / HOLES
+        elif draw != DRAWING and '金屬橋欄杆' in k:
             w.barrier += q
     if not w.normal + w.uhpc:
         w.normal, w.railing = w.railing, 0
@@ -81,7 +84,7 @@ def work_of(b: BridgeBudget) -> Work:
     used = [a for a in ACCESS if any(t in i for i in items for t in _ITEMS[a])]
     saved = b.work
     w.access = saved['access'] if saved.get('access') in ACCESS else used[0] if used else BOAT
-    w.barrier = _num(saved.get('barrier')) or w.barrier
+    w.barrier = round(w.barrier, 2) or _num(saved.get('barrier'))
     w.other = _num(saved.get('other'))
     return w
 

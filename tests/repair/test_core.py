@@ -1793,7 +1793,7 @@ def test_v29_presets_cad_fixes_rotation_and_girder_side_pairs(tmp_path):
     assert len(DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_REBAR]) == 2
     assert DEFAULT_TEXTS[REPAIR_TYPE_CRACK][1] == '裂縫寬度大於0.3mm修補'
     assert DEFAULT_TEXTS[REPAIR_TYPE_OTHER][0] == '護欄高度不足'
-    assert len(DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_OTHER]) == 3
+    assert len(DEFAULT_METHOD_OPTIONS[REPAIR_TYPE_OTHER]) == 5
     assert classify_repair_type('橋面', '橋面與伸縮縫積土') == REPAIR_TYPE_CLEAN
 
     ann_clean = DefectAnnotation(id='c1', view=VIEW_PLAN_UPPER, span_index=1, x=1.0, y=2.0, width=1.6, height=1.0,
