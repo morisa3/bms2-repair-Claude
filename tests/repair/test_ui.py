@@ -118,43 +118,53 @@ def test_main_window_offline(tmp_path, profile):
         assert window.overview_panel.bridge_list.item(1).text() == '四湖N40'
         assert '本機照片 3 張' in window.compare.info_label.text()
 
-        # v4.70 比對資料拆到副螢幕：主視窗切到繪圖工作，切橋同步、篩選保留；關閉視窗收回，可與照片視窗並用
-        cv = window.compare
+        # v11.30 獨立視窗：任一滑軌可移出（主視窗隱藏該滑軌），切橋同步、篩選保留；收回後恢復
+        cv, rail, panel = window.compare, window.rail_btns, window.overview_panel
         window.switch_workspace_track('compare')
         cv.search_edit.setText('主梁')
-        cv.detach_btn.click()
-        win = window._detached_compare_win
-        assert win.isVisible() and cv.isVisible() and cv.window() is win and '收回' in cv.detach_btn.text()
-        assert window._active_track == 'draw' and window.tabs.currentWidget() is window.overview_panel
-        assert '四湖N40' in win.windowTitle()
-        window.detach_own_photos()
-        assert window.is_compare_detached() and window.is_own_photos_detached()
-        # v5.90 兩項共用一個視窗、以分頁切換；已拆出的滑軌隱藏，只剩一項時不顯示分頁列
-        bar, rail = win.tabs.tabBar(), window.rail_btns
-        assert window.own_explorer.window() is win and win.tabs.count() == 2 and bar.isVisible()
-        assert rail['compare'].isHidden() and rail['photos'].isHidden() and window.dual_screen_btn.isChecked()
-        window.reattach_own_photos()
-        assert win.isVisible() and win.tabs.count() == 1 and not bar.isVisible()
-        assert rail['compare'].isHidden() and not rail['photos'].isHidden() and not window.dual_screen_btn.isChecked()
+        window.detach_btn.click()
+        win = window._second_win
+        assert win.isVisible() and cv.isVisible() and cv.window() is win and rail['compare'].isHidden() and window.detach_btn.isChecked()
+        assert window._active_track == 'draw' and window.tabs.currentWidget() is panel and '四湖N40' in win.windowTitle()
+        window.detach_track('photos')
+        bar = win.tabs.tabBar()
+        assert window.own_explorer.window() is win and win.tabs.count() == 2 and bar.isVisible() and rail['photos'].isHidden()
+        win.back_btn.click()                                # 收回目前這一頁
+        assert win.isVisible() and win.tabs.count() == 1 and not bar.isVisible() and not rail['photos'].isHidden() and rail['compare'].isHidden()
         window.select_bridge(window.bridges[0])
         assert window.bridges[0].name in win.windowTitle() and '尚未建檔' in cv.info_label.text()
         window.select_bridge(target)
         pump(100)
         assert '本機照片 3 張' in cv.info_label.text()
-        window.switch_workspace_track('compare')
-        assert not cv.window() is window and window._compare_detached_page.isVisible()
+        window.switch_workspace_track('compare')            # 已移出：帶到最前，主視窗不變
+        assert window._active_track == 'draw' and cv.window() is win
         win.close()
-        assert not window.is_compare_detached() and cv.window() is window and cv.isVisible()
-        assert cv.search_edit.text() == '主梁' and '拆到副螢幕' in cv.detach_btn.text()
+        assert not window._detached and window._second_win is None and cv.window() is window and cv.search_edit.text() == '主梁'
+        assert not any(b.isHidden() for b in rail.values()) and not window.detach_btn.isChecked()
         cv.search_edit.clear()
-        window.dual_screen_btn.click()                      # 一鍵拆出兩項、再按一次收回兩項
-        both = window._second_win
-        assert both.tabs.count() == 2 and cv.window() is both and window.own_explorer.window() is both
-        both.close()                                        # 按 × 兩項一起收回
-        assert window._second_win is None and cv.window() is window and window.own_explorer.window() is window
-        window.dual_screen_btn.click()
-        window.dual_screen_btn.click()
-        assert window._second_win is None and not any(rail[k].isHidden() for k in ('compare', 'photos'))
+        # 基本資料、繪圖工作任意順序移出與收回，主視窗至少留一個滑軌
+        dia = panel.section_diagram
+        for order in (('draw', 'basic'), ('basic', 'draw')):
+            for back in (('draw', 'basic'), ('basic', 'draw')):
+                for k in order:
+                    assert window.detach_track(k)
+                assert dia.window() is panel.window() is window._second_win and window._active_track == 'compare'
+                for k in back:
+                    window.reattach_track(k)
+                    window.switch_workspace_track(k)
+                    assert (dia if k == 'draw' else panel).isVisible() and (dia if k == 'draw' else panel).window() is window
+                assert panel._diagram_stack.indexOf(dia) >= 0 and window.tabs.count() == 4 and window._second_win is None
+        window.detach_track('basic')
+        window.switch_workspace_track('draw')
+        assert window.tabs.currentWidget() is dia and dia.isVisible() and dia.diagram_tabs.isTabVisible(0)
+        for k in ('compare', 'photos', 'budget'):
+            assert window.detach_track(k)
+        assert not window.detach_track('draw') and window._active_track == 'draw' and window._second_win.tabs.count() == 4
+        menu = window.detach_btn.menu()
+        window._fill_detach_menu(menu)
+        assert [a.isChecked() for a in menu.actions()[:5]] == [True, False, True, True, True]
+        window.reattach_all()
+        assert window.tabs.count() == 4 and panel._diagram_stack.indexOf(dia) >= 0 and window.own_explorer.window() is window
         window.switch_workspace_track('basic')
 
         # 檔案總管模式：初始停留在捷徑根資料夾（顯示「北港」資料夾，不直接進最底層照片）
@@ -202,6 +212,7 @@ def test_main_window_offline(tmp_path, profile):
 
         # v6.20 還原先前版本：刪除全部標註後還原，畫面、存檔與 cad.json 一起回復
         from bridgerepair.core import history, workspace as ws
+        from bridgerepair.ui import cad_export_actions as cea_mod
         from bridgerepair.ui.history_dialog import HistoryDialog
         folder = window.folder_of(window.current)
         kept = [a.id for a in sd.annotations()]
@@ -229,16 +240,20 @@ def test_main_window_offline(tmp_path, profile):
                 window.export_zwcad_with_layout(plan)
             assert run.called
 
-        # v7.30 封面與圖目錄：帶入本工作表的橋，圖號與頁數取自排版與上次匯出
-        from bridgerepair.ui.cover_sheet_dialog import CoverSheetDialog
-        shown = []
-        with mock.patch.object(CoverSheetDialog, 'exec', lambda dlg: shown.append(dlg) or False), \
-                mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=True):
-            panel.cover_btn.click()
-        row = next(r for r in shown[0].rows if r.values['name'] == '四湖N40')
+        # v11.30 封面與目錄排版預覽：帶入本工作表的橋，圖號與頁數取自排版與上次匯出；可微調並匯出
+        from bridgerepair.ui.section_diagram import TAB_COVER
+        window.switch_workspace_track('draw')
+        sd.show_tab(TAB_COVER)
+        cover = sd.cover_composer
+        row = next(r for r in cover.data.rows if r.values['name'] == '四湖N40')
         assert row.checked and row.pages == plan.page_count and row.exported_no == row.sheet_no
-        assert shown[0].title_edits['agency'].text() == '雲林縣政府' and '115年度' in shown[0].title_edits['project'].text()
-        assert [r for r in shown[0].rows if not r.checked]                   # 尚未建檔的橋預設不列入
+        assert cover.data.state.titles['agency'] == '雲林縣政府' and '115年度' in cover.data.state.titles['project']
+        assert [r for r in cover.data.rows if not r.checked]                  # 尚未建檔的橋預設不列入
+        assert cover.page_list.count() == 7 and cover.canvas.scene is not None and not cover.page_image(400).isNull()
+        with mock.patch.object(panel, '_confirm_discard_if_dirty', return_value=True), mock.patch.object(cea_mod.QDesktopServices, 'openUrl') as opened:
+            cover.export_btn.click()
+        assert opened.called and (cover.data.out_dir / '封面與圖目錄.dxf').is_file()
+        sd.show_tab(0)
 
         # v6.30 批次匯出：沿用上次圖框欄位、失敗不中斷、結束後回到原本的橋
         from bridgerepair.core import dxf_status
@@ -453,12 +468,32 @@ def test_remembered_login_is_filled(tmp_path, profile):
         credentials.save('other', 'x', '嘉義')
         window.fill_account_menu()
         names = [a.text() for a in window.account_menu.actions()]
-        assert any(n.startswith('雲林（inspector）') for n in names) and all(a.isEnabled() for a in window.account_menu.actions())
-        window.use_account('嘉義')
+        assert any(n.startswith('雲林（inspector）') for n in names) and names[-2:] == ['記住帳號密碼…', '只登出網站'] and sum('上次使用' in n for n in names) == 1
+        window.set_busy(True)
+        with mock.patch('bridgerepair.ui.site_build_actions.QMessageBox.information'):
+            assert not window.switch_account('嘉義')                       # 作業中不切換
+        window.set_busy(False)
+        assert window.switch_account('嘉義')                               # 已在登入頁：直接填入
         pump(300)
         window.site.page().runJavaScript("document.getElementById('user').value", 0, values.append)
         pump(200)
         assert values[-1] == 'other' and credentials.default_label() == '嘉義'
+        # 登入後切換：先登出，停在別頁時帶到登入頁一次，再填入選的帳號
+        inside = tmp_path / 'inside.html'
+        inside.write_text('<html><body>已登入</body></html>', encoding='utf-8')
+        window.site.open(inside.as_uri())
+        pump(400)
+        went, leave = [], window.site.leave_to
+        window.site.leave_to = lambda url: (went.append(url), leave((page if url.endswith('login/') else tmp_path / 'inside2.html').as_uri()))
+        (tmp_path / 'inside2.html').write_text('<html><body>已登出</body></html>', encoding='utf-8')
+        assert window.switch_account('雲林')
+        for _ in range(40):
+            pump(100)
+            window.site.page().runJavaScript("document.getElementById('user')?.value", 0, values.append)
+            pump(50)
+            if values[-1] == 'inspector':
+                break
+        assert values[-1] == 'inspector' and [u.rsplit('/', 2)[1] for u in went] == ['logout', 'login'] and not window._account_target
         assert 'p@ss' not in window.log_box.toPlainText()
     finally:
         window.close()
@@ -689,7 +724,7 @@ def test_budget_track_page(tmp_path, profile, monkeypatch):
         monkeypatch.undo()
         window.switch_workspace_track('draw')
         assert window._active_track == 'draw' and window.current.key == at.key and m.load_bridge(window.folder_of(at)).days == 6
-        window.overview_panel.budget_btn.click()
+        window.switch_workspace_track('budget')
         assert window._active_track == 'budget'
         page.panel.days_spin.setValue(8)
     finally:
@@ -698,7 +733,7 @@ def test_budget_track_page(tmp_path, profile, monkeypatch):
 
 
 def test_budget_detached(tmp_path, profile, monkeypatch):
-    """v10.10 預算書編制拆到副螢幕：換橋、標註修改兩邊同步；匯出、收回與關閉時存檔。"""
+    """v10.10 預算書編制移到獨立視窗：換橋、標註修改兩邊同步；匯出、收回與關閉時存檔。"""
     from bridgerepair.core import annotations as an
     from bridgerepair.core import folders, workspace
     from bridgerepair.core.budget import model as m
@@ -724,17 +759,17 @@ def test_budget_detached(tmp_path, profile, monkeypatch):
         window.select_bridge(same[0])
         window.switch_workspace_track('budget')
         page = window.budget_page
-        page.detach_btn.click()
+        window.detach_btn.click()
         win = window._second_win
-        assert window.is_budget_detached() and page.window() is win and page.isVisible() and '收回' in page.detach_btn.text()
+        assert window.is_detached('budget') and page.window() is win and page.isVisible()
         assert window._active_track == 'draw' and window.rail_btns['budget'].isHidden() and '預算書編制' in win.windowTitle()
         assert page.current_row().key == window.current.key == same[0].key
-        # 標註在主視窗新增後，副螢幕的維修工項跟著出現
+        # 標註在主視窗新增後，獨立視窗的維修工項跟著出現
         window.save_bridge_annotations([an.DefectAnnotation(id='1', view='plan', x=0, y=0, width=2, height=1.5, repair_type=an.REPAIR_TYPE_REBAR, target_no='No.1', component_code='S1')])
         assert window._budget_timer.isActive()
         window._sync_budget()
         assert page.panel.direct_table.rowCount() == 1 and page.panel.budget.direct[0].expr == '2*1.5' and page.panel.budget.assumed[0].item == '旗手'
-        # 出圖排版的一覽表圖頁：含副螢幕未存檔的修改，圖頁編號接在圖面之後
+        # 出圖排版的一覽表圖頁：含獨立視窗未存檔的修改，圖頁編號接在圖面之後
         comp = window.overview_panel.section_diagram.layout_composer
         assert window._list_timer.isActive()
         comp.refresh_list_pages()
@@ -757,34 +792,36 @@ def test_budget_detached(tmp_path, profile, monkeypatch):
         assert window.current.sheet == sheet and window.current.key == page.current_row().key
         window.switch_workspace_track('budget')             # 已拆出：帶到最前，主視窗不變
         assert window._active_track == 'draw'
-        # 與照片、比對共用視窗；「副螢幕」按鈕只管那兩項
-        window.dual_screen_btn.click()
+        # 與其他滑軌共用視窗
+        window.detach_track('compare')
+        window.detach_track('photos')
         assert win.tabs.count() == 3
-        window.dual_screen_btn.click()
-        assert win.tabs.count() == 1 and window.is_budget_detached()
+        window.reattach_track('compare')
+        window.reattach_track('photos')
+        assert win.tabs.count() == 1 and window.is_detached('budget')
         window.reload_list(quiet=True)
-        assert window.is_budget_detached() and page.current_row().key == window.current.key
+        assert window.is_detached('budget') and page.current_row().key == window.current.key
         page.panel.days_spin.setValue(9)
-        win.close()                                         # 關閉副螢幕視窗＝存檔並收回
+        win.close()                                         # 關閉獨立視窗＝存檔並收回
         at = window.current
-        assert not window.is_budget_detached() and window._second_win is None and page.window() is window and m.load_bridge(window.folder_of(at)).days == 9
+        assert not window.is_detached('budget') and window._second_win is None and page.window() is window and m.load_bridge(window.folder_of(at)).days == 9
         assert not window.rail_btns['budget'].isHidden() and window._active_track == 'draw'
         ask = []                                            # 表單有未儲存的修改時先詢問；取消就不拆出
         monkeypatch.setattr(window.overview_panel, '_confirm_discard_if_dirty', lambda: bool(ask))
-        window.detach_budget()
-        assert not window.is_budget_detached() and window._active_track == 'draw'
+        window.detach_track('budget')
+        assert not window.is_detached('budget') and window._active_track == 'draw'
         ask.append(1)
-        window.detach_budget()                              # 從其他頁直接拆出
-        assert window.is_budget_detached() and page.panel.budget.days == 9
+        window.detach_track('budget')                              # 從其他頁直接拆出
+        assert window.is_detached('budget') and page.panel.budget.days == 9
         page.panel.days_spin.setValue(10)
         monkeypatch.setattr(page.panel, 'save', lambda: False)
-        window.reattach_budget()                            # 沒存成功：留在預算書頁，內容還在
+        window.reattach_track('budget')                            # 沒存成功：留在預算書頁，內容還在
         assert window._active_track == 'budget' and page.isVisible() and page.panel.budget.days == 10
         monkeypatch.undo()
         window.overview_panel._set_dirty(False)
         window.switch_workspace_track('draw')
-        window.detach_budget()
-        first, asked = window.current, []                   # 在副螢幕換橋但取消離開：退回原本的橋
+        window.detach_track('budget')
+        first, asked = window.current, []                   # 在獨立視窗換橋但取消離開：退回原本的橋
         monkeypatch.setattr(window.overview_panel, '_confirm_discard_if_dirty', lambda: bool(asked.append(1)))
         page.step(1)
         assert window.current.key == page.current_row().key == first.key and (asked or len(same) == 1)

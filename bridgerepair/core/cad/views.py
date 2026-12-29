@@ -45,7 +45,7 @@ from ..abutment import (
 from .. import open_railing
 from ..local_detail import DetailDrawing, inner_railing_lines, railing_detail_metrics
 from ..diaphragm import DeckPlanModel, support_end_label
-from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, PIER_FOOT_PAD_M, pier_face_info, pier_face_name, pier_label_room, pier_side_info, pier_side_over, side_anti_fall, pier_side_af_spans, pier_side_half, side_view_face
+from ..pier import PierModel, girder_bottom_width_m, max_anti_fall_height, mirror_blocks_x, PIER_FOOT_PAD_M, pier_face_info, pier_face_name, pier_label_room, pier_side_info, pier_side_over, side_anti_fall, PIER_FOOT_H, pier_side_af_spans, pier_side_half, side_view_face
 from ..section import (
     girder_pci_spec,
     pci_end_edge,
@@ -1005,7 +1005,7 @@ def _draw_pier_elevation(
         tags = [(fw - x1, fw - x0, code) for x0, x1, code in tags]
     view = VIEW_PIER_BACK if back else VIEW_PIER
     full_w = max(2.0, float(pier.full_width_m or pier.cap_width_m or 8.5))
-    foot_h = 0.55 if pier.has_footing else 0.0
+    foot_h = PIER_FOOT_H if pier.has_footing else 0.0
     pier_h = max(1.0, pier.pier_height_m)
     cap_h = pier.cap_height_m if pier.has_cap_beam else 0.0
     # 截斷線：水平＝墩身於帽梁底下 break_h_m 截斷（省略基礎）；垂直＝截掉 break_v_m 右側
@@ -1098,8 +1098,8 @@ def _draw_pier_elevation(
     # 鋼筋外露標註與延伸線段
     pier_exts = [ln for ln in (ext_lines or []) if ln.view == view and on_pier(ln, pier_no, pier.pier_count)]
     _draw_annotations_in_view(
-        msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy, full_w,
-        k=k, ref_height_m=y_deck_top - oy, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
+        msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy - pier.cut_base_m, full_w,
+        k=k, ref_height_m=y_deck_top - oy + pier.cut_base_m, ext_lines=pier_exts, text_x=ox + full_w + 1.8 * k,
     )
     _align_side_dims(_state.DIMS[first_dim:], ox + min(0.0, pier.cap_x_left), ox + full_w, k, step=0.55)
 
@@ -1115,8 +1115,8 @@ def _draw_pier_side(msp, pier: PierModel, sec: SectionModel, ox: float, oy: floa
     cx, x0, x1 = ox + half, ox - over, ox + 2.0 * half + over
     first_dim, amp = len(_state.DIMS), 0.12 * k
     cut = pier.break_h_on
-    shaft_h = min(pier.pier_height_m, pier.break_h_m) if cut else pier.pier_height_m
-    foot_h = 0.55 if pier.has_footing and not cut else 0.0
+    shaft_h = pier.drawn_shaft_h
+    foot_h = pier.drawn_foot_h
     caps, shafts = pier.side_caps(), pier.side_shafts()
     y_shaft = oy + foot_h
     y_cap_bot = y_shaft + shaft_h
@@ -1183,7 +1183,7 @@ def _draw_pier_side(msp, pier: PierModel, sec: SectionModel, ox: float, oy: floa
 
     view = VIEW_PIER_LEFT if side == 'left' else VIEW_PIER_RIGHT
     _draw_annotations_in_view(
-        msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy, 2.0 * half, k=k, ref_height_m=y_top - oy,
+        msp, [a for a in anns if a.view == view and on_pier(a, pier_no, pier.pier_count)], ox, oy - pier.cut_base_m, 2.0 * half, k=k, ref_height_m=y_top - oy + pier.cut_base_m,
         ext_lines=[ln for ln in ext_lines or [] if ln.view == view and on_pier(ln, pier_no, pier.pier_count)], text_x=x1 + 1.8 * k)
     _align_side_dims(_state.DIMS[first_dim:], x0, x1, k, step=0.55)
     tag = side_flow_tag(flow_direction, side)

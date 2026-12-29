@@ -1,6 +1,6 @@
-"""副螢幕整合獨立視窗：左半「檢測比對說明（U≧3 優先維修／U=2 可併同修繕／過去維修與淨高）」＋ 右半「自行拍攝照片與 05.otherPic」。
+"""獨立視窗：主視窗任一滑軌（基本資料、繪圖工作、比對資料、照片挑選、預算書編制）都可移到這裡，可放在副螢幕。
 
-主螢幕專注全畫面製圖標註，副螢幕同步鎖定目前橋梁一次對照劣化說明與現場照片。
+「照片挑選」在這裡另外附上檢測比對說明（U≧3 優先維修／U=2 可併同修繕／過去維修與淨高），一次對照劣化與現場照片。
 """
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ from ..core.wording import roc_year, uninspected_lines
 
 
 class SecondaryWindow(QWidget):
-    """副螢幕視窗：「比對資料」「照片挑選」「預算書編制」共用，拆出兩項以上時以上方分頁切換，只有一項時不顯示分頁列。"""
+    """所有滑軌共用的獨立視窗：移出兩項以上時以分頁切換，只有一項時不顯示分頁列。"""
 
     closed = Signal()
-    ORDER = ('compare', 'photos', 'budget')
+    reattach_requested = Signal(str)            # 收回目前分頁
+    ORDER = ('basic', 'draw', 'compare', 'photos', 'budget')
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.Window)
@@ -27,6 +28,21 @@ class SecondaryWindow(QWidget):
         self._pages: dict[str, QWidget] = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(4)
+        bar = QHBoxLayout()
+        self.title_lbl = QLabel()
+        self.title_lbl.setStyleSheet('font-weight:bold;')
+        self.back_btn = QPushButton('↩ 收回主視窗')
+        self.back_btn.setToolTip('把目前這一頁收回主視窗')
+        self.back_btn.clicked.connect(lambda: self.reattach_requested.emit(self.current_key()))
+        self.back_all_btn = QPushButton('全部收回')
+        self.back_all_btn.setToolTip('全部收回主視窗並關閉這個視窗（與按 × 相同）')
+        self.back_all_btn.clicked.connect(self.close)
+        self.back_all_btn.hide()
+        bar.addWidget(self.title_lbl, 1)
+        bar.addWidget(self.back_all_btn)
+        bar.addWidget(self.back_btn)
+        lay.addLayout(bar)
         self.tabs = QTabWidget()
         self.tabs.setTabBarAutoHide(True)
         self.tabs.setDocumentMode(True)
@@ -36,16 +52,23 @@ class SecondaryWindow(QWidget):
         index = sum(k in self._pages for k in self.ORDER[:self.ORDER.index(key)])
         self._pages[key] = page
         self.tabs.insertTab(index, page, title)
+        self.back_all_btn.setVisible(len(self._pages) > 1)
         self.show_page(key)
+
+    def current_key(self) -> str:
+        page = self.tabs.currentWidget()
+        return next((k for k, w in self._pages.items() if w is page), '')
 
     def show_page(self, key: str):
         if key in self._pages:
             self.tabs.setCurrentWidget(self._pages[key])
 
-    def take_page(self, key: str):
+    def take_page(self, key: str) -> QWidget | None:
         page = self._pages.pop(key, None)
         if page is not None:
             self.tabs.removeTab(self.tabs.indexOf(page))
+            self.back_all_btn.setVisible(len(self._pages) > 1)
+        return page
 
     def is_empty(self) -> bool:
         return not self._pages
@@ -57,16 +80,11 @@ class SecondaryWindow(QWidget):
 
 
 class DualScreenComparePhotosWindow(QWidget):
-    """副螢幕「照片挑選」頁：檢測比對說明＋照片瀏覽器（放在 SecondaryWindow 內）。"""
-
-    reattach_requested = Signal()
+    """獨立視窗的「照片挑選」頁：檢測比對說明＋照片瀏覽器（放在 SecondaryWindow 內）。"""
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.Window)
-        self._closing_for_exit = False
-        self.setWindowTitle('📺 副螢幕：比對資料 ＋ 現場照片')
-        self.setMinimumSize(900, 520)      # 明確下限：避免內容把視窗撐出副螢幕外
-        self.resize(1380, 860)
+        self.setMinimumSize(900, 520)      # 明確下限：避免內容把視窗撐出螢幕外
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -77,19 +95,15 @@ class DualScreenComparePhotosWindow(QWidget):
         top.setStyleSheet('QFrame{background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px;}')
         tl = QHBoxLayout(top)
         tl.setContentsMargins(8, 4, 8, 4)
-        self.header_lbl = QLabel('📺 副螢幕輔助視窗（隨主視窗切橋自動同步）')
+        self.header_lbl = QLabel('比對說明與現場照片（隨主視窗切橋自動同步）')
         self.header_lbl.setStyleSheet('font-weight:bold; color:#0f2c4c; border:none;')
         self.toggle_notes_btn = QPushButton('📊 隱藏比對說明')
         self.toggle_notes_btn.setCheckable(True)
         self.toggle_notes_btn.setChecked(True)
         self.toggle_notes_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
         self.toggle_notes_btn.toggled.connect(self._on_toggle_notes)
-        reattach_btn = QPushButton('↩ 收回主視窗')
-        reattach_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
-        reattach_btn.clicked.connect(self.reattach_requested)
         tl.addWidget(self.header_lbl, 1)
         tl.addWidget(self.toggle_notes_btn)
-        tl.addWidget(reattach_btn)
         root.addWidget(top)
 
         # 左：檢測劣化比對說明（U≧3 / U=2 / 過去維修與淨高）；右：照片瀏覽器容器
@@ -140,7 +154,7 @@ class DualScreenComparePhotosWindow(QWidget):
 
         data（workspace.BridgeData）有最新期檢測時，依橋跨→構件→樣態列出精確位置；沒有時沿用總表的劣化條列。"""
         v = dict(values or {})
-        self.header_lbl.setText(f'📺 副螢幕：比對資料 ＋ 現場照片｜{bridge_name}（{sheet_name}）' if bridge_name else '📺 副螢幕：比對資料 ＋ 現場照片')
+        self.header_lbl.setText(f'比對說明與現場照片｜{bridge_name}（{sheet_name}）' if bridge_name else '比對說明與現場照片')
 
         def _join(parts: list[tuple[str, str]]) -> str:
             out = []
@@ -181,8 +195,3 @@ class DualScreenComparePhotosWindow(QWidget):
             ('本期新增劣化 U=2', v.get('new2', '')),
             ('前期觀測劣化 U=2', v.get('prior2', '')),
         ]))
-
-    def closeEvent(self, event):
-        if not self._closing_for_exit:
-            self.reattach_requested.emit()
-        super().closeEvent(event)

@@ -1,26 +1,35 @@
-"""A-0 封面（維修橋梁位置表）與 A-1 圖目錄：由總表、建檔資料與各橋排版帶入內容，輸出成一份 DXF（零 Qt 依賴）。
+"""A-0 封面（維修橋梁位置表）、A-1 圖目錄與 A-2～A-6 一般圖面，輸出成一份 DXF（零 Qt 依賴）。
 
 位置、字高與表格欄寬量自公司 A-0～A-6 圖檔；圖頁座標與該圖檔相同（A-0 圖框圖塊在 (0, 60.4)、A-1 在 (0, 0)），
-可在 CAD 以「貼到原坐標」放進原圖。橋梁或圖名較多時先縮小列高、字高，仍放不下才接續到 A-0a、A-1a（排在右側一欄）。
+可在 CAD 以「貼到原坐標」放進原圖。橋梁表欄寬依內容調整；橋梁或圖名較多時先縮小列高、字高，仍放不下才接續到 A-0a、A-1a（排在右側一欄）。
+A-2～A-6 的內容見 general_sheets.py，公司圖框見 title_frame.py。
 """
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
 import ezdxf
+from ezdxf import bbox
 from ezdxf.enums import TextEntityAlignment as Al
+from ezdxf.math import Matrix44
+from PIL import Image
 
-from .cad.constants import FRAME_COL_STEP, FRAME_LAYER, TEXT_STYLE
-from .cad.package import _write_scr_text
-from .cad.primitives import _lisp_str, _rect, _setup_doc, _wc_escape, default_sheet_no
+from . import general_sheets as gs
+from .cad.callouts import wrap_text_lines
+from .cad.constants import FRAME_COL_STEP, FRAME_LAYER, IMAGE_SUBDIR, PHOTO_LAYER, TEXT_STYLE
+from .cad.package import _image_fix_lisp, _write_scr_text
+from .cad.primitives import LIST_KIND, SHEET_KIND, _lisp_str, _rect, _setup_doc, _wc_escape, default_sheet_no, page_title
+from .cad_photos import fit_in_box
 from .folders import atomic_write_json
 from .section import parse_span_distribution
 from .sheet_layout import SheetLayoutPlan, load_sheet_layout, page_code, text_w
+from .title_frame import CORNER
 from .summary import site_cad
 
 STATE_FILE = '封面與圖目錄.json'
@@ -29,7 +38,6 @@ DXF_NAME = '封面與圖目錄.dxf'
 SCR_NAME = '載入封面與目錄.scr'
 BLOCK_BASE = 'BMS-封面目錄'
 PAGE_STEP = 60.4
-CORNER = (-0.6026, -0.473)          # 圖框外框左下角相對圖框圖塊插入點（同 FRAME_S1_ORIGIN）
 
 # 橋梁表欄位：(鍵, 表頭, 左緣 x)；座標同原圖檔
 COLUMNS = (('no', '序號', 7.42), ('id', '系統ID', 9.59), ('township', '鄉鎮', 13.08), ('name', '橋梁名稱', 15.38), ('scale', '橋梁規模', 19.49),
@@ -37,9 +45,14 @@ COLUMNS = (('no', '序號', 7.42), ('id', '系統ID', 9.59), ('township', '鄉�
            ('crossover', '跨越物體', 44.03), ('agency', '管理機關', 49.09), ('lon', '橋頭GPS經度', 53.42), ('lat', '橋頭GPS緯度', 57.91),
            ('landmark', '參考地標', 62.10))
 TABLE_LEFT, TABLE_RIGHT, TABLE_TOP = 5.34, 72.46, 28.06      # y 自圖框圖塊插入點起算
+TABLE_MIN_X, TABLE_MAX_X = 1.2, 76.8                           # 內容較長時表格最多加寬到這裡
+SIDE_W = COLUMNS[0][2] - TABLE_LEFT                            # 左側直書表名的欄寬
+CELL_H, SCALE_H, CELL_PAD = 0.45, 0.4, 0.3
+WRAPS = {'name': 2, 'scale': 3, 'route': 2, 'corrosion': 2, 'crossover': 3, 'agency': 2, 'landmark': 3}      # 可換成幾行
 ROW_H, ROW_MIN, TABLE_LOW, DATE_Y = 1.5, 1.25, 8.6, 11.27      # TABLE_LOW：表格下緣最低處，下方留給日期
 LIST_LOW = 5.6                       # 目錄文字下緣最低處（標題欄上緣再留白）
 UNKNOWN, NO_DATA = '不詳', '暫無資料'
+SCALE_MIN, SCALE_MAX = 0.5, 2.0      # 微調比例的範圍
 
 EDITABLE = ('id', 'township', 'name', 'size', 'kind', 'built', 'grade', 'route', 'corrosion', 'crossover', 'agency', 'lon', 'lat', 'landmark')
 
@@ -50,6 +63,8 @@ DEFAULT_CATALOG = {
     'M': 'M-1 施工中交通安全標誌詳圖\nM-2 標誌、回復式導桿詳圖\nM-3 熱危害防治說明\nM-4 職業安全衛生設施示意圖(一)\n'
          'M-5 職業安全衛生設施示意圖(二)\nM-6 交通維持佈設示意圖',
 }
+PAGE_CODES = {f'A-{i + 2}': pid for i, pid in enumerate(gs.PAGES)}         # 圖目錄文字內的固定圖號 → 圖頁
+LIST_TITLE = '圖 目 錄'
 HEADINGS = {'A': 'A.一般圖面', 'S': 'S.橋梁維修工程(圖號編排順序S-x,a,b,c,d,e,f...)', 'ST': 'ST.標準圖', 'T': 'T.交通工程', 'M': 'M.交通安衛環保措施'}
 
 
@@ -69,6 +84,8 @@ class CoverRow:
     auto: dict = field(default_factory=dict)            # 自動帶入的內容（含 sheet_no、pages），供恢復
     exported_no: int | None = None                      # 上次匯出 DXF 的圖框欄位
     checked: bool = True
+    works: gs.Works = field(default_factory=gs.Works)   # 維修項目，用來決定 A-4 的工項與是否需要 A-6
+    drawings: int | None = None                         # 頁數中示意圖的張數，其餘為數量計算；None＝全部是示意圖
 
     @property
     def edited(self) -> set[str]:
@@ -79,6 +96,13 @@ class CoverRow:
     def number_range(self) -> str:
         first = page_code(0, self.sheet_no)
         return first if self.pages <= 1 else f'{first}~{page_code(self.pages - 1, self.sheet_no)}'
+
+    def sheets(self) -> list[tuple[str, str]]:
+        """逐張的 (圖號, 圖名)，圖名與該頁標題欄相同。"""
+        name = self.values.get('name', '')
+        n = self.pages if self.drawings is None else min(self.drawings, self.pages)
+        titles = [page_title(name, SHEET_KIND, i, n) for i in range(n)] + [page_title(name, LIST_KIND, i, self.pages - n) for i in range(self.pages - n)]
+        return [(page_code(p, self.sheet_no), t.strip()) for p, t in enumerate(titles)]
 
     def set(self, key: str, value):
         if key in ('sheet_no', 'pages'):
@@ -154,22 +178,23 @@ def build_row(bridge, folder: Path | None) -> CoverRow:
     from .dxf_status import last_export
     from .workspace import BASIC_FILE
     from .folders import BASIC
-    cad, pages, exported = {}, 1, None
+    cad, pages, drawings, exported = {}, 1, 1, None
     if folder is not None:
         saved = _read(Path(folder) / BASIC / BASIC_FILE)
         cad, head = site_cad(saved.get('basic') or {}), saved.get('header') or {}
         for k in ('管理機關', '竣工年月'):
             cad[k] = cad.get(k) or head.get(k, '')
         plan = load_sheet_layout(folder)
-        pages = max(1, plan.page_count) if plan is not None else 1
+        pages = drawings = max(1, plan.page_count) if plan is not None else 1
         from .budget.drawing import table_for_folder, table_page_count
         pages += table_page_count(plan or SheetLayoutPlan(), table_for_folder(folder, bridge.name))
         last = last_export(folder)
         if last:
             exported = int((last.get('options') or {}).get('sheet_no') or default_sheet_no(folder))
+    works = gs.works_of(Path(folder)) if folder is not None else gs.Works()
     no = exported or (default_sheet_no(folder) if folder is not None else max(1, bridge.item))
     vals = cover_values(bridge.values, cad, inventory_id=bridge.inventory_id, name=bridge.name)
-    return CoverRow(f'{bridge.sheet}/{bridge.label}', no, pages, dict(vals), {**vals, 'sheet_no': no, 'pages': pages}, exported, folder is not None)
+    return CoverRow(f'{bridge.sheet}/{bridge.label}', no, pages, dict(vals), {**vals, 'sheet_no': no, 'pages': pages}, exported, folder is not None, works, drawings)
 
 
 # ------------------------------------------------------------ 存檔
@@ -177,19 +202,80 @@ def build_row(bridge, folder: Path | None) -> CoverRow:
 class CoverState:
     titles: dict = field(default_factory=default_titles)
     catalog: dict = field(default_factory=lambda: dict(DEFAULT_CATALOG))
-    suffix: str = '修復示意圖與數量計算表'
     checked: list[str] | None = None                    # None＝尚未存過
     edits: dict[str, dict] = field(default_factory=dict)
+    tweaks: dict[str, dict] = field(default_factory=dict)       # 版面微調 {物件鍵: {'dx','dy'（圖紙 m）,'scale'}}
+    headings: dict[str, str] = field(default_factory=dict)      # 改過的目錄分類標題；list_title＝圖目錄標題
+    s_names: dict[str, list] = field(default_factory=dict)      # 改過的 S 類圖名 {橋: [[圖號（本橋號碼寫成 #）, 圖名], …]}
+    s_extra: str = ''                                           # S 類另外加的圖（不屬於任何一座橋）
+    pages: dict[str, bool] = field(default_factory=dict)        # 使用者指定要不要出的圖頁；沒指定時自動判斷
+    blocks: dict[str, dict] = field(default_factory=dict)       # A-2～A-6 改過的內容 {'圖頁/區塊': {...}}
+
+    def heading(self, key: str) -> str:
+        return self.headings.get(key) or (LIST_TITLE if key == 'list_title' else HEADINGS[key])
+
+    def set_heading(self, key: str, text: str):
+        text = text.strip()
+        base = LIST_TITLE if key == 'list_title' else HEADINGS[key]
+        self.headings = {**{k: v for k, v in self.headings.items() if k != key}, **({key: text} if text and text != base else {})}
+
+    def page_on(self, pid: str, rows: list[CoverRow]) -> bool:
+        if pid in self.pages:
+            return self.pages[pid]
+        return pid != 'rebar' or gs.needs_rebar([r.works for r in rows])
+
+    def page_name(self, pid: str) -> str:
+        """標題欄圖名：與圖目錄 A 類文字相同。"""
+        code = next(c for c, p in PAGE_CODES.items() if p == pid)
+        return next((t for n, t in _entries(self.catalog['A']) if n == code and t), gs.specs()[pid]['name'])
+
+    def block(self, pid: str, key: str, rows: list[CoverRow]) -> dict:
+        return gs.block(pid, key, self.blocks.get(f'{pid}/{key}'), [r.works for r in rows])
+
+    def set_block(self, pid: str, key: str, edit: dict):
+        name = f'{pid}/{key}'
+        edit = gs.clean_edit(pid, key, edit)
+        self.blocks = {**{k: v for k, v in self.blocks.items() if k != name}, **({name: edit} if edit else {})}
+
+    def tweak(self, key: str) -> tuple[float, float, float]:
+        t = self.tweaks.get(key) or {}
+        return float(t.get('dx', 0.0)), float(t.get('dy', 0.0)), float(t.get('scale', 1.0))
+
+    def set_tweak(self, key: str, dx: float, dy: float, scale: float = 1.0):
+        """位移與比例；都是預設值時移除。"""
+        t = {k: v for k, v, base in (('dx', round(dx, 3), 0.0), ('dy', round(dy, 3), 0.0),
+                                     ('scale', round(min(SCALE_MAX, max(SCALE_MIN, scale)), 3), 1.0)) if v != base}
+        self.tweaks = {**{k: v for k, v in self.tweaks.items() if k != key}, **({key: t} if t else {})}
 
 
 def load_state(folder: Path | str, defaults: dict | None = None) -> CoverState:
     raw, st = _read(Path(folder) / STATE_FILE), CoverState()
     st.titles = {**st.titles, **(defaults or {}), **{k: str(v) for k, v in (raw.get('titles') or {}).items() if k in st.titles}}
     st.catalog = {**st.catalog, **{k: str(v) for k, v in (raw.get('catalog') or {}).items() if k in st.catalog}}
-    st.suffix = str(raw.get('suffix', st.suffix))
     if isinstance(raw.get('checked'), list):
         st.checked = [str(k) for k in raw['checked']]
     st.edits = {str(k): dict(v) for k, v in (raw.get('edits') or {}).items() if isinstance(v, dict)}
+    for k, t in (raw.get('tweaks') if isinstance(raw.get('tweaks'), dict) else {}).items():
+        try:
+            st.set_tweak(str(k), float(t.get('dx', 0.0)), float(t.get('dy', 0.0)), float(t.get('scale', 1.0)))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    get = lambda k: raw[k] if isinstance(raw.get(k), dict) else {}       # noqa: E731
+    for k, v in get('headings').items():
+        if k in HEADINGS or k == 'list_title':
+            st.set_heading(k, str(v))
+    st.s_names = {str(k): [[str(a), str(b)] for a, b in v] for k, v in get('s_names').items()
+                  if isinstance(v, list) and all(isinstance(t, list) and len(t) == 2 for t in v)}
+    st.s_names = {k: v for k, v in st.s_names.items() if not any('~' in no for no, _t in v)}      # 11.40 以前多張合併成一行的改用逐張列出
+    st.s_extra = str(raw.get('s_extra') or '')
+    st.pages = {k: bool(v) for k, v in get('pages').items() if k in gs.PAGES}
+    for name, v in get('blocks').items():
+        pid, _s, key = str(name).partition('/')
+        if pid in gs.PAGES and any(b['key'] == key for b in gs.specs()[pid]['blocks']):
+            image = v.get('image') if isinstance(v, dict) else None
+            if isinstance(image, str) and not Path(image).is_file():        # 工作表資料夾搬家後，改用現在的位置
+                v = {**v, 'image': str(Path(folder) / Path(image).name)}
+            st.set_block(pid, key, v)
     return st
 
 
@@ -215,7 +301,8 @@ def save_state(folder: Path | str, st: CoverState, rows: list[CoverRow]) -> Path
     kept = [k for k in st.checked or [] if k not in keys]
     st.checked, st.edits = kept + [r.key for r in rows if r.checked], edits
     return atomic_write_json(Path(folder) / STATE_FILE, {
-        'schema': 'bridgerepair.cover/1', 'titles': st.titles, 'catalog': st.catalog, 'suffix': st.suffix, 'checked': st.checked, 'edits': st.edits})
+        'schema': 'bridgerepair.cover/1', 'titles': st.titles, 'catalog': st.catalog, 'checked': st.checked, 'edits': st.edits,
+        **{k: getattr(st, k) for k in ('tweaks', 'headings', 's_names', 's_extra', 'pages', 'blocks') if getattr(st, k)}})
 
 
 def row_warnings(rows: list[CoverRow]) -> list[str]:
@@ -231,18 +318,104 @@ def row_warnings(rows: list[CoverRow]) -> list[str]:
 
 # ------------------------------------------------------------ 繪圖
 @dataclass
+class CoverItem:
+    """圖面上可單獨移動、縮放的一組內容。"""
+    key: str
+    label: str
+    page: int
+    box: tuple[float, float, float, float]          # 微調後的範圍（模型座標 x0, y0, x1, y1）
+
+
+@dataclass
 class CoverSheets(SheetLayoutPlan):
     """供預覽與檢核使用的圖頁：第 1、2 頁座標同原圖檔，接續頁排在右側。"""
     codes: tuple = ('A-0', 'A-1')
+    items: list = field(default_factory=list)           # CoverItem
+    page_handles: dict = field(default_factory=dict)    # {頁: 該頁圖元代號}
+    names: tuple = ()                                   # 各頁圖名
+    page_ids: tuple = ()                                # 各頁內容：cover、list 或 general_sheets.PAGES
+    photos: dict = field(default_factory=dict)          # {頁: [(圖片路徑, (x, y, 寬, 高))]}，座標為模型空間
+    notes: list = field(default_factory=list)           # 排版提醒
 
     def frame_point(self, page: int) -> tuple[float, float]:
         """圖框圖塊的插入點。"""
         code = self.codes[page]
+        if self.page_ids and self.page_ids[page] in gs.PAGES:
+            return gs.POSITIONS[int(code[2:]) - 2]
         return FRAME_COL_STEP * (len(code) - 3 and ord(code[3]) - 96), PAGE_STEP if code.startswith('A-0') else 0.0
 
     def model_origin_of_page(self, page: int) -> tuple[float, float]:
         x, y = self.frame_point(page)
         return round(x + CORNER[0], 4), round(y + CORNER[1], 4)
+
+
+def _entity_box(e) -> tuple[float, float, float, float]:
+    if e.dxftype() == 'LINE':
+        a, b = e.dxf.start, e.dxf.end
+        return min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y)
+    if e.dxftype() != 'TEXT' or e.dxf.rotation:
+        ext = bbox.extents([e], fast=True)
+        return ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y
+    align, p, _p2 = e.get_placement()
+    h = e.dxf.height
+    w = text_w(e.dxf.text.removeprefix('%%U'), h) * e.dxf.get('width', 1.0)
+    x = p.x - w / 2 if align == Al.MIDDLE_CENTER else p.x
+    y = p.y if align == Al.LEFT else p.y - h / 2
+    return x, y, x + w, y + h
+
+
+class _Recorder:
+    """把畫出的圖元分組成可微調的物件，並套用已存的位移與比例（以物件中心縮放）。"""
+
+    def __init__(self, msp, sheets: CoverSheets, st: CoverState):
+        self.msp, self.sheets, self.st, self.at = msp, sheets, st, len(msp)
+
+    def _take(self, page: int) -> list:
+        new = list(self.msp)[self.at:]
+        self.at += len(new)
+        self.sheets.page_handles.setdefault(page, set()).update(e.dxf.handle for e in new)
+        return new
+
+    def skip(self, page: int):
+        """圖框等固定內容：只記錄所在頁。"""
+        self._take(page)
+
+    def item(self, key: str, label: str, page: int):
+        new = self._take(page)
+        if not new:
+            return
+        boxes = [_entity_box(e) for e in new]
+        x0, y0, x1, y1 = min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+        dx, dy, s = self.st.tweak(key)
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if dx or dy or s != 1.0:
+            m = Matrix44.chain(Matrix44.translate(-cx, -cy, 0), Matrix44.scale(s, s, s), Matrix44.translate(cx + dx, cy + dy, 0))
+            for e in new:
+                e.transform(m)
+        w, h = (x1 - x0) / 2 * s, (y1 - y0) / 2 * s
+        self.sheets.items.append(CoverItem(key, label, page, (cx + dx - w, cy + dy - h, cx + dx + w, cy + dy + h)))
+
+    def image(self, key: str, label: str, page: int, path: Path, box: tuple[float, float, float, float], out: Path | None):
+        """照片：預覽只記錄位置（由畫面貼圖），匯出時才放進 DXF 並把圖檔複製到 images。"""
+        dx, dy, s = self.st.tweak(key)
+        x, y, w, h = box
+        cx, cy = x + w / 2 + dx, y + h / 2 + dy
+        x0, y0, w, h = cx - w * s / 2, cy - h * s / 2, w * s, h * s
+        self.sheets.items.append(CoverItem(key, label, page, (x0, y0, x0 + w, y0 + h)))
+        if out is None:
+            self.sheets.photos.setdefault(page, []).append((str(path), (x0, y0, w, h)))
+            return
+        with Image.open(path) as im:
+            px, py = im.size
+        fx, fy, fw, fh = fit_in_box(px, py, w, h)
+        folder = out / IMAGE_SUBDIR
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f'{BLOCK_BASE}_{path.name}'
+        if path.resolve() != (folder / name).resolve():
+            shutil.copy2(path, folder / name)
+        idef = self.msp.doc.add_image_def(filename=f'{IMAGE_SUBDIR}\\{name}', size_in_pixel=(px, py), name=f'{BLOCK_BASE}_{key.replace("/", "_")}')
+        self.msp.add_image(idef, insert=(x0 + fx, y0 + fy), size_in_units=(fw, fh), dxfattribs={'layer': PHOTO_LAYER})
+        self._take(page)
 
 
 def _put(msp, text, x, y, h, *, layer='0', color=1, align=Al.MIDDLE_CENTER, room: float = 0.0):
@@ -266,43 +439,129 @@ def _entries(text: str) -> list[tuple[str, str]]:
     return out
 
 
-def _bridge_table(msp, rows: list[CoverRow], ox: float, oy: float, row_h: float, top: float):
-    edges = [c[2] for c in COLUMNS] + [TABLE_RIGHT]
-    bottom = top - ROW_H - row_h * len(rows)
+def _cell(r: CoverRow, key: str) -> list[str]:
+    v = r.values
+    return [v.get('size') or '', v.get('kind') or ''] if key == 'scale' else [f'S-{r.sheet_no}' if key == 'no' else v.get(key) or '']
+
+
+@dataclass
+class TableFit:
+    """橋梁表依內容算出的左右範圍、各欄左緣與每座橋的文字（已換行）。"""
+    left: float
+    edges: list[float]                      # 各欄左緣，最後一個是表格右緣
+    cells: dict[str, list[list[str]]]       # {欄: 每座橋的各行文字}
+
+    def need(self, i: int) -> float:
+        """第 i 座橋需要的列高。"""
+        return max(len(rows[i]) * (0.5 if key == 'scale' else 0.58) + (0.2 if len(rows[i]) > 1 else 0.3) for key, rows in self.cells.items())
+
+
+def _wrapped(lines: list[str], h: float, room: float) -> list[str]:
+    return [t for ln in lines for t in wrap_text_lines(ln, max(h, room), lambda t: text_w(t, h))]
+
+
+def fit_table(rows: list[CoverRow]) -> TableFit:
+    """欄寬依內容調整：放得下時用公司圖檔的欄寬；有欄位較長時先向其他欄借寬度，再加寬表格，最後才換行。"""
+    keys, heads = [c[0] for c in COLUMNS], {c[0]: c[1] for c in COLUMNS}
+    right = [c[2] for c in COLUMNS[1:]] + [TABLE_RIGHT]
+    base = {k: x1 - c[2] for (k, c), x1 in zip(((c[0], c) for c in COLUMNS), right)}
+    cells = {k: [_cell(r, k) for r in rows] for k in keys}
+    size = {k: SCALE_H if k == 'scale' else CELL_H for k in keys}
+
+    def width(k: str, n: int) -> float:
+        """每格最多 n 行時需要的欄寬。"""
+        w = text_w(heads[k], CELL_H)
+        for lines in cells[k]:
+            long = max(text_w(t, size[k]) for t in lines)
+            if n > len(lines) and long > w:
+                lo = w
+                while len(_wrapped(lines, size[k], lo)) > n and lo < long:
+                    lo += 0.1
+                long = min(long, lo)
+            w = max(w, long)
+        return w + CELL_PAD + 0.02
+
+    level = dict.fromkeys(keys, 1)
+    need = {k: width(k, 1) for k in keys}
+    room, most = TABLE_RIGHT - COLUMNS[0][2], TABLE_MAX_X - TABLE_MIN_X - SIDE_W
+    while sum(need.values()) > most:
+        more = [(need[k], k) for k, n in WRAPS.items() if level[k] < n]
+        if not more:
+            break
+        k = max(more)[1]
+        level[k] += 1
+        need[k] = width(k, level[k])
+    total = sum(need.values())
+    if all(need[k] <= base[k] for k in keys):
+        left, w = TABLE_LEFT, base
+    else:
+        full = min(most, max(room, total))
+        slack = {k: max(0.0, base[k] - need[k]) for k in keys}
+        spare, pool = full - total, sum(slack.values())
+        w = {k: need[k] + (spare * slack[k] / pool if spare > 0 and pool else 0.0) if total <= full else need[k] * full / total for k in keys}
+        left = max(TABLE_MIN_X, min((TABLE_LEFT + TABLE_RIGHT - SIDE_W - full) / 2, TABLE_MAX_X - SIDE_W - full))
+    edges = [left + SIDE_W]
+    for k in keys:
+        edges.append(round(edges[-1] + w[k], 3))
+    done = {k: [_wrapped(c, size[k], w[k] - CELL_PAD) if level[k] > 1 else c for c in cells[k]] for k in keys}
+    return TableFit(left, edges, done)
+
+
+def _bridge_table(msp, fit: TableFit, at: list[int], heights: list[float], ox: float, oy: float, top: float):
+    """at＝這一頁的橋（fit 內的序號）；heights＝各列高。"""
+    edges, left, right = fit.edges, fit.left, fit.edges[-1]
+    ys = [top, top - ROW_H]
+    for h in heights:
+        ys.append(ys[-1] - h)
+    bottom = ys[-1]
     line = lambda x0, y0, x1, y1: msp.add_line((ox + x0, oy + y0), (ox + x1, oy + y1), dxfattribs={'layer': '0', 'color': 1})  # noqa: E731
-    line(TABLE_LEFT, top, TABLE_RIGHT, top)
-    line(TABLE_LEFT, bottom, TABLE_RIGHT, bottom)
-    for i in range(len(rows)):
-        line(edges[0], top - ROW_H - row_h * i, TABLE_RIGHT, top - ROW_H - row_h * i)
-    for x in (TABLE_LEFT, *edges):
+    line(left, top, right, top)
+    line(left, bottom, right, bottom)
+    for y in ys[1:-1]:
+        line(edges[0], y, right, y)
+    for x in (left, *edges):
         line(x, top, x, bottom)
     side, h = '維修橋梁位置表', top - bottom
     step = min(1.6, h / (len(side) + 0.4))
     for i, ch in enumerate(side):
-        _put(msp, ch, ox + (TABLE_LEFT + edges[0]) / 2, oy + (top + bottom) / 2 + step * (3 - i), step * 0.75, layer='3', color=3)
-    for (key, head, x), x1 in zip(COLUMNS, edges[1:]):
-        room = x1 - x - 0.3
-        _put(msp, head, ox + (x + x1) / 2, oy + top - ROW_H / 2, 0.45, room=room)
-        for i, r in enumerate(rows):
-            cy = top - ROW_H - row_h * (i + 0.5)
-            v = r.values
-            if key == 'scale':
-                off = row_h * 0.235
-                _put(msp, v.get('size'), ox + (x + x1) / 2, oy + cy + off, 0.4, room=room)
-                _put(msp, v.get('kind'), ox + (x + x1) / 2, oy + cy - off, 0.4, room=room)
-            elif key == 'landmark':
-                _put(msp, v.get(key), ox + x + 0.22, oy + cy, 0.45, align=Al.MIDDLE_LEFT, room=room)
-            else:
-                _put(msp, f'S-{r.sheet_no}' if key == 'no' else v.get(key), ox + (x + x1) / 2, oy + cy, 0.45, room=room)
+        _put(msp, ch, ox + (left + edges[0]) / 2, oy + (top + bottom) / 2 + step * (3 - i), step * 0.75, layer='3', color=3)
+    for (key, head, _x), x, x1 in zip(COLUMNS, edges, edges[1:]):
+        room = x1 - x - CELL_PAD
+        _put(msp, head, ox + (x + x1) / 2, oy + top - ROW_H / 2, CELL_H, room=room)
+        for q, i in enumerate(at):
+            row_h, cy, lines = heights[q], (ys[q + 1] + ys[q + 2]) / 2, fit.cells[key][i]
+            size, n = SCALE_H if key == 'scale' else CELL_H, len(lines)
+            pitch = min(row_h * 0.47, 0.705) if key == 'scale' and n == 2 else 0.5 if key == 'scale' else 0.58
+            for m, t in enumerate(lines):
+                y = oy + cy + pitch * ((n - 1) / 2 - m)
+                if key == 'landmark':
+                    _put(msp, t, ox + x + 0.22, y, size, align=Al.MIDDLE_LEFT, room=room)
+                else:
+                    _put(msp, t, ox + (x + x1) / 2, y, size, room=room)
 
 
-def _split_cover(rows: list[CoverRow]) -> tuple[list[list[CoverRow]], float]:
-    """各頁的橋梁與封面列高；封面最多縮到 ROW_MIN，其餘接續到 A-0a。"""
-    room = TABLE_TOP - ROW_H - TABLE_LOW
-    per = int(room / ROW_MIN + 1e-6)
-    first, rest = rows[:per], rows[per:]
-    more = int((50.0 - ROW_H - 5.5) / ROW_H)
-    return [first, *(rest[i:i + more] for i in range(0, len(rest), more))], min(ROW_H, room / max(1, len(first)))
+def _split_cover(fit: TableFit, n: int) -> tuple[list[list[int]], list[list[float]]]:
+    """各頁的橋梁與列高；封面最多縮到 ROW_MIN，其餘接續到 A-0a。"""
+    need = [fit.need(i) for i in range(n)]
+    room, first, used = TABLE_TOP - ROW_H - TABLE_LOW, [], 0.0
+    while len(first) < n and used + max(ROW_MIN, need[len(first)]) <= room + 1e-6:
+        used += max(ROW_MIN, need[len(first)])
+        first.append(len(first))
+    first = first or [0]
+    base = ROW_H
+    while base > ROW_MIN and sum(max(base, need[i]) for i in first) > room + 1e-6:
+        base = max(ROW_MIN, round(base - 0.005, 3))
+    pages, heights = [first], [[max(base, need[i]) for i in first]]
+    more, i = 50.0 - ROW_H - 5.5, len(first)
+    while i < n:
+        page, hs = [], []
+        while i < n and (not page or sum(hs) + max(ROW_H, need[i]) <= more + 1e-6):
+            page.append(i)
+            hs.append(max(ROW_H, need[i]))
+            i += 1
+        pages.append(page)
+        heights.append(hs)
+    return pages, heights
 
 
 def _catalog_list(msp, items, x: float, y: float, h: float, room: float, ox: float, oy: float) -> float:
@@ -315,12 +574,65 @@ def _catalog_list(msp, items, x: float, y: float, h: float, room: float, ox: flo
     return y - h * 5 / 3 * len(items)
 
 
-def draw_cover(rows: list[CoverRow], st: CoverState):
-    """回傳 (doc, CoverSheets)。rows＝要列入的橋（依圖號排序）。"""
+def _page_plan(st: CoverState, rows: list[CoverRow]) -> list[tuple[str, str]]:
+    """要出的一般圖面 [(圖號, 圖頁)]；不出的圖頁後面的圖號往前遞補。"""
+    return [(f'A-{i + 2}', pid) for i, pid in enumerate(p for p in gs.PAGES if st.page_on(p, rows))]
+
+
+def a_entries(st: CoverState, rows: list[CoverRow]) -> list[tuple[str, str]]:
+    """圖目錄 A 類：存檔文字的 A-2～A-6 是固定圖號，換成實際圖號並略過不出的圖頁。"""
+    code = {pid: c for c, pid in _page_plan(st, rows)}
+    return [(code[PAGE_CODES[n]] if n in PAGE_CODES else n, t) for n, t in _entries(st.catalog['A']) if n not in PAGE_CODES or PAGE_CODES[n] in code]
+
+
+def set_a_entries(st: CoverState, rows: list[CoverRow], text: str) -> None:
+    """a_entries 的相反：實際圖號換回固定圖號，沒有出的圖頁保留原本的文字。"""
+    plan = dict(_page_plan(st, rows))
+    fixed = {pid: c for c, pid in PAGE_CODES.items()}
+    lines = [(fixed[plan[n]] if n in plan else n, t) for n, t in _entries(text)]
+    lines += [(n, t) for n, t in _entries(st.catalog['A']) if n in PAGE_CODES and PAGE_CODES[n] not in plan.values()]
+    order = lambda n: (0, int(n[2:])) if re.fullmatch(r'A-\d+', n) else (1, 0)         # noqa: E731
+    st.catalog = {**st.catalog, 'A': '\n'.join(f'{n} {t}'.strip() for n, t in sorted(lines, key=lambda e: order(e[0])))}
+
+
+def s_entries(st: CoverState, rows: list[CoverRow]) -> list[tuple[str, str]]:
+    """圖目錄 S 類：每張圖一行，依圖號排列；改過的橋用自己的圖名，其餘與各頁標題欄相同。"""
+    out = []
+    for r in rows:
+        if r.key in st.s_names:
+            out += [(no.replace('#', str(r.sheet_no)), name) for no, name in st.s_names[r.key]]
+        else:
+            out += r.sheets()
+    return out + _entries(st.s_extra)
+
+
+def set_s_entries(st: CoverState, rows: list[CoverRow], text: str) -> None:
+    """依圖號對應到各橋；與自動內容相同的不記錄，對不到橋的當作另外加的圖。"""
+    lines, names, extra = _entries(text), {}, []
+    for no, name in lines:
+        m = re.match(r'S-(\d+)', no)
+        r = next((r for r in rows if m and r.sheet_no == int(m[1])), None)
+        if r is None:
+            extra.append(f'{no} {name}'.strip())
+        else:
+            names.setdefault(r.key, []).append([re.sub(rf'S-{r.sheet_no}(?!\d)', 'S-#', no), name])
+    here = {r.key for r in rows}
+    st.s_names, st.s_extra = {k: v for k, v in st.s_names.items() if k not in here}, '\n'.join(extra)
+    auto = {r.key: r.sheets() for r in rows}
+    for r in rows:
+        mine = names.get(r.key, [])
+        if [(n.replace('#', str(r.sheet_no)), t) for n, t in mine] != auto[r.key]:
+            st.s_names[r.key] = mine
+
+
+def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Path | None = None):
+    """回傳 (doc, CoverSheets)。rows＝要列入的橋（依圖號排序）；frame＝title_frame.ActiveFrame；out_dir＝匯出位置（預覽時不放圖片）。"""
     rows = sorted(rows, key=lambda r: r.sheet_no)
-    groups, row_h = _split_cover(rows)
-    s_items = [(r.number_range, f'{r.values.get("name", "")} {st.suffix}'.strip()) for r in rows]
-    base_items = _entries(st.catalog['A'])
+    table = fit_table(rows)
+    groups, heights = _split_cover(table, len(rows))
+    general = _page_plan(st, rows)
+    s_items = s_entries(st, rows)
+    base_items = a_entries(st, rows)
     more = int((44.0 - LIST_LOW) / (0.65 * 5 / 3))
     n_extra = 0
     while True:                 # 接續頁也要列進 A 清單，清單變長會讓 S 可用高度變小：重算到頁數不變
@@ -338,58 +650,94 @@ def draw_cover(rows: list[CoverRow], st: CoverState):
             break
     s_pages = [s_items[:per], *(s_items[per + i:per + i + more] for i in range(0, n_extra * more, more))]
 
-    sheets = CoverSheets(scale=100, codes=('A-0', 'A-1', *extra[0], *extra[1]))
+    names = dict(_entries(st.catalog['A']))
+    first = names.get('A-0') or '封面', names.get('A-1') or '圖目錄'
+    sheets = CoverSheets(
+        scale=100, codes=('A-0', 'A-1', *extra[0], *extra[1], *(c for c, _p in general)),
+        names=(*first, *(f'{first[0]}（續）' for _c in extra[0]), *(f'{first[1]}（續）' for _c in extra[1]), *(st.page_name(p) for _c, p in general)),
+        page_ids=('cover', 'list', *('cover' for _c in extra[0]), *('list' for _c in extra[1]), *(p for _c, p in general)))
     sheets.page_count = len(sheets.codes)
     doc = ezdxf.new('R2010', setup=False)
     _setup_doc(doc)
     msp = doc.modelspace()
+    rec = _Recorder(msp, sheets, st)
     for p, code in enumerate(sheets.codes):
         x, y = sheets.model_origin_of_page(p)
         w, h, tb = sheets.sheet_width_m, sheets.sheet_height_m, sheets.title_bar_h_m
-        _rect(msp, x, y, w, h, layer=FRAME_LAYER)
-        _rect(msp, x + 0.8, y + tb, w - 1.6, h - tb - 0.8, layer=FRAME_LAYER)
         ox, oy = sheets.frame_point(p)
-        _put(msp, '封面' if code.startswith('A-0') else '圖目錄', ox + 33.45, oy + 1.15, 0.55, layer='TXT', color=7)
-        _put(msp, code, ox + 75.08, oy + 2.2, 0.55, layer='TXT', color=7, room=2.2)
+        if frame is not None:
+            frame.draw(msp, x, y)
+        else:
+            _rect(msp, x, y, w, h, layer=FRAME_LAYER)
+            _rect(msp, x + 0.8, y + tb, w - 1.6, h - tb - 0.8, layer=FRAME_LAYER)
+        _put(msp, sheets.names[p], ox + 33.45, oy + 1.15, 0.55, layer='TXT', color=7, room=16.6)
+        _put(msp, code, ox + 75.08, oy + 2.35, 0.55, layer='TXT', color=7, room=2.2)
+        rec.skip(p)
 
     t, (ox, oy) = st.titles, sheets.frame_point(0)
-    for key, y, h in (('agency', 45.79, 3.0), ('project', 40.90, 1.8), ('dispatch', 36.86, 1.8), ('stage', 33.07, 1.8)):
+    for key, label, y, h in (('agency', '機關名稱', 45.79, 3.0), ('project', '工程名稱', 40.90, 1.8), ('dispatch', '派工次別', 36.86, 1.8),
+                             ('stage', '圖說階段', 33.07, 1.8)):
         text = ' '.join(t[key].replace(' ', '')) if key == 'agency' else t[key]
         _put(msp, text, ox + 39.1, oy + y, h, layer='2', color=2, room=70.0)
-    table_low = TABLE_TOP - ROW_H - row_h * len(groups[0])
+        rec.item(key, label, 0)
+    table_low = TABLE_TOP - ROW_H - sum(heights[0])
     _put(msp, t['date'], ox + 39.1, oy + min(DATE_Y, table_low - 1.8), 2.0, layer='2', color=2, room=60.0)
-    _bridge_table(msp, groups[0], ox, oy, row_h, TABLE_TOP)
-    for i, g in enumerate(groups[1:]):
+    rec.item('date', '日期', 0)
+    _bridge_table(msp, table, groups[0], heights[0], ox, oy, TABLE_TOP)
+    rec.item('table', '維修橋梁位置表', 0)
+    for i, (g, hs) in enumerate(zip(groups[1:], heights[1:])):
         gx, gy = sheets.frame_point(2 + i)
-        _bridge_table(msp, g, gx, gy, ROW_H, 52.0)
+        _bridge_table(msp, table, g, hs, gx, gy, 52.0)
+        rec.item(f'table{i + 2}', f'維修橋梁位置表（續 {i + 1}）', 2 + i)
 
     ox, oy = sheets.frame_point(1)
     head = lambda text, x, y, px=ox, py=oy: _put(msp, text, px + x, py + y, 0.75, layer='2', color=2, align=Al.LEFT)  # noqa: E731
-    _put(msp, '圖 目 錄', ox + 39.1, oy + 45.41, 1.5, layer='TEXT', color=2)
-    head(HEADINGS['A'], 13.2, 40.85)
+    _put(msp, st.heading('list_title'), ox + 39.1, oy + 45.41, 1.5, layer='TEXT', color=2, room=70.0)
+    rec.item('list_title', '圖目錄標題', 1)
+    head(st.heading('A'), 13.2, 40.85)
     _catalog_list(msp, a_items, 13.2, 39.93, 0.65, 29.5, ox, oy)
-    head(HEADINGS['S'], 13.2, s_top)
+    rec.item('A', 'A 一般圖面清單', 1)
+    head(st.heading('S'), 13.2, s_top)
     _catalog_list(msp, s_pages[0], 13.2, s_top - 0.95, min(0.65, max(0.45, room / max(1, len(s_pages[0])) * 3 / 5)), 29.5, ox, oy)
+    rec.item('S', 'S 橋梁清單', 1)
+    right = [(k, at, _entries(st.catalog[k])) for k, at in (('ST', 40.87), ('T', 34.04), ('M', 28.17)) if _entries(st.catalog[k])]
+    size = 0.65                                                              # 右欄圖名較多時一起縮小字高
+    need = lambda part: sum(0.78 + size * 5 / 3 * len(items) + 1.2 for _k, _at, items in part) - 1.2       # noqa: E731
+    while size > 0.4 and right and right[0][1] - need(right) < LIST_LOW:
+        size = round(size - 0.01, 2)
     y = 40.87
-    for key, at in (('ST', 40.87), ('T', 34.04), ('M', 28.17)):
-        items = _entries(st.catalog[key])
-        if not items:
-            continue
-        y = min(at, y)
-        head(HEADINGS[key], 44.5, y)
-        y = _catalog_list(msp, items, 44.5, y - 0.78, 0.65, 28.0, ox, oy) - 1.2
+    for i, (key, at, items) in enumerate(right):
+        y = min(y, max(at, LIST_LOW + need(right[i:])))
+        head(st.heading(key), 44.5, y)
+        y = _catalog_list(msp, items, 44.5, y - 0.78, size, 28.0, ox, oy) - 1.2
+        rec.item(key, f'{key} 類清單', 1)
     for i, items in enumerate(s_pages[1:]):
         gx, gy = sheets.frame_point(1 + len(groups) + i)
-        head(HEADINGS['S'], 13.2, 45.0, gx, gy)
+        head(st.heading('S'), 13.2, 45.0, gx, gy)
         _catalog_list(msp, items, 13.2, 44.0, 0.65, 55.0, gx, gy)
+        rec.item(f'S{i + 2}', f'S 橋梁清單（續 {i + 1}）', 1 + len(groups) + i)
+
+    for q, (code, pid) in enumerate(general):
+        p = len(sheets.codes) - len(general) + q
+        ox, oy = sheets.frame_point(p)
+        for spec in gs.specs()[pid]['blocks']:
+            key, b = f'{pid}/{spec["key"]}', st.block(pid, spec['key'], rows)
+            if b['type'] == 'image':
+                bx, by, bw, bh = b['box']
+                rec.image(key, b['label'], p, gs.image_path(b), (ox + bx, oy + by, bw, bh), out_dir)
+                continue
+            fit = gs.draw_block(msp, b, ox, oy)
+            if fit.over:
+                sheets.notes.append(f'{code}「{b["label"]}」內容太多，已縮到最小仍超出範圍，請刪減文字或移動位置')
+            rec.item(key, b['label'], p)
     return doc, sheets
 
 
-def export_cover(rows: list[CoverRow], st: CoverState, out_dir: Path | str) -> Path:
+def export_cover(rows: list[CoverRow], st: CoverState, out_dir: Path | str, *, frame=None) -> Path:
     """輸出 DXF 與插入腳本；回傳 DXF 路徑。"""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    doc, sheets = draw_cover(rows, st)
+    doc, _sheets = draw_cover(rows, st, frame=frame, out_dir=out)
     path = out / DXF_NAME
     doc.saveas(str(path))
     old = f'{_wc_escape(BLOCK_BASE)}-*'
@@ -397,6 +745,7 @@ def export_cover(rows: list[CoverRow], st: CoverState, out_dir: Path | str) -> P
         'FILEDIA', '0',
         f'(progn (setq bms_ss (ssget "_X" (list (cons 0 "INSERT") (cons 2 {_lisp_str(old)})))) (if bms_ss (command "_.ERASE" bms_ss "")) (setq bms_ss nil) (princ))',
         '-INSERT', f'"{BLOCK_BASE}-{time.strftime("%Y%m%d%H%M%S")}={path}"', '0,0', '1', '1', '0',
+        *_image_fix_lisp(out, BLOCK_BASE),
         '-LAYER', 'F', FRAME_LAYER, '', 'ZOOM', 'E', 'FILEDIA', '1', ''])
     return path
 

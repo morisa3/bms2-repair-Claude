@@ -202,17 +202,6 @@ def test_shortcut_explorer_folder_mode_and_async_many_photos(tmp_path):
     wait_for(lambda: [e.name for e in explorer.entries] == ['A1橋台'])
     assert [e.name for e in explorer.entries] == ['A1橋台']
 
-    # 5. 「拆到副螢幕」按鈕訊號與狀態文字切換
-    toggled = []
-    explorer.detach_toggled.connect(lambda: toggled.append(True))
-    assert '拆到副螢幕' in explorer.detach_btn.text()
-    explorer.detach_btn.click()
-    assert toggled == [True]
-    explorer.set_detached_state(True)
-    assert '收回主視窗' in explorer.detach_btn.text()
-    explorer.set_detached_state(False)
-    assert '拆到副螢幕' in explorer.detach_btn.text()
-
 
 def test_shortcut_explorer_thumbs_load_after_scroll_and_mark_unreadable(tmp_path):
     """捲動到下方後可見照片縮圖仍會載入（舊版只載入前幾十張）；無法解碼的照片顯示「無法預覽」；列號位移以路徑校正。"""
@@ -653,7 +642,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
 
     assert not panel._dirty
     assert panel._diaphragm_editor is not None and panel._pier_editor is not None
-    assert panel.section_diagram.diagram_tabs.count() == 7
+    assert panel.section_diagram.diagram_tabs.count() == 8
 
     # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
     de = panel._diaphragm_editor
@@ -926,15 +915,14 @@ def test_ux_streamlining_collapsible_drawer_filters_and_quick_jump(tmp_path):
     panel.sheet_bar.setCurrentIndex(1)
     assert panel.bridge_list.count() == 1 and panel.bridge_list.item(0).text() == '鹿窟三號橋'
 
-    # 6. 繪圖區放大（⛶ 放大）與獨立視窗拆出／收回
-    panel.toggle_diagram_maximized()
-    assert panel.is_diagram_maximized() and panel.scroll.isHidden() and not panel.is_list_visible()
-    panel.toggle_diagram_maximized()
-    assert not panel.is_diagram_maximized() and not panel.scroll.isHidden() and panel.is_list_visible()
-    panel.toggle_diagram_detached()
-    assert panel.is_diagram_detached()
-    panel.reattach_diagram()
-    assert not panel.is_diagram_detached()
+    # 6. 製圖區交給獨立視窗：這一頁停在基本資料，收回後恢復
+    diagram = panel.release_diagram()
+    panel.set_workspace_mode('draw')
+    assert panel._diagram_stack.indexOf(diagram) < 0 and panel._diagram_stack.currentWidget() is panel.basic_preview and not panel.scroll.isHidden()
+    panel.restore_diagram()
+    panel.set_workspace_mode('draw')
+    assert panel._diagram_stack.currentWidget() is diagram and panel.scroll.isHidden()
+    panel.set_workspace_mode('basic')
 
     # 7. Excel 缺少擴建／橫隔梁／護欄欄位時，自動從 cad.json 還原不遺失
     from bridgerepair.core import workspace as ws_mod
@@ -1075,7 +1063,7 @@ def test_sheet_layout_composer_v112(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
 
     sd = panel.section_diagram
-    assert sd.diagram_tabs.count() == 7
+    assert sd.diagram_tabs.count() == 8
 
     # 測試平面圖上構/下構切換與繪製
     from bridgerepair.ui.section_diagram import TAB_LAYOUT, TAB_PLAN, TAB_SIDE
@@ -1134,7 +1122,8 @@ def test_sheet_layout_composer_v112(tmp_path):
     assert comp.plan().block_of(sheet_layout.BLOCK_SECTION).visible is False
 
     # ④ 確認本頁配置：無超框重疊時標示已確認，移動區塊後需重新確認
-    comp.arrange_btn.click()
+    sheet_layout.auto_arrange_page(comp.plan(), comp._page)
+    comp._after_page_content_changed()
     comp.confirm_current_page()
     cur_page = comp._page
     if not sheet_layout.page_issues(comp.plan(), cur_page):
@@ -1585,15 +1574,11 @@ def test_v216_layout_ui_seal_corridor_and_align_presets(tmp_path):
     comp.rotate_selected_block()
     assert not comp.plan().block_out_of_frame(lo)
 
-    # 按 📐 連動對齊側視 與 ✨ 純拉線標準排版
-    comp.align_side_btn.click()
-    sl = comp.plan().block_of(sheet_layout.BLOCK_SIDE_LEFT)
-    assert lo.rotation == 90 and sl.visible and lo.page == sl.page and abs(lo.x - sl.x) < 1e-6
-
-    comp.leader_preset_btn.click()
-    loc = comp.plan().block_of(sheet_layout.BLOCK_LOCATION)
-    notes = comp.plan().block_of(sheet_layout.BLOCK_NOTES)
-    assert abs(notes.x - loc.x) < 0.1 and notes.y + notes.height < loc.y
+    # v11.30 三個一鍵排版按鈕移除，匯出按鈕在出圖數量上方
+    assert not any(hasattr(comp, n) for n in ('arrange_btn', 'align_side_btn', 'leader_preset_btn'))
+    comp.show()
+    APP.processEvents()
+    assert comp.export_btn.mapTo(comp, comp.export_btn.rect().bottomLeft()).y() <= comp.page_list.mapTo(comp, comp.page_list.rect().topLeft()).y()
 
     img = QImage(960, 660, QImage.Format.Format_ARGB32)
     qp = QPainter(img)
@@ -1636,7 +1621,8 @@ def test_v217_live_cad_preview_rendering_and_overflow_ui():
         girder_height_m=1.0, pier_height_m=3.5, annotation_count=1,
         callout_kinds=(sheet_layout.BLOCK_PLAN_LOWER,),
     )
-    comp.apply_standard_leader_preset()
+    sheet_layout.apply_leader_standard_layout(comp.plan(), annotation_count=1)
+    comp.set_plan(comp.plan())
     comp.set_cad_preview_source(excel_values=vals, annotations=anns, immediate=True)
 
     assert comp.canvas._live_cad_enabled

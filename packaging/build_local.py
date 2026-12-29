@@ -18,7 +18,7 @@ VERSION_FILE = 'bridgerepair/version.py'
 ICON = ''
 ADD_DATA = ()
 COLLECT = ('--collect-submodules', 'bridgefill', '--collect-submodules', 'bridgerepair', '--collect-data', 'docx', '--collect-binaries', 'freetype')
-FILES = ('templates/docs/*.md',)
+FILES = ('templates/docs/*.md', 'templates/drawings/*')
 USER_DIRS = ('user_data',)
 
 

@@ -358,8 +358,11 @@ def export_zwcad_package(
     sheet_no = st['sheet_no']
     total_pages = max(1, active_plan.page_count)
     if list_table is not None:
+        from .. import title_frame
         from ..budget.drawing import draw_table_pages
-        total_pages += draw_table_pages(doc.modelspace(), active_plan, list_table, total_pages, sheet_no)
+        folder = getattr(data, 'folder', None)
+        total_pages += draw_table_pages(doc.modelspace(), active_plan, list_table, total_pages, sheet_no,
+                                        title_frame.active(Path(folder).parent if folder else None))
     block_base = st['block_base']
     block_name = st['block_name']
     photos = st['photos']

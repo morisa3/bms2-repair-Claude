@@ -150,33 +150,61 @@ class SiteBuildMixin:
         refresh(credentials.default_label())
         dialog.exec()
 
+    # ------------------------------------------------------------ 切換帳號
+    def _at_login_page(self) -> bool:
+        return '/public/public/login' in self.site.url().toString()
+
     def fill_account_menu(self):
-        self.account_menu.clear()
-        found = credentials.accounts()
+        menu = self.account_menu
+        menu.clear()
+        found, chosen = credentials.accounts(), credentials.default_label()
         if not found:
-            self.account_menu.addAction('（尚未記住帳號，請先到「記住帳號密碼…」新增）').setEnabled(False)
-        chosen = credentials.default_label()
-        on_login = '/public/public/login' in self.site.url().toString()
+            menu.addAction('（尚未記住帳號，請先按下方「記住帳號密碼…」新增）').setEnabled(False)
         for name, account in found:
-            action = self.account_menu.addAction(
-                f"{name}（{account}）" + ('　★' if name == chosen else ''),
-                lambda n=name: self.use_account(n),
-            )
-            action.setEnabled(on_login)
+            text = name if name == account else f'{name}（{account}）'
+            menu.addAction(text + ('　★上次使用' if name == chosen else ''), lambda n=name: self.switch_account(n))
+        menu.addSeparator()
+        menu.addAction('記住帳號密碼…', self.login_dialog)
+        menu.addAction('只登出網站', self.logout_site)
 
-    def use_account(self, label):
+    def switch_account(self, label) -> bool:
+        """登出目前帳號、開登入頁並填入這個帳號（已在登入頁時直接填入）；驗證與「確定登入」由使用者操作。"""
+        if self.busy:
+            QMessageBox.information(self, '切換帳號', '目前有作業進行中（建檔或下載），請等完成或按停止後再切換。')
+            return False
         credentials.set_default(label)
-        self.autofill_login(force=True)
-        self.log(f'登入頁已填入帳號（標籤 {label}），請勾選驗證後按「確定登入」')
+        self._account_target, self._sent_to_login = label, False
+        if not self.settings.site_visible:
+            self.set_work_mode(True)
+        self.set_browser_visible(True)
+        if self._at_login_page():
+            self.autofill_login()
+            return True
+        self.log(f'切換帳號：登出目前帳號，準備改用「{label}」')
+        self.site.leave_to(LOGOUT_URL)
+        return True
 
-    def autofill_login(self, _ok=True, force=False):
-        if '/public/public/login' not in self.site.url().toString():
+    def autofill_login(self, ok=True):
+        """左側網站開到登入頁時填入帳號密碼（不勾驗證、不按登入）；切換帳號時會覆蓋網頁上已填的值。"""
+        target = getattr(self, '_account_target', '')
+        if not self._at_login_page():
+            if target and not ok:
+                return                                      # 原本的頁面被登出中斷：等登出頁載入完成
+            if target and not self._sent_to_login:          # 登出後停在別的頁：帶到登入頁（只帶一次）
+                self._sent_to_login = True
+                self.site.leave_to(LOGIN_URL)
+            else:
+                self._account_target = ''
             return
+        self._account_target = ''
         saved = credentials.load()
-        if saved:
-            self.site.page().runJavaScript(
-                credentials.LOGIN_FILL_JS % (json.dumps(saved[0]), json.dumps(saved[1]), 'true' if force else 'false')
-            )
+        if not saved:
+            return
+        self.site.page().runJavaScript(
+            credentials.LOGIN_FILL_JS % (json.dumps(saved[0]), json.dumps(saved[1]), 'true' if target else 'false')
+        )
+        if target:
+            self.log(f'登入頁已填入帳號（標籤 {target}），請勾選驗證後按「確定登入」')
 
     # ------------------------------------------------------------ 登出
     def logout_site(self):

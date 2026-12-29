@@ -55,7 +55,7 @@ class AbutmentEditor(QWidget):
         self.type_box.addItems(list(ABUT_TYPES))
         self.type_box.setToolTip('重力式（半重力式視為重力式）、短塊式、懸臂式')
         self.type_box.currentIndexChanged.connect(self._on_type_changed)
-        self.view_btn = QPushButton('🏗 看橋台圖')
+        self.view_btn = QPushButton('🏛 看橋台圖')
         self.view_btn.setToolTip('切換右側製圖區至「橋台立面圖」')
         self.view_btn.clicked.connect(self.view_requested)
         bar.addWidget(lbl)

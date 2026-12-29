@@ -169,6 +169,18 @@ def _load(path: Path) -> Version | None:
         return None
 
 
+def clear(folder: Path | str) -> list[Path]:
+    """刪除這座橋的全部舊版（目前內容不受影響），回傳刪不掉的檔案。"""
+    left = []
+    for p in _paths(folder):
+        try:
+            p.unlink()
+        except OSError:
+            left.append(p)
+    _sessions.pop(str(folder), None)
+    return left
+
+
 def versions(folder: Path | str) -> list[Version]:
     return [v for v in map(_load, _paths(folder)) if v is not None]
 

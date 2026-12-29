@@ -503,7 +503,7 @@ def section_abutment_extra_height(abut: AbutmentModel | None) -> float:
     """橫斷面圖顯示橋台時，梁底以下需額外保留的高度（m）。"""
     if abut is None:
         return 0.0
-    return abut.clearance + max(0.0, abut.break_h)
+    return abut.clearance + abut.break_h
 
 
 def draw_abutment_in_section(
@@ -544,17 +544,19 @@ def draw_abutment_in_section(
         p.drawLine(QPointF(x1, seat_y), QPointF(x2, seat_y))
         p.drawLine(QPointF(x1, top_y), QPointF(x1, break_y))
         p.drawLine(QPointF(x2, top_y), QPointF(x2, break_y))
-        if abut.ledge_on and abut.ledge_h > 0:
+        if abut.ledge_on and 0 < abut.ledge_h * scale < break_y - seat_y:
             ly = seat_y + abut.ledge_h * scale
             p.setPen(QPen(ABUT_EDGE, 1.0))
             p.drawLine(QPointF(x1, ly), QPointF(x2, ly))
         draw_break_line(p, x1 + 6, x2 - 6, break_y, 6.0)
-        draw_ground(p, x1 - 30, x1 - 2, ground_y)
-        draw_ground(p, x2 + 2, x2 + 30, ground_y)
-        p.setPen(QPen(GROUND, 1.0, Qt.PenStyle.DashLine))
-        p.drawLine(QPointF(x1, ground_y), QPointF(x2, ground_y))
-        lt = seat_y + abut.ledge_h * scale
-        draw_label_in_block(p, QRectF(x1, lt, x2 - x1, ground_y - lt), label, QColor('#57534e'))
+        if abut.break_h >= 0:                       # 折斷在地面以上時看不到地面線
+            draw_ground(p, x1 - 30, x1 - 2, ground_y)
+            draw_ground(p, x2 + 2, x2 + 30, ground_y)
+            p.setPen(QPen(GROUND, 1.0, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(x1, ground_y), QPointF(x2, ground_y))
+        low = min(ground_y, break_y)
+        lt = min(seat_y + abut.ledge_h * scale, low - 14.0)
+        draw_label_in_block(p, QRectF(x1, lt, x2 - x1, low - lt), label, QColor('#57534e'))
         p.restore()
         return
 

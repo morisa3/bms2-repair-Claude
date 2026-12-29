@@ -132,7 +132,7 @@ class CadExportActionsMixin:
         panel = self.overview_panel
         folder = self.data.folder if self.data is not None else self.folder_of(self.current) if self.current else None
         if folder is None:
-            QMessageBox.information(self, '還原先前版本', '這座橋尚未建檔，沒有可還原的版本。')
+            QMessageBox.information(self, '歷史操作紀錄', '這座橋尚未建檔，沒有可還原的版本。')
             return
         dlg = HistoryDialog(folder, self.current.name, panel.section_diagram.window())
         if not dlg.exec():
@@ -144,7 +144,7 @@ class CadExportActionsMixin:
         try:
             done = history.restore(folder, version, parts)
         except OSError as err:
-            QMessageBox.warning(self, '還原先前版本', f'無法還原：{err}')
+            QMessageBox.warning(self, '歷史操作紀錄', f'無法還原：{err}')
             self.show_bridge()
             return
         self.show_bridge()
@@ -317,10 +317,10 @@ class CadExportActionsMixin:
         folder = self.data.folder if self.data is not None else self.folder_of(self.current, create=True)
         if folder is None:
             raise OSError('無法建立本橋工作資料夾。')
-        if self.is_budget_detached():           # 副螢幕的預算書：先存檔，圖說的維修一覽表才是最新內容
+        if self.is_detached('budget'):           # 獨立視窗的預算書：先存檔，圖說的維修一覽表才是最新內容
             self._sync_budget()
             if not self.budget_page.save():
-                raise OSError('副螢幕的預算書沒有存成功。')
+                raise OSError('獨立視窗的預算書沒有存成功。')
         self._load_contract_names(folder)       # 契約可能剛匯入
         fixed = self._fix_export_photos(layout_plan) if include_photos else []
         merged_vals = dict(self.current.values)
@@ -385,35 +385,41 @@ class CadExportActionsMixin:
         return res
 
     # ------------------------------------------------------------ 封面與圖目錄
-    def cover_sheet_dialog(self):
-        """依目前工作表的橋梁產生 A-0 封面與 A-1 圖目錄。"""
-        from ..core import cover_sheet as cs
-        from .cover_sheet_dialog import CoverSheetDialog
+    def cover_source(self):
+        """「封面與目錄排版預覽」的內容：目前工作表的橋梁、已存的設定與輸出位置；沒有已建檔的橋時為 None。"""
+        from ..core import cover_sheet as cs, title_frame
+        from .cover_composer import CoverSource
         panel = self.overview_panel
-        if not panel._confirm_discard_if_dirty():       # 表單有未儲存的修改：先存回總表，封面才會是最新內容
-            return
-        bridges = panel.sheet_bridges()
-        found = [(b, self.folder_of(b)) for b in bridges]
+        found = [(b, self.folder_of(b)) for b in panel.sheet_bridges()]
         first = next(((b, f) for b, f in found if f is not None), None)
         if first is None:
-            QMessageBox.information(self, '封面與圖目錄', '目前工作表沒有已建檔的橋梁。')
-            return
+            return None
         sheet_dir = first[1].parent
         year = re.match(r'\s*(\d{3})年', first[0].book)
         rows = [cs.build_row(b, f) for b, f in found]
-        state = cs.load_state(sheet_dir, cs.default_titles(agency=next((p.name for p in first[1].parents if p.name.endswith('政府')), ''),
-                                                           year=year[1] if year else ''))
+        titles = cs.default_titles(agency=next((p.name for p in first[1].parents if p.name.endswith('政府')), ''), year=year[1] if year else '')
+        plain, frame = titles['project'], title_frame.active(sheet_dir)
+        if frame is not None and frame.frame.project:                       # 工程名稱以圖框標題欄為準
+            titles['project'] = frame.frame.project
+        state = cs.load_state(sheet_dir, titles)
+        if state.titles['project'] == plain:                                # 以前存下的自動名稱，不是使用者改的
+            state.titles['project'] = titles['project']
         cs.apply_state(rows, state)
-        picked = {f'{b.sheet}/{b.label}' for b in panel.selected_bridges()}
-        if len(picked) > 1:
-            for r in rows:
-                r.checked = r.key in picked
         repair = workspace.repair_root_for(first[0].book, first[0].sheet)
         out = (Path(repair) if repair and Path(repair).is_dir() else sheet_dir) / cs.OUT_DIR
-        dlg = CoverSheetDialog(rows, state, sheet_dir, out, panel.sheet_title(), self)
-        if dlg.exec() and dlg.exported is not None:
-            self.log(f'已匯出封面與圖目錄（{len(dlg.chosen())} 座橋）→ {dlg.exported}')
-            theme.show_toast(self, '✓ 已匯出封面與圖目錄', kind='success')
+        return CoverSource(sorted(rows, key=lambda r: r.sheet_no), state, sheet_dir, out, panel.sheet_title(), frame, titles)
+
+    def export_cover_sheets(self):
+        """匯出 A-0 封面、A-1 圖目錄與一般圖面；表單有未儲存的修改時先存回總表，封面才會是最新內容。"""
+        composer = self.overview_panel.section_diagram.cover_composer
+        if not self.overview_panel._confirm_discard_if_dirty():
+            return
+        composer.reload()
+        path = composer.export()
+        if path is not None:
+            self.log(f'已匯出封面與圖目錄（{len(composer.chosen())} 座橋）→ {path}')
+            theme.show_toast(self, f'✓ 已匯出封面與圖目錄等 {composer.sheet_count()} 張', kind='success')
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
     # ------------------------------------------------------------ 批次重新匯出
     def batch_export_dialog(self):

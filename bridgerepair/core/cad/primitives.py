@@ -490,26 +490,36 @@ def _clip_seg_x(a, b, x_max: float):
     return ((x1, y1), (x_max, yc)) if x1 <= x_max else ((x_max, yc), (x2, y2))
 
 
-def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str, sheet_no: int = 1):
-    """繪製各頁外框（圖層 BMS-圖框，插入標準圖框 dwg 時會被凍結）與標題欄文字（圖層 TXT，位置同 乾淨圖框.dwg）。"""
+SHEET_KIND, LIST_KIND = '修復示意圖', '修復數量計算'          # 標題欄圖名：示意圖、維修一覽表
+
+
+def page_title(bridge_name: str, kind: str, index: int, count: int) -> str:
+    """標題欄圖名，例 甲橋 修復示意圖、甲橋 修復示意圖(二)；同類只有一張時不加編號。圖目錄也用這個圖名。"""
+    num = _CN_NUM[index] if index < len(_CN_NUM) else str(index + 1)
+    return f'{bridge_name} {kind}' + (f'({num})' if count > 1 else '')
+
+
+def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str, sheet_no: int = 1, frame=None):
+    """繪製各頁圖框（圖層 BMS-圖框，插入標準圖框 dwg 時會被凍結）與標題欄文字（圖層 TXT，位置同 乾淨圖框.dwg）。
+
+    frame＝公司圖框（title_frame.ActiveFrame）；None 時只畫簡易外框與比例。
+    """
     k = layout_plan.k
     sw = layout_plan.sheet_width_m
     sh = layout_plan.sheet_height_m
     tbh = layout_plan.title_bar_h_m
     for p in range(max(1, layout_plan.page_count)):
         ox, oy = layout_plan.model_origin_of_page(p)
-        _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
-        _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer=FRAME_LAYER)
-        msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': FRAME_LAYER})
-        num = _CN_NUM[p] if p < len(_CN_NUM) else str(p + 1)
+        if frame is not None:
+            frame.draw(msp, ox, oy, k)
+        else:
+            _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
+            _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer=FRAME_LAYER)
+            msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': FRAME_LAYER})
         tx, ty, th = TITLE_POS
-        title_txt = (
-            f'{bridge_name} 修復示意圖'
-            if layout_plan.page_count <= 1
-            else f'{bridge_name} 修復示意圖({num})'
-        )
-        _add_text(msp, title_txt, ox + tx * k, oy + ty * k, th * k, layer='TXT')
+        _add_text(msp, page_title(bridge_name, SHEET_KIND, p, layout_plan.page_count), ox + tx * k, oy + ty * k, th * k, layer='TXT')
         nx, ny, nh = SHEET_NO_POS
         _add_text(msp, page_code(p, sheet_no), ox + nx * k, oy + ny * k, nh * k, layer='TXT')
-        _add_text(msp, f'比例 1:{layout_plan.scale}', ox + 1.5 * k, oy + tbh * 0.42, 0.45 * k,
-                  layer=FRAME_LAYER, align=TextEntityAlignment.MIDDLE_LEFT)
+        if frame is None:
+            _add_text(msp, f'比例 1:{layout_plan.scale}', ox + 1.5 * k, oy + tbh * 0.42, 0.45 * k,
+                      layer=FRAME_LAYER, align=TextEntityAlignment.MIDDLE_LEFT)

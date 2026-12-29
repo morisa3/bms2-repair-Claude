@@ -156,7 +156,7 @@ def _tips(doc):
 
 @pytest.mark.parametrize('rotation', [0, 90])
 def test_arrow_tip_points_at_the_defect(rotation):
-    dot, _a, _e = _build(_anns(), rotation=rotation)
+    dot, _a, _e = _build(_anns(), rotation=rotation, tip='dot')
     arrow, _a, _e = _build(_anns(), rotation=rotation, tip='arrow')
     (d,), (a,) = _tips(dot), _tips(arrow)
     c = d.paths[0].edges[0].center
@@ -174,7 +174,12 @@ def test_single_leader_overrides_the_bridge_setting():
     ann = DefectAnnotation.from_dict(json.loads(json.dumps(_anns(leader_tip='arrow')[0].to_cad_dict())))
     assert ann.leader_tip == 'arrow' and 'leader_tip' not in _anns()[0].to_cad_dict()
     lay = sl.SheetLayoutPlan(leader_tip='arrow')
-    assert sl.SheetLayoutPlan.from_dict(lay.to_dict()).leader_tip == 'arrow' and 'leader_tip' not in sl.SheetLayoutPlan().to_dict()
+    assert sl.SheetLayoutPlan.from_dict(lay.to_dict()).leader_tip == 'arrow'
+    # v11.30 預設改為箭頭：沒有設定過的舊排版用箭頭，選圓點的照存
+    old = lay.to_dict()
+    del old['leader_tip']
+    assert sl.SheetLayoutPlan().leader_tip == sl.SheetLayoutPlan.from_dict(old).leader_tip == 'arrow'
+    assert sl.SheetLayoutPlan.from_dict(sl.SheetLayoutPlan(leader_tip='dot').to_dict()).leader_tip == 'dot'
 
 
 def test_composer_drag_flip_undo_and_tip():
@@ -201,12 +206,12 @@ def test_composer_drag_flip_undo_and_tip():
     c.undo()
     assert not c.plan().blocks[0].tweaks
 
-    c.leader_tip_box.setCurrentIndex(1)
-    assert c.plan().leader_tip == 'arrow' and sd.plan_canvas.overlay._leader_tip == 'arrow'
+    c.leader_tip_box.setCurrentIndex(0)
+    assert c.plan().leader_tip == 'dot' and sd.plan_canvas.overlay._leader_tip == 'dot'
     c.undo()
-    assert c.plan().leader_tip == 'dot' and c.leader_tip_box.currentIndex() == 0
-    c.leader_tip_changed.emit(['a'], 'arrow')
-    assert sd._annotations[0].leader_tip == 'arrow'
+    assert c.plan().leader_tip == 'arrow' and c.leader_tip_box.currentIndex() == 1
+    c.leader_tip_changed.emit(['a'], 'dot')
+    assert sd._annotations[0].leader_tip == 'dot'
     c.undo()
     assert sd._annotations[0].leader_tip == ''
     sd.deleteLater()

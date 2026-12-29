@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QFileDialog,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
@@ -37,11 +37,10 @@ from ..version import VERSION
 from . import icons
 from .budget_page import BudgetPage
 from .compare_view import CompareView
-from .dual_screen_dock import DualScreenComparePhotosWindow, SecondaryWindow
+from .detach_actions import TRACKS, DetachMixin
 from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
 from .photo_viewer import ShortcutPhotoExplorer
-from .page_stack import CurrentPageStack
 from .repair_root_dialog import RepairRootDialog
 from .settings import PROFILE_DIR, Settings
 from .wheel_guard import WheelSafeCombo
@@ -64,9 +63,10 @@ def _same_dir(a: Path, b: Path) -> bool:
         return Path(a).resolve() == Path(b).resolve()
     except OSError:
         return False
+TOP_BTN_H = 30          # 頂列兩排按鈕的高度
 
 
-class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
+class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWindow):
     foreign_layouts_ready = Signal(list)       # 背景檢查：排版疑似混入別座橋內容的橋
     dxf_status_ready = Signal(object)          # 背景檢查完成 {橋梁 key: DxfStatus 或 None}
 
@@ -91,7 +91,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.stop_requested = False
         self._demolished = []
         self._shown_once = False
-        self._detached_photo_win: DualScreenComparePhotosWindow | None = None
+        self._init_detach()
         self._loading_bridge = False
         self._dxf_check_all = self._dxf_checking = False
         self._dxf_timer = QTimer(self)
@@ -101,9 +101,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.dxf_status_ready.connect(self._on_dxf_status)
         self._foreign_names: list[str] = []
         self.foreign_layouts_ready.connect(self._on_foreign_layouts)
-        self._detached_compare_win: SecondaryWindow | None = None
-        self._second_win: SecondaryWindow | None = None      # 副螢幕視窗（比對資料、照片挑選共用）
-        self._second_geom = None
         self.build_ui()
         self.reload_links()
         self.reload_list(quiet=True, prefer_last=True)
@@ -181,7 +178,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._apply_site_splitter_sizes()
 
     def _build_top_row(self) -> QHBoxLayout:
-        """工具條第一層：總表選單、上一座／下一座、橋梁選單與搜尋、連網／離線模式切換、連網工具、主題、設定與帳號。"""
+        """工具條第一層：總表選單、上一座／下一座、橋梁選單與搜尋、連網／離線模式切換、連網工具、主題與設定。"""
         row1 = QHBoxLayout()
         row1.setSpacing(6)
 
@@ -208,10 +205,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
 
         prev_b, next_b = QPushButton('◀'), QPushButton('▶')
         self._prev_bridge_btn, self._next_bridge_btn = prev_b, next_b
-        prev_b.setFixedWidth(28)
-        next_b.setFixedWidth(28)
-        prev_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
-        next_b.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
+        prev_b.setFixedWidth(TOP_BTN_H)
+        next_b.setFixedWidth(TOP_BTN_H)
         prev_b.setToolTip('上一座（Ctrl+←）')
         next_b.setToolTip('下一座（Ctrl+→）')
         prev_b.clicked.connect(lambda: self.step_bridge(-1))
@@ -237,19 +232,18 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         # v3.20：採用填報助手風格分段滑軌（基本資料／繪圖工作／比對資料／照片挑選／預算書編制），移除重複側邊欄按鈕
         self._active_track: str = 'basic'
         rail_wrap = QFrame()
-        rail_wrap.setStyleSheet('QFrame{background:#e2e8f0; border:1px solid #cbd5e1; border-radius:8px; padding:1px;}')
         rail_lay = QHBoxLayout(rail_wrap)
         rail_lay.setContentsMargins(2, 2, 2, 2)
         rail_lay.setSpacing(2)
         self.rail_btns: dict[str, QPushButton] = {}
-        for rk, rlbl, rtip in (
-            ('basic', '📋 基本資料', '三分切版：左側清單＋中間基本資料表單＋右側橫斷面／平面即時預覽'),
-            ('draw', '📐 繪圖工作', '全畫面最大化製圖區（隱藏清單、表單與重複標頭列）'),
-            ('compare', '📊 比對資料', '前後期劣化比對模式（離線）'),
-            ('photos', '📷 照片挑選', '自行拍攝照片瀏覽與挑選至 05.otherPic'),
-            ('budget', '📝 預算書編制', '匯入契約單價、填寫各橋維修工項與假設工程，匯出預算書與假設工程 Excel'),
+        for rk, rtip in (
+            ('basic', '三分切版：左側清單＋中間基本資料表單＋右側橫斷面／平面即時預覽'),
+            ('draw', '全畫面最大化製圖區（隱藏清單、表單與重複標頭列）'),
+            ('compare', '前後期劣化比對模式（離線）'),
+            ('photos', '自行拍攝照片瀏覽與挑選至 05.otherPic'),
+            ('budget', '匯入契約單價、填寫各橋維修工項與假設工程，匯出預算書與假設工程 Excel'),
         ):
-            rb = QPushButton(rlbl)
+            rb = QPushButton(TRACKS[rk])
             rb.setCheckable(True)
             rb.setChecked(rk == 'basic')
             rb.setToolTip(rtip)
@@ -257,23 +251,16 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.rail_btns[rk] = rb
             rail_lay.addWidget(rb)
 
-        self.dual_screen_btn = QPushButton('📺 副螢幕')
-        self.dual_screen_btn.setCheckable(True)
-        self.dual_screen_btn.setStyleSheet('QPushButton{padding:2px 9px; min-width:0px; font-size:9pt;}')
-        self.dual_screen_btn.setToolTip('將「比對資料」與「照片挑選」一起拆到副螢幕的同一個視窗，以上方分頁切換；再按一次收回主視窗')
-        self.dual_screen_btn.clicked.connect(self.toggle_dual_screen)
-
         # 雙模式切換（Segmented Control）：🌐 連網建檔 ｜ 📐 離線設計
         mode_wrap = QFrame()
-        mode_wrap.setStyleSheet('QFrame{border:1px solid #cbd5e1; border-radius:6px; padding:1px;}')
+        self._segment_wraps = (rail_wrap, mode_wrap)
         mode_lay = QHBoxLayout(mode_wrap)
-        mode_lay.setContentsMargins(2, 1, 2, 1)
+        mode_lay.setContentsMargins(2, 2, 2, 2)
         mode_lay.setSpacing(2)
         self.mode_online_btn = QPushButton('🌐 連網建檔')
         self.mode_offline_btn = QPushButton('📐 離線設計')
         for mb in (self.mode_online_btn, self.mode_offline_btn):
             mb.setCheckable(True)
-            mb.setStyleSheet('QPushButton{padding:3px 9px; min-width:0px; border:none; border-radius:4px;}')
         self.mode_online_btn.setToolTip('顯示左側 BMS2 網站與連網建檔工具列（Ctrl+Shift+M 切換）')
         self.mode_offline_btn.setToolTip('隱藏網站並收折連網工具列，全畫面專注斷面設計與比對（Ctrl+Shift+M 切換）')
         self.mode_online_btn.clicked.connect(lambda: self.set_work_mode(True, toast=True))
@@ -299,8 +286,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.online_tools_btn.setMenu(ot_menu)
 
         self.theme_toggle = QPushButton('🌙')
-        self.theme_toggle.setFixedWidth(32)
-        self.theme_toggle.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
+        self.theme_toggle.setFixedWidth(TOP_BTN_H)
         self.theme_toggle.setToolTip('切換日間／夜間主題（對照 ZWCAD 黑底更護眼）')
         self.theme_toggle.clicked.connect(self.toggle_theme)
 
@@ -310,24 +296,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.log_toggle.setToolTip('顯示／收合下方作業紀錄面板')
         self.log_toggle.toggled.connect(self.toggle_log)
 
-        settings_btn = QPushButton('⚙')
-        settings_btn.setFixedWidth(32)
-        settings_btn.setStyleSheet('QPushButton{padding: 2px 4px; min-width: 0px;}')
+        settings_btn = self.settings_btn = QPushButton('⚙')
+        settings_btn.setFixedWidth(TOP_BTN_H)
         settings_btn.setToolTip('設定工作資料夾、照片捷徑資料夾、GIS 截圖參數，以及缺失樣態與維修工法')
         settings_btn.clicked.connect(self.edit_settings)
-
-        account = QToolButton()
-        account.setText('👤')
-        account.setStyleSheet('QToolButton{padding: 2px 6px;}')
-        account.setToolTip('記住網站帳號密碼（Windows 認證管理員），登入頁自動填入；登出 BMS2 網站')
-        account.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        account_menu = QMenu(account)
-        account_menu.addAction('記住帳號密碼…', self.login_dialog)
-        self.account_menu = account_menu.addMenu('登入頁填入帳號')
-        self.account_menu.aboutToShow.connect(self.fill_account_menu)
-        account_menu.addSeparator()
-        account_menu.addAction('登出 BMS2 網站…', self.logout_site)
-        account.setMenu(account_menu)
 
         row1.addWidget(list_btn)
         row1.addWidget(self.list_label)
@@ -340,7 +312,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         nav_lay.addWidget(self.bridge_box)
         nav_lay.addWidget(next_b)
         self.dxf_btn = QPushButton()            # 目前橋梁的 DXF 需重新匯出（繪圖、比對、照片軌看不到左側清單）
-        self.dxf_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt; color:#b45309; font-weight:bold;}')
         self.dxf_btn.clicked.connect(self.export_zwcad_dialog)
         self.dxf_btn.hide()
         nav_lay.addWidget(self.dxf_btn)
@@ -349,16 +320,15 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         row1.addSpacing(6)
         row1.addWidget(rail_wrap)
         row1.addStretch(1)
-        row1.addWidget(self.dual_screen_btn)
+        row1.addWidget(self._build_detach_button())
         row1.addWidget(mode_wrap)
         row1.addWidget(self.online_tools_btn)
         row1.addWidget(self.theme_toggle)
         row1.addWidget(settings_btn)
-        row1.addWidget(account)
         return row1
 
     def _build_online_bar(self):
-        """工具條第二層：連網建檔流程（① 建立總表資料 › ② 下載系統照片 › ③ GIS 位置圖、查詢網站、停止）；離線設計模式自動收折。"""
+        """工具條第二層：連網建檔流程（① 建立總表資料 › ② 下載系統照片 › ③ GIS 位置圖、查詢網站、切換帳號、登出、停止）；離線設計模式自動收折。"""
         self._online_bar = QWidget()
         self._online_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         row2 = theme.FlowLayout(self._online_bar, hspacing=6, vspacing=4)
@@ -381,7 +351,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         b_menu.addAction('重新掃描目前這座橋（不沿用已建檔資料）',
                          lambda: self.build_bridges([self.current] if self.current else [], rescan=True))
         build.setMenu(b_menu)
-        theme.primary(build)
         self.buttons['build'] = build
 
         dl_photos = QToolButton()
@@ -416,13 +385,19 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.browser_toggle_btn.setToolTip('隱藏或顯示左側 BMS2 網站畫面（隱藏時背景仍維持登入連線，可直接下載基本資料與照片）')
         self.browser_toggle_btn.clicked.connect(lambda checked: self.set_browser_visible(checked, toast=True))
 
+        # 切換帳號（與填報助手相同）：選帳號後自動登出、開登入頁並填好帳號密碼
+        self.buttons['account'] = QPushButton('👤 切換帳號')
+        self.buttons['account'].setToolTip('選擇帳號：自動登出目前帳號、開登入頁並填好帳號密碼；也可以只登出')
+        self.account_menu = QMenu('切換登入帳號', self)
+        self.account_menu.aboutToShow.connect(self.fill_account_menu)
+        self.buttons['account'].setMenu(self.account_menu)
+
         self.buttons['logout'] = QPushButton('登出網站')
-        self.buttons['logout'].setToolTip('登出 BMS2 網站並回到登入頁，可換帳號登入（不刪除任何本機資料；作業進行中不會登出）')
+        self.buttons['logout'].setToolTip('登出 BMS2 網站並回到登入頁（不刪除任何本機資料；作業進行中不會登出）')
         self.buttons['logout'].clicked.connect(self.logout_site)
 
         self.buttons['stop'] = QPushButton('■ 停止')
         self.buttons['stop'].setEnabled(False)
-        theme.danger(self.buttons['stop'])
         self.buttons['stop'].clicked.connect(self.request_stop)
 
         self._step_labels = {'build': '① 建立總表資料', 'photos': '② 下載系統照片', 'gis': '③ GIS 位置圖'}
@@ -438,7 +413,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         sep.setStyleSheet('color:#cbd5e1;')
         row2.addWidget(sep)
         row2.addWidget(self.browser_toggle_btn)
-        for key in ('search', 'logout', 'stop'):
+        for key in ('search', 'account', 'logout', 'stop'):
             row2.addWidget(self.buttons[key])
 
     def _build_overview_tab(self):
@@ -460,14 +435,15 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.overview_panel.annotations_changed.connect(self.save_bridge_annotations)
         self.overview_panel.export_zwcad_requested.connect(self.export_zwcad_dialog)
         self.overview_panel.batch_export_requested.connect(self.batch_export_dialog)
-        self.overview_panel.cover_sheet_requested.connect(self.cover_sheet_dialog)
-        self.overview_panel.budget_requested.connect(lambda: self.switch_workspace_track('budget'))
         self.overview_panel.section_diagram.layout_composer.backup_layout = self._backup_layout
         self.overview_panel.section_diagram.layout_composer.list_source = self._attached_list
         self.overview_panel.sheet_layout_changed.connect(self.save_bridge_sheet_layout)
         self.overview_panel.export_layout_requested.connect(self.export_zwcad_with_layout)
         self.overview_panel.save_diagram_state_requested.connect(self.save_bridge_diagram_state)
         self.overview_panel.section_diagram.history_requested.connect(self.restore_history_dialog)
+        cover = self.overview_panel.section_diagram.cover_composer
+        cover.source = self.cover_source
+        cover.export_requested.connect(self.export_cover_sheets)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_form_visible(self.settings.form_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
@@ -478,64 +454,42 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.compare = CompareView()
         self.compare.download_requested.connect(lambda: self.download_photos_for([self.current] if self.current else []))
         self.compare.photo_copied.connect(self._on_compare_photo_copied)
-        self.compare.detach_toggled.connect(self.toggle_compare_detached)
 
-        # 分頁容器：page 0 嵌於主視窗、page 1 拆出至副螢幕時的提示頁
         self._compare_dock_page = QWidget()
         self._compare_dock_lay = QVBoxLayout(self._compare_dock_page)
         self._compare_dock_lay.setContentsMargins(0, 0, 0, 0)
         self._compare_dock_lay.addWidget(self.compare)
-        self._compare_detached_page = self._make_detached_page(
-            '📊 「比對資料」已拆出至獨立視窗（副螢幕）',
-            '主視窗可繼續編輯與製圖標註，切換橋梁時副螢幕的比對表會同步更新；關閉獨立視窗或按下方按鈕即可收回。',
-            self._focus_detached_compare, self.reattach_compare)
-        self._compare_tab_stack = CurrentPageStack()
-        self._compare_tab_stack.addWidget(self._compare_dock_page)
-        self._compare_tab_stack.addWidget(self._compare_detached_page)
-        self.tabs.addTab(self._compare_tab_stack, '📊 比對模式（離線）')
+        self.tabs.addTab(self._compare_dock_page, '📊 比對模式（離線）')
 
     def _build_own_photos_tab(self):
-        """「📷 自行拍攝照片」分頁：照片檔案總管，以及拆出至副螢幕時顯示的提示頁（兩頁以 QStackedWidget 切換）。"""
+        """「📷 自行拍攝照片」分頁：照片檔案總管。"""
         self.own_explorer = ShortcutPhotoExplorer()
         self.own_explorer.set_sync(self.settings.photo_sync)
         self.own_explorer.roots_changed.connect(self._on_photo_roots_changed)
         self.own_explorer.sync_toggled.connect(self._on_photo_sync_toggled)
         self.own_explorer.shortcut_activated.connect(self._on_explorer_shortcut_activated)
-        self.own_explorer.detach_toggled.connect(self.toggle_own_photos_detached)
         self.own_explorer.rename_positions = lambda: position_tags(self.overview_panel.section_diagram.annotations())
         self.own_explorer.photos_renamed.connect(self._on_other_photos_renamed)
         self.own_explorer.photo_deleted.connect(self._on_other_photo_deleted)
 
-        # 自行拍攝照片分頁容器：page 0 嵌於主視窗、page 1 拆出至副螢幕時的提示頁
         self._own_dock_page = QWidget()
         self._own_dock_lay = QVBoxLayout(self._own_dock_page)
         self._own_dock_lay.setContentsMargins(0, 0, 0, 0)
         self._own_dock_lay.addWidget(self.own_explorer)
-
-        self._own_detached_page = self._make_detached_page(
-            '📷 「自行拍攝照片」已拆出至獨立視窗（副螢幕）',
-            '您可於主螢幕編輯斷面尺寸與檢視比對模式，同時於副螢幕對照現場拍攝照片；關閉獨立視窗或按下方按鈕即可收回。',
-            self._focus_detached_own_photos, self.reattach_own_photos)
-
-        self._own_tab_stack = CurrentPageStack()
-        self._own_tab_stack.addWidget(self._own_dock_page)
-        self._own_tab_stack.addWidget(self._own_detached_page)
-        self.tabs.addTab(self._own_tab_stack, '📷 自行拍攝照片')
+        self.tabs.addTab(self._own_dock_page, '📷 自行拍攝照片')
         self.tabs.tabBar().hide()
-        self._apply_rail_styles()
+        self._apply_top_styles()
 
     def _build_budget_tab(self):
         self.budget_page = BudgetPage(self.folder_of)
         self.budget_page.exported.connect(self.log)
-        self.budget_page.detach_toggled.connect(lambda: self.reattach_budget() if self.is_budget_detached() else self.detach_budget())
         self.budget_page.bridge_changed.connect(self._on_budget_bridge)
-        self._list_timer = QTimer(self)         # 副螢幕改預算書：主視窗的一覽表圖頁跟著更新
+        self._list_timer = QTimer(self)         # 獨立視窗改預算書：主視窗的一覽表圖頁跟著更新
         self._list_timer.setSingleShot(True)
         self._list_timer.setInterval(500)
         self._list_timer.timeout.connect(self._refresh_list_pages)
-        self.budget_page.edited.connect(lambda: self._list_timer.start() if self._budget_detached else None)
-        self._budget_detached = False
-        self._budget_dirty: dict = {}           # 副螢幕的預算書待更新的橋
+        self.budget_page.edited.connect(lambda: self._list_timer.start() if self.is_detached('budget') else None)
+        self._budget_dirty: dict = {}           # 獨立視窗的預算書待更新的橋
         self._budget_timer = QTimer(self)
         self._budget_timer.setSingleShot(True)
         self._budget_timer.setInterval(500)     # 拖曳標註時會連續存檔，停下來再更新
@@ -561,43 +515,53 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.schedule_dxf_check(all_bridges=True)
         return True
 
-    def _apply_rail_styles(self):
-        if not hasattr(self, 'rail_btns'):
-            return
+    def _apply_top_styles(self):
+        """頂列兩排按鈕共用同一種高度、字級與顏色；目前所在的滑軌、模式以主色標示。"""
         t = theme.tokens()
-        act_css = (
-            f'QPushButton{{background:{t["accent"]}; color:#ffffff; font-weight:bold; '
-            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}'
-        )
-        idle_css = (
-            f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
-            'padding:3px 11px; min-width:0px; border:none; border-radius:6px; font-size:9.2pt;}'
-            f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}'
-        )
-        for rk, rb in self.rail_btns.items():
-            on = rk == getattr(self, '_active_track', 'basic')
-            rb.blockSignals(True)
-            rb.setChecked(on)
-            rb.setStyleSheet(act_css if on else idle_css)
-            rb.blockSignals(False)
-
-    def _sync_rail_visibility(self):
-        """內容已拆到副螢幕的滑軌先隱藏（避免誤點到空白提示頁），收回後恢復。"""
-        self.rail_btns['compare'].setVisible(not self.is_compare_detached())
-        self.rail_btns['photos'].setVisible(not self.is_own_photos_detached())
-        self.rail_btns['budget'].setVisible(not self.is_budget_detached())
-        self.dual_screen_btn.setChecked(self.is_compare_detached() and self.is_own_photos_detached())
+        size = lambda h: f'min-height:{h}px; max-height:{h}px;'  # noqa: E731
+        base = 'font-size:9.2pt; min-width:0px;'
+        both = 'QPushButton{0}, QToolButton{0}'
+        css = '\n'.join((
+            f'QPushButton, QToolButton{{{base} {size(TOP_BTN_H - 2)} border-radius:6px; padding:0 10px; background:{t["surface"]}; color:{t["text"]}; border:1px solid {t["border"]};}}',
+            both.format(':hover') + f'{{background:{t["surface_hover"]}; border-color:{t["accent"]};}}',
+            both.format(':disabled') + f'{{color:{t["text_disabled"]}; background:{t["disabled_bg"]}; border-color:{t["disabled_bd"]};}}',
+            'QToolButton[popupMode="1"]{padding-right:26px;} QToolButton[popupMode="2"]{padding-right:20px;}',
+            f'QToolButton::menu-button{{width:18px; border:none; border-left:1px solid {t["border"]};}}',
+            'QToolButton::menu-indicator, QPushButton::menu-indicator{subcontrol-origin:padding; subcontrol-position:right center; right:5px;}',
+        ))
+        icon_css = f'{css}\nQPushButton{{padding:0px; min-width:{TOP_BTN_H - 2}px; max-width:{TOP_BTN_H - 2}px;}}'
+        on_css = f'QToolButton{{background:{t["accent_soft"]}; border-color:{t["accent"]};}}'
+        for btn in (self.list_btn, self.online_tools_btn, self.browser_toggle_btn, *self.buttons.values()):
+            btn.setStyleSheet(css)
+        self.detach_btn.setStyleSheet(css + ('\n' + on_css if self.detach_btn.isChecked() else ''))
+        self.dxf_btn.setStyleSheet(f'{css}\nQPushButton{{color:{theme.adapt_fg("#b45309")}; font-weight:bold;}}')
+        for btn in (self._prev_bridge_btn, self._next_bridge_btn, self.theme_toggle, self.settings_btn):
+            btn.setStyleSheet(icon_css)
+        for btn in (self.list_btn, self.online_tools_btn, self.browser_toggle_btn, *self.buttons.values(), self.detach_btn, self.dxf_btn,
+                    self._prev_bridge_btn, self._next_bridge_btn, self.theme_toggle, self.settings_btn, self.bridge_box, *self._segment_wraps):
+            btn.setFixedHeight(TOP_BTN_H)
+        for wrap in self._segment_wraps:
+            wrap.setStyleSheet(f'QFrame{{background:{t["surface_pressed"]}; border:1px solid {t["border"]}; border-radius:6px;}}')
+        base += f' {size(TOP_BTN_H - 6)} padding:0 10px; border:none; border-radius:5px;'
+        act = f'QPushButton{{{base} background:{t["accent"]}; color:#ffffff; font-weight:bold;}}'
+        idle = (f'QPushButton{{{base} background:transparent; color:{t["text_muted"]};}}'
+                f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}')
+        online = bool(self.settings.site_visible)
+        for btn, on in (*((b, k == self._active_track) for k, b in self.rail_btns.items()), (self.mode_online_btn, online), (self.mode_offline_btn, not online)):
+            btn.setFixedHeight(TOP_BTN_H - 6)
+            btn.setChecked(on)
+            btn.setStyleSheet(act if on else idle)
 
     def switch_workspace_track(self, track: str):
         """滑軌切換：'basic'（基本資料）／'draw'（繪圖工作）／'compare'（比對資料）／'photos'（照片挑選）／'budget'（預算書編制）。"""
         if track not in self.rail_btns:
             return
-        if track == 'budget' and self.is_budget_detached():
-            self._focus_second('budget')
+        if self.is_detached(track):
+            self._focus_second(track)
             return
         was = self._active_track
         if (track == 'budget' != was and not self.overview_panel._confirm_discard_if_dirty()) or (was == 'budget' != track and not self._leave_budget_page()):
-            self._apply_rail_styles()
+            self._apply_top_styles()
             return
         self._show_track(track)
         if track == 'budget' != was:
@@ -609,53 +573,18 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         if hasattr(self, '_bridge_nav_wrap'):
             self._bridge_nav_wrap.setVisible(track not in ('basic', 'budget'))
             self.list_label.setVisible(track in ('basic', 'budget'))    # 顯示選橋器時讓出寬度，總表檔名看「總表」按鈕的提示
-        if track in ('basic', 'draw'):
+        if track == 'draw' and self.is_detached('basic'):
+            self.tabs.setCurrentWidget(self.overview_panel.section_diagram)
+        elif track in ('basic', 'draw'):
             self.tabs.setCurrentWidget(self.overview_panel)
             self.overview_panel.set_workspace_mode(track)
         elif track == 'compare':
-            self.tabs.setCurrentWidget(self._compare_tab_stack)
+            self.tabs.setCurrentWidget(self._compare_dock_page)
         elif track == 'photos':
-            self.tabs.setCurrentWidget(self._own_tab_stack)
+            self.tabs.setCurrentWidget(self._own_dock_page)
         elif track == 'budget':
             self.tabs.setCurrentWidget(self._budget_dock)
-        self._apply_rail_styles()
-
-    @staticmethod
-    def _make_detached_page(title: str, hint: str, on_focus, on_reattach) -> QWidget:
-        """分頁內容拆出至獨立視窗時，主視窗分頁內顯示的提示卡（帶到最前／收回主視窗）。"""
-        page = QWidget()
-        dp_lay = QVBoxLayout(page)
-        dp_lay.addStretch(1)
-        dp_card = QFrame()
-        dp_card.setObjectName('WelcomeCard')
-        dp_card.setMaximumWidth(460)
-        dcl = QVBoxLayout(dp_card)
-        dcl.setContentsMargins(22, 18, 22, 18)
-        dcl.setSpacing(10)
-        dp_title = QLabel(title)
-        dp_title.setStyleSheet('font-size:11pt; font-weight:bold; color:#0f2c4c; border:none;')
-        dp_hint = QLabel(hint)
-        dp_hint.setWordWrap(True)
-        dp_hint.setStyleSheet('color:#475569; border:none;')
-        dp_btns = QHBoxLayout()
-        focus_btn = QPushButton('🗖 帶到最前')
-        focus_btn.clicked.connect(on_focus)
-        reattach_btn = QPushButton('↩ 收回主視窗')
-        theme.primary(reattach_btn)
-        reattach_btn.clicked.connect(on_reattach)
-        dp_btns.addWidget(focus_btn)
-        dp_btns.addWidget(reattach_btn)
-        dp_btns.addStretch()
-        dcl.addWidget(dp_title)
-        dcl.addWidget(dp_hint)
-        dcl.addLayout(dp_btns)
-        dp_center = QHBoxLayout()
-        dp_center.addStretch()
-        dp_center.addWidget(dp_card)
-        dp_center.addStretch()
-        dp_lay.addLayout(dp_center)
-        dp_lay.addStretch(2)
-        return page
+        self._apply_top_styles()
 
     def _apply_site_splitter_sizes(self):
         if not self.site.isVisible():
@@ -770,7 +699,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.theme_toggle.setToolTip(
             '切換為日間明亮主題' if dark else '切換為夜間深色主題（對照 ZWCAD 黑底更護眼）'
         )
-        self._apply_mode_button_styles()
+        self._apply_top_styles()
         icons.retint_all()
 
     def toggle_theme(self):
@@ -939,7 +868,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self.show_bridge()
         if self._active_track == 'budget':
             self.budget_page.select(self.current)
-        elif self.is_budget_detached():
+        elif self.is_detached('budget'):
             self.budget_page.follow(self.bridges, self.current)
 
     def _refresh_steps(self):
@@ -954,8 +883,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         for key, label in self._step_labels.items():
             btn = self.buttons[key]
             btn.setText(f'✔ {label}' if done[key] else label)
-            if key != 'build':
-                btn.setStyleSheet('color:#15803d; font-weight:bold;' if done[key] else '')
             btn.setToolTip(btn.toolTip().split('｜')[0] + ('｜本橋已完成' if done[key] else '｜本橋尚未完成'))
 
     def step_bridge(self, delta):
@@ -1010,6 +937,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         title = f'{b.sheet} {b.label}' if b else ''
         self.compare.set_data(self.data, title)
         self.update_explorer_bridge_context()
+        self.overview_panel.section_diagram.cover_composer.refresh_if_shown()
         self._refresh_steps()
         self._sync_dxf_button()
         self.schedule_dxf_check()
@@ -1038,196 +966,13 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._update_detached_photo_title()
         self._update_second_title()
 
-    # ------------------------------------------------------------ 副螢幕視窗（比對資料、照片挑選共用）
-    def toggle_dual_screen(self):
-        """「📺 副螢幕」：兩項一起拆出（只拆了一項時補上另一項）；兩項都已拆出則一起收回。"""
-        if self.is_compare_detached() and self.is_own_photos_detached():
-            self.reattach_own_photos()
-            self.reattach_compare()
-            return
-        self.detach_own_photos()
-        self.detach_compare()
-
-    def _add_second_page(self, key: str, page: QWidget, title: str):
-        win = self._second_win
-        if win is None:
-            win = self._second_win = SecondaryWindow()
-            win.closed.connect(self._on_second_closed)
-            self._place_on_secondary_screen(win, self._second_geom)
-        win.add_page(key, page, title)
-        icons.iconize_tree(win)
-
-    def _take_second_page(self, key: str):
-        """從副螢幕視窗移除一頁；沒有其他內容時關閉視窗。"""
-        win = self._second_win
-        win.take_page(key)
-        if win.is_empty():
-            self._second_geom = win.geometry()
-            self._second_win = None
-            win._closing_for_exit = True
-            win.close()
-            win.deleteLater()
-
-    def _on_second_closed(self):
-        self.reattach_own_photos()
-        self.reattach_compare()
-        self.reattach_budget()
-
-    def _focus_second(self, key: str):
-        if self._second_win is not None:
-            self._second_win.show_page(key)
-            self._bring_to_front(self._second_win)
-
-    @staticmethod
-    def _bring_to_front(win: QWidget | None):
-        if win is not None:
-            if win.isMinimized():
-                win.showNormal()
-            win.show()
-            win.raise_()
-            win.activateWindow()
-
-    # ------------------------------------------------------------ 照片挑選拆出至副螢幕
-    def is_own_photos_detached(self) -> bool:
-        return self._detached_photo_win is not None
-
-    def toggle_own_photos_detached(self):
-        if self.is_own_photos_detached():
-            self.reattach_own_photos()
-        else:
-            self.detach_own_photos()
-
-    def detach_own_photos(self):
-        if self._detached_photo_win is not None:
-            self._focus_detached_own_photos()
-            return
-        page = DualScreenComparePhotosWindow()
-        page.reattach_requested.connect(self.reattach_own_photos)
-        page.content_layout.addWidget(self.own_explorer)
-        self.own_explorer.show()
-        self.own_explorer.set_detached_state(True)
-        self._own_tab_stack.setCurrentWidget(self._own_detached_page)
-        self._detached_photo_win = page
-        self._add_second_page('photos', page, '📷 照片挑選')
-        self._sync_rail_visibility()
-        self._update_detached_photo_title()
-        self._update_second_title()
-        self._bring_to_front(self._second_win)
-        # 拆出後若原本停在這一軌，自動切到「繪圖工作」方便雙螢幕並用
-        if self.tabs.currentWidget() is self._own_tab_stack:
-            self.switch_workspace_track('draw')
-
-    def reattach_own_photos(self):
-        page = self._detached_photo_win
-        if page is None:
-            return
-        self._detached_photo_win = None
-        self._sync_rail_visibility()
-        self._own_dock_lay.addWidget(self.own_explorer)
-        self.own_explorer.show()
-        self.own_explorer.set_detached_state(False)
-        self._own_tab_stack.setCurrentWidget(self._own_dock_page)
-        self._take_second_page('photos')
-        page._closing_for_exit = True
-        page.deleteLater()
-        self._update_second_title()
-
-    def _focus_detached_own_photos(self):
-        self._focus_second('photos')
-
-    # ------------------------------------------------------------ 比對資料拆出至副螢幕
-    def is_compare_detached(self) -> bool:
-        return self._detached_compare_win is not None
-
-    def toggle_compare_detached(self):
-        if self.is_compare_detached():
-            self.reattach_compare()
-        else:
-            self.detach_compare()
-
-    def detach_compare(self):
-        if self._detached_compare_win is not None:
-            self._focus_detached_compare()
-            return
-        self.compare.release()                 # 照片小窗改隨新視窗開啟
-        self._compare_dock_lay.removeWidget(self.compare)
-        self._add_second_page('compare', self.compare, '📊 比對資料')
-        self.compare.show()
-        self.compare.set_detached_state(True)
-        self._compare_tab_stack.setCurrentWidget(self._compare_detached_page)
-        self._detached_compare_win = self._second_win
-        self._sync_rail_visibility()
-        self._update_second_title()
-        self._bring_to_front(self._second_win)
-        if self.tabs.currentWidget() is self._compare_tab_stack:
-            self.switch_workspace_track('draw')
-
-    def reattach_compare(self):
-        if self._detached_compare_win is None:
-            return
-        self._detached_compare_win = None
-        self._sync_rail_visibility()
-        self.compare.release()
-        self._take_second_page('compare')
-        self._compare_dock_lay.addWidget(self.compare)
-        self.compare.show()
-        self.compare.set_detached_state(False)
-        icons.iconize_tree(self.compare)
-        self._compare_tab_stack.setCurrentWidget(self._compare_dock_page)
-        self._update_second_title()
-
-    def _focus_detached_compare(self):
-        self._focus_second('compare')
-
-    # ------------------------------------------------------------ 預算書編制拆出至副螢幕
-    def is_budget_detached(self) -> bool:
-        return self._budget_detached
-
+    # ------------------------------------------------------------ 預算書與主視窗同步
     def _budget_in_use(self) -> bool:
-        return self._active_track == 'budget' or self._budget_detached
-
-    def detach_budget(self):
-        """拆到副螢幕，主視窗切到「繪圖工作」；之後換橋與標註修改兩邊同步。"""
-        if self._budget_detached:
-            self._focus_second('budget')
-            return
-        if self._active_track != 'budget':
-            self.switch_workspace_track('budget')
-            if self._active_track != 'budget':  # 取消離開目前的編輯
-                return
-        self.switch_workspace_track('draw')
-        if self._active_track != 'draw':        # 存檔失敗
-            return
-        self._budget_detached = True
-        self._add_second_page('budget', self.budget_page, '📝 預算書編制')
-        self.budget_page.show()
-        self.budget_page.set_detached_state(True)
-        icons.iconize_tree(self.budget_page)
-        self._sync_rail_visibility()
-        self._update_second_title()
-        self._bring_to_front(self._second_win)
-        self._on_budget_bridge()
-
-    def reattach_budget(self, save: bool = True):
-        if not self._budget_detached:
-            return
-        self._sync_budget()
-        ok = not save or self.budget_page.save()
-        self._budget_detached = False
-        self._take_second_page('budget')
-        self._budget_dock.layout().addWidget(self.budget_page)
-        self.budget_page.show()
-        self.budget_page.set_detached_state(False)
-        icons.iconize_tree(self.budget_page)
-        self._sync_rail_visibility()
-        self._update_second_title()
-        self.schedule_dxf_check(all_bridges=True)
-        if not ok:                              # 沒存成功：留在預算書頁，內容不會因重新開啟而遺失
-            self._show_track('budget')
+        return self._active_track == 'budget' or self.is_detached('budget')
 
     def _on_budget_bridge(self):
-        """在副螢幕的預算書改選橋梁：主視窗跟著換，方便對照圖面。"""
-        row = self.budget_page.current_row() if self._budget_detached else None
+        """在獨立視窗的預算書改選橋梁：主視窗跟著換，方便對照圖面。"""
+        row = self.budget_page.current_row() if self.is_detached('budget') else None
         if row is None or self.current is not None and row.key == self.current.key:
             return
         if self.overview_panel._confirm_discard_if_dirty():
@@ -1236,12 +981,12 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             self.budget_page.follow(self.bridges, self.current)
 
     def _attached_list(self):
-        """目前橋梁出圖時會附的維修一覽表；預算書拆在副螢幕時用畫面上的內容（匯出前會先存檔）。"""
+        """目前橋梁出圖時會附的維修一覽表；預算書在獨立視窗時用畫面上的內容（匯出前會先存檔）。"""
         from ..core.budget.drawing import table_for_folder
         if self.current is None:
             return None
         page = self.budget_page
-        if self._budget_detached and page.panel is not None and page._key(self.current) in page.panel.budgets:
+        if self.is_detached('budget') and page.panel is not None and page._key(self.current) in page.panel.budgets:
             return page.panel.attached_table(page._key(self.current), self.current.name)
         return table_for_folder(self.data.folder if self.data is not None else self.folder_of(self.current), self.current.name)
 
@@ -1251,7 +996,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             composer.refresh_list_pages()
 
     def _touch_budget(self, bridge: BridgeRow | None):
-        if self._budget_detached and bridge is not None:
+        if self.is_detached('budget') and bridge is not None:
             self._budget_dirty[bridge.key] = bridge
             self._budget_timer.start()
 
@@ -1260,52 +1005,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         todo, self._budget_dirty = self._budget_dirty, {}
         for b in todo.values():
             self.budget_page.refresh(b)
-
-    def _update_second_title(self):
-        if self._second_win is None:
-            return
-        what = '＋'.join(n for n, on in (('比對資料', self.is_compare_detached()), ('照片挑選', self.is_own_photos_detached()), ('預算書編制', self.is_budget_detached())) if on)
-        b = self.current
-        self._second_win.setWindowTitle(f'📺 {what} — ' + (f'{b.name}（{b.sheet}）' if b is not None else APP_TITLE))
-
-    def _update_detached_photo_title(self):
-        if self._detached_photo_win is None:
-            return
-        if self.current is not None:
-            if hasattr(self._detached_photo_win, 'set_bridge_summary'):
-                vals = dict(self.current.values or {})
-                vals.update(self.overview_panel.current_form_values())
-                self._detached_photo_win.set_bridge_summary(self.current.name, self.current.sheet, vals, self.data)
-        else:
-            if hasattr(self._detached_photo_win, 'set_bridge_summary'):
-                self._detached_photo_win.set_bridge_summary('', '', {})
-
-    def _place_on_secondary_screen(self, win: QWidget, last_geom=None):
-        """若偵測到多個螢幕，自動將獨立視窗擺放至副螢幕中央（保留上次拖移位置）。"""
-        screens = QGuiApplication.screens()
-        if last_geom is not None and any(s.availableGeometry().contains(last_geom.center()) for s in screens):
-            win.setGeometry(last_geom)         # 該螢幕已拔除時改重新擺放
-            return
-        cur_screen = self.screen() or QGuiApplication.primaryScreen()
-        secondary = next((s for s in screens if s is not cur_screen), None)
-        if secondary is not None:
-            avail = secondary.availableGeometry()
-            w = max(900, int(avail.width() * 0.90))
-            h = max(640, int(avail.height() * 0.88))
-            x = avail.left() + (avail.width() - w) // 2
-            y = avail.top() + (avail.height() - h) // 2
-            win.setGeometry(x, y, w, h)
-        else:
-            avail = cur_screen.availableGeometry() if cur_screen else None
-            w, h = 1160, 760
-            if avail is not None:
-                w = min(w, max(820, avail.width() - 80))
-                h = min(h, max(560, avail.height() - 80))
-                x = avail.left() + max(24, (avail.width() - w) // 2 + 40)
-                y = avail.top() + max(24, (avail.height() - h) // 2 + 24)
-                win.setGeometry(x, y, w, h)
-            else:
-                win.resize(w, h)
 
     def save_row_edits(self, bridge: BridgeRow, edits: dict):
         """儲存使用者在總覽頁編輯的欄位回 Excel 總表，並同步更新 cad.json。"""
@@ -1431,23 +1130,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         target.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
-    def _apply_mode_button_styles(self):
-        t = theme.tokens()
-        active_css = (
-            f'QPushButton{{background:{t["accent"]}; color:#ffffff; font-weight:bold; '
-            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}'
-        )
-        idle_css = (
-            f'QPushButton{{background:transparent; color:{t["text_muted"]}; '
-            'padding:3px 9px; min-width:0px; border:none; border-radius:4px;}'
-            f'QPushButton:hover{{background:{t["surface_hover"]}; color:{t["text"]};}}'
-        )
-        online = bool(self.settings.site_visible)
-        self.mode_online_btn.setChecked(online)
-        self.mode_offline_btn.setChecked(not online)
-        self.mode_online_btn.setStyleSheet(active_css if online else idle_css)
-        self.mode_offline_btn.setStyleSheet(idle_css if online else active_css)
-
     def _sync_browser_toggle_btn(self):
         if not hasattr(self, 'browser_toggle_btn'):
             return
@@ -1481,7 +1163,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
         self._online_bar.setVisible(on)
         self.online_tools_btn.setVisible(not on)
         self.settings.site_visible = on
-        self._apply_mode_button_styles()
+        self._apply_top_styles()
         self._sync_browser_toggle_btn()
         if show_site:
             sizes = self.splitter.sizes()
@@ -1519,10 +1201,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, QMainWindow):
             return
         if self.busy:
             self.stop_requested = True
-        self.reattach_budget(save=False)        # 上面已存過
-        self._on_second_closed()
-        if self.overview_panel.is_diagram_detached():
-            self.overview_panel.reattach_diagram()
+        self.reattach_all(save=False)           # 上面已存過
         if self.site.isVisible():
             sizes = self.splitter.sizes()
             if len(sizes) == 2 and sizes[0] >= MIN_SITE_WIDTH:

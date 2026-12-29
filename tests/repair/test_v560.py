@@ -44,8 +44,7 @@ def test_only_location_by_default_then_user_ticks():
         _tick(c, key)
     assert sorted(_visible(c.plan())) == sorted([sl.BLOCK_LOCATION, sl.BLOCK_PLAN_LOWER] + [sl.BLOCK_PHOTO] * 3)
     assert not [s for s in c.plan().check_issues() if '重疊' in s]
-    # 標準排版不會自己插入說明；換比例保留勾選；恢復預設回到只有位置圖
-    c.leader_preset_btn.click()
+    # 換比例保留勾選；恢復預設回到只有位置圖
     before = sorted(_visible(c.plan()))
     c.scale_box.setCurrentIndex(c.scale_box.findData(200))
     assert c.plan().scale == 200 and sorted(_visible(c.plan())) == before and sl.BLOCK_NOTES not in before

@@ -159,8 +159,18 @@ class PierModel:
     break_h_m: float = 1.5            # 截斷位置：帽梁底以下（m）
     break_v_on: bool = False          # 垂直截斷線（保留左側）
     break_v_m: float = 4.25           # 截斷位置：距左緣（m）
+    cut_base_m: float = 0.0           # 繪圖工作的折斷：圖面底比原本的 z＝0 高多少（標註高度不隨折斷改變）
     warnings: list[str] = field(default_factory=list)
     note: str = ''
+
+    @property
+    def drawn_shaft_h(self) -> float:
+        """圖面上畫出的墩身高度。"""
+        return min(self.pier_height_m, self.break_h_m) if self.break_h_on else self.pier_height_m
+
+    @property
+    def drawn_foot_h(self) -> float:
+        return PIER_FOOT_H if self.has_footing and not self.break_h_on else 0.0
 
     @property
     def upper_cap_height_m(self) -> float:
@@ -288,6 +298,14 @@ class PierModel:
         }
 
 
+def pier_view_break(pier: PierModel, below_cap_m: float) -> PierModel:
+    """繪圖工作與出圖的折斷：只畫帽梁底以下 below_cap_m；0 或墩身沒有更長時不變。"""
+    if below_cap_m <= 0 or below_cap_m >= pier.drawn_shaft_h - 1e-6:
+        return pier
+    base = pier.drawn_foot_h + pier.drawn_shaft_h
+    return replace(pier, break_h_on=True, break_h_m=below_cap_m, cut_base_m=round(base - below_cap_m, 6))
+
+
 def mirror_blocks_x(blocks, full_width_m: float) -> list:
     """防落設施以橋寬中線左右對調（由左至右重新排列，左右懸臂端互換）。"""
     fw = float(full_width_m)
@@ -313,6 +331,7 @@ def pier_face_name(pier_no: int, face) -> str:
 
 
 PIER_FACE_NAMES = {'front': '正面', 'back': '背面', 'left': '左側', 'right': '右側'}
+PIER_FOOT_H = 0.55              # 立面、側視圖的基礎高度（示意）
 PIER_FOOT_PAD_M = 0.45          # 側視圖基礎比墩身多出的寬度
 
 

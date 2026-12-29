@@ -20,7 +20,6 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QIcon, QImage, Q
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QSpinBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -39,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import title_frame
 from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
@@ -82,9 +82,6 @@ from ..core.sheet_layout import (
     DrawingItem,
     SPAN_KINDS,
     add_sheet_page,
-    align_plan_and_side,
-    apply_leader_standard_layout,
-    auto_arrange_page,
     rearrange_page_photos,
     swap_adjacent_photo,
     block_id_for,
@@ -107,8 +104,10 @@ from ..core.sheet_layout import (
     sync_photo_blocks,
 )
 from bridgefill.ui import theme
+from .info_bar import InfoBar, bar_css, uniform
 from .wheel_guard import WheelSafeCombo
 from .list_page_view import ListPageView
+from .title_frame_button import FrameButton
 from .zoom_area import ZoomArea
 
 _KIND_STYLES: dict[str, tuple[str, str]] = {
@@ -954,7 +953,7 @@ class SheetLayoutComposer(QWidget):
         self._cad_timer.setSingleShot(True)
         self._cad_timer.setInterval(180)
         self._cad_timer.timeout.connect(self._on_cad_preview_timer)
-        self.list_source = None                 # 由主視窗提供：回傳目前橋梁要附的維修一覽表（拆到副螢幕時含未存檔的修改）
+        self.list_source = None                 # 由主視窗提供：回傳目前橋梁要附的維修一覽表（移到獨立視窗時含未存檔的修改）
         self._list_table, self._list_pages, self._list_at = None, 0, -1      # 一覽表、頁數、正在檢視第幾頁（-1＝沒有）
         self._list_changed = False              # 一覽表與上次匯出的不同
         self._cad_error = ''                    # 上次重繪失敗的原因（空白＝成功）
@@ -972,6 +971,7 @@ class SheetLayoutComposer(QWidget):
         }
         self._history = LayoutHistory()
         self._abut_depth: float | None = None
+        self._pier_break = 0.0
         self._default_titles: dict[str, str] = {}   # 各圖塊的系統預設圖名（由圖面實際畫出者取得）
         self._shown_title = ''
         self._local_titles: dict[str, str] = {}     # 本橋可出的局部斷面圖 {鍵: 圖名}
@@ -1032,7 +1032,7 @@ class SheetLayoutComposer(QWidget):
         ):
             b = QPushButton(text)
             b.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px;}')
-            b.setToolTip(tip + ('' if mode == 'keep' else '（會先備份，可由「先前版本」還原）'))
+            b.setToolTip(tip + ('' if mode == 'keep' else '（會先備份，可由「歷史操作紀錄」還原）'))
             b.clicked.connect(lambda _c=False, m=mode: self.resolve_foreign(m))
             row.addWidget(b)
         row.addStretch(1)
@@ -1083,9 +1083,10 @@ class SheetLayoutComposer(QWidget):
         self.layout_changed.emit(plan)
 
     def _build_top_toolbar(self, root):
-        """上方工具列：比例、重掃照片、編輯說明、恢復預設排版、CAD 實圖預覽、縮放與匯出。"""
-        # ── 上方工具列：比例 / 重掃照片 / 編輯說明 / 全部重排 / 匯出 ──
-        top = QHBoxLayout()
+        """上方藍色工具列（與製圖區其他分頁同高同色）：比例、重掃照片、編輯說明、恢復預設排版、CAD 實圖預覽與縮放。"""
+        bar = InfoBar()
+        bar.label.hide()
+        top = bar.layout()
         top.setSpacing(5)
         top.addWidget(QLabel('比例：'))
         self.scale_box = WheelSafeCombo()
@@ -1115,10 +1116,14 @@ class SheetLayoutComposer(QWidget):
 
         self.notes_btn = QPushButton('✏ 編輯說明')
         self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
-        self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整），'
-                                  '以及主梁、橋面板修復示意圖的修補高度 H、h')
+        self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整）')
         self.notes_btn.clicked.connect(self.edit_notes)
         top.addWidget(self.notes_btn)
+
+        self.frame_btn = FrameButton(self._sheet_dir)
+        self.frame_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
+        self.frame_btn.changed.connect(self._on_frame_changed)
+        top.addWidget(self.frame_btn)
 
         self.reflow_btn = QPushButton('↺ 恢復預設排版')
         self.reflow_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
@@ -1162,13 +1167,10 @@ class SheetLayoutComposer(QWidget):
 
         top.addStretch(1)
 
-        self.export_btn = QPushButton('🚀 依此排版匯出 ZWCAD')
-        self.export_btn.setStyleSheet('QPushButton{padding:3px 10px; min-width:0px; font-weight:bold;}')
-        self.export_btn.setToolTip('依各圖頁配置、旋轉角度匯出 .dxf 與 .scr')
-        theme.primary(self.export_btn)
-        self.export_btn.clicked.connect(lambda: self.export_requested.emit(self._plan))
-        top.addWidget(self.export_btn)
-        root.addLayout(top)
+        for w in bar.findChildren(QWidget):
+            if w.parent() is bar and w is not bar.label:
+                uniform(w)
+        root.addWidget(bar)
 
     def _build_steps_panel(self, body):
         """左側步驟欄：① 出圖數量 → ② 插入圖面 → ③ 圖面排版（可拖曳分隔線加寬）。"""
@@ -1187,11 +1189,18 @@ class SheetLayoutComposer(QWidget):
             lb.setStyleSheet('font-weight:bold; font-size:10pt; border:none; background:transparent;')
             return lb
 
+        self.export_btn = QPushButton('🚀 依此排版匯出 ZWCAD')
+        self.export_btn.setToolTip('依各圖頁配置、旋轉角度匯出 .dxf 與 .scr')
+        theme.primary(self.export_btn)
+        self.export_btn.clicked.connect(lambda: self.export_requested.emit(self._plan))
+        sl.addWidget(self.export_btn)
+
         sl.addWidget(_head('① 出圖數量（圖頁）'))
         self.page_list = QListWidget()
-        self.page_list.setMaximumHeight(116)
+        self.page_list.setMinimumHeight(116)
+        self.page_list.setMaximumHeight(240)
         self.page_list.currentRowChanged.connect(self._on_page_row_changed)
-        sl.addWidget(self.page_list)
+        sl.addWidget(self.page_list, 1)
         pr = QHBoxLayout()
         pr.setSpacing(4)
         self.add_page_btn = QPushButton('＋ 新增圖頁')
@@ -1230,10 +1239,10 @@ class SheetLayoutComposer(QWidget):
         self.drawing_list.setSpacing(1)
         self.drawing_list.itemChanged.connect(self._on_drawing_item_changed)
         self.drawing_list.itemClicked.connect(self._on_drawing_item_clicked)
-        sl.addWidget(self.drawing_list, 1)
+        sl.addWidget(self.drawing_list, 2)
 
         sl.addWidget(_head('③ 圖面排版'))
-        hint3 = QLabel('在右側圖框拖曳區塊（點選後可用 ↑↓←→ 方向鍵微調、Alt 精調、Ctrl＋滾輪縮放），或一鍵排列本頁。')
+        hint3 = QLabel('在右側圖框拖曳區塊（點選後可用 ↑↓←→ 方向鍵微調、Alt 精調、Ctrl＋滾輪縮放）。')
         hint3.setWordWrap(True)
         hint3.setStyleSheet('color:#64748b; font-size:9pt; border:none; background:transparent;')
         sl.addWidget(hint3)
@@ -1246,23 +1255,6 @@ class SheetLayoutComposer(QWidget):
         self.leader_tip_box.currentIndexChanged.connect(lambda _i: self.set_leader_tip(self.leader_tip_box.currentData()))
         tip_row.addWidget(self.leader_tip_box, 1)
         sl.addLayout(tip_row)
-        self.arrange_btn = QPushButton('⚡ 自動排列本頁')
-        self.arrange_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px;}')
-        self.arrange_btn.clicked.connect(self.arrange_current_page)
-        sl.addWidget(self.arrange_btn)
-
-        self.align_side_btn = QPushButton('📐 連動對齊側視')
-        self.align_side_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px;}')
-        self.align_side_btn.setToolTip('將平面圖水平化並與側視圖同頁上下嚴格對齊，匯出 CAD 自動加上 A1/A2 投影虛線與跨視圖合併引線')
-        self.align_side_btn.clicked.connect(self.align_plan_and_side_view)
-        sl.addWidget(self.align_side_btn)
-
-        self.leader_preset_btn = QPushButton('✨ 純拉線標準排版')
-        self.leader_preset_btn.setStyleSheet('QPushButton{padding:3px 8px; min-width:0px;}')
-        self.leader_preset_btn.setToolTip('一鍵套用四區固定骨架（左上位置圖＋說明、首頁右上2×3照片、續頁單列4照、水平平面並自動避讓技師圖記）')
-        self.leader_preset_btn.clicked.connect(self.apply_standard_leader_preset)
-        sl.addWidget(self.leader_preset_btn)
-
         # 原「④ 確認圖面配置」已移除（不影響出圖）；按鈕與標籤保留為隱藏元件供舊呼叫相容
         self.confirm_btn = QPushButton('✓ 確認本頁配置', steps)
         self.confirm_btn.clicked.connect(self.confirm_current_page)
@@ -1274,26 +1266,19 @@ class SheetLayoutComposer(QWidget):
     def _build_status_and_canvas(self, right):
         """右側：空間監控狀態條與可縮放的互動排版畫布。"""
         # ── 空間監控狀態條 ──
-        self.status_frame = QFrame()
-        sf_lay = QVBoxLayout(self.status_frame)
-        sf_lay.setContentsMargins(8, 3, 8, 3)
-        self.status_lbl = QLabel('請選擇橋梁檢視出圖排版預覽')
-        self.status_lbl.setWordWrap(True)
-        self.status_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.status_frame = InfoBar('請選擇橋梁檢視出圖排版預覽', rich=True)
+        self.status_lbl = self.status_frame.label
         self.status_lbl.linkActivated.connect(self._on_issue_link)
-        sf_lay.addWidget(self.status_lbl)
         right.addWidget(self.status_frame)
 
         # ── 便捷單塊比例快捷條（不影響整頁比例，選取圖塊即可一鍵縮放／旋轉）──
         self.quick_scale_bar = QFrame()
-        self.quick_scale_bar.setStyleSheet(
-            'QFrame{background:rgba(29,78,216,0.06); border:1px solid rgba(29,78,216,0.25); border-radius:4px;}'
-        )
+        self.quick_scale_bar.setStyleSheet(bar_css())
         qs_lay = QHBoxLayout(self.quick_scale_bar)
         qs_lay.setContentsMargins(6, 2, 6, 2)
         qs_lay.setSpacing(4)
         self.quick_scale_lbl = QLabel('🎯 本塊比例（不動整頁）:')
-        self.quick_scale_lbl.setStyleSheet('color:#1e3a8a; font-weight:bold; font-size:8.6pt; border:none;')
+        self.quick_scale_lbl.setStyleSheet('font-weight:bold; font-size:8.6pt; border:none;')
         qs_lay.addWidget(self.quick_scale_lbl)
         self._quick_scale_btns: dict[int, QPushButton] = {}         # 鍵＝比例分母（1:150 → 150）
         for ratio in STANDARD_RATIOS:
@@ -1472,6 +1457,7 @@ class SheetLayoutComposer(QWidget):
         return self._plan
 
     def refresh_theme(self):
+        self.quick_scale_bar.setStyleSheet(bar_css())
         self.canvas.update()
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
             self._schedule_cad_preview(delay_ms=30, changed=False)
@@ -1565,12 +1551,15 @@ class SheetLayoutComposer(QWidget):
             self.canvas.set_cad_preview(None, [], enabled=False)
             self._refresh_status()
 
-    def set_abutment_depth(self, depth_m: float | None):
-        """橋台圖梁下畫出的深度（梁下淨高，截斷在地面上時較小），供插入時估算圖塊高度。"""
-        self._abut_depth = depth_m
+    def set_abutment_depth(self, depth_m: float | None, *, pier_break_m: float = 0.0):
+        """橋台圖梁下畫出的深度（梁下淨高，折斷在地面上時較小）與橋墩的折斷深度（0＝不折斷），供插入時估算圖塊高度。"""
+        self._abut_depth, self._pier_break = depth_m, pier_break_m
 
     def _place_context(self) -> dict:
-        return {**self._context, 'clearance_m': self._abut_depth}
+        ctx = {**self._context, 'clearance_m': self._abut_depth}
+        if self._pier_break > 0:
+            ctx['pier_height_m'] = min(ctx['pier_height_m'], self._pier_break)
+        return ctx
 
     def _on_redraw_clicked(self):
         """手動重繪：預覽平常會自動更新，重畫後多半一模一樣，因此以按鈕文字告知結果。"""
@@ -1587,6 +1576,15 @@ class SheetLayoutComposer(QWidget):
             QApplication.restoreOverrideCursor()
         btn.setText('⚠ 無法重繪' if self._cad_error else '⚠ 尚無資料' if self._cad_source is None else '✓ 已重繪')
         self._redraw_timer.start(2000)
+
+    def _sheet_dir(self) -> Path | None:
+        folder = self._folder()
+        return Path(folder).parent if folder else None
+
+    def _on_frame_changed(self):
+        """換圖框後重畫示意圖與維修一覽表圖頁。"""
+        self.refresh_cad_preview()
+        self._sync_list_view()
 
     def refresh_cad_preview(self) -> list[dict]:
         """立即於記憶體內建立真實 DXF、渲染目前圖頁實圖並以 ezdxf.bbox 檢核文字壓框與引線切邊。"""
@@ -2413,12 +2411,13 @@ class SheetLayoutComposer(QWidget):
         if on:
             self.set_tweaking(False)
             from ..core.cad.primitives import default_sheet_no
-            self.list_view.show_page(self._list_table, self._list_at, max(1, self._plan.page_count), default_sheet_no(self._folder()))
+            self.list_view.show_page(self._list_table, self._list_at, max(1, self._plan.page_count), default_sheet_no(self._folder()),
+                                     title_frame.active(self._sheet_dir()))
         self.canvas_zoom.setVisible(not on)
         self.list_zoom.setVisible(on)
         self.quick_scale_bar.setVisible(not on)
         self.inspector.setVisible(not on)
-        for w in (self.drawing_list, self.arrange_btn, self.align_side_btn, self.leader_preset_btn, self.place_missing_btn):
+        for w in (self.drawing_list, self.place_missing_btn):
             w.setEnabled(not on)
         self.remove_page_btn.setEnabled(self._plan.page_count > 1 and not on)
         self.zoom_lbl.setText(f'{int(round((self.list_zoom if on else self.canvas_zoom).zoom() * 100))}%')
@@ -2462,10 +2461,6 @@ class SheetLayoutComposer(QWidget):
         if remove_sheet_page(self._plan, self._page):
             self._page = max(0, min(self._page, self._plan.page_count - 1))
             self._after_page_content_changed()
-
-    def arrange_current_page(self):
-        auto_arrange_page(self._plan, self._page)
-        self._after_page_content_changed()
 
     def confirm_current_page(self) -> list[str]:
         issues = confirm_page(self._plan, self._page)
@@ -2573,32 +2568,29 @@ class SheetLayoutComposer(QWidget):
         self._update_page_rows()
         n = len(self.unsure_photos())
         self.photo_links_btn.setText(f'🔗 照片編號（{n} 張待確認）' if n else '🔗 照片編號')
-        self.photo_links_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;' + ('color:#b91c1c; font-weight:bold;}' if n else '}'))
+        uniform(self.photo_links_btn)
+        if n:
+            self.photo_links_btn.setStyleSheet(self.photo_links_btn.styleSheet() + 'QPushButton{color:#b91c1c; font-weight:bold;}')
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
         self.status_lbl.setToolTip(self._cad_error)
         if self._list_at >= 0:
             tag = page_code(max(1, self._plan.page_count) + self._list_at)
             tail = '。<b>圖面沒有問題</b>，只是一覽表在上次匯出後有更新，重新匯出 DXF 即可' if self._list_changed else ''
-            self.status_frame.setStyleSheet('QFrame{background:#eff6ff; border:1px solid #2563eb; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#1e40af; font-size:9pt; border:none;')
+            self.status_frame.set_state('info')
             self.status_lbl.setText(f'{tag} 維修一覽表：依預算書自動產生，匯出 DXF 時一併輸出{tail}。內容請到「預算書編制」修改；不附上請取消「出圖時附上維修一覽表」')
         elif self._cad_error:                   # 不可顯示為「✓ 排版空間充足」
-            self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
+            self.status_frame.set_state('error')
             self.status_lbl.setText(f'⚠ 實圖重繪失敗，目前只顯示圖塊外框；匯出也可能失敗。原因：{escape(self._cad_error)}')
         elif waiting and not self._issues:
-            self.status_frame.setStyleSheet('QFrame{background:#f1f5f9; border:1px solid #94a3b8; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#475569; font-weight:bold; font-size:9pt; border:none;')
+            self.status_frame.set_state('neutral')
             self.status_lbl.setText('圖面更新中，正在重新檢查重疊與超框…')
         elif self._issues:
-            self.status_frame.setStyleSheet('QFrame{background:#fff5f5; border:1px solid #dc2626; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#b91c1c; font-weight:bold; font-size:9pt; border:none;')
+            self.status_frame.set_state('error')
             shown = '；'.join(f'<a href="{n}" style="color:#b91c1c;">{page_code(i)} {escape(x["text"])}</a>' for n, (i, x) in enumerate(self._issues[:3]))
             more = f'　<a href="more" style="color:#b91c1c;">全部 {len(self._issues)} 項…</a>' if len(self._issues) > 3 else ''
             self.status_lbl.setText(f'⚠ {shown}{more} — 點選項目可前往該處')
         else:
-            self.status_frame.setStyleSheet('QFrame{background:#e7f6ea; border:1px solid #2e7d32; border-radius:4px;}')
-            self.status_lbl.setStyleSheet('color:#166534; font-weight:bold; font-size:9pt; border:none;')
+            self.status_frame.set_state('ok')
             ph_cnt = sum(1 for b in self._plan.blocks if b.kind == BLOCK_PHOTO and b.visible)
             cad_ok = 'CAD 實圖無壓框／切邊／重疊' if self.canvas._live_cad_enabled else '排版空間充足'
             self.status_lbl.setText(
@@ -2688,30 +2680,12 @@ class SheetLayoutComposer(QWidget):
         reset_btn.clicked.connect(lambda: edit.setPlainText(DEFAULT_GENERAL_NOTE))
         row.addWidget(reset_btn)
         lay.addLayout(row)
-        drow = QHBoxLayout()
-        drow.addWidget(QLabel('主梁、橋面板修復示意圖：主梁側面修補高度 H'))
-        hg_spin = QSpinBox()
-        hg_spin.setRange(1, 500)
-        hg_spin.setSuffix(' cm')
-        hg_spin.setValue(int(self._plan.detail_h_girder_cm))
-        drow.addWidget(hg_spin)
-        drow.addWidget(QLabel('橋面板側面修補高度 h'))
-        hs_spin = QSpinBox()
-        hs_spin.setRange(1, 500)
-        hs_spin.setSuffix(' cm')
-        hs_spin.setValue(int(self._plan.detail_h_slab_cm))
-        drow.addWidget(hs_spin)
-        drow.addStretch()
-        lay.addLayout(drow)
-        self._detail_spins = (hg_spin, hs_spin)
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         btns.accepted.connect(dlg.accept)
         btns.rejected.connect(dlg.reject)
         lay.addWidget(btns)
         if not dlg.exec():
             return
-        self._plan.detail_h_girder_cm = hg_spin.value()
-        self._plan.detail_h_slab_cm = hs_spin.value()
         self.apply_notes(edit.toPlainText(), width_spin.value() if blk is not None else None)
 
     def apply_notes(self, text: str, width: float | None = None):
@@ -2722,34 +2696,6 @@ class SheetLayoutComposer(QWidget):
             blk.width = round(float(width), 2)
             x0, _, x1, _ = self._plan.draw_rect
             blk.x = round(min(max(blk.x, x0), x1 - blk.width), 2)
-        self.set_plan(self._plan, emit=True)
-
-    def apply_standard_leader_preset(self):
-        """一鍵套用「100% 傳統正交拉線標準骨架」（左上位置＋說明、照片不排 L 形、水平平面並避讓技師圖記）。"""
-        ann_cnt = int(self._context.get('annotation_count', 0) or 0)
-        apply_leader_standard_layout(self._plan, annotation_count=ann_cnt)
-        self._page = 0
-        self.set_plan(self._plan, emit=True)
-
-    def align_plan_and_side_view(self):
-        """一鍵將平面圖轉水平並與側視圖上下對齊，確保匯出 CAD 時 A1/A2 投影虛線對準。"""
-        sel = self._selected_block()
-        plan_kind = BLOCK_PLAN_UPPER if (sel and sel.kind == BLOCK_PLAN_UPPER) else BLOCK_PLAN_LOWER
-        sr = self._plan.block_of(BLOCK_SIDE_RIGHT)
-        sl = self._plan.block_of(BLOCK_SIDE_LEFT)
-        if sel and sel.kind == BLOCK_SIDE_RIGHT:
-            side_kind = BLOCK_SIDE_RIGHT
-        elif sr is not None and sr.visible and (sl is None or not sl.visible):
-            side_kind = BLOCK_SIDE_RIGHT
-        else:
-            side_kind = BLOCK_SIDE_LEFT
-        ref_no = sel.ref_no if (sel and sel.ref) else 1
-        if not align_plan_and_side(self._plan, plan_kind=plan_kind, side_kind=side_kind, ref=ref_no):
-            return
-        p_blk = self._plan.block_of(plan_kind) or self._plan.block_of(BLOCK_PLAN_LOWER)
-        if p_blk is not None:
-            self._page = p_blk.page
-            self._selected_id = p_blk.id
         self.set_plan(self._plan, emit=True)
 
     def rotate_selected_block(self):

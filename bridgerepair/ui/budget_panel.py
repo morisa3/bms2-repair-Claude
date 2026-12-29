@@ -607,7 +607,7 @@ class BudgetPanel(QWidget):
         return model.rows_from_annotations(load_annotations(b.folder), self.project.contract, self._env())
 
     def refresh_bridge(self, key: str, clearance: str):
-        """預算書在副螢幕、主視窗改了標註或基本資料時，更新這座橋沒改過的內容。"""
+        """預算書在獨立視窗、主視窗改了標註或基本資料時，更新這座橋沒改過的內容。"""
         b = next((x for x in self.bridges if x.key == key), None)
         if b is None:
             return
@@ -712,12 +712,14 @@ class BudgetPanel(QWidget):
         if self.budget is None or self.budget.empty or not self.project.contract.items:
             QMessageBox.information(self, '預覽圖頁', '請先匯入契約並填寫本橋工項。')
             return
+        from ..core import title_frame
         from ..core.cad.primitives import default_sheet_no
         from ..core.sheet_layout import load_sheet_layout
         from .cad_preview_render import render_dxf_page_image
         plan = load_sheet_layout(self.bridge.folder)
         doc, sheets, pages = drawing.preview_doc(drawing.list_table(self.bridge.name, self.budget, self.project, self.bridge.folder.name),
-                                                 max(1, plan.page_count) if plan is not None else 1, default_sheet_no(self.bridge.folder))
+                                                 max(1, plan.page_count) if plan is not None else 1, default_sheet_no(self.bridge.folder),
+                                                 title_frame.active(self.bridge.folder.parent))
         dlg = QDialog(self)
         dlg.setWindowTitle(f'{self.bridge.name} 維修一覽表圖頁（{len(pages)} 頁）')
         dlg.resize(1180, 860)

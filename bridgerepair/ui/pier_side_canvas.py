@@ -17,7 +17,6 @@ from .canvas_common import (
     _UPPER_GHOST_FILL, _WARN, _arrow_h, _arrow_v,
 )
 
-_FOOT_H = 0.55
 _GIRDER_GAP = 0.05      # 兩跨主梁端間隙（示意）
 
 
@@ -74,8 +73,7 @@ def draw_pier_side(p: QPainter, rect: QRect, sec: SectionModel, pm: PierModel, d
     caps, shafts = pm.side_caps(), pm.side_shafts()
     cap_h = sum(h for _w, h in caps)
     cut = pm.break_h_on
-    pier_h = min(pm.pier_height_m, pm.break_h_m) if cut else pm.pier_height_m
-    foot_h = _FOOT_H if (pm.has_footing and not cut) else 0.0
+    pier_h, foot_h = pm.drawn_shaft_h, pm.drawn_foot_h
     foot_pad = PIER_FOOT_PAD_M
     edge = pier_side_half(pm)
     half = edge + pier_side_over(pm)      # 兩側各多畫 0.5 m 主梁
@@ -198,4 +196,4 @@ def draw_pier_side(p: QPainter, rect: QRect, sec: SectionModel, pm: PierModel, d
         p.setPen(_OUTLINE)
         p.setFont(QFont('Microsoft JhengHei', max(6.5, min(11.0, (sb - sa) * sc / (len(name) * 1.35))), QFont.Weight.Bold))
         p.drawText(QRectF(cx + sa * sc - 40, y_cap_bot, (sb - sa) * sc + 80, y_shaft_bot - y_cap_bot), Qt.AlignmentFlag.AlignCenter, name)
-    return WorldTransform(cx - edge * sc, y_shaft_bot + foot_h * sc, sc, sc, 2.0 * edge, max(1.0, total_h))
+    return WorldTransform(cx - edge * sc, y_shaft_bot + (foot_h + pm.cut_base_m) * sc, sc, sc, 2.0 * edge, max(1.0, total_h + pm.cut_base_m))

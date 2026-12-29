@@ -21,7 +21,7 @@ def _free_point(w, seg):
     """線段上不壓到缺失與文字的點。"""
     ov = w.plan_canvas.overlay
     for i in range(1, 40):
-        p = QPointF(seg[1] + (seg[3] - seg[1]) * i / 40.0, seg[2] + (seg[4] - seg[2]) * i / 40.0)
+        p = QPointF(QPointF(seg[1] + (seg[3] - seg[1]) * i / 40.0, seg[2] + (seg[4] - seg[2]) * i / 40.0).toPoint())       # 實際按下的是整數像素
         if ov._hit_test(p)[0] is None and not any(r.contains(p) for r, _g in ov._callout_rects) and (ov._hit_leader(p) or [None])[0] == seg[0]:
             return p.toPoint()
     raise AssertionError('找不到可拖的位置')

@@ -1,11 +1,11 @@
-"""還原先前版本視窗：依時間挑選標註與出圖排版的自動備份，並列出還原後的變化。"""
+"""歷史操作紀錄視窗：依時間挑選標註與出圖排版的自動備份並列出還原後的變化，也可以清除紀錄。"""
 from __future__ import annotations
 
 from datetime import date, timedelta
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QVBoxLayout,
+    QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPlainTextEdit, QVBoxLayout,
 )
 
 from ..core import history
@@ -20,8 +20,9 @@ def _when(ts) -> str:
 class HistoryDialog(QDialog):
     def __init__(self, folder: Path, bridge_name: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f'還原先前版本：{bridge_name}')
+        self.setWindowTitle(f'歷史操作紀錄：{bridge_name}')
         self.resize(760, 460)
+        self._folder, self._bridge = folder, bridge_name
         self._current = history.read_current(folder)
         self._versions = history.versions(folder)
 
@@ -33,7 +34,7 @@ class HistoryDialog(QDialog):
         self.list = QListWidget()
         self.list.setMinimumWidth(290)
         for v in self._versions:
-            self.list.addItem(f'{_when(v.saved_at)}　標註 {v.annotation_count}・圖塊 {v.block_count}')
+            self.list.addItem(self._title(v))
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         row.addWidget(self.list)
@@ -57,6 +58,10 @@ class HistoryDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.ok_btn.setText('還原到這個版本')
+        self.clear_btn = buttons.addButton('🗑 清除歷史紀錄', QDialogButtonBox.ButtonRole.ActionRole)
+        self.clear_btn.setToolTip('刪除這座橋的全部舊版備份；目前的標註與排版不受影響')
+        self.clear_btn.setEnabled(bool(self._versions))
+        self.clear_btn.clicked.connect(self.clear_history)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -67,8 +72,34 @@ class HistoryDialog(QDialog):
         if self._versions:
             self.list.setCurrentRow(0)
         else:
-            self.detail.setPlainText('這座橋還沒有備份。\n之後修改標註或排版時會自動建立。')
-            self._sync_ok()
+            self._show_empty()
+
+    def _show_empty(self):
+        self._diff = {}
+        self.detail.setPlainText('這座橋還沒有紀錄。\n之後修改標註或排版時會自動建立。')
+        self._sync_ok()
+
+    def clear_history(self):
+        """刪除這座橋的全部舊版（先詢問；無法復原）。"""
+        text = f'確定清除「{self._bridge}」的全部歷史紀錄（{len(self._versions)} 筆）？\n\n清除後無法再還原到先前版本，也無法復原這個動作；目前的標註與出圖排版不受影響。'
+        if QMessageBox.question(self, '清除歷史紀錄', text, defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        left = history.clear(self._folder)
+        self._versions = history.versions(self._folder)
+        self.list.clear()
+        for v in self._versions:
+            self.list.addItem(self._title(v))
+        self.clear_btn.setEnabled(bool(self._versions))
+        if not self._versions:
+            self._show_empty()
+        else:
+            self.list.setCurrentRow(0)
+        if left:
+            QMessageBox.warning(self, '清除歷史紀錄', f'有 {len(left)} 筆刪不掉，檔案可能正在使用中，請稍後再試。')
+
+    @staticmethod
+    def _title(v) -> str:
+        return f'{_when(v.saved_at)}　標註 {v.annotation_count}・圖塊 {v.block_count}'
 
     def _show(self, row: int):
         self._diff = history.differences(self._current, self._versions[row].data) if row >= 0 else {}

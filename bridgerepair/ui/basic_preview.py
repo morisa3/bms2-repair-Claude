@@ -3,8 +3,8 @@
 與「📐 繪圖工作」的完整 SectionDiagramWidget 分離，僅提供純檢視用途的 7 個分頁：
 - 0: 📐 橫斷面圖（不含橋台，即時檢核全寬／淨寬／護欄／主梁／懸臂配置）
 - 1: 🗺 橋跨平面圖（即時檢核跨徑與橫隔梁配置）
-- 2: 🏗 橋台立面圖（橫橋向正面：主梁、頭尾橫隔梁、支承與防落位置；支援「看橋台圖」按鈕直達與 A1/A2 切換）
-- 3: 🏗 橋台側視圖（縱向剖面：橋座、背牆與梁下淨高尺寸）
+- 2: 🏛 橋台立面圖（橫橋向正面：主梁、頭尾橫隔梁、支承與防落位置；支援「看橋台圖」按鈕直達與 A1/A2 切換）
+- 3: 🏛 橋台側視圖（縱向剖面：橋座、背牆與梁下淨高尺寸）
 - 4: 🏛 橋墩立面圖（多跨才顯示，支援「看橋墩圖」按鈕直達）
 - 5: 🏛 橋墩側視圖（順橋向：上／下帽梁短邊投影、單／雙排樁柱；多跨才顯示）
 - 6: 📏 護欄側視圖（左護欄外側與內側，只畫護欄與橋面板；多跨可選跨或全橋）
@@ -123,12 +123,12 @@ class BasicPreviewWidget(QWidget):
         self.abut_elev_canvas = _BridgeCrossSectionCanvas()
         self.abut_elev_canvas.set_show_abutment(True)
         self.abut_elev_zoom = ZoomArea(self.abut_elev_canvas, self)
-        self.tabs.addTab(self.abut_elev_zoom, '🏗 橋台立面圖')
+        self.tabs.addTab(self.abut_elev_zoom, '🏛 橋台立面圖')
 
         # 3. 橋台側視圖（縱向剖面）
         self.abut_canvas = AbutmentElevationCanvas()
         self.abut_zoom = ZoomArea(self.abut_canvas, self)
-        self.tabs.addTab(self.abut_zoom, '🏗 橋台側視圖')
+        self.tabs.addTab(self.abut_zoom, '🏛 橋台側視圖')
 
         # 4. 橋墩立面圖（含防落；單跨隱藏）
         self.pier_canvas = PierElevationCanvas()

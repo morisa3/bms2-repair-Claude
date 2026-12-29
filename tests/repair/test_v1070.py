@@ -32,7 +32,7 @@ def test_list_page_follows_drawings(diagram, tmp_path):  # noqa: F811
     before = c.plan().to_dict()
     assert len(_rows(c)) == 2 and _rows(c)[0].startswith('S-1　') and _rows(c)[1] == 'S-1a　維修一覽表'
     c.page_list.setCurrentRow(1)
-    assert c.canvas_zoom.isHidden() and not c.list_zoom.isHidden() and c.inspector.isHidden() and not c.remove_page_btn.isEnabled() and not c.arrange_btn.isEnabled()
+    assert c.canvas_zoom.isHidden() and not c.list_zoom.isHidden() and c.inspector.isHidden() and not c.remove_page_btn.isEnabled()
     assert '自動產生' in c.status_lbl.text() and c.plan().to_dict() == before and c.plan().page_count == 1        # 不寫入排版檔
     c.list_view.resize(900, 640)
     assert not c.list_view.grab().isNull() and c.list_view._scene is not None

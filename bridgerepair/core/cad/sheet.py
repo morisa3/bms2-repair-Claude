@@ -36,9 +36,9 @@ from ..annotations import (
     normalize_repair_type,
     sync_detail_wrap_heights_cm,
 )
-from .. import cad_photos
+from .. import cad_photos, title_frame
 from ..leader_layout import AUTO_SIDE, anchor_frac, is_horizontal, line_value, oriented, trunk_x
-from ..abutment import abutment_anti_fall, abutment_side_af_rect, compute_abutment_model, plan_support_kwargs
+from ..abutment import abutment_anti_fall, abutment_side_af_rect, abutment_view_break, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout, note_with_sizes
 from ..diaphragm import (
     PCI_FLANGE_GBF,
@@ -48,7 +48,7 @@ from ..diaphragm import (
     end_diaphragm_tags,
     infer_pci_flange_mode,
 )
-from ..pier import PierModel, compute_pier_model, parse_clearance_m, pier_face_info, pier_side_half, pier_side_over
+from ..pier import PierModel, compute_pier_model, parse_clearance_m, pier_face_info, pier_side_half, pier_side_over, pier_view_break
 from ..section import (
     compute_section_model,
     layout_girder_height,
@@ -335,6 +335,7 @@ class _SheetBuilder:
 
         self._plans = _plans
         self.abut = abut
+        self.view_abut = abutment_view_break(abut, active_plan.abut_break_m)        # 橋台、橋墩立面圖用的折斷；側視圖另依 side_break_m
         self.active_plan = active_plan
         self.anns = anns
         self.block_base = block_base
@@ -347,6 +348,7 @@ class _SheetBuilder:
         self.cross_skip_plan = cross_skip_plan
         self.cross_skip_side = cross_skip_side
         self.crossover_txt = crossover_txt
+        self.data = data
         self.doc = doc
         self.drawn_horiz_plans = drawn_horiz_plans
         self.drawn_sides = drawn_sides
@@ -367,6 +369,7 @@ class _SheetBuilder:
         self.photo_issues = photo_issues
         self.photos = photos
         self.pier = pier
+        self.view_pier = pier_view_break(pier, active_plan.pier_break_m) if pier is not None else None
         self.plan = plan
         self.scale = scale
         self.sec = sec
@@ -387,7 +390,8 @@ class _SheetBuilder:
         for b in self.active_plan.blocks:
             b.fit_top = None                # 寬度與引線以估算高度判斷，畫完再實測
         self._own(FRAME_OWNER)
-        _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no)
+        folder = getattr(self.data, 'folder', None)
+        _draw_sheet_frames(self.msp, self.active_plan, self.bridge_name, self.sheet_no, title_frame.active(Path(folder).parent if folder else None))
         # 位置圖與照片直接內嵌為 IMAGE 物件（依框等比置中）；IMAGEDEF 名稱含橋名＋時間戳記，多座橋插入同一 dwg 不互相覆蓋
         _state.ANN_DRAWN.clear()
         _state.ANN_TEXT.clear()
@@ -1084,10 +1088,11 @@ class _SheetBuilder:
                 cants = end_cantilever_diaphragms(pm_a, at_start=(a_no == 1))
                 self._own(blk_a)
                 bx, by = active_plan.block_model_origin(blk_a)
-                depth = abut.clearance + max(0.0, abut.break_h)
+                view = self.view_abut
+                depth = abut.clearance + (max(0.0, abut.break_h) if view is abut else view.break_h)
                 abut_anns = [a for a in anns if a.view == VIEW_SECTION and a.output_group == f'A{a_no}']
                 _draw_cross_section(msp, sec, bx + 1.2 * k, by + 1.6 * k + depth, abut_anns, scale=scale, k=k,
-                                    abut=abut, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
+                                    abut=view, abut_label=f'A{a_no}', diaphragm_h=d_h, cant_diaphs=cants,
                                     title=self._title_for(blk_a),
                                     show_railing=bool(getattr(active_plan, 'section_show_railing', True)),
                                     diaphragm_tags=end_diaphragm_tags(pm_a, at_start=(a_no == 1)),
@@ -1124,7 +1129,7 @@ class _SheetBuilder:
     def draw_piers(self):
         """Zone 5：橋墩立面圖（僅多跨橋梁；可分別插入 P1、P2… 的正面與背面）。"""
         active_plan, anns, block_name, ext_lines = self.active_plan, self.anns, self.block_name, self.ext_lines
-        flow_dir, k, msp, pier = self.flow_dir, self.k, self.msp, self.pier
+        flow_dir, k, msp, pier = self.flow_dir, self.k, self.msp, self.view_pier
         scale, span_count = self.scale, self.span_count
         if pier is not None:
             pier_blocks = [b for kd in PIER_KINDS for b in active_plan.blocks_of(kd) if b.visible and b.ref_no < span_count]
@@ -1226,7 +1231,7 @@ class _SheetBuilder:
             if not (plan or kind in (BLOCK_SECTION, BLOCK_SECTION_ABUT) or kind in PIER_KINDS) or int(blk.rotation or 0) % 180 == 90:
                 continue
             bx, by = self.active_plan.block_model_origin(blk)
-            base = 2.0 * (pier_side_half(self.pier) + pier_side_over(self.pier)) if kind in PIER_SIDE_KINDS else self.full_w
+            base = 2.0 * (pier_side_half(self.view_pier) + pier_side_over(self.view_pier)) if kind in PIER_SIDE_KINDS else self.full_w
             body = base * float(blk.custom_scale or 1.0) * float(blk.scale_x or 1.0)
             drawn = self.full_w if kind == BLOCK_SECTION_ABUT else body         # 橋台立面圖不隨單塊比例縮放
             right, top = drawn + (3.6 + (FULL_LOWER_DIM_M if kind == BLOCK_PLAN_LOWER_ALL else 0.0) if plan else 3.2) * k, blk.effective_size()[1]

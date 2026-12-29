@@ -149,9 +149,7 @@ class PierElevationCanvas(QWidget):
             return []
         pm = self._pier
         out = pier_shapes(pm, self._face[0], af_cap_h=self._af_cap_h, back=self.is_back)
-        foot = 0.55 if pm.has_footing and not pm.break_h_on else 0.0
-        z0 = foot + (min(pm.pier_height_m, pm.break_h_m) if pm.break_h_on else pm.pier_height_m) \
-            + (pm.cap_height_m if pm.has_cap_beam else 0.0) + pm.bearing_height_m
+        z0 = pm.cut_base_m + pm.drawn_foot_h + pm.drawn_shaft_h + (pm.cap_height_m if pm.has_cap_beam else 0.0) + pm.bearing_height_m
         span, g_h = pier_face_info(*self._face)[0], self._girder_h_world
         girders = [(float(g['center_x_m']) - max(0.18, float(g.get('width_m') or 0.35)) / 2.0,
                     float(g['center_x_m']) + max(0.18, float(g.get('width_m') or 0.35)) / 2.0, str(g.get('label') or '')) for g in self.drawn_girders()]
@@ -252,11 +250,7 @@ class PierElevationCanvas(QWidget):
             girder_h = max(ghs) if ghs else 0.85
         bear_h = pm.bearing_height_m
         cap_h = pm.cap_height_m if pm.has_cap_beam else 0.0
-        pier_h = pm.pier_height_m
-        foot_h = 0.55 if pm.has_footing else 0.0
-        if pm.break_h_on:                      # 水平截斷線：墩身截斷、省略基礎與地面
-            pier_h = min(pier_h, pm.break_h_m)
-            foot_h = 0.0
+        pier_h, foot_h = pm.drawn_shaft_h, pm.drawn_foot_h      # 水平截斷線：墩身截斷、省略基礎與地面
         total_h_m = deck_h + girder_h + bear_h + cap_h + pier_h + foot_h + 0.3
 
         pad_l = 96.0
@@ -283,7 +277,7 @@ class PierElevationCanvas(QWidget):
         y_cap_bot = y_cap_top + cap_h * scale
         y_pier_bot = y_cap_bot + pier_h * scale
         y_foot_bot = y_pier_bot + foot_h * scale
-        self.overlay.set_transform(WorldTransform(ox, y_foot_bot, scale, scale, full_w, max(1.0, total_h_m)))
+        self.overlay.set_transform(WorldTransform(ox, y_foot_bot + pm.cut_base_m * scale, scale, scale, full_w, max(1.0, total_h_m + pm.cut_base_m)))
         st.bear_h, st.cap_h, st.deck_h, st.foot_h, st.full_w = bear_h, cap_h, deck_h, foot_h, full_w
         st.girder_h, st.max_x, st.min_x, st.px, st.scale, st.y_cap_bot = girder_h, max_x, min_x, px, scale, y_cap_bot
         st.y_cap_top, st.y_deck_bot, st.y_deck_top, st.y_foot_bot = y_cap_top, y_deck_bot, y_deck_top, y_foot_bot

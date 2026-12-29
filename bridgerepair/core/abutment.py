@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .pier import ANTI_FALL_KEYS, compute_pier_model, max_anti_fall_height, resolve_pier_spec, side_anti_fall
 from .section import SectionModel
@@ -285,6 +285,14 @@ class AbutmentModel:
             'labels': {'seat': self.seat_label, 'top': self.top_label, 'ledge': self.ledge_label,
                        'backwall': self.backwall_label},
         }
+
+
+def abutment_view_break(abut: AbutmentModel, below_girder_m: float) -> AbutmentModel:
+    """繪圖工作與出圖的折斷：橋台立面圖只畫主梁底以下 below_girder_m；0 或橋台沒有更深時不變。至少露出支承與橋座邊緣。"""
+    depth = max(float(below_girder_m), abut.bearing_h + 0.2)
+    if below_girder_m <= 0 or depth >= abut.clearance + abut.break_h - 1e-6:
+        return abut
+    return replace(abut, break_h=round(depth - abut.clearance, 6))
 
 
 def compute_abutment_model(sec: SectionModel | None, raw=None, *, site_abut_type: str = '',

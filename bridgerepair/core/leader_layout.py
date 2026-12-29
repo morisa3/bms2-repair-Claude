@@ -48,7 +48,7 @@ def set_leader_pos(ann, horiz: bool, side: str, dx: float, dy: float, *, done: b
         mark_leader_done(ann, horiz, True)
 
 
-def leader_tip(group, default: str = TIP_DOT) -> str:
+def leader_tip(group, default: str = TIP_ARROW) -> str:
     """這則引線在缺失端的符號：個別設定優先，其餘用整座橋的設定。"""
     return next((a.leader_tip for a in group if a.leader_tip), default)
 

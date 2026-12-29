@@ -64,6 +64,8 @@ jobs:
           New-Item -ItemType Directory -Force "$root\user_data" | Out-Null
           New-Item -ItemType Directory -Force "$root\templates\docs" | Out-Null
           Copy-Item "templates\docs\*.md" "$root\templates\docs\"
+          New-Item -ItemType Directory -Force "$root\templates\drawings" | Out-Null
+          Copy-Item "templates\drawings\*" "$root\templates\drawings\"
 
       - uses: actions/upload-artifact@v4
         with:

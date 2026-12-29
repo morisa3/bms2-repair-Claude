@@ -269,8 +269,7 @@ def pier_shapes(pier, pier_no: int, *, af_cap_h: float, back: bool = False) -> l
     """橋墩立面圖（pier＝圖面上的幾何，背面已左右對調）：帽梁、墩柱、基礎、防落與支承；z 自圖面底（基礎底）起算。"""
     from .pier import PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL
     me = f'P{max(1, int(pier_no))}'
-    foot = 0.55 if pier.has_footing and not pier.break_h_on else 0.0
-    h = min(pier.pier_height_m, pier.break_h_m) if pier.break_h_on else pier.pier_height_m
+    foot, h = pier.drawn_foot_h, pier.drawn_shaft_h
     cap_h = pier.cap_height_m if pier.has_cap_beam else 0.0
     z_cap = foot + h
     out: list[ComponentShape] = []
@@ -301,16 +300,16 @@ def pier_shapes(pier, pier_no: int, *, af_cap_h: float, back: bool = False) -> l
             out += [_rect_shape(f'{me}下帽梁', 'cap', x0, z_cap, w, low), _rect_shape(f'{me}上帽梁', 'cap', x0, z_cap + low, w, cap_h - low)]
         else:
             out.append(_rect_shape(f'{me}帽梁', 'cap', x0, z_cap, w, cap_h))
-    return out + _seat_shapes(me, z_seat=z_cap + cap_h, blocks=pier.anti_fall_blocks, af_cap_h=af_cap_h,
-                              bearings=[(b.center_x, b.width) for b in pier.bearings], bearing_h=pier.bearing_height_m, mirrored=back)
+    out += _seat_shapes(me, z_seat=z_cap + cap_h, blocks=pier.anti_fall_blocks, af_cap_h=af_cap_h,
+                        bearings=[(b.center_x, b.width) for b in pier.bearings], bearing_h=pier.bearing_height_m, mirrored=back)
+    return shift_shapes(out, pier.cut_base_m)
 
 
 def pier_side_shapes(pier, pier_no: int, side: str, *, af_cap_h: float) -> list[ComponentShape]:
     """橋墩側視圖：帽梁、墩柱、基礎與看得到的防落；x 自橋墩最外緣左邊、z 自圖面底起算。"""
     from .pier import PIER_FOOT_PAD_M, pier_side_half, side_anti_fall
     me, c = f'P{max(1, int(pier_no))}', pier_side_half(pier)
-    foot = 0.55 if pier.has_footing and not pier.break_h_on else 0.0
-    h = min(pier.pier_height_m, pier.break_h_m) if pier.break_h_on else pier.pier_height_m
+    foot, h = pier.drawn_foot_h, pier.drawn_shaft_h
     caps, shafts = pier.side_caps(), pier.side_shafts()
     out = [_rect_shape(f'{me}墩柱', 'shaft', c + a, foot, b - a, h) for a, b in shafts]
     if foot:
@@ -326,7 +325,7 @@ def pier_side_shapes(pier, pier_no: int, side: str, *, af_cap_h: float) -> list[
         half = caps[0][0] if caps else shafts[-1][1]
         w = min(af[0], half)
         out += [_rect_shape(f'{me}防落-{no}', 'anti_fall', x, z_top, w, min(af[1], af_cap_h)) for x in (c - half, c + half - w)]
-    return out
+    return shift_shapes(out, pier.cut_base_m)
 
 
 def culvert_shapes(geo: dict) -> list[ComponentShape]:

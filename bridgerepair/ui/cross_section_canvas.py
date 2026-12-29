@@ -1026,8 +1026,8 @@ class _BridgeCrossSectionCanvas(QWidget):
         bot_y = deck_bot_y + g_h * scale
         if abut is not None:
             seat_px = bot_y + abut.bearing_h * scale
-            _draw_vdim(p, origin_x - 16, seat_px - abut.bearing_h * scale, seat_px + abut.seat_clear * scale,
-                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)   # 自主梁底起算
+            _draw_vdim(p, origin_x - 16, seat_px - abut.bearing_h * scale, seat_px + (abut.seat_clear + min(0.0, abut.break_h)) * scale,
+                       f'淨高 {fmt_num(abut.clearance, 2)}m' + ('（截斷）' if abut.break_h < 0 else ''), ext_from_x=origin_x, right_side=False)   # 自主梁底起算
             bot_y = seat_px + section_abutment_extra_height(abut) * scale - abut.bearing_h * scale
         if m.kind == KIND_SOLID_SLAB:
             p.setPen(_DIM_SEC)
@@ -1386,8 +1386,8 @@ class _BridgeCrossSectionCanvas(QWidget):
                 diaphragm_tags_px=self._tags_px(origin_x, scale),
             )
             seat_px = max_bot_y + abut.bearing_h * scale
-            _draw_vdim(p, origin_x - 16, seat_px - abut.bearing_h * scale, seat_px + abut.seat_clear * scale,
-                       f'淨高 {fmt_num(abut.clearance, 2)}m', ext_from_x=origin_x, right_side=False)   # 自主梁底起算
+            _draw_vdim(p, origin_x - 16, seat_px - abut.bearing_h * scale, seat_px + (abut.seat_clear + min(0.0, abut.break_h)) * scale,
+                       f'淨高 {fmt_num(abut.clearance, 2)}m' + ('（截斷）' if abut.break_h < 0 else ''), ext_from_x=origin_x, right_side=False)   # 自主梁底起算
 
     def _wide_draw_joints_and_overflow(self, p, rect, m, ws):
         """3.～4. 擴建分離接縫標註與總寬超標紅帶。"""

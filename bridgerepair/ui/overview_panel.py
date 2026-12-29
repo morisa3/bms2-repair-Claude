@@ -387,26 +387,6 @@ _ABUT_GROUP = '橋台設計（橋台立面圖）'
 _RAIL_GROUP = '舊式穿透式護欄細部（側視圖）'
 
 
-class _DetachedDiagramWindow(QWidget):
-    """拆出至獨立視窗／副螢幕的即時工程製圖區（關閉 × 自動收回主視窗）。"""
-
-    reattach_requested = Signal()
-
-    def __init__(self):
-        super().__init__(None, Qt.WindowType.Window)
-        self._closing_for_exit = False
-        self.setWindowTitle('📐 即時工程製圖區 — 公路橋梁維修設計助手')
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(0)
-        self.content_layout = lay
-
-    def closeEvent(self, event):
-        if not self._closing_for_exit:
-            self.reattach_requested.emit()
-        super().closeEvent(event)
-
-
 class OverviewPanel(QWidget):
     """總覽分頁：工作表分頁切換＋可收合純橋名清單＋折疊式緊湊表單＋右側即時斷面製圖區。"""
 
@@ -428,8 +408,6 @@ class OverviewPanel(QWidget):
     sheet_layout_changed = Signal(object)
     save_diagram_state_requested = Signal()
     batch_export_requested = Signal()        # 批次重新匯出 DXF
-    cover_sheet_requested = Signal()         # A-0 封面與 A-1 圖目錄
-    budget_requested = Signal()              # 預算書編制
     export_layout_requested = Signal(object)
 
     def __init__(self, parent=None):
@@ -453,11 +431,7 @@ class OverviewPanel(QWidget):
         self._dirty = False
         self._diagram_visible = True
         self._form_visible = True
-        self._diagram_maximized = False
-        self._pre_max_list_visible = True
-        self._pre_max_form_visible = True
-        self._detached_diagram_win: _DetachedDiagramWindow | None = None
-        self._detached_diagram_geom = None
+        self._diagram_out = False               # 製圖區移到獨立視窗，或基本資料移出後由主視窗直接顯示
         self._list_visible = True
         self._saved_detail_sizes: list[int] = [400, 680]
         self._saved_list_sizes: list[int] = [185, 930]
@@ -693,7 +667,7 @@ class OverviewPanel(QWidget):
 
     def set_workspace_mode(self, mode: str):
         """切換四軌工作區模式：'basic'（v2.26 三分切版：清單＋基本資料＋精簡預覽）或 'draw'（全畫面完整製圖區）。"""
-        m = 'draw' if mode == 'draw' else 'basic'
+        m = 'draw' if mode == 'draw' and not self._diagram_out else 'basic'
         self._workspace_mode = m
         is_draw = m == 'draw'
         self._sheet_row_wrap.setVisible(not is_draw)
@@ -703,19 +677,22 @@ class OverviewPanel(QWidget):
         if hasattr(self, '_diagram_stack'):
             self._diagram_stack.setCurrentWidget(self.section_diagram if is_draw else self.basic_preview)
             self._diagram_stack.setVisible(True if is_draw else self._diagram_visible)
-        # 繪圖工作模式：展開完整 7 分頁（多跨才顯示橋墩立面）
         if is_draw:
-            dtabs = self.section_diagram.diagram_tabs
-            for i in range(dtabs.count()):
-                if i == TAB_PIER:
-                    sc = int(getattr(self.section_diagram._plan_model, 'span_count', 1) or 1)
-                    dtabs.setTabVisible(i, sc >= 2)
-                elif i == TAB_ABUT:
-                    dtabs.setTabVisible(i, not self._section_model.is_culvert)
-                else:
-                    dtabs.setTabVisible(i, True)
+            self._show_diagram_tabs()
         if not is_draw and self._form_visible and self._diagram_visible:
             self.detail_splitter.setSizes(self._saved_detail_sizes or [640, 580])
+
+    def _show_diagram_tabs(self):
+        """製圖區展開全部分頁（多跨才顯示橋墩立面、箱涵沒有局部斷面）。"""
+        dtabs = self.section_diagram.diagram_tabs
+        for i in range(dtabs.count()):
+            if i == TAB_PIER:
+                sc = int(getattr(self.section_diagram._plan_model, 'span_count', 1) or 1)
+                dtabs.setTabVisible(i, sc >= 2)
+            elif i == TAB_ABUT:
+                dtabs.setTabVisible(i, not self._section_model.is_culvert)
+            else:
+                dtabs.setTabVisible(i, True)
 
     def _build_left_pane(self):
         """左欄：可收合的純橋名清單、篩選框／新增鈕與狀態快篩膠囊（全部／已建檔／待建檔）。"""
@@ -764,16 +741,6 @@ class OverviewPanel(QWidget):
         self.batch_export_btn.clicked.connect(self.batch_export_requested)
         export_row.addWidget(stale_btn)
         export_row.addWidget(self.batch_export_btn)
-        self.cover_btn = QPushButton('封面與目錄…')
-        self.cover_btn.setStyleSheet(self.batch_export_btn.styleSheet())
-        self.cover_btn.setToolTip('產生 A-0 封面（維修橋梁位置表）與 A-1 圖目錄；可先在清單以 Ctrl／Shift 多選要列入的橋')
-        self.cover_btn.clicked.connect(self.cover_sheet_requested)
-        export_row.addWidget(self.cover_btn)
-        self.budget_btn = QPushButton('預算書編制…')
-        self.budget_btn.setStyleSheet(self.batch_export_btn.styleSheet())
-        self.budget_btn.setToolTip('匯入契約單價、填寫各橋維修工項與假設工程，匯出預算書與假設工程 Excel，並附進圖說')
-        self.budget_btn.clicked.connect(self.budget_requested)
-        export_row.addWidget(self.budget_btn)
 
         self.bridge_list = QListWidget()
         self.bridge_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -909,18 +876,15 @@ class OverviewPanel(QWidget):
         self.scroll.setMinimumWidth(460)
 
     def _build_section_diagram(self):
-        """右欄：即時工程製圖區及其訊號連接、Ctrl+Shift+D 放大快捷鍵。"""
+        """右欄：即時工程製圖區及其訊號連接。"""
         self.section_diagram = SectionDiagramWidget()
         self.section_diagram.span_index_changed.connect(lambda _si: self._refresh_plan_and_pier_views())
         self.section_diagram.plan_pci_flange_changed.connect(lambda _f: self._refresh_plan_and_pier_views())
-        self.section_diagram.maximize_toggled.connect(self.toggle_diagram_maximized)
-        self.section_diagram.detach_toggled.connect(self.toggle_diagram_detached)
         self.section_diagram.annotations_changed.connect(self.annotations_changed)
         self.section_diagram.layout_changed.connect(self.sheet_layout_changed)
         self.section_diagram.save_state_requested.connect(self.save_diagram_state_requested)
         self.section_diagram.layout_export_requested.connect(self.export_layout_requested)
         self.section_diagram.layout_refresh_photos_requested.connect(self.refresh_sheet_layout_photos)
-        QShortcut(QKeySequence('Ctrl+Shift+D'), self, self.toggle_diagram_maximized)
 
     # ------------------------------------------------------------ 側邊清單與製圖區顯示／放大／拆出
 
@@ -929,10 +893,6 @@ class OverviewPanel(QWidget):
 
     def set_diagram_visible(self, visible: bool, *, emit: bool = False):
         visible = bool(visible)
-        if not visible and self._diagram_maximized:
-            self.set_diagram_maximized(False)
-        if not visible and self._detached_diagram_win is not None:
-            self.reattach_diagram()
         if not visible and self._diagram_visible:
             sizes = self.detail_splitter.sizes()
             if len(sizes) == 2 and sizes[1] > 0:
@@ -973,7 +933,7 @@ class OverviewPanel(QWidget):
             self.form_toggle_btn.setChecked(visible)
             self.form_toggle_btn.setText('📋 隱藏基本資料' if visible else '📋 顯示基本資料')
             self.form_toggle_btn.blockSignals(False)
-        if visible and self._diagram_visible and not self._diagram_maximized:
+        if visible and self._diagram_visible:
             self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
         if emit:
             self.form_visibility_changed.emit(visible)
@@ -981,116 +941,17 @@ class OverviewPanel(QWidget):
     def toggle_form(self):
         self.set_form_visible(not self._form_visible, emit=True)
 
-    def is_diagram_maximized(self) -> bool:
-        return self._diagram_maximized
+    def release_diagram(self) -> SectionDiagramWidget:
+        """把製圖區交給主視窗（移到獨立視窗，或基本資料移出後單獨顯示）；這一頁改停在基本資料。"""
+        self._show_diagram_tabs()
+        self._diagram_out = True
+        self.set_workspace_mode('basic')
+        self._diagram_stack.removeWidget(self.section_diagram)
+        return self.section_diagram
 
-    def set_diagram_maximized(self, maximized: bool):
-        maximized = bool(maximized)
-        if maximized and self._detached_diagram_win is not None:
-            self.reattach_diagram()
-        if self._diagram_maximized == maximized:
-            return
-        if maximized:
-            if not self._diagram_visible:
-                self.set_diagram_visible(True)
-            sizes = self.detail_splitter.sizes()
-            if len(sizes) == 2 and sizes[0] > 0 and sizes[1] > 0:
-                self._saved_detail_sizes = sizes
-            self._pre_max_list_visible = self._list_visible
-            self._pre_max_form_visible = self._form_visible
-            self.scroll.setVisible(False)
-            if self._list_visible:
-                self.set_list_visible(False)
-        else:
-            self.scroll.setVisible(self._pre_max_form_visible)
-            if self._pre_max_list_visible and not self._list_visible:
-                self.set_list_visible(True)
-            if self._pre_max_form_visible:
-                self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
-        self._diagram_maximized = maximized
-        self.section_diagram.set_maximized_state(maximized)
-
-    def toggle_diagram_maximized(self):
-        self.set_diagram_maximized(not self._diagram_maximized)
-
-    def is_diagram_detached(self) -> bool:
-        return self._detached_diagram_win is not None
-
-    def toggle_diagram_detached(self):
-        if self._detached_diagram_win is not None:
-            self.reattach_diagram()
-        else:
-            self.detach_diagram()
-
-    def detach_diagram(self):
-        if self._detached_diagram_win is not None:
-            self._detached_diagram_win.raise_()
-            self._detached_diagram_win.activateWindow()
-            return
-        if self._diagram_maximized:
-            self.set_diagram_maximized(False)
-        if not self._diagram_visible:
-            self.set_diagram_visible(True)
-        win = _DetachedDiagramWindow()
-        win.reattach_requested.connect(self._on_detached_diagram_closed)
-        self.section_diagram.setParent(win)
-        win.content_layout.addWidget(self.section_diagram)
-        self.section_diagram.show()
-        self.section_diagram.set_detached_state(True)
-        self._detached_diagram_win = win
-        self._update_detached_diagram_title()
-        if self._detached_diagram_geom is not None:
-            win.setGeometry(self._detached_diagram_geom)
-        else:
-            from PySide6.QtGui import QGuiApplication
-            screens = QGuiApplication.screens()
-            cur = self.screen() or QGuiApplication.primaryScreen()
-            sec = next((s for s in screens if s is not cur), None)
-            if sec is not None:
-                avail = sec.availableGeometry()
-                w, h = max(960, int(avail.width() * 0.90)), max(680, int(avail.height() * 0.88))
-                win.setGeometry(avail.left() + (avail.width() - w) // 2, avail.top() + (avail.height() - h) // 2, w, h)
-            else:
-                win.resize(1220, 820)
-        win.show()
-        win.raise_()
-        win.activateWindow()
-
-    def reattach_diagram(self):
-        win = self._detached_diagram_win
-        if win is None:
-            return
-        self._detached_diagram_geom = win.geometry()
-        self._detached_diagram_win = None
-        win._closing_for_exit = True
-        win.content_layout.removeWidget(self.section_diagram)
-        if hasattr(self, '_diagram_stack'):
-            self._diagram_stack.addWidget(self.section_diagram)
-            self._diagram_stack.setCurrentWidget(self.section_diagram if self._workspace_mode == 'draw' else self.basic_preview)
-        else:
-            self.detail_splitter.addWidget(self.section_diagram)
-        self.section_diagram.set_detached_state(False)
-        if hasattr(self, '_diagram_stack'):
-            self._diagram_stack.setVisible(True if self._workspace_mode == 'draw' else self._diagram_visible)
-        else:
-            self.section_diagram.setVisible(self._diagram_visible)
-        self.detail_splitter.setSizes(self._saved_detail_sizes or [400, 680])
-        win.close()
-        win.deleteLater()
-
-    def _on_detached_diagram_closed(self):
-        if self._detached_diagram_win is not None:
-            self.reattach_diagram()
-
-    def _update_detached_diagram_title(self):
-        if self._detached_diagram_win is None:
-            return
-        if self._current_bridge is not None:
-            self._detached_diagram_win.setWindowTitle(
-                f'📐 即時工程製圖 — {self._current_bridge.name}（{self._current_bridge.sheet}）'
-            )
-        else:
-            self._detached_diagram_win.setWindowTitle('📐 即時工程製圖區 — 公路橋梁維修設計助手')
+    def restore_diagram(self):
+        self._diagram_out = False
+        self._diagram_stack.addWidget(self.section_diagram)
 
     def is_list_visible(self) -> bool:
         return self._list_visible
@@ -1561,7 +1422,6 @@ class OverviewPanel(QWidget):
             diagram_state=data.diagram_state if data else {},
         )
         self._sync_sheet_layout_context()
-        self._update_detached_diagram_title()
         self._set_dirty(auto_filled_solid or bool(self._collect_edits()))
 
     def _sync_sheet_layout_context(self):

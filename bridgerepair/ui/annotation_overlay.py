@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, 
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 
 from ..core.leader_layout import (
-    AUTO_SIDE, LIMIT_H, LIMIT_V, TIP_ARROW, TIP_DOT, anchor_frac, clear_line, dims_pos, lead_of, leader_pos, leader_route, leader_tip, line_value, manual_route,
+    AUTO_SIDE, LIMIT_H, LIMIT_V, TIP_ARROW, anchor_frac, clear_line, dims_pos, lead_of, leader_pos, leader_route, leader_tip, line_value, manual_route,
     mark_leader_done, set_leader_pos, set_line_value, stack_callouts, trunk_x,
 )
 from ..core.annotations import (
@@ -263,7 +263,7 @@ class InteractiveAnnotationOverlay(QObject):
         self._line_p1_world: tuple[float, float] | None = None
         self._line_hover_world: tuple[float, float] | None = None
         self._sheet_scale: int = 100
-        self._leader_tip = TIP_DOT
+        self._leader_tip = TIP_ARROW
 
         canvas.setMouseTracking(True)
         canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)

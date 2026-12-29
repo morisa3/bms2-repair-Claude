@@ -19,11 +19,11 @@ class ListPageView(QWidget):
         self._scene, self._aspect = None, 1.0
         self._key = self._shot_key = self._shot = None
 
-    def show_page(self, table: drawing.ListTable, index: int, first_page: int, sheet_no: int):
-        key = (table.digest(), index, first_page, sheet_no, theme.is_dark())
+    def show_page(self, table: drawing.ListTable, index: int, first_page: int, sheet_no: int, frame=None):
+        key = (table.digest(), index, first_page, sheet_no, theme.is_dark(), frame.key if frame is not None else None)
         if key == self._key:
             return
-        doc, plan, pages = drawing.preview_doc(table, first_page, sheet_no)
+        doc, plan, pages = drawing.preview_doc(table, first_page, sheet_no, frame)
         self._scene = build_page_scene(doc, plan, pages[min(index, len(pages) - 1)], dark=theme.is_dark())
         self._aspect = plan.sheet_height_m / plan.sheet_width_m
         self._key, self._shot_key = key, None

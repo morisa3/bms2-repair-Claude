@@ -9,8 +9,8 @@ from pathlib import Path
 
 from ezdxf.enums import TextEntityAlignment as Al
 
-from ..cad.constants import _CN_NUM, FRAME_LAYER, SHEET_NO_POS, TITLE_POS
-from ..cad.primitives import _add_text, _rect, _wrap_cjk_text
+from ..cad.constants import FRAME_LAYER, SHEET_NO_POS, TITLE_POS
+from ..cad.primitives import LIST_KIND, _add_text, _rect, _wrap_cjk_text, page_title
 from ..sheet_layout import SheetLayoutPlan, page_code, text_w
 from .model import BridgeBudget, Project, load_bridge, load_project, row_amount
 from .workbooks import HEADS
@@ -192,7 +192,7 @@ def table_page_count(plan: SheetLayoutPlan, table: ListTable | None) -> int:
     return len(_arrange(plan, table)[-1]) if table is not None else 0
 
 
-def draw_table_pages(msp, plan: SheetLayoutPlan, table: ListTable, first_page: int, sheet_no: int) -> int:
+def draw_table_pages(msp, plan: SheetLayoutPlan, table: ListTable, first_page: int, sheet_no: int, frame=None) -> int:
     """從第 first_page 頁起畫出圖框與表格；回傳頁數。"""
     k = plan.k
     xs, inner, top, notes, note_h, pages = _arrange(plan, table)
@@ -202,7 +202,7 @@ def draw_table_pages(msp, plan: SheetLayoutPlan, table: ListTable, first_page: i
         px, py = lambda x: ox + (0.8 + MARGIN + x) * k, lambda y: oy + y * k      # noqa: B023, E731
         put = lambda s, x, y, h=TEXT_H, a=Al.MIDDLE_LEFT: s and _add_text(msp, s, px(x), py(y), h * k, layer=LAYER, align=a)   # noqa: B023, E731
         line = lambda x0, y0, x1, y1: msp.add_line((px(x0), py(y0)), (px(x1), py(y1)), dxfattribs={'layer': LINE})      # noqa: B023, E731
-        _frame(msp, plan, ox, oy, table.name, i if len(pages) > 1 else None, page_code(p, sheet_no))
+        _frame(msp, plan, ox, oy, table.name, i if len(pages) > 1 else None, page_code(p, sheet_no), frame)
         if not page.rows:                                   # 只有器材表的續頁
             put(f'{table.safety_title}：', 0, top - 0.5, 0.6)
             _draw_grid(page.safety, xs, top - SAFE_H, put, line, short=True)
@@ -269,19 +269,21 @@ def _draw_row(r: _Row, xs: list[float], y: float, put, line):
             text(c, c, c + 1, how)
 
 
-def _frame(msp, plan: SheetLayoutPlan, ox: float, oy: float, name: str, index: int | None, code: str):
+def _frame(msp, plan: SheetLayoutPlan, ox: float, oy: float, name: str, index: int | None, code: str, frame=None):
     """圖框與標題欄文字，位置同示意圖各頁。"""
     k, sw, sh, tb = plan.k, plan.sheet_width_m, plan.sheet_height_m, plan.title_bar_h_m
-    _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
-    _rect(msp, ox + 0.8 * k, oy + tb, sw - 1.6 * k, sh - tb - 0.8 * k, layer=FRAME_LAYER)
-    num = '' if index is None else f'({_CN_NUM[index] if index < len(_CN_NUM) else index + 1})'
+    if frame is not None:
+        frame.draw(msp, ox, oy, k)
+    else:
+        _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
+        _rect(msp, ox + 0.8 * k, oy + tb, sw - 1.6 * k, sh - tb - 0.8 * k, layer=FRAME_LAYER)
     tx, ty, th = TITLE_POS
-    _add_text(msp, f'{name} 修復數量計算{num}', ox + tx * k, oy + ty * k, th * k, layer='TXT')
+    _add_text(msp, page_title(name, LIST_KIND, index or 0, 1 if index is None else 2), ox + tx * k, oy + ty * k, th * k, layer='TXT')
     nx, ny, nh = SHEET_NO_POS
     _add_text(msp, code, ox + nx * k, oy + ny * k, nh * k, layer='TXT')
 
 
-def preview_doc(table: ListTable, first_page: int = 1, sheet_no: int = 1):
+def preview_doc(table: ListTable, first_page: int = 1, sheet_no: int = 1, frame=None):
     """只含維修一覽表的圖頁，供視窗預覽；回傳 (doc, 圖頁, 頁碼清單)。"""
     import ezdxf
 
@@ -289,6 +291,6 @@ def preview_doc(table: ListTable, first_page: int = 1, sheet_no: int = 1):
     doc = ezdxf.new('R2010', setup=False)
     _setup_doc(doc)
     plan = SheetLayoutPlan(scale=100)
-    n = draw_table_pages(doc.modelspace(), plan, table, first_page, sheet_no)
+    n = draw_table_pages(doc.modelspace(), plan, table, first_page, sheet_no, frame)
     plan.page_count = first_page + n
     return doc, plan, list(range(first_page, first_page + n))

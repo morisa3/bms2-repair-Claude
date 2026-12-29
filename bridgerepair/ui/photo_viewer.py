@@ -609,7 +609,6 @@ class ShortcutPhotoExplorer(QWidget):
     roots_changed = Signal(list, dict)   # (根資料夾清單, {根資料夾: 本期／前期})
     sync_toggled = Signal(bool)          # 同步鎖定本橋 開／關
     shortcut_activated = Signal(str)  # 點進 .lnk 捷徑時發送捷徑檔案路徑（可用於提示對應橋梁）
-    detach_toggled = Signal()         # 切換「拆到副螢幕（獨立視窗）」／「收回主視窗」
     photos_renamed = Signal(list)     # [(舊檔案路徑, 新檔案路徑)]，同一批改名一次送出
     photo_deleted = Signal(str)       # 已刪除的 05.otherPic 照片路徑
 
@@ -685,7 +684,7 @@ class ShortcutPhotoExplorer(QWidget):
         self._scroll_timer.timeout.connect(self._schedule_visible_thumbs)
 
     def _build_nav_toolbar(self, copy_label):
-        """上方導覽工具列：捷徑資料夾、返回／上一層／根目錄／重新整理、定位本橋、縮圖大小、複製、開啟資料夾、拆到副螢幕。"""
+        """上方導覽工具列：捷徑資料夾、返回／上一層／根目錄／重新整理、定位本橋、縮圖大小、複製、開啟資料夾。"""
         self.pick_root_btn = QPushButton('📁 捷徑資料夾（0）…')
         self.pick_root_btn.setToolTip('設定存放自行拍攝照片捷徑的資料夾（可加入多個，並標記本期／前期）')
         self.pick_root_btn.clicked.connect(self.edit_roots)
@@ -729,9 +728,6 @@ class ShortcutPhotoExplorer(QWidget):
         self.open_folder_button.setToolTip('在 Windows 檔案總管開啟目前位置')
         self.open_folder_button.clicked.connect(self.open_current_folder)
 
-        self.detach_btn = QPushButton('🗗 拆到副螢幕')
-        self.detach_btn.setToolTip('將自行拍攝照片拆出為獨立視窗並自動移至副螢幕（方便一邊看現場照片一邊編輯斷面）')
-        self.detach_btn.clicked.connect(self.detach_toggled)
 
         bar = QHBoxLayout()
         bar.setSpacing(5)
@@ -742,7 +738,6 @@ class ShortcutPhotoExplorer(QWidget):
         bar.addWidget(self.size_slider)
         bar.addWidget(self.copy_button)
         bar.addWidget(self.open_folder_button)
-        bar.addWidget(self.detach_btn)
         return bar
 
     def _build_status_rows(self):
@@ -861,14 +856,6 @@ class ShortcutPhotoExplorer(QWidget):
         if self._copy_target and not self.is_in_other_pic() and self._selected_image_rows():
             self.copy_selected()
 
-    def set_detached_state(self, detached: bool):
-        """更新「拆到副螢幕／收回主視窗」按鈕文字與提示。"""
-        if detached:
-            self.detach_btn.setText('↩ 收回主視窗')
-            self.detach_btn.setToolTip('關閉獨立視窗，將自行拍攝照片收回主視窗分頁')
-        else:
-            self.detach_btn.setText('🗗 拆到副螢幕')
-            self.detach_btn.setToolTip('將自行拍攝照片拆出為獨立視窗並自動移至副螢幕（方便一邊看現場照片一邊編輯斷面）')
 
     # ------------------------------------------------------------ 根目錄與目前橋梁
 
