@@ -118,6 +118,8 @@ class DurationDialog(QDialog):
         e = self.estimate = du.estimate(w, self.vendor_box.currentText(), self._rates())
         parts = [f'{n} {v:g} 天' for n, v in (('鋼筋外露修補', e.repair), ('護欄改建', e.barrier), ('其他', e.other)) if v]
         self.result.setText(f'預估 <b>{e.total:g} 個工作天</b>（約 {e.calendar} 日曆天）<br>{"＋".join(parts)}' if parts else '請填寫修補面積、護欄長度或其他天數')
+        if note := du.access_note(self.budget, w.access):
+            e.notes.insert(0, note)
         self.notes.setText('\n'.join(f'⚠ {t}' for t in e.notes))
         self.notes.setVisible(bool(e.notes))
         self.apply_btn.setEnabled(e.total > 0)
@@ -125,6 +127,6 @@ class DurationDialog(QDialog):
     def accept(self):
         self.project.vendor, self.project.work_rates = self.vendor_box.currentText(), self._own
         self.budget.work = {'barrier': self.work.barrier, 'other': self.work.other}
-        if not (self.work.access == self._auto == du.TOP):      # 自動判斷的僅上構不存，之後加了下構修補才會重新判斷
+        if not (self.work.access == self._auto and self._auto in (du.TOP, du.HAND)):      # 自動判斷的不存，之後加了下構修補或改了淨高才會重新判斷
             self.budget.work |= {'access': self.work.access, 'picked': True}
         super().accept()

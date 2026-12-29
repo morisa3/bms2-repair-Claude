@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .contract import key as name_key
-from .duration import BOAT, BOATS, SCAFFOLD, TOP, TRUCK, chosen_access, needs_access, top_only, vendor_of, work_of
+from .duration import BOAT, BOATS, HAND, SCAFFOLD, TOP, TRUCK, chosen_access, needs_access, too_low, top_only, vendor_of, work_of
 from .model import DAYS, DEFAULT_ASSUMED, DEFAULT_SAFETY, BridgeBudget, Project, Row, is_safety, replace
 
 CONE, LAMP, FLAG, HORSE = '交通維持，交通錐，高70cm，含連桿，租用', '交通維持，施工警告燈號，支架式，租用', '旗手', '交通維持，活動型拒馬，租用'
@@ -19,8 +19,8 @@ CYLINDER = _TEST + '土木工程及建築類檢驗，A3045混凝土圓柱試體�
 
 
 def access_of(b: BridgeBudget, vendor: str) -> str:
-    """施工方式：選過的優先；沒選過時，只在橋面施作的為僅上構維修，其餘北港用工作船、斗六用施工架。"""
-    return chosen_access(b) or (TOP if top_only(b) else SCAFFOLD if vendor == '斗六' else BOAT)
+    """施工方式：選過的優先；沒選過時，只在橋面施作的為僅上構維修，其餘北港用工作船、斗六用施工架（淨高裝不下時人工直接施作）。"""
+    return chosen_access(b) or (TOP if top_only(b) else BOAT if vendor != '斗六' else HAND if too_low(b) else SCAFFOLD)
 
 
 def suggest(project: Project, b: BridgeBudget) -> list[Row]:
@@ -32,7 +32,7 @@ def suggest(project: Project, b: BridgeBudget) -> list[Row]:
     hours, own = f'8*{DAYS}', [(r.item, r.expr) for r in project.assumed]
     out: list[tuple[str, str]] = []
     if own != list(DEFAULT_ASSUMED):
-        gear = {name_key(n) for n in (BOAT_ITEM, TRUCK_ITEM, LOW_BED, SCAFFOLD_ITEM, CRANE)} if way == TOP else ()
+        gear = {name_key(n) for n in (BOAT_ITEM, TRUCK_ITEM, LOW_BED, SCAFFOLD_ITEM, CRANE)} if way in (HAND, TOP) else ()
         out += [x for x in own if name_key(x[0]) not in gear]
     elif vendor == '斗六':
         out += [(CONE, '20'), (LAMP, '6'), (FLAG, flags), (HORSE, '2'), (SIGN, '2'), (VAN, hours), (TRUCK6, hours)]
@@ -47,7 +47,7 @@ def suggest(project: Project, b: BridgeBudget) -> list[Row]:
     if w.barrier:
         out += [(DIGGER, '8')]                              # 過去編 1 天，115 年契約以時計價
         out += [(TRUCK10, '8'), (BLOCK, f'{int(w.barrier) or 1}')] if vendor == '斗六' else [(TRUCK6, '8'), (GUARD, f'{w.barrier:g}')]
-        if way == TOP:
+        if way in (HAND, TOP):
             out += [(CRANE, '16')]
     if needs_access(b):
         out += [(MORTAR, '1')]

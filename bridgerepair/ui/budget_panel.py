@@ -396,7 +396,7 @@ class BudgetPanel(QWidget):
         rl.addLayout(head)
         self.place_edit.editingFinished.connect(self._collect_bridge)
         self.clear_edit.setToolTip('由基本資料的本期梁下淨高帶入；改過後以這裡的值為準，清空可恢復自動帶入')
-        self.clear_edit.editingFinished.connect(self._collect_bridge)
+        self.clear_edit.editingFinished.connect(self._on_clearance)
         self.days_spin.valueChanged.connect(lambda _v: self._collect_bridge(days=True))
         self.draw_chk.toggled.connect(lambda _v: self._collect_bridge())
 
@@ -419,7 +419,7 @@ class BudgetPanel(QWidget):
             if table is self.assumed_table:
                 self.access_box = WheelSafeCombo()
                 self.access_box.addItems(duration.ACCESS)
-                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具；僅上構維修不編工作船、橋檢車與施工架')
+                self.access_box.setToolTip('更換後，沒改過的假設工程會跟著換成對應的機具；人工直接施作（淨高不足、水流不大時）與僅上構維修不編工作船、橋檢車與施工架')
                 self.access_box.currentTextChanged.connect(self._on_access)
                 row.addWidget(QLabel('施工方式'))
                 row.addWidget(self.access_box)
@@ -538,6 +538,13 @@ class BudgetPanel(QWidget):
             self.assumed_table.set_days(b.days)
         self._refresh_sums()
 
+    def _on_clearance(self):
+        """淨高會影響能不能搭施工架：沒改過的假設工程跟著更新。"""
+        was = self.budget.clearance if self.budget is not None else ''
+        self._collect_bridge()
+        if self.budget is not None and self.budget.clearance != was:
+            self._refill_assumed()
+
     def _on_rows_changed(self):
         was_empty = self.bridge is not None and self.bridge_table.item(self._row, 4).text() == ''
         if was_empty and not self.budget.empty:
@@ -555,6 +562,8 @@ class BudgetPanel(QWidget):
                 self.direct_table.sum_lbl.setText(self.direct_table.sum_lbl.text() + '　<span style="color:#64748b">由圖面標註帶入，會隨圖面更新</span>')
             if b.guessed and [r for r in b.assumed if not r.empty] == b.guessed:
                 self.assumed_table.sum_lbl.setText(self.assumed_table.sum_lbl.text() + '　<span style="color:#64748b">依過去編法帶入</span>')
+            if note := duration.access_note(b, self.access_box.currentText()):
+                self.assumed_table.sum_lbl.setText(self.assumed_table.sum_lbl.text() + f'　<span style="color:#b45309">⚠ {note}</span>')
         self._paint_amounts()
         self._refresh_totals()
 
@@ -664,6 +673,7 @@ class BudgetPanel(QWidget):
         if [r for r in b.assumed if not r.empty] == b.guessed:
             self._refill_assumed()
         else:
+            self._refresh_sums()
             theme.show_toast(self, '假設工程已改過，沒有自動更換；可按「補上常用工項」加入，再刪除不用的', kind='info')
 
     def apply_common(self):
