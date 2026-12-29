@@ -70,3 +70,14 @@ def test_contract_names_file(tmp_path):
     assert m.contract_names(tmp_path) == NAMES and m.contract_names(tmp_path / 'x') == []
     (tmp_path / m.PROJECT_FILE).write_text('壞', encoding='utf-8')
     assert m.contract_names(tmp_path) == []
+
+
+@pytest.mark.parametrize('slash', ['/', ' / ', '／'])
+def test_half_width_slash_and_railing_side(slash):
+    """v10.30.001：半形斜線也對得到契約；S1-LO 是護欄外側。"""
+    from bridgerepair.core.budget import duration as du
+    text = f'{REF}\n矽烷{slash}矽氧烷滲透型撥水劑塗裝'
+    rows = m.rows_from_annotations([ann(1, 'No.2', text, component_code='', location_text='S1-LO')], CONTRACT)
+    assert [(r.item, r.component) for r in rows] == [(A, 'S1橋護欄'), (B, '')]
+    b = m.BridgeBudget(direct=rows)
+    assert not m.bridge_issues(b, CONTRACT) and du.top_only(b) and du.work_of(b).normal == 6

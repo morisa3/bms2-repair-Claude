@@ -14,6 +14,8 @@ def _split(code: str) -> tuple[int, str] | None:
     s = re.sub(r'\s+', '', str(code or ''))
     if m := re.fullmatch(r'(\d+)([GDSgds])\d+(?:[-~].*)?', s):
         return int(m[1]), {'G': '主梁', 'D': '橫隔梁', 'S': '橋面板'}[m[2].upper()]
+    if m := re.fullmatch(r'S(\d+)-[LR][OI]', s, re.I):           # 護欄外側、內側：S1-LO、S1-RI
+        return int(m[1]), '橋護欄'
     if m := re.fullmatch(r'S(\d+)(?:-[LR])?(橋?護欄|橋面板?)?', s, re.I):
         return int(m[1]), '橋護欄' if '護欄' in (m[2] or '') else m[2] or '橋面板'
     if m := re.fullmatch(r'([AP]\d+)(橋台|橋墩|上帽梁|下帽梁|帽梁|墩柱|樁柱|墩牆|基礎|支承|防落|端牆|中隔板)(?:-\d+)?', s, re.I):

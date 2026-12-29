@@ -72,8 +72,8 @@ class Contract:
 
 
 def key(name: str) -> str:
-    """比對工項名稱用：去掉空白，全形括號、逗號視同半形。"""
-    return re.sub(r'\s+', '', str(name or '')).translate(str.maketrans('（）,～', '()，~'))
+    """比對工項名稱用：去掉空白，全形括號、逗號、斜線視同半形。"""
+    return re.sub(r'\s+', '', str(name or '')).translate(str.maketrans('（）,～／', '()，~/'))
 
 
 def _tag(el) -> str:
