@@ -1,4 +1,4 @@
-"""把維修一覽表畫成圖說頁（S-xa 修復數量計算）：接在該橋示意圖之後，表格下方寫入說明文字。"""
+"""把維修一覽表畫成圖說頁（S-xa 修復數量計算）：接在該橋示意圖之後，表格下方寫入說明文字；其中一座橋另附本次派工的職業安全衛生器材。"""
 from __future__ import annotations
 
 import hashlib
@@ -34,9 +34,13 @@ class ListTable:
     clearance: str = ''
     note: str = ''
     lines: list[Line] = field(default_factory=list)
+    safety_title: str = ''
+    safety: list[Line] = field(default_factory=list)        # 職業安全衛生器材；只附在其中一座橋
 
     def digest(self) -> str:
         raw = [self.name, self.place, self.clearance, self.note, [[ln.kind, *ln.cells] for ln in self.lines]]
+        if self.safety:                                     # 沒附的橋維持原摘要，不會被當成有變更
+            raw += [self.safety_title, [[ln.kind, *ln.cells] for ln in self.safety]]
         return hashlib.sha256(json.dumps(raw, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
@@ -46,15 +50,16 @@ def _qty(v: float | None) -> str:
     return f'{v:,.1f}' if abs(v * 10 - round(v * 10)) < 1e-6 else f'{v:,.2f}'
 
 
-def list_table(name: str, b: BridgeBudget, project: Project) -> ListTable:
+def list_table(name: str, b: BridgeBudget, project: Project, folder: str = '') -> ListTable:
+    """folder＝橋梁資料夾名稱，用來判斷職業安全衛生器材是否附在這座橋。"""
     c = project.contract
     note = (b.note or project.note).replace('{工期}', f'{b.days:g}' if b.days else '　')
     clear = b.clearance if not b.clearance or re.search('[mM公]', b.clearance) else f'{b.clearance}m'
     t, sums = ListTable(name, b.place, clear, note), []
 
-    def tail(x):
-        i, q = None if x.unit else c.find(x.item), x.qty(b.days)
-        return [i.unit if i else x.unit, _qty(q), f'{i.price:,}' if i else '', f'{row_amount(x, b.days, c):,}' if i and q is not None else '', i.no if i else '']
+    def tail(x, days=b.days):
+        i, q = None if x.unit else c.find(x.item), x.qty(days)
+        return [i.unit if i else x.unit, _qty(q), f'{i.price:,}' if i else '', f'{row_amount(x, days, c):,}' if i and q is not None else '', i.no if i else '']
 
     for title, rows, kind in (('一、維修工項', b.direct, 'item'), ('二、假設工程', b.assumed, 'assumed')):
         t.lines.append(Line('section', [title]))
@@ -63,6 +68,12 @@ def list_table(name: str, b: BridgeBudget, project: Project) -> ListTable:
         sums.append(sum(row_amount(r, b.days, c) for r in rows))
         t.lines.append(Line('subtotal', ['小計', f'{sums[-1]:,}', '元']))
     t.lines.append(Line('total', ['一+二項 合計', f'{sum(sums):,}', '元']))
+    s = project.safety
+    if folder and project.safety_at == folder and s.rows():
+        rows = [x for x in s.assumed if not x.empty]
+        t.safety_title = project.safety_title
+        t.safety = [Line('assumed', [x.no, '', '', x.item, '', *tail(x, s.days)]) for x in rows]
+        t.safety.append(Line('subtotal', ['小計（不計入上表合計）', f'{sum(row_amount(x, s.days, c) for x in rows):,}', '元']))
     return t
 
 
@@ -75,11 +86,11 @@ def table_for_folder(folder: Path | str | None, name: str) -> ListTable | None:
         project = load_project(Path(folder).parent) if b.in_drawing and not b.empty else None
     except (OSError, ValueError, TypeError, KeyError):
         return None
-    return attached_table(name, b, project) if project is not None else None
+    return attached_table(name, b, project, Path(folder).name) if project is not None else None
 
 
-def attached_table(name: str, b: BridgeBudget, project: Project) -> ListTable | None:
-    return None if b.empty or not b.in_drawing or not project.contract.items else list_table(name, b, project)
+def attached_table(name: str, b: BridgeBudget, project: Project, folder: str = '') -> ListTable | None:
+    return None if b.empty or not b.in_drawing or not project.contract.items else list_table(name, b, project, folder)
 
 
 # ------------------------------------------------------------ 繪圖
@@ -144,10 +155,18 @@ def _split_pages(rows: list[_Row], room: float, note_h: float) -> list[list[_Row
 
 
 HEAD_H = 3.6                                              # 表格上方標題三行
+SAFE_H = 1.5                                              # 職業安全衛生器材的標題
+
+
+@dataclass
+class _Page:
+    rows: list[_Row] = field(default_factory=list)          # 維修一覽表
+    notes: bool = False                                     # 說明文字（一覽表結束的那一頁）
+    safety: list[_Row] = field(default_factory=list)        # 職業安全衛生器材
 
 
 def _arrange(plan: SheetLayoutPlan, table: ListTable):
-    """(欄邊界, 表格寬, 上緣, 說明各行, 各頁的列)；單位為 1:100 圖面公尺。"""
+    """(欄邊界, 表格寬, 上緣, 說明各行, 說明高, 各頁)；單位為 1:100 圖面公尺。器材表接在說明下方，放不下時另起一頁。"""
     k, sw, sh, tb = plan.k, plan.sheet_width_m, plan.sheet_height_m, plan.title_bar_h_m
     inner = sw / k - 2 * (0.8 + MARGIN)
     f = inner / sum(WIDTHS)
@@ -157,7 +176,16 @@ def _arrange(plan: SheetLayoutPlan, table: ListTable):
     top, low = sh / k - 0.8 - 1.2, tb / k + 1.0
     notes = _wrap_cjk_text(table.note, TEXT_H, inner - 1).split('\n') if table.note.strip() else []
     note_h = 0.9 * len(notes) + 0.8 if notes else 0.0
-    return xs, inner, top, notes, _split_pages(_layout_rows(table.lines, xs), top - low - HEAD_H - ROW_H, note_h)
+    room = top - low - HEAD_H - ROW_H
+    pages = [_Page(rows) for rows in _split_pages(_layout_rows(table.lines, xs), room, note_h)]
+    pages[-1].notes = True
+    if table.safety:
+        rows = _layout_rows(table.safety, xs)
+        if sum(r.h for r in pages[-1].rows) + note_h + SAFE_H + ROW_H + sum(r.h for r in rows) <= room + 1e-6:
+            pages[-1].safety = rows
+        else:
+            pages += [_Page(safety=part) for part in _split_pages(rows, room, 0.0)]
+    return xs, inner, top, notes, note_h, pages
 
 
 def table_page_count(plan: SheetLayoutPlan, table: ListTable | None) -> int:
@@ -167,36 +195,50 @@ def table_page_count(plan: SheetLayoutPlan, table: ListTable | None) -> int:
 def draw_table_pages(msp, plan: SheetLayoutPlan, table: ListTable, first_page: int, sheet_no: int) -> int:
     """從第 first_page 頁起畫出圖框與表格；回傳頁數。"""
     k = plan.k
-    xs, inner, top, notes, pages = _arrange(plan, table)
-    for i, rows in enumerate(pages):
+    xs, inner, top, notes, note_h, pages = _arrange(plan, table)
+    for i, page in enumerate(pages):
         p = first_page + i
         ox, oy = plan.model_origin_of_page(p)
         px, py = lambda x: ox + (0.8 + MARGIN + x) * k, lambda y: oy + y * k      # noqa: B023, E731
         put = lambda s, x, y, h=TEXT_H, a=Al.MIDDLE_LEFT: s and _add_text(msp, s, px(x), py(y), h * k, layer=LAYER, align=a)   # noqa: B023, E731
         line = lambda x0, y0, x1, y1: msp.add_line((px(x0), py(y0)), (px(x1), py(y1)), dxfattribs={'layer': LINE})      # noqa: B023, E731
         _frame(msp, plan, ox, oy, table.name, i if len(pages) > 1 else None, page_code(p, sheet_no))
+        if not page.rows:                                   # 只有器材表的續頁
+            put(f'{table.safety_title}：', 0, top - 0.5, 0.6)
+            _draw_grid(page.safety, xs, top - SAFE_H, put, line, short=True)
+            continue
         put(f'{table.name} 維修一覽表{f"（{i + 1}/{len(pages)}）" if len(pages) > 1 else ""}：', 0, top - 0.5, 0.6)
         put(f'地點：{table.place}', 0, top - 1.75)
         put(f'橋名：{table.name}', 0, top - 2.85)
         put(f'橋下淨高:{table.clearance}' if table.clearance else '', xs[3], top - 2.85)
-        y = y0 = top - HEAD_H
-        line(0, y, inner, y)
-        for c, t in enumerate(HEADS):
-            put(t, (xs[c] + xs[c + 1]) / 2, y - ROW_H / 2, a=Al.MIDDLE_CENTER)
-        y -= ROW_H
-        line(0, y, inner, y)
-        for r in rows:
-            _draw_row(r, xs, y, put, line)
-            y -= r.h
-            line(0, y, inner, y)
-        for x in (0, inner):
-            line(x, y0, x, y)
-        for x in xs[1:-1]:
-            line(x, y0, x, y0 - ROW_H)
-        if i == len(pages) - 1:
+        y = _draw_grid(page.rows, xs, top - HEAD_H, put, line)
+        if page.notes:
             for n, t in enumerate(notes):
                 put(t, 0.3, y - 0.9 - 0.9 * n)
+        if page.safety:
+            put(f'{table.safety_title}：', 0, y - note_h - 0.85, 0.6)
+            _draw_grid(page.safety, xs, y - note_h - SAFE_H, put, line, short=True)
     return len(pages)
+
+
+def _draw_grid(rows: list[_Row], xs: list[float], y0: float, put, line, short: bool = False) -> float:
+    """從 y0 往下畫表頭與各列；回傳表格下緣。short＝器材表：沒有構件、劣化說明與圖號，合併成「項目」一欄。"""
+    inner, y = xs[-1], y0 - ROW_H
+    line(0, y0, inner, y0)
+    for a, b, t in ((0, 1, HEADS[0]), (1, 5, '項目')) if short else [(c, c + 1, HEADS[c]) for c in range(5)]:
+        put(t, (xs[a] + xs[b]) / 2, y0 - ROW_H / 2, a=Al.MIDDLE_CENTER)
+    for c in range(5, 10):
+        put(HEADS[c], (xs[c] + xs[c + 1]) / 2, y0 - ROW_H / 2, a=Al.MIDDLE_CENTER)
+    line(0, y, inner, y)
+    for r in rows:
+        _draw_row(r, xs, y, put, line)
+        y -= r.h
+        line(0, y, inner, y)
+    for x in (0, inner):
+        line(x, y0, x, y)
+    for x in (xs[1], *xs[5:-1]) if short else xs[1:-1]:
+        line(x, y0, x, y0 - ROW_H)
+    return y
 
 
 def _draw_row(r: _Row, xs: list[float], y: float, put, line):

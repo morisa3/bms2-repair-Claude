@@ -159,6 +159,8 @@ class Project:
     assumed: list[Row] = field(default_factory=lambda: [Row(n, e) for n, e in DEFAULT_ASSUMED])
     insurance: int = 0                                      # 自行填寫的契約保險費；0＝依契約
     safety: BridgeBudget = field(default_factory=BridgeBudget)      # 本次派工的職業安全衛生器材（只用 assumed、guessed）
+    safety_to: str = 'auto'                                 # 上述器材表附在哪座橋的圖說：auto＝自動、空白＝不附、其他＝橋梁資料夾名稱
+    safety_at: str = ''                                     # 目前附在哪座橋（橋梁資料夾名稱）；自動時由預算書頁決定
     checked: list[str] | None = None                        # 列入本次派工的橋；None＝尚未選過
     vendor: str = ''                                        # 估算工期用的廠商（北港／斗六）；空白＝依工程名稱
     work_rates: dict[str, dict] = field(default_factory=dict)   # 改過的工率 {北港: {工作船: {rate: 10}, uhpc: 80}}
@@ -226,6 +228,7 @@ class Project:
             p.assumed = [r for r in _rows(raw['assumed']) if not is_safety(r.item)]
         if isinstance(raw.get('safety'), dict):
             p.safety = BridgeBudget.from_dict(raw['safety'])
+        p.safety_to, p.safety_at = str(raw.get('safety_to', 'auto')), str(raw.get('safety_at') or '')
         p.vendor = str(raw.get('vendor') or '')
         if isinstance(raw.get('work_rates'), dict):
             p.work_rates = {str(k): v for k, v in raw['work_rates'].items() if isinstance(v, dict)}

@@ -566,7 +566,8 @@ class BudgetPanel(QWidget):
     def attached_table(self, key: str, name: str):
         """該橋要附在圖說的維修一覽表（含尚未存檔的修改）；沒有時為 None。"""
         b = self.budgets.get(key)
-        return drawing.attached_table(name, b, self.project) if b is not None else None
+        folder = next((x.folder.name for x in self.bridges if x.key == key), '')
+        return drawing.attached_table(name, b, self.project, folder) if b is not None else None
 
     def _refresh_sums(self):
         self.edited.emit()
@@ -715,7 +716,7 @@ class BudgetPanel(QWidget):
         from ..core.sheet_layout import load_sheet_layout
         from .cad_preview_render import render_dxf_page_image
         plan = load_sheet_layout(self.bridge.folder)
-        doc, sheets, pages = drawing.preview_doc(drawing.list_table(self.bridge.name, self.budget, self.project),
+        doc, sheets, pages = drawing.preview_doc(drawing.list_table(self.bridge.name, self.budget, self.project, self.bridge.folder.name),
                                                  max(1, plan.page_count) if plan is not None else 1, default_sheet_no(self.bridge.folder))
         dlg = QDialog(self)
         dlg.setWindowTitle(f'{self.bridge.name} 維修一覽表圖頁（{len(pages)} 頁）')
@@ -738,7 +739,7 @@ class BudgetPanel(QWidget):
     def _build_safety_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        hint = QLabel('每次派工編列一次、不分橋的項目（安全帽、告示牌等）。匯出預算書時，在數量計算表各橋之後另列一個區塊。')
+        hint = QLabel('每次派工編列一次、不分橋的項目（安全帽、告示牌等）。匯出預算書時，在數量計算表各橋之後另列一個區塊；圖說則附在其中一座橋的維修一覽表下方。')
         hint.setWordWrap(True)
         hint.setStyleSheet('color:#64748b;')
         lay.addWidget(hint)
@@ -755,12 +756,52 @@ class BudgetPanel(QWidget):
                   _btn('↑', lambda: t.move(-1)), _btn('↓', lambda: t.move(1))):
             row.addWidget(b)
         lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('圖說附在哪座橋的維修一覽表下方：'))
+        self.safety_box = WheelSafeCombo()
+        self.safety_box.setMinimumWidth(260)
+        self.safety_box.setToolTip('自動＝第一座列入本次派工、有工項且「出圖時附上維修一覽表」的橋；選定後不會因新增橋梁而更換')
+        self.safety_box.activated.connect(lambda _i: self._on_safety_box())
+        row.addWidget(self.safety_box)
+        row.addStretch(1)
+        lay.addLayout(row)
         lay.addWidget(t, 1)
         self.safety_search = ItemSearch()
         self.safety_search.picked.connect(t.add_item)
         lay.addWidget(self.safety_search)
-        t.changed.connect(self._refresh_totals)
+        t.changed.connect(self._on_safety_rows)
         return w
+
+    def _on_safety_rows(self):
+        self.edited.emit()
+        self._refresh_totals()
+
+    def _on_safety_box(self):
+        self.project.safety_to = self.safety_box.currentData()
+        self._refresh_totals()
+
+    def _can_attach(self, b: BudgetBridge) -> bool:
+        v = self.budgets[b.key]
+        return self._is_checked(b) and v.in_drawing and not v.empty
+
+    def _place_safety(self):
+        """決定器材表附在哪座橋；自動時原本那座還能附就不換，避免已匯出的圖要重出。"""
+        p, was = self.project, self.project.safety_at
+        if p.safety_to != 'auto':
+            p.safety_at = p.safety_to
+        elif p.contract.items and p.safety.rows():
+            ok = [b.folder.name for b in self.bridges if self._can_attach(b)]
+            p.safety_at = was if was in ok else ok[0] if ok else ''
+        name = next((b.name for b in self.bridges if b.folder.name == p.safety_at), '') if p.safety_to == 'auto' else ''
+        items = [(f'自動（{name or "目前沒有可附的橋"}）', 'auto'), ('不附在圖說', ''), *((b.name, b.folder.name) for b in self.bridges)]
+        box = self.safety_box
+        if [(box.itemText(i), box.itemData(i)) for i in range(box.count())] != items:
+            box.clear()
+            for text, data in items:
+                box.addItem(text, data)
+        box.setCurrentIndex(next((i for i, x in enumerate(items) if x[1] == p.safety_to), -1))
+        if p.safety_at != was:
+            self.edited.emit()
 
     def _load_safety(self):
         self.safety_table.load(self.project.safety.assumed, 0, self.project.contract)
@@ -800,6 +841,7 @@ class BudgetPanel(QWidget):
         return [(b.name, self.budgets[b.key]) for b in self.bridges if self._is_checked(b)]
 
     def _refresh_totals(self):
+        self._place_safety()
         p, c, rows = self.project, self.project.contract, self.chosen()
         t = model.compute(p, [b for _n, b in rows])
         left = p.cap - sum(x['amount'] for x in p.previous) - t.contract_work
@@ -819,6 +861,8 @@ class BudgetPanel(QWidget):
         self.dedupe_btn.setVisible(bool(again))
         if again := [b.name for b in again if self._is_checked(b)]:
             warns.append(f'告示牌等項目已列在 ③，{"、".join(again)}的假設工程又編一次，會重複計價（可在 ③ 移除）')
+        if s.rows() and p.safety_to not in ('auto', '') and not any(b.folder.name == p.safety_to and self._can_attach(b) for b in self.bridges):
+            warns.append('③ 指定的橋沒有附維修一覽表（未列入本次派工、沒有工項或取消附圖），職業安全衛生器材不會出現在圖說，請改選')
         if c.items and (wrong := model.bridge_issues(s, c)):
             warns.append('③ ' + '；'.join(x.removeprefix('假設工程') for x in wrong))
         bad = [n for n, b in rows if model.bridge_issues(b, c)]
