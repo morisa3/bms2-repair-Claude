@@ -1,8 +1,8 @@
 """A-0 封面（維修橋梁位置表）、A-1 圖目錄與 A-2～A-6 一般圖面，輸出成一份 DXF（零 Qt 依賴）。
 
-位置、字高與表格欄寬量自公司 A-0～A-6 圖檔；圖頁座標與該圖檔相同（A-0 圖框圖塊在 (0, 60.4)、A-1 在 (0, 0)），
+位置、字高與表格欄寬量自公司 115 年 A-0～A-6 圖檔；圖頁座標與該圖檔相同（A-0 圖框圖塊在 (0, 60.4)、A-1 在 (0, 0)，往下每 60.4 一張），
 可在 CAD 以「貼到原坐標」放進原圖。橋梁表欄寬依內容調整；橋梁或圖名較多時先縮小列高、字高，仍放不下才接續到 A-0a、A-1a（排在右側一欄）。
-A-2～A-6 的內容見 general_sheets.py，公司圖框見 title_frame.py。
+A-2～A-6 的內容見 general_sheets.py，公司圖框見 title_frame.py，各縣市的預設內容見 counties.py，標準圖的自動判斷見 std_drawings.py。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from ezdxf.enums import TextEntityAlignment as Al
 from ezdxf.math import Matrix44
 from PIL import Image
 
-from . import general_sheets as gs
+from . import counties, general_sheets as gs, std_drawings
 from .cad.callouts import wrap_text_lines
 from .cad.constants import FRAME_COL_STEP, FRAME_LAYER, IMAGE_SUBDIR, PHOTO_LAYER, TEXT_STYLE
 from .cad.package import _image_fix_lisp, _write_scr_text
@@ -33,11 +33,14 @@ from .title_frame import CORNER
 from .summary import site_cad
 
 STATE_FILE = '封面與圖目錄.json'
+SCHEMA = 'bridgerepair.cover/2'
 OUT_DIR = '封面與圖目錄'
 DXF_NAME = '封面與圖目錄.dxf'
 SCR_NAME = '載入封面與目錄.scr'
 BLOCK_BASE = 'BMS-封面目錄'
 PAGE_STEP = 60.4
+SIGN_LAYER = '簽名稿'                  # 公司圖檔放簽名、圖記的圖層，清除舊內容時保留
+LABEL_POS = (-32.21, 28.14, 22.5)    # 圖頁左側的大圖號（中心、字高），同公司圖檔
 
 # 橋梁表欄位：(鍵, 表頭, 左緣 x)；座標同原圖檔
 COLUMNS = (('no', '序號', 7.42), ('id', '系統ID', 9.59), ('township', '鄉鎮', 13.08), ('name', '橋梁名稱', 15.38), ('scale', '橋梁規模', 19.49),
@@ -51,26 +54,37 @@ CELL_H, SCALE_H, CELL_PAD = 0.45, 0.4, 0.3
 WRAPS = {'name': 2, 'scale': 3, 'route': 2, 'corrosion': 2, 'crossover': 3, 'agency': 2, 'landmark': 3}      # 可換成幾行
 ROW_H, ROW_MIN, TABLE_LOW, DATE_Y = 1.5, 1.25, 8.6, 11.27      # TABLE_LOW：表格下緣最低處，下方留給日期
 LIST_LOW = 5.6                       # 目錄文字下緣最低處（標題欄上緣再留白）
+# 圖目錄版型：左欄、右欄的 x，圖名與圖號的間距，各分類標題的 y（基線）；同公司 115 年圖檔
+LIST_X, LIST_X2, LIST_TAB = 17.2, 45.87, 3.5
+LIST_Y = {'A': 45.36, 'S': 32.8, 'ST': 45.37, 'T': 21.15, 'M': 16.06}
+LIST_H, PITCH_A, PITCH, HEAD_GAP = 0.65, 1.225, 1.77, 0.75      # 字高、A 類行距；其他分類行距＝字高×PITCH；標題基線到第一行上緣
 UNKNOWN, NO_DATA = '不詳', '暫無資料'
 SCALE_MIN, SCALE_MAX = 0.5, 2.0      # 微調比例的範圍
 
 EDITABLE = ('id', 'township', 'name', 'size', 'kind', 'built', 'grade', 'route', 'corrosion', 'crossover', 'agency', 'lon', 'lat', 'landmark')
 
-DEFAULT_CATALOG = {
+# 11.40 以前的預設目錄；沒有改過的存檔改用縣市範本的內容
+_OLD_CATALOG = {
     'A': 'A-0 封面\nA-1 圖目錄\nA-2 一般說明(一)\nA-3 一般說明(二)\nA-4 施工安全風險評估(一)\nA-5 施工安全風險評估(二)\nA-6 鋼筋彎曲埋入及搭接長度表',
     'ST': 'ST-1 植筋詳圖\nST-2 混凝土剝落(鋼筋裸露)修補工法示意圖\nST-3 蜂窩及混凝土剝落(鋼筋未裸露)修補工法示意圖',
     'T': 'T-1 標誌、標線、反光導標詳圖\nT-2 標誌、回復式導桿詳圖',
     'M': 'M-1 施工中交通安全標誌詳圖\nM-2 標誌、回復式導桿詳圖\nM-3 熱危害防治說明\nM-4 職業安全衛生設施示意圖(一)\n'
          'M-5 職業安全衛生設施示意圖(二)\nM-6 交通維持佈設示意圖',
 }
+CATALOG_KEYS = ('A', 'ST', 'T', 'M')
+STD_KEYS = ('ST', 'T', 'M')              # 可勾選要不要列入目錄的分類
 PAGE_CODES = {f'A-{i + 2}': pid for i, pid in enumerate(gs.PAGES)}         # 圖目錄文字內的固定圖號 → 圖頁
 LIST_TITLE = '圖 目 錄'
-HEADINGS = {'A': 'A.一般圖面', 'S': 'S.橋梁維修工程(圖號編排順序S-x,a,b,c,d,e,f...)', 'ST': 'ST.標準圖', 'T': 'T.交通工程', 'M': 'M.交通安衛環保措施'}
+HEADINGS = {'A': 'A.一般圖面', 'S': 'S.橋梁維修工程', 'ST': 'ST.標準圖', 'T': 'T.交通工程', 'M': 'M.交通安衛環保措施'}
 
 
 def default_titles(today: date | None = None, agency: str = '', year: str = '') -> dict:
     d = today or date.today()
-    return {'agency': agency or '雲林縣政府', 'project': f'{agency or "雲林縣政府"}{year or d.year - 1911}年度橋梁維修工程', 'dispatch': '第一次派工',
+    year = year or str(d.year - 1911)
+    std = counties.load(counties.guess(agency))
+    own = not agency or agency[:2] == str(std.get('agency') or '')[:2]             # 沒有該縣市的範本時用資料夾的機關名稱
+    name, project = (std.get('agency') or agency, std.get('project') or '') if own else (agency, '')
+    return {'agency': name, 'project': project.replace(counties.YEAR, year) or f'{name}{year}年度橋梁維修工程', 'dispatch': '第一次派工',
             'stage': '細部設計圖', 'date': f'中華民國{d.year - 1911}年{d.month:02d}月'}
 
 
@@ -201,7 +215,7 @@ def build_row(bridge, folder: Path | None) -> CoverRow:
 @dataclass
 class CoverState:
     titles: dict = field(default_factory=default_titles)
-    catalog: dict = field(default_factory=lambda: dict(DEFAULT_CATALOG))
+    catalog: dict = field(default_factory=lambda: dict(counties.load(counties.DEFAULT)['catalog']))
     checked: list[str] | None = None                    # None＝尚未存過
     edits: dict[str, dict] = field(default_factory=dict)
     tweaks: dict[str, dict] = field(default_factory=dict)       # 版面微調 {物件鍵: {'dx','dy'（圖紙 m）,'scale'}}
@@ -210,6 +224,8 @@ class CoverState:
     s_extra: str = ''                                           # S 類另外加的圖（不屬於任何一座橋）
     pages: dict[str, bool] = field(default_factory=dict)        # 使用者指定要不要出的圖頁；沒指定時自動判斷
     blocks: dict[str, dict] = field(default_factory=dict)       # A-2～A-6 改過的內容 {'圖頁/區塊': {...}}
+    marks: dict[str, bool] = field(default_factory=dict)        # 使用者勾選的 ST、T、M 圖 {圖號: 是否列入}；沒指定時自動判斷
+    county: str = counties.DEFAULT                              # 套用的縣市範本
 
     def heading(self, key: str) -> str:
         return self.headings.get(key) or (LIST_TITLE if key == 'list_title' else HEADINGS[key])
@@ -248,13 +264,66 @@ class CoverState:
         self.tweaks = {**{k: v for k, v in self.tweaks.items() if k != key}, **({key: t} if t else {})}
 
 
-def load_state(folder: Path | str, defaults: dict | None = None) -> CoverState:
-    raw, st = _read(Path(folder) / STATE_FILE), CoverState()
+def county_state(name: str) -> CoverState:
+    """只有縣市範本內容的設定；「恢復預設」以此為準。"""
+    st, raw = CoverState(county=name), counties.load(name)
+    st.catalog = {k: str(raw['catalog'].get(k) or '') for k in CATALOG_KEYS}
+    _read_content(st, raw, counties.USER_DIR)
+    return st
+
+
+def use_county(st: CoverState, name: str, year: str = '') -> CoverState:
+    """換成另一個縣市的範本；派工次別、日期與各橋的內容不變。"""
+    new, raw = county_state(name), counties.load(name)
+    year = year or (m[0] if (m := re.search(r'\d{3}(?=年度)', st.titles['project'])) else str(date.today().year - 1911))
+    new.titles = {**st.titles, 'agency': str(raw.get('agency') or st.titles['agency']),
+                  'project': str(raw.get('project') or '').replace(counties.YEAR, year) or st.titles['project']}
+    for k in ('checked', 'edits', 's_names', 's_extra'):
+        setattr(new, k, getattr(st, k))
+    return new
+
+
+def save_county(st: CoverState, name: str, frame: str = '') -> Path:
+    """把目前內容存成縣市範本；ST 圖的勾選隨案件不同，不存進範本。"""
+    keep = {n for k in ('T', 'M') for n, _t in _entries(st.catalog[k])}
+    content = {k: getattr(st, k) for k in counties.CONTENT}
+    return counties.save(name, st.titles, {**content, 'marks': {n: v for n, v in st.marks.items() if n in keep}}, frame)
+
+
+def load_state(folder: Path | str, defaults: dict | None = None, county: str = '') -> CoverState:
+    """county＝還沒有存過設定時採用的縣市範本。"""
+    raw = _read(Path(folder) / STATE_FILE)
+    if raw and raw.get('schema') != SCHEMA:
+        raw = _upgrade(raw)
+    name = str(raw.get('county') or county or counties.DEFAULT)
+    st = county_state(name)
     st.titles = {**st.titles, **(defaults or {}), **{k: str(v) for k, v in (raw.get('titles') or {}).items() if k in st.titles}}
     st.catalog = {**st.catalog, **{k: str(v) for k, v in (raw.get('catalog') or {}).items() if k in st.catalog}}
+    if raw:
+        for k in ('headings', 'tweaks', 'pages', 'blocks', 'marks'):            # 存過的以存檔為準，不再混入範本
+            setattr(st, k, {})
     if isinstance(raw.get('checked'), list):
         st.checked = [str(k) for k in raw['checked']]
     st.edits = {str(k): dict(v) for k, v in (raw.get('edits') or {}).items() if isinstance(v, dict)}
+    get = lambda k: raw[k] if isinstance(raw.get(k), dict) else {}       # noqa: E731
+    st.s_names = {str(k): [[str(a), str(b)] for a, b in v] for k, v in get('s_names').items()
+                  if isinstance(v, list) and all(isinstance(t, list) and len(t) == 2 for t in v)}
+    st.s_names = {k: v for k, v in st.s_names.items() if not any('~' in no for no, _t in v)}      # 11.40 以前多張合併成一行的改用逐張列出
+    st.s_extra = str(raw.get('s_extra') or '')
+    _read_content(st, raw, Path(folder))
+    return st
+
+
+def _upgrade(raw: dict) -> dict:
+    """11.40 以前的存檔：沒改過的目錄換成縣市範本；圖目錄版型已換，舊的清單位移不適用。"""
+    catalog = raw.get('catalog') if isinstance(raw.get('catalog'), dict) else {}
+    tweaks = raw.get('tweaks') if isinstance(raw.get('tweaks'), dict) else {}
+    return {**raw, 'catalog': {k: v for k, v in catalog.items() if v != _OLD_CATALOG.get(k)},
+            'tweaks': {k: v for k, v in tweaks.items() if not (k in ('list_title', 'A', 'ST', 'T', 'M') or re.fullmatch(r'S\d*', k))}}
+
+
+def _read_content(st: CoverState, raw: dict, folder: Path) -> None:
+    """讀入可隨縣市更換的內容，不合格式的略過；folder＝圖片所在資料夾。"""
     for k, t in (raw.get('tweaks') if isinstance(raw.get('tweaks'), dict) else {}).items():
         try:
             st.set_tweak(str(k), float(t.get('dx', 0.0)), float(t.get('dy', 0.0)), float(t.get('scale', 1.0)))
@@ -264,19 +333,15 @@ def load_state(folder: Path | str, defaults: dict | None = None) -> CoverState:
     for k, v in get('headings').items():
         if k in HEADINGS or k == 'list_title':
             st.set_heading(k, str(v))
-    st.s_names = {str(k): [[str(a), str(b)] for a, b in v] for k, v in get('s_names').items()
-                  if isinstance(v, list) and all(isinstance(t, list) and len(t) == 2 for t in v)}
-    st.s_names = {k: v for k, v in st.s_names.items() if not any('~' in no for no, _t in v)}      # 11.40 以前多張合併成一行的改用逐張列出
-    st.s_extra = str(raw.get('s_extra') or '')
+    st.marks = {str(k): bool(v) for k, v in get('marks').items()}
     st.pages = {k: bool(v) for k, v in get('pages').items() if k in gs.PAGES}
     for name, v in get('blocks').items():
         pid, _s, key = str(name).partition('/')
         if pid in gs.PAGES and any(b['key'] == key for b in gs.specs()[pid]['blocks']):
             image = v.get('image') if isinstance(v, dict) else None
             if isinstance(image, str) and not Path(image).is_file():        # 工作表資料夾搬家後，改用現在的位置
-                v = {**v, 'image': str(Path(folder) / Path(image).name)}
+                v = {**v, 'image': str(folder / Path(image).name)}
             st.set_block(pid, key, v)
-    return st
 
 
 def apply_state(rows: list[CoverRow], st: CoverState) -> None:
@@ -300,9 +365,10 @@ def save_state(folder: Path | str, st: CoverState, rows: list[CoverRow]) -> Path
             edits[r.key] = {k: cur[k] for k in sorted(r.edited)}
     kept = [k for k in st.checked or [] if k not in keys]
     st.checked, st.edits = kept + [r.key for r in rows if r.checked], edits
+    base = counties.load(st.county)['catalog']                               # 沒改過的目錄不存，範本更新後跟著更新
     return atomic_write_json(Path(folder) / STATE_FILE, {
-        'schema': 'bridgerepair.cover/1', 'titles': st.titles, 'catalog': st.catalog, 'checked': st.checked, 'edits': st.edits,
-        **{k: getattr(st, k) for k in ('tweaks', 'headings', 's_names', 's_extra', 'pages', 'blocks') if getattr(st, k)}})
+        'schema': SCHEMA, 'county': st.county, 'titles': st.titles, 'catalog': {k: v for k, v in st.catalog.items() if v != base.get(k)}, 'checked': st.checked, 'edits': st.edits,
+        **{k: getattr(st, k) for k in ('tweaks', 'headings', 's_names', 's_extra', 'pages', 'blocks', 'marks') if getattr(st, k)}})
 
 
 def row_warnings(rows: list[CoverRow]) -> list[str]:
@@ -564,14 +630,15 @@ def _split_cover(fit: TableFit, n: int) -> tuple[list[list[int]], list[list[floa
     return pages, heights
 
 
-def _catalog_list(msp, items, x: float, y: float, h: float, room: float, ox: float, oy: float) -> float:
+def _catalog_list(msp, items, x: float, y: float, h: float, room: float, ox: float, oy: float, pitch: float = 0.0) -> float:
     """圖號、圖名兩欄；回傳最後一行下緣。"""
-    tab = max((text_w(n, h) for n, _t in items), default=0.0) + 1.5 * h
+    pitch = pitch or h * 5 / 3
+    tab = max(LIST_TAB, max((text_w(n, h) for n, _t in items), default=0.0) + 0.8 * h)
     for i, (no, name) in enumerate(items):
-        cy = y - h * (0.5 + 5 / 3 * i)
+        cy = y - h * 0.5 - pitch * i
         _put(msp, no, ox + x, oy + cy, h, layer='1', align=Al.MIDDLE_LEFT)
         _put(msp, name, ox + x + tab, oy + cy, h, layer='1', align=Al.MIDDLE_LEFT, room=room - tab)
-    return y - h * 5 / 3 * len(items)
+    return y - pitch * len(items)
 
 
 def _page_plan(st: CoverState, rows: list[CoverRow]) -> list[tuple[str, str]]:
@@ -593,6 +660,13 @@ def set_a_entries(st: CoverState, rows: list[CoverRow], text: str) -> None:
     lines += [(n, t) for n, t in _entries(st.catalog['A']) if n in PAGE_CODES and PAGE_CODES[n] not in plan.values()]
     order = lambda n: (0, int(n[2:])) if re.fullmatch(r'A-\d+', n) else (1, 0)         # noqa: E731
     st.catalog = {**st.catalog, 'A': '\n'.join(f'{n} {t}'.strip() for n, t in sorted(lines, key=lambda e: order(e[0])))}
+
+
+def std_entries(st: CoverState, key: str, rows: list[CoverRow]) -> list[tuple[str, str, bool]]:
+    """ST、T、M 類的 [(圖號, 圖名, 是否列入)]：ST 依維修工法判斷，T、M 預設全部列入，使用者勾選過的以勾選為準。"""
+    items = _entries(st.catalog[key])
+    auto = std_drawings.used(items, [list(r.works.methods) if r.works.known else None for r in rows]) if key == 'ST' else {n for n, _t in items}
+    return [(n, t, st.marks.get(n, n in auto)) for n, t in items]
 
 
 def s_entries(st: CoverState, rows: list[CoverRow]) -> list[tuple[str, str]]:
@@ -642,8 +716,8 @@ def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Pat
             known = {n for n, _t in a_items}
             at = next((i for i, (n, _t) in enumerate(a_items) if n == base), len(a_items) - 1) + 1
             a_items[at:at] = [(c, f'{name}({"二三四五六七八九十"[i]})') for i, c in enumerate(codes[:9]) if c not in known]
-        s_top = min(28.09, 39.93 - 0.65 * 5 / 3 * len(a_items) - 1.2)       # S 標題高度：A 清單較長時往下移
-        room = max(1.0, s_top - 0.95 - LIST_LOW)
+        s_top = min(LIST_Y['S'], LIST_Y['A'] - HEAD_GAP - PITCH_A * len(a_items) - 1.2)       # S 標題高度：A 清單較長時往下移
+        room = max(1.0, s_top - HEAD_GAP - LIST_LOW)
         per = max(1, int(room / (0.45 * 5 / 3)))
         n_extra = max(n_was, -(-max(0, len(s_items) - per) // more))
         if n_extra == n_was:
@@ -672,6 +746,8 @@ def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Pat
             _rect(msp, x + 0.8, y + tb, w - 1.6, h - tb - 0.8, layer=FRAME_LAYER)
         _put(msp, sheets.names[p], ox + 33.45, oy + 1.15, 0.55, layer='TXT', color=7, room=16.6)
         _put(msp, code, ox + 75.08, oy + 2.35, 0.55, layer='TXT', color=7, room=2.2)
+        if out_dir is not None and len(code) == 3:                  # 只在 DXF 內；和圖框同圖層，放進範本時一起凍結
+            _put(msp, code, ox + LABEL_POS[0], oy + LABEL_POS[1], LABEL_POS[2], layer=FRAME_LAYER)
         rec.skip(p)
 
     t, (ox, oy) = st.titles, sheets.frame_point(0)
@@ -692,24 +768,26 @@ def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Pat
 
     ox, oy = sheets.frame_point(1)
     head = lambda text, x, y, px=ox, py=oy: _put(msp, text, px + x, py + y, 0.75, layer='2', color=2, align=Al.LEFT)  # noqa: E731
-    _put(msp, st.heading('list_title'), ox + 39.1, oy + 45.41, 1.5, layer='TEXT', color=2, room=70.0)
+    _put(msp, st.heading('list_title'), ox + 39.09, oy + 49.92, 1.5, layer='TEXT', color=2, room=70.0)
     rec.item('list_title', '圖目錄標題', 1)
-    head(st.heading('A'), 13.2, 40.85)
-    _catalog_list(msp, a_items, 13.2, 39.93, 0.65, 29.5, ox, oy)
+    wide = LIST_X2 - LIST_X - 0.7
+    head(st.heading('A'), LIST_X, LIST_Y['A'])
+    _catalog_list(msp, a_items, LIST_X, LIST_Y['A'] - 0.54, LIST_H, wide, ox, oy, PITCH_A)
     rec.item('A', 'A 一般圖面清單', 1)
-    head(st.heading('S'), 13.2, s_top)
-    _catalog_list(msp, s_pages[0], 13.2, s_top - 0.95, min(0.65, max(0.45, room / max(1, len(s_pages[0])) * 3 / 5)), 29.5, ox, oy)
+    head(st.heading('S'), LIST_X, s_top)
+    _catalog_list(msp, s_pages[0], LIST_X, s_top - HEAD_GAP, min(LIST_H, max(0.45, room / max(1, len(s_pages[0])) * 3 / 5)), wide, ox, oy)
     rec.item('S', 'S 橋梁清單', 1)
-    right = [(k, at, _entries(st.catalog[k])) for k, at in (('ST', 40.87), ('T', 34.04), ('M', 28.17)) if _entries(st.catalog[k])]
-    size = 0.65                                                              # 右欄圖名較多時一起縮小字高
-    need = lambda part: sum(0.78 + size * 5 / 3 * len(items) + 1.2 for _k, _at, items in part) - 1.2       # noqa: E731
+    shown = {k: [(n, t) for n, t, on in std_entries(st, k, rows) if on] for k in STD_KEYS}
+    right = [(k, LIST_Y[k], shown[k]) for k in STD_KEYS if shown[k]]
+    size = LIST_H                                                              # 右欄圖名較多時一起縮小字高
+    need = lambda part: sum(HEAD_GAP + size * PITCH * len(items) + 1.2 for _k, _at, items in part) - 1.2       # noqa: E731
     while size > 0.4 and right and right[0][1] - need(right) < LIST_LOW:
         size = round(size - 0.01, 2)
-    y = 40.87
+    y = LIST_Y['ST']
     for i, (key, at, items) in enumerate(right):
         y = min(y, max(at, LIST_LOW + need(right[i:])))
-        head(st.heading(key), 44.5, y)
-        y = _catalog_list(msp, items, 44.5, y - 0.78, size, 28.0, ox, oy) - 1.2
+        head(st.heading(key), LIST_X2, y)
+        y = _catalog_list(msp, items, LIST_X2, y - HEAD_GAP, size, 30.0, ox, oy, size * PITCH) - 1.2
         rec.item(key, f'{key} 類清單', 1)
     for i, items in enumerate(s_pages[1:]):
         gx, gy = sheets.frame_point(1 + len(groups) + i)
@@ -733,17 +811,32 @@ def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Pat
     return doc, sheets
 
 
+def _clear_page(x: float, y: float) -> list[str]:
+    """清除範本這一頁圖框內的舊內容，以及標題欄的圖名、圖號；(x, y)＝圖框圖塊的插入點。
+
+    圖塊（公司圖框、簽名）與簽名稿圖層保留。先縮放到該頁再框選：CAD 只選得到畫面內的物件。
+    """
+    pt = lambda a, b: f'(list {x + a:.3f} {y + b:.3f})'                  # noqa: E731
+    erase = lambda box, cond: (f'(progn (setq bms_t (ssget "_C" {pt(*box[:2])} {pt(*box[2:])} (list {cond})))'       # noqa: E731
+                               ' (if bms_t (command "_.ERASE" bms_t "")) (setq bms_t nil) (princ))')
+    keep = f'(cons -4 "<NOT") (cons 0 "INSERT") (cons -4 "NOT>") (cons -4 "<NOT") (cons 8 {_lisp_str(SIGN_LAYER)}) (cons -4 "NOT>")'
+    texts = '(cons 0 "TEXT,MTEXT")'
+    return [f'(progn (command "_.ZOOM" "_W" "_NON" {pt(-1.0, -1.0)} "_NON" {pt(79.2, 55.2)}) (princ))',
+            erase((0.5, 3.9, 77.5, 53.9), keep), erase((25.0, 0.6, 41.5, 1.8), texts), erase((73.2, 1.1, 77.2, 3.4), texts)]
+
+
 def export_cover(rows: list[CoverRow], st: CoverState, out_dir: Path | str, *, frame=None) -> Path:
     """輸出 DXF 與插入腳本；回傳 DXF 路徑。"""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    doc, _sheets = draw_cover(rows, st, frame=frame, out_dir=out)
+    doc, sheets = draw_cover(rows, st, frame=frame, out_dir=out)
     path = out / DXF_NAME
     doc.saveas(str(path))
     old = f'{_wc_escape(BLOCK_BASE)}-*'
     _write_scr_text(out / SCR_NAME, [
         'FILEDIA', '0',
         f'(progn (setq bms_ss (ssget "_X" (list (cons 0 "INSERT") (cons 2 {_lisp_str(old)})))) (if bms_ss (command "_.ERASE" bms_ss "")) (setq bms_ss nil) (princ))',
+        *(t for p in range(sheets.page_count) for t in _clear_page(*sheets.frame_point(p))),
         '-INSERT', f'"{BLOCK_BASE}-{time.strftime("%Y%m%d%H%M%S")}={path}"', '0,0', '1', '1', '0',
         *_image_fix_lisp(out, BLOCK_BASE),
         '-LAYER', 'F', FRAME_LAYER, '', 'ZOOM', 'E', 'FILEDIA', '1', ''])

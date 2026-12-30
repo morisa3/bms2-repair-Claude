@@ -52,7 +52,7 @@ def test_layout_matches_company_sheet():
     # 與公司 A-0～A-6 圖檔相同的座標
     assert t['橋1'].dxf.align_point.y == pytest.approx(86.2, abs=0.05) and t['橋6'].dxf.align_point.y == pytest.approx(78.7, abs=0.05)
     assert t['橋1'].dxf.align_point.x == pytest.approx(17.44, abs=0.02)
-    assert t['橋1 修復示意圖(一)'].dxf.align_point.y < 27.2 and 'S-1a' in t and 'S-1~S-1a' not in t
+    assert t['橋1 修復示意圖(一)'].dxf.align_point.y == pytest.approx(31.72, abs=0.05) and 'S-1a' in t and 'S-1~S-1a' not in t
     xs = [round(e.dxf.start.x, 2) for e in doc.modelspace().query('LINE[layer=="0"]') if e.dxf.start.x == e.dxf.end.x]
     assert {5.34, 7.42, 26.05, 72.46} <= set(xs)
 

@@ -1,0 +1,84 @@
+"""標準圖（ST）的自動判斷：依各橋維修工法決定圖目錄要列哪些圖（零 Qt 依賴）。
+
+工法文字有寫「詳圖ST-9a」就用該圖號；沒有寫時以圖名對應工法關鍵字，因此其他縣市的圖號編排不同也適用。
+"""
+from __future__ import annotations
+
+import re
+
+_REFS = re.compile(r'(?<![A-Za-z0-9])[A-Za-z]{1,3}-\d+[A-Za-z]?(?![A-Za-z0-9])')
+_NEW_WALL = re.compile(r'(?:紐澤西|塊狀).*護欄|護欄.*(?:重作|重做|重建|新作|新設)')
+
+# (圖名, 工法)：圖名符合左邊的圖，在工法符合右邊時列入
+RULES = tuple((re.compile(a), re.compile(b, re.I)) for a, b in (
+    (r'紐澤西|塊狀護欄', r'紐澤西|塊狀護欄'),
+    (r'鋼[板鈑]護欄', r'鋼[板鈑]護欄|護欄基座'),
+    (r'三管', r'三管'),
+    (r'雙管', r'雙管'),
+    (r'植筋|編號牌', r'植筋|編號牌|(?:紐澤西|塊狀).*(?:重作|重做|重建|新作|新設)'),
+    (r'角鋼.*伸縮縫', r'角鋼.*伸縮縫'),
+    (r'齒[型形].*伸縮縫', r'齒[型形].*伸縮縫'),
+    (r'滑[板鈑].*伸縮縫', r'滑[板鈑].*伸縮縫|伸縮縫.*滑[板鈑]'),
+    (r'UHPC', r'UHPC'),
+    (r'^(?!.*(?:UHPC|未裸露|蜂窩)).*剝落', r'^(?!.*(?:UHPC|未裸露|蜂窩)).*剝落.*(?:裸露|外露)'),
+    (r'蜂窩|未裸露', r'蜂窩|未裸露'),
+    (r'裂縫', r'^(?!.*(?:小於|未達|<)).*裂縫'),
+    (r'碳纖維', r'碳纖維'),
+    (r'支承', r'支承.*(?:除[銹鏽]|油漆|塗裝|防蝕)|(?:除[銹鏽]|油漆|塗裝).*支承'),
+    (r'鋼橋.*(?:油漆|塗裝)', r'^(?!.*支承).*(?:鋼橋|鋼梁|鋼構|鋼箱).*(?:油漆|塗裝|除[銹鏽])|^(?!.*支承).*油漆.*塗裝'),
+))
+
+
+def refs(text: str) -> set[str]:
+    return {t.upper() for t in _REFS.findall(text)}
+
+
+def _single_pipe(name: str, pipes: list[str], methods: list[str]) -> bool | None:
+    """單管加高有三種底座：同一座橋有新做護欄時用新建橋面護欄，否則用既有橋護欄小底座；其他圖名回傳 None。"""
+    if '單管' not in name:
+        return None
+    pipes = [m for m in pipes if '單管' in m]
+    if not pipes:
+        return False
+    small = any('小底座' in m for m in pipes)
+    new = any('新建' in m for m in pipes) or any(_NEW_WALL.search(m) and not re.search('金屬|鋼管', _before_plus(m)) for m in methods)
+    if '既有' in name:
+        return not new
+    return new and ('小底座' in name) == small
+
+
+def _before_plus(m: str) -> str:
+    return re.split('[+＋]', m)[0]
+
+
+def used(entries: list[tuple[str, str]], bridges: list[list[str] | None]) -> set[str]:
+    """entries＝[(圖號, 圖名)]；bridges＝各橋的工法文字，None＝還沒有維修項目可判斷。回傳要列入的圖號。
+
+    沒有任何橋可判斷時全部列入；圖名不在規則內的圖（自行新增的）判斷不出來，一律列入。
+    """
+    known = [b for b in bridges if b is not None]
+    codes = {n.upper(): n for n, _t in entries}
+    if not known:
+        return set(codes.values())
+    out = set()
+    for methods in known:
+        plain = []
+        for m in methods:
+            hit = {codes[r] for r in refs(m) if r in codes}
+            out |= hit
+            if not hit:
+                plain.append(m)
+            elif '單管' in m and not any('單管' in t for n, t in entries if n in hit):       # 「紐澤西護欄重作+單管加高，詳圖ST-1」：單管仍要判斷
+                plain.append(' '.join(p for p in re.split('[+＋]', m) if '單管' in p))
+            if hit and re.search('(?:紐澤西|塊狀).*(?:重作|重做|重建|新作|新設)', m):
+                out |= {n for n, t in entries if re.search('植筋', t)}
+        for n, t in entries:
+            pipe = _single_pipe(t, plain, methods)
+            if pipe is not None:
+                if pipe:
+                    out.add(n)
+                continue
+            rule = next((b for a, b in RULES if a.search(t)), None)
+            if rule is None or any(rule.search(m) for m in plain):
+                out.add(n)
+    return out

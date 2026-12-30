@@ -19,10 +19,11 @@ from .cad.callouts import wrap_text_lines
 from .cad.constants import TEXT_STYLE
 from .cad.prims import draw_prims
 from .sheet_layout import text_w
+from .std_drawings import refs
 
 PAGES = ('general1', 'general2', 'risk1', 'risk2', 'rebar')
-# A-2 起各頁圖框圖塊的插入點，同公司 A-0～A-6 圖檔
-POSITIONS = ((0.0, -60.4), (0.0, -120.8), (88.7, -60.4), (88.7, -120.8), (88.7, -181.2))
+# A-2 起各頁圖框圖塊的插入點，同公司 115 年 A-0～A-6 圖檔（由上往下一欄）
+POSITIONS = ((0.0, -60.4), (0.0, -120.8), (0.0, -181.2), (0.0, -241.6), (0.0, -302.0))
 PITCH = 1.8                     # 說明文字行距（字高倍數）
 UP, LEFT = '↑', '←'              # 表格合併記號：與上格、左格合併
 TABLE_RIGHT = 77.0              # 表格右緣最多到這裡（圖框內框 78）
@@ -54,6 +55,7 @@ class Works:
     rebar: bool = False
     concrete: bool = False
     access: set = field(default_factory=set)
+    methods: tuple = ()             # 維修工法與工項文字，用來判斷標準圖
 
 
 _REBAR = re.compile(r'植筋|鋼筋(?:加工|組立|，|及組立|籠)|竹節鋼筋')
@@ -66,7 +68,7 @@ def detect(methods: list[str], assumed: list[str] = (), access: str = '') -> Wor
     walls = [m for m in methods if _WALL.search(m) and not re.search('金屬|鋼管|鋼鈑|鋼板', m)]
     way = f'{access} {" ".join(assumed)}'
     ways = {k for k, words in (('施工架', ('施工架',)), ('工作船', ('工作船', '膠筏')), ('高空作業車', ('高空作業車', '橋檢車', '橋梁檢測車'))) if any(w in way for w in words)}
-    return Works(bool(methods), bool(walls) or any(_REBAR.search(m) or '模板' in m for m in methods), bool(walls) or any('混凝土' in m for m in methods), ways)
+    return Works(bool(methods), bool(walls) or any(_REBAR.search(m) or '模板' in m for m in methods), bool(walls) or any('混凝土' in m for m in methods), ways, tuple(methods))
 
 
 def works_of(folder: Path) -> Works:
@@ -74,7 +76,8 @@ def works_of(folder: Path) -> Works:
     from .budget import model
     from .budget.duration import chosen_access
     b = model.load_bridge(folder)
-    methods = [a.texts()[1] for a in load_annotations(folder)] + [r.item for r in b.direct]
+    rows = [r.item + ''.join(f'，詳圖{c}' for c in sorted(refs(r.drawing))) if r.item.strip() else '' for r in b.direct]
+    methods = [a.texts()[1] for a in load_annotations(folder)] + rows
     return detect(methods, [r.item for r in b.assumed], chosen_access(b))
 
 

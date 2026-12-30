@@ -86,7 +86,7 @@ class CoverSheetDialog(QDialog):
             self.title_edits[key] = e
             lf.addRow(f'{label}：', e)
         rl = QVBoxLayout(right)
-        rl.addWidget(QLabel('每行一張圖：圖號、空白、圖名。S 類依左頁橋梁與頁數逐張列出，圖名可在預覽圖上連點兩下修改；清空的分類不列入目錄。'))
+        rl.addWidget(QLabel('每行一張圖：圖號、空白、圖名。ST、T、M 要不要列入目錄，在預覽左側勾選。S 類依左頁橋梁與頁數逐張列出，圖名可在預覽圖上連點兩下修改；清空的分類不列入目錄。'))
         self.catalog_edits, self._shown_a, self._a_rows = {}, self._a_text(), self.chosen()
         for key, rows in (('A', 7), ('ST', 4), ('T', 3), ('M', 6)):
             rl.addWidget(QLabel(self.state.heading(key)))

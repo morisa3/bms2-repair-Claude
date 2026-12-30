@@ -242,7 +242,7 @@ def test_cover_tweaks_move_only_that_item(tmp_path):
     assert b[name].dxf.height == pytest.approx(a[name].dxf.height * 1.5)
     assert b['橋1'].dxf.align_point.y - a['橋1'].dxf.align_point.y == pytest.approx(1.0) and b[st.titles['date']].dxf.align_point == a[st.titles['date']].dxf.align_point
     box = {i.key: i.box for i in moved.items}['table']
-    lines = [q for e in doc.modelspace().query('LINE') for q in (e.dxf.start, e.dxf.end)]
+    lines = [q for e in doc.modelspace().query('LINE') if e.dxf.start.y > 60 for q in (e.dxf.start, e.dxf.end)]
     assert box[0] <= min(q.x for q in lines) + 1e-6 and box[3] >= max(q.y for q in lines) - 1e-6
     # 存檔、讀回與匯出一致；壞掉的內容略過
     f = cs.save_state(tmp_path, st, rows)

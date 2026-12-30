@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from bridgefill.ui import theme
 from ..core import cover_sheet as cs, general_sheets as gs
 from .cad_preview_render import PageScene, build_page_scene
+from .county_button import CountyButton
 from .info_bar import BarSpin, InfoBar
 from .title_frame_button import FrameButton
 from .zoom_area import ZoomArea
@@ -25,7 +26,7 @@ from .zoom_area import ZoomArea
 INNER = 0.8                 # 圖框內框距圖紙邊緣（m）
 MAX_UNDO = 50
 PAGE_ROLE = Qt.ItemDataRole.UserRole
-CONTENT = ('titles', 'catalog', 'tweaks', 'headings', 's_names', 's_extra', 'pages', 'blocks')      # 可復原的設定
+CONTENT = ('titles', 'catalog', 'tweaks', 'headings', 's_names', 's_extra', 'pages', 'blocks', 'marks', 'county')      # 可復原的設定
 
 
 @dataclass
@@ -198,7 +199,7 @@ class CoverCanvas(QWidget):
 
 
 class CoverComposer(QWidget):
-    """左側：匯出、圖頁清單、列入的橋；右側：實圖與選取物件的位置、比例。"""
+    """左側：匯出、圖頁清單、標準圖、列入的橋；右側：實圖與選取物件的位置、比例。"""
 
     export_requested = Signal()
 
@@ -237,9 +238,11 @@ class CoverComposer(QWidget):
         self.reload_btn.clicked.connect(self.reload)
         self.frame_btn = FrameButton(lambda: self.data.state_dir if self.data is not None else None)
         self.frame_btn.changed.connect(self.reload)
+        self.county_btn = CountyButton(self)
+        self.county_btn.picked.connect(self.use_county)
         self.reset_btn = QPushButton('↺ 恢復預設排版')
         self.reset_btn.setToolTip('全部物件回到預設的位置與大小（可用 ↶ 復原）')
-        self.reset_btn.clicked.connect(lambda: self._change({}))
+        self.reset_btn.clicked.connect(lambda: self._change(self._base().tweaks))
         self.undo_btn, self.redo_btn = QPushButton('↶'), QPushButton('↷')
         for b, tip, keys, fn in ((self.undo_btn, '復原上一步微調或內容修改（Ctrl+Z）', ('Ctrl+Z',), self.undo),
                                  (self.redo_btn, '重做（Ctrl+Y）', ('Ctrl+Y', 'Ctrl+Shift+Z'), self.redo)):
@@ -249,7 +252,7 @@ class CoverComposer(QWidget):
             for key in keys:
                 QShortcut(QKeySequence(key), self, fn, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.zoom_out_btn, self.zoom_lbl, self.zoom_in_btn = QPushButton('－'), QPushButton('100%'), QPushButton('＋')
-        bar.add(self.edit_btn, self.frame_btn, self.reload_btn, self.reset_btn, self.undo_btn, self.redo_btn, self.zoom_out_btn, self.zoom_lbl, self.zoom_in_btn)
+        bar.add(self.edit_btn, self.county_btn, self.frame_btn, self.reload_btn, self.reset_btn, self.undo_btn, self.redo_btn, self.zoom_out_btn, self.zoom_lbl, self.zoom_in_btn)
         return bar
 
     def _build_steps(self) -> QWidget:
@@ -274,8 +277,8 @@ class CoverComposer(QWidget):
 
         head('① 出圖數量（圖頁）')
         self.page_list = QListWidget()
-        self.page_list.setMinimumHeight(150)
-        self.page_list.setMaximumHeight(200)
+        self.page_list.setMinimumHeight(110)
+        self.page_list.setMaximumHeight(170)
         self.page_list.currentRowChanged.connect(self._on_page)
         self.page_list.itemChanged.connect(self._on_page_ticked)
         lay.addWidget(self.page_list)
@@ -283,11 +286,21 @@ class CoverComposer(QWidget):
         self.auto_btn.setToolTip('有護欄重作、植筋、鋼筋加工等工項才附「鋼筋彎曲埋入及搭接長度表」')
         self.auto_btn.clicked.connect(lambda: self._commit(pages={}))
         lay.addWidget(self.auto_btn)
-        self.bridge_head = head('② 列入的橋梁')
+        head('② 圖目錄列入的標準圖')
+        self.std_list = QListWidget()
+        self.std_list.setToolTip('ST 圖依各橋圖面標註與預算工項的維修工法自動勾選，T、M 圖預設全部列入；都可自行勾選或取消')
+        self.std_list.itemChanged.connect(self._on_std_ticked)
+        self.std_list.itemDoubleClicked.connect(lambda it: self.edit_item(it.data(PAGE_ROLE)[0]))
+        lay.addWidget(self.std_list, 3)
+        self.std_auto_btn = QPushButton('↺ 標準圖恢復自動判斷')
+        self.std_auto_btn.setToolTip('取消自己的勾選：ST 圖依維修工法、T 與 M 圖全部列入')
+        self.std_auto_btn.clicked.connect(lambda: self._commit(marks={}))
+        lay.addWidget(self.std_auto_btn)
+        self.bridge_head = head('③ 列入的橋梁')
         self.bridge_list = QListWidget()
         self.bridge_list.itemChanged.connect(self._on_bridge_ticked)
         self.bridge_list.itemDoubleClicked.connect(lambda _i: self.edit_content())
-        lay.addWidget(self.bridge_list, 1)
+        lay.addWidget(self.bridge_list, 2)
         self.warn_lbl = QLabel()
         self.warn_lbl.setWordWrap(True)
         self.warn_lbl.setStyleSheet('color:#b45309; border:none; background:transparent;')
@@ -364,13 +377,15 @@ class CoverComposer(QWidget):
         self._timer.stop()
         rows = self.chosen()
         self._doc = self._sheets = None
-        self.bridge_head.setText(f'② 列入的橋梁（{len(rows)} 座）')
+        self.bridge_head.setText(f'③ 列入的橋梁（{len(rows)} 座）')
         if rows:
             self._doc, self._sheets = cs.draw_cover(rows, self.data.state, frame=self.data.frame)
         notes = cs.row_warnings(rows) + (self._sheets.notes if self._sheets is not None else [])
         self.warn_lbl.setText('\n'.join(f'⚠ {t}' for t in notes))
         self.warn_lbl.setVisible(bool(notes))
         self._fill_pages(rows)
+        self._fill_std(rows)
+        self.county_btn.sync()
         self._show_page()
 
     def _fill_pages(self, rows: list[cs.CoverRow]):
@@ -396,6 +411,65 @@ class CoverComposer(QWidget):
             self.page_list.addItem(it)
         self.page_list.setCurrentRow(min(cur, self.page_list.count() - 1))
         self._syncing = False
+
+    def _fill_std(self, rows: list[cs.CoverRow]):
+        """標準圖清單：分類一列（可整類勾選），下面逐張列出。"""
+        at = self.std_list.verticalScrollBar().value()
+        self._syncing = True
+        self.std_list.clear()
+        self.std_auto_btn.setVisible(self.data is not None and bool(self.data.state.marks))
+        for key in cs.STD_KEYS if self.data is not None and rows else ():
+            items = cs.std_entries(self.data.state, key, rows)
+            if not items:
+                continue
+            n = sum(on for _n, _t, on in items)
+            state = Qt.CheckState.Checked if n == len(items) else Qt.CheckState.Unchecked if not n else Qt.CheckState.PartiallyChecked
+            for code, text, check in (('', f'{self.data.state.heading(key)}（{n}/{len(items)}）', state),
+                                      *((c, f'{c}　{t}', Qt.CheckState.Checked if on else Qt.CheckState.Unchecked) for c, t, on in items)):
+                it = QListWidgetItem(text)
+                it.setData(PAGE_ROLE, (key, code))
+                it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+                it.setCheckState(check)
+                if not code:
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                elif code in self.data.state.marks:
+                    it.setToolTip('自行勾選')
+                self.std_list.addItem(it)
+        self._syncing = False
+        self.std_list.verticalScrollBar().setValue(at)
+
+    def _on_std_ticked(self, it: QListWidgetItem):
+        if self._syncing:
+            return
+        (key, code), on = it.data(PAGE_ROLE), it.checkState() == Qt.CheckState.Checked
+        codes = [code] if code else [n for n, _t, _on in cs.std_entries(self.data.state, key, self.chosen())]
+        QTimer.singleShot(0, lambda: self._commit(marks={**self.data.state.marks, **dict.fromkeys(codes, on)}))
+
+    # ------------------------------------------------------------ 縣市範本
+    def _base(self) -> cs.CoverState:
+        """目前縣市範本的內容，「恢復預設」以此為準。"""
+        return cs.county_state(self.data.state.county)
+
+    def use_county(self, name: str):
+        if self.data is None:
+            return
+        st, base = self.data.state, self._base()
+        changed = any(getattr(st, k) != getattr(base, k) for k in ('catalog', 'headings', 'tweaks', 'pages', 'blocks'))
+        if changed and QMessageBox.question(self, '切換縣市', f'改用「{name}」的範本，會取代這張工作表改過的目錄、說明文字與排版（可用 ↶ 復原）。要切換嗎？') != QMessageBox.StandardButton.Yes:
+            return
+        new = cs.use_county(st, name)
+        try:
+            self.county_btn.apply_frame(name, self.data.state_dir)
+        except OSError as err:
+            QMessageBox.warning(self, '無法套用圖框', str(err))
+        self._commit(**{k: getattr(new, k) for k in CONTENT})
+        self.reload()
+
+    def set_county_name(self, name: str):
+        """只換範本名稱，內容不變（存成範本後）。"""
+        self._commit(county=name)
 
     def sheet_count(self) -> int:
         return self._sheets.page_count if self._sheets is not None else 0
@@ -454,7 +528,7 @@ class CoverComposer(QWidget):
             sp.setValue(v)
             sp.setEnabled(it is not None)
         self._syncing = False
-        self.item_reset_btn.setEnabled(it is not None and it.key in self.data.state.tweaks)
+        self.item_reset_btn.setEnabled(it is not None and self.data.state.tweaks.get(it.key) != self._base().tweaks.get(it.key))
         self.status.label.setText(f'已選取：{it.label}' if it is not None else f'輸出位置：{self.data.out_dir}' if self.data is not None else '')
         self.status.label.setToolTip(str(self.data.out_dir) if self.data is not None else '')
         self._sync_buttons()
@@ -462,7 +536,7 @@ class CoverComposer(QWidget):
     def _sync_buttons(self):
         self.undo_btn.setEnabled(bool(self._undo))
         self.redo_btn.setEnabled(bool(self._redo))
-        self.reset_btn.setEnabled(self.data is not None and bool(self.data.state.tweaks))
+        self.reset_btn.setEnabled(self.data is not None and self.data.state.tweaks != self._base().tweaks)
         self.edit_btn.setEnabled(self.data is not None)
         self.export_btn.setEnabled(bool(self.chosen()))
 
@@ -507,7 +581,8 @@ class CoverComposer(QWidget):
 
     def reset_item(self, key: str):
         if key and self.data is not None:
-            self._change({k: v for k, v in self.data.state.tweaks.items() if k != key})
+            mine = self._base().tweaks
+            self._change({**{k: v for k, v in self.data.state.tweaks.items() if k != key}, **({key: mine[key]} if key in mine else {})})
 
     def undo(self):
         if self._undo:
@@ -541,17 +616,18 @@ class CoverComposer(QWidget):
             label = next((i.label for i in self._sheets.items if i.key == key), key)
             return TextDialog(f'編輯{label}', [(key, f'{label}：', st.titles[key], self.data.default_titles.get(key, st.titles[key]), False)], parent=win)
         if key == 'list_title':
-            return TextDialog('編輯圖目錄標題', [('head', '標題：', st.heading(key), cs.LIST_TITLE, False)], parent=win)
+            return TextDialog('編輯圖目錄標題', [('head', '標題：', st.heading(key), self._base().heading(key), False)], parent=win)
         key = self._list_key(key)
         if key in cs.HEADINGS:
             join = lambda items: '\n'.join(f'{n} {t}'.strip() for n, t in items)         # noqa: E731
-            base = cs.CoverState(pages=st.pages)
+            base = self._base()
+            base.pages = st.pages
             text, default = ((join(cs.a_entries(st, rows)), join(cs.a_entries(base, rows))) if key == 'A' else
                              (join(cs.s_entries(st, rows)), join(cs.s_entries(base, rows))) if key == 'S' else (st.catalog[key], base.catalog[key]))
             tip = '每行一張圖：圖號、空白、圖名。' + ('A-2 以後的圖名同時是該圖頁標題欄的圖名。' if key == 'A' else '沒有改過的橋會隨橋名與頁數自動更新。' if key == 'S' else '')
-            return TextDialog(f'編輯 {key} 類目錄', [('head', '分類標題：', st.heading(key), cs.HEADINGS[key], False), ('text', '圖號與圖名：', text, default, True)], tip, win)
+            return TextDialog(f'編輯 {key} 類目錄', [('head', '分類標題：', st.heading(key), base.heading(key), False), ('text', '圖號與圖名：', text, default, True)], tip, win)
         pid, _s, name = key.partition('/')
-        block, base = st.block(pid, name, rows), cs.CoverState().block(pid, name, rows)
+        block, base = st.block(pid, name, rows), self._base().block(pid, name, rows)
         if block['type'] == 'table':
             return TableDialog(block, base, gs.specs()[pid].get('library'), win)
         if block['type'] == 'figure':
@@ -603,12 +679,13 @@ class CoverComposer(QWidget):
         """恢復這一項的預設內容（可復原）。"""
         st = self.data.state
         if '/' in key:
-            self._commit(blocks={k: v for k, v in st.blocks.items() if k != key})
+            mine = self._base().blocks
+            self._commit(blocks={**{k: v for k, v in st.blocks.items() if k != key}, **({key: mine[key]} if key in mine else {})})
         elif key in st.titles:
             self._commit(titles={**st.titles, key: self.data.default_titles.get(key, st.titles[key])})
         else:
-            key, base = self._list_key(key), cs.CoverState()
-            change = {'headings': {k: v for k, v in st.headings.items() if k != key}}
+            key, base = self._list_key(key), self._base()
+            change = {'headings': {**{k: v for k, v in st.headings.items() if k != key}, **({key: base.headings[key]} if key in base.headings else {})}}
             if key == 'S':
                 change |= {'s_names': {}, 's_extra': ''}
             elif key in st.catalog:

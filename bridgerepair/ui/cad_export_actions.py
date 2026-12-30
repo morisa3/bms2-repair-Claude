@@ -387,7 +387,7 @@ class CadExportActionsMixin:
     # ------------------------------------------------------------ 封面與圖目錄
     def cover_source(self):
         """「封面與目錄排版預覽」的內容：目前工作表的橋梁、已存的設定與輸出位置；沒有已建檔的橋時為 None。"""
-        from ..core import cover_sheet as cs, title_frame
+        from ..core import counties, cover_sheet as cs, title_frame
         from .cover_composer import CoverSource
         panel = self.overview_panel
         found = [(b, self.folder_of(b)) for b in panel.sheet_bridges()]
@@ -397,11 +397,12 @@ class CadExportActionsMixin:
         sheet_dir = first[1].parent
         year = re.match(r'\s*(\d{3})年', first[0].book)
         rows = [cs.build_row(b, f) for b, f in found]
-        titles = cs.default_titles(agency=next((p.name for p in first[1].parents if p.name.endswith('政府')), ''), year=year[1] if year else '')
+        agency = next((p.name for p in first[1].parents if p.name.endswith('政府')), '')
+        titles = cs.default_titles(agency=agency, year=year[1] if year else '')
         plain, frame = titles['project'], title_frame.active(sheet_dir)
         if frame is not None and frame.frame.project:                       # 工程名稱以圖框標題欄為準
             titles['project'] = frame.frame.project
-        state = cs.load_state(sheet_dir, titles)
+        state = cs.load_state(sheet_dir, titles, counties.guess(agency))
         if state.titles['project'] == plain:                                # 以前存下的自動名稱，不是使用者改的
             state.titles['project'] = titles['project']
         cs.apply_state(rows, state)
