@@ -374,7 +374,17 @@ def match_item(contract: Contract, method: str) -> Item | None:
     if (hit := contract.find(k)) is not None:
         return hit
     found = [i for i in contract.items if len(n := key(i.name)) >= 6 and (n.startswith(k) or k.startswith(n))]
-    return max(found, key=lambda i: min(len(key(i.name)), len(k)), default=None)
+    if found:
+        return max(found, key=lambda i: min(len(key(i.name)), len(k)))
+    from .barrier import kind_of
+    return _pipe_item(contract, method) if '加高' in k and not kind_of(method) else None
+
+
+def _pipe_item(contract: Contract, method: str) -> Item | None:
+    """護欄加高鋼管的契約工項（金屬橋欄杆，鋼管(單管)…）。"""
+    from .barrier import pipe_of
+    pipe = pipe_of(method)
+    return next((i for i in contract.items if pipe and i.name.startswith('金屬橋欄杆') and pipe in i.name), None)
 
 
 def _annotation_exprs(anns: list, unit: str) -> str:
@@ -443,7 +453,8 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
     紐澤西護欄重作以長度計時，第一列寫工法與長度（不計價），下方依 ST-1 數量表列出工項。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
-    from ..qty_table import REF, clean_method_label, split_methods
+    from ..qty_table import clean_method_label, split_methods
+    from ..std_numbers import ref_codes
     from . import barrier, components
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
     number = lambda a: re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I) or a.id  # noqa: E731
@@ -461,13 +472,13 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
         found, method = [a for a, _m in hits], hits[0][1]
         item = match_item(contract, method)
         expr = _annotation_exprs(found, unit) if item is None or unit == item.unit.upper() else ''
-        refs = dict.fromkeys(m[1] for _a, t in hits if (m := re.search(REF, t)))
+        refs = dict.fromkeys(c for _a, t in hits for c in ref_codes(t))
         r = Row(item.name if item is not None else clean_method_label(method), expr, _no_text(number(a) for a in found), components.label([p for a in found for p in components.places(a)]),
                 '、'.join(dict.fromkeys(re.sub(r'\s+', '', a.texts()[0]) for a in found)), '、'.join(refs))
         if barrier.kind_of(method) and unit == 'M':
             rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration, title=re.sub(r'(?i)tpye', 'Type', clean_method_label(method)))
-            if (extra := next((i for i in contract.items if (n := re.search(r'鋼管\((單管|雙管|三管)', method)) and i.name.startswith('金屬橋欄杆') and n[1] in i.name), None)) is not None:
-                rows.append(Row(extra.name, expr))
+            if (extra := _pipe_item(contract, method)) is not None:
+                rows.append(Row(extra.name, expr, drawing='、'.join(c for c in refs if c != barrier.DRAWING)))
             above = None
         else:
             rows.append(replace(r, no='', component='', deterioration='') if found == above else r)

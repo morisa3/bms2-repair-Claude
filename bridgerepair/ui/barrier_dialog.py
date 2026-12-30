@@ -26,7 +26,7 @@ class BarrierDialog(QDialog):
         self.env_box.setToolTip('海洋鹽害：距海岸線 1 公里以內、濱海公路或指定的沿海區段，加計熱浸鍍鋅並改用 280kgf/cm²、第2型水泥')
         self.length, self.no = QLineEdit(), QLineEdit()
         self.length.setPlaceholderText('例如 14.4，或兩側 7.2*2')
-        self.component, self.det = QLineEdit('橋護欄'), QLineEdit('護欄高度不足')
+        self.component, self.det = QLineEdit('橋護欄'), QLineEdit('橋護欄高度不足')
         self.drain = QCheckBox('另計不銹鋼排水孔（每 4 m 一處）')
         for label, w in (('型式', self.kind_box), ('環境', self.env_box), ('護欄長度(m)', self.length), ('編號', self.no), ('構件', self.component), ('劣化說明', self.det)):
             form.addRow(f'{label}：', w)

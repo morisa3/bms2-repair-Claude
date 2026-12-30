@@ -146,3 +146,17 @@ def test_renumbered_drawing_needs_export_again(tmp_path):
     _bridge(sheet, '02.乙橋', WALL)
     sn.touch()
     assert dxf_status.STD_PART in dxf_status.check(a).reason and dxf_status.check(c) is None      # 沒有引用圖號的橋不受影響
+
+
+def test_rail_raising_options_reach_the_budget(tmp_path):
+    from bridgerepair.core import annotations as an, qty_table
+    from bridgerepair.core.budget.contract import Contract, Item
+    assert (an.default_deterioration(an.REPAIR_TYPE_OTHER), an.default_method(an.REPAIR_TYPE_OTHER)) == ('橋護欄高度不足', '既有橋護欄鋼管加高，詳圖ST-5c')
+    assert an.unit_of(an.REPAIR_TYPE_OTHER) == 'm'
+    c = Contract('t', 'X', groups=[['一', '工程']], items=[Item('壹.一.1', '金屬橋欄杆，鋼管(雙管)', 'M', 1, '一'), Item('壹.一.2', '金屬橋欄杆，鋼管(單管)', 'M', 1, '一')])
+    options = an.method_options(an.REPAIR_TYPE_OTHER)[:4]
+    assert all(len(qty_table.split_methods(t, [i.name for i in c.items])) == 1 for t in options)
+    for t, want in zip(options, ('ST-5c', 'ST-5b', 'ST-5a', '')):
+        rows = m.rows_from_annotations([DefectAnnotation(id='1', view='plan', width=.5, height=12, repair_type=an.REPAIR_TYPE_OTHER, method=t, unit='m')], c)
+        assert rows[-1].item == f'金屬橋欄杆，鋼管({"單管" if want else "雙管"})' and rows[-1].expr == '12' and rows[-1].drawing == want
+        assert (rows[0].drawing == 'ST-1') == ('重作' in t)

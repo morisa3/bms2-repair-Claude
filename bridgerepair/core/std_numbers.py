@@ -19,6 +19,11 @@ _REF = re.compile(rf'([，,]?[ \t]*)(詳(?:見|如)?圖?\s*)({_CODE}(?:\s*[、,�
 CHECK_SECONDS = 1.0                     # 檔案有沒有變更，最多每秒檢查一次
 
 
+def ref_codes(text: str) -> list[str]:
+    """「詳圖ST-1、ST-5b」內的圖號。"""
+    return [c for m in _REF.finditer(text) for c in _ONE.findall(m[3])]
+
+
 @dataclass(frozen=True)
 class Numbers:
     codes: dict = field(default_factory=dict)           # {原圖號: 圖目錄的圖號}；空白＝沒有列入
@@ -50,7 +55,7 @@ class Numbers:
 
     def missing(self, methods) -> list[str]:
         """工法有引用、圖目錄卻沒有列入的原圖號。"""
-        return list(dict.fromkeys(_plain(c.upper()) for t in methods for m in _REF.finditer(t) for c in _ONE.findall(m[3]) if not self.of(c)))
+        return list(dict.fromkeys(_plain(c.upper()) for t in methods for c in ref_codes(t) if not self.of(c)))
 
 
 def _plain(code: str) -> str:

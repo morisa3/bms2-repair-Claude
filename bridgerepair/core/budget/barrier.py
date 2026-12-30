@@ -60,6 +60,13 @@ def rows(contract: Contract, kind: str, env: str, length, *, no='', component=''
     return out
 
 
+def pipe_of(method: str) -> str:
+    """工法是否為護欄上方加高鋼管；是的話回傳單管、雙管或三管（只寫「鋼管加高」為單管）。"""
+    if m := re.search(r'(單|雙|三)管', method):
+        return m[0]
+    return '單管' if re.search(r'鋼管[^，,+＋]*加高', method) else ''
+
+
 def kind_of(method: str) -> str:
     """維修工法文字是否為紐澤西護欄重作；是的話回傳型式（沒寫型式為 TYPE-A）。"""
     s = re.sub('T(?:YPE|PYE|YEP)', 'TYPE', name_key(method).upper())            # 常見的拼字錯誤 Tpye 也認得
