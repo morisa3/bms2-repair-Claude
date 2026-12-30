@@ -259,6 +259,7 @@ class AnnotationNoteDialog(QDialog):
         form.addRow('維修位置', self._with_break_btn(self.loc_edit))
         self.det_edit = _BreakableTextEdit(ann.deterioration, height=40)
         self.meth_edit = _BreakableTextEdit(ann.method, height=62)
+        self.meth_edit.setToolTip('「詳圖ST-x」填標準圖的原圖號；輸出時自動換成圖目錄（A-1）重編後的圖號，實際文字見下方預覽')
         self.meth_preset_box = self._elastic_combo()
         self.meth_preset_box.setToolTip('快速套用此工項的預設維修工法，套用後仍可於上方輸入框自由修改或按 Enter 斷句')
         self.meth_preset_box.activated.connect(self._apply_method_preset)

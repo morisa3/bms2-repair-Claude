@@ -2032,6 +2032,8 @@ def save_annotations(
     fd = normalize_flow_direction(flow_direction)
     fd_up = normalize_flow_direction(flow_direction_upper) if flow_direction_upper is not None else fd
     fd_lo = normalize_flow_direction(flow_direction_lower) if flow_direction_lower is not None else fd
+    from . import std_numbers
+    std_numbers.touch()
     payload = {
         'schema': 'bridgerepair.annotations/1',
         'summary': summarize_annotations(items),

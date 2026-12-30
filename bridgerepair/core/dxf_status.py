@@ -17,6 +17,7 @@ from .workspace import CAD_FILE, META, REPAIR_EXPORT_SUBDIR, REPAIR_FOLDER_KEY
 
 STATE_FILE = 'export_state.json'
 LIST_PART = '維修一覽表'
+STD_PART = '標準圖圖號'
 _ZOOM_KINDS = (BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, BLOCK_SECTION, *PIER_KINDS)
 
 # 各種圖面的畫法版本：改了某種圖面的 DXF 畫法、舊圖應重新匯出時加 1（未列者為 1）
@@ -75,11 +76,15 @@ def drawing_parts(folder: Path) -> dict[str, str]:
     """影響圖面的存檔內容摘要；沒有資料的部分為空字串。"""
     base = Path(folder) / BASIC
     dims = _read(base / CAD_FILE).get('dimensions') or {}
+    from .annotations import load_annotations
     from .budget.drawing import table_for_folder
+    from .std_numbers import of_sheet
+    num, methods = of_sheet(Path(folder).parent), [f'{a.texts()[1]}\n{a.note}' for a in load_annotations(folder)]
     table = table_for_folder(folder, '')
     return {'標註': annotation_digest(_read(base / ANNOTATIONS_FILE)),
             '出圖排版': layout_digest(_read(base / SHEET_LAYOUT_FILE)),
             '橋梁尺寸': _digest({k: v for k, v in dims.items() if v not in ('', None)}),
+            STD_PART: _digest(sorted({f'{t}→{new}' for t in methods if (new := num.text(t)) != t})),
             LIST_PART: table.digest() if table is not None else ''}
 
 
@@ -156,9 +161,11 @@ def check(folder: Path | None) -> DxfStatus | None:
         return _check_legacy(Path(folder))
     now = drawing_parts(folder)
     parts = state.get('parts') or {}
-    changed = [k for k, v in parts.items() if v and k != LIST_PART and now.get(k) != v]
+    changed = [k for k, v in parts.items() if v and k not in (LIST_PART, STD_PART) and now.get(k) != v]
     if parts.get(LIST_PART, '') != now[LIST_PART]:                  # 匯出後才新增或改成不附，也要重新匯出
         changed.append(LIST_PART)
+    if parts.get(STD_PART, '') != now[STD_PART]:                    # 圖目錄重編後，圖面上的「詳圖ST-x」也要跟著改
+        changed.append(STD_PART)
     # 資料夾連不到（網路磁碟離線、換電腦）時不判斷照片
     if any(Path(p).parent.is_dir() and _size(Path(p)) != size for p, size in (state.get('images') or {}).items()):
         changed.append('照片或位置圖')

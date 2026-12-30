@@ -36,7 +36,7 @@ from ..annotations import (
     normalize_repair_type,
     sync_detail_wrap_heights_cm,
 )
-from .. import cad_photos, title_frame
+from .. import cad_photos, std_numbers, title_frame
 from ..leader_layout import AUTO_SIDE, anchor_frac, is_horizontal, line_value, oriented, trunk_x
 from ..abutment import abutment_anti_fall, abutment_side_af_rect, abutment_view_break, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout, note_with_sizes
@@ -1354,14 +1354,15 @@ def _build_dxf_document(
     stamp: str = 'preview',
 ):
     """建立完整 1:1 向量工程圖 DXF 文件（img_dir=None 時純記憶體預覽、不寫磁碟副本）。"""
-    return _SheetBuilder(
-        data, bridge_name, excel_values,
-        scale=scale, annotations=annotations, flow_direction=flow_direction,
-        flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-        flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
-        include_location=include_location, include_photos=include_photos,
-        layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,
-    ).build()
+    with std_numbers.sheet_of(getattr(data, 'folder', None)):
+        return _SheetBuilder(
+            data, bridge_name, excel_values,
+            scale=scale, annotations=annotations, flow_direction=flow_direction,
+            flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
+            flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
+            include_location=include_location, include_photos=include_photos,
+            layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,
+        ).build()
 
 
 def build_preview_dxf_doc(

@@ -277,6 +277,8 @@ def load_bridge(folder: Path | str) -> BridgeBudget:
 
 
 def save_bridge(folder: Path | str, budget: BridgeBudget) -> Path:
+    from .. import std_numbers
+    std_numbers.touch()
     return atomic_write_json(Path(folder) / BASIC / BRIDGE_FILE, {'schema': 'bridgerepair.budget-bridge/1', **budget.to_dict()})
 
 

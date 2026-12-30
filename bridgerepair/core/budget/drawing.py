@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ezdxf.enums import TextEntityAlignment as Al
 
+from .. import std_numbers
 from ..cad.constants import FRAME_LAYER, SHEET_NO_POS, TITLE_POS
 from ..cad.primitives import LIST_KIND, _add_text, _rect, _wrap_cjk_text, page_title
 from ..sheet_layout import SheetLayoutPlan, page_code, text_w
@@ -50,8 +51,9 @@ def _qty(v: float | None) -> str:
     return f'{v:,.1f}' if abs(v * 10 - round(v * 10)) < 1e-6 else f'{v:,.2f}'
 
 
-def list_table(name: str, b: BridgeBudget, project: Project, folder: str = '') -> ListTable:
-    """folder＝橋梁資料夾名稱，用來判斷職業安全衛生器材是否附在這座橋。"""
+def list_table(name: str, b: BridgeBudget, project: Project, folder: str = '', numbers: std_numbers.Numbers | None = None) -> ListTable:
+    """folder＝橋梁資料夾名稱，用來判斷職業安全衛生器材是否附在這座橋；numbers＝標準圖圖號對照（預設為目前工作表）。"""
+    num = numbers or std_numbers.current()
     c = project.contract
     note = (b.note or project.note).replace('{工期}', f'{b.days:g}' if b.days else '　')
     clear = b.clearance if not b.clearance or re.search('[mM公]', b.clearance) else f'{b.clearance}m'
@@ -64,7 +66,7 @@ def list_table(name: str, b: BridgeBudget, project: Project, folder: str = '') -
     for title, rows, kind in (('一、維修工項', b.direct, 'item'), ('二、假設工程', b.assumed, 'assumed')):
         t.lines.append(Line('section', [title]))
         for x in (r for r in rows if not r.empty):
-            t.lines.append(Line(kind, [x.no, x.component, x.deterioration, x.item, x.drawing, *tail(x)]))
+            t.lines.append(Line(kind, [x.no, x.component, x.deterioration, x.item, num.column(x.drawing), *tail(x)]))
         sums.append(sum(row_amount(r, b.days, c) for r in rows))
         t.lines.append(Line('subtotal', ['小計', f'{sums[-1]:,}', '元']))
     t.lines.append(Line('total', ['一+二項 合計', f'{sum(sums):,}', '元']))
@@ -86,11 +88,11 @@ def table_for_folder(folder: Path | str | None, name: str) -> ListTable | None:
         project = load_project(Path(folder).parent) if b.in_drawing and not b.empty else None
     except (OSError, ValueError, TypeError, KeyError):
         return None
-    return attached_table(name, b, project, Path(folder).name) if project is not None else None
+    return attached_table(name, b, project, Path(folder).name, std_numbers.of_sheet(Path(folder).parent)) if project is not None else None
 
 
-def attached_table(name: str, b: BridgeBudget, project: Project, folder: str = '') -> ListTable | None:
-    return None if b.empty or not b.in_drawing or not project.contract.items else list_table(name, b, project, folder)
+def attached_table(name: str, b: BridgeBudget, project: Project, folder: str = '', numbers: std_numbers.Numbers | None = None) -> ListTable | None:
+    return None if b.empty or not b.in_drawing or not project.contract.items else list_table(name, b, project, folder, numbers)
 
 
 # ------------------------------------------------------------ 繪圖

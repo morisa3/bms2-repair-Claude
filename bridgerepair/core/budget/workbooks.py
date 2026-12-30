@@ -1,12 +1,15 @@
 """產生派工預算書與假設工程（維修一覽表）Excel；版面與公式依北港四派檔案，工項與單價取自契約。"""
 from __future__ import annotations
 
+import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from ..std_numbers import Numbers
 from .contract import round_half
 from .model import DAYS, FIRST, SAFETY, BridgeBudget, Project, Row, common_assumed, compute, evaluate, expr_text, normal_expr, row_amount
 from .xlsx_tools import BUDGET_BASE, GRID, LIST_BASE, NONE, NUM, NUM1, Book, border, chinese_amount
@@ -302,11 +305,14 @@ def _budget_total(book: Book, ws, p: Project, t, bridges, detail: str, sum_row: 
 
 
 # ------------------------------------------------------------ 假設工程（維修一覽表）
+_STD_TAG = '標準圖圖號 '
 HEADS = ('編號', '構件', '劣化說明', '維修工法', '標準圖', '單位', '數量', '單價', '總計', '備註')
 
 
-def export_lists(path: Path | str, project: Project, bridges: list[tuple[str, BridgeBudget]], blank_sheets: int = 0) -> Path:
-    """每橋一張維修一覽表；單位、單價與契約項次由「合約項目與金額」帶出。blank_sheets＝另外預留幾張空白板型。"""
+def export_lists(path: Path | str, project: Project, bridges: list[tuple[str, BridgeBudget]], blank_sheets: int = 0, numbers: Numbers | None = None) -> Path:
+    """每橋一張維修一覽表；單位、單價與契約項次由「合約項目與金額」帶出。blank_sheets＝另外預留幾張空白板型。
+
+    numbers＝標準圖圖號對照；一併記在檔案屬性，讀回時換回原圖號。"""
     c = project.contract
     if not c.items:
         raise ValueError('尚未匯入契約')
@@ -317,11 +323,15 @@ def export_lists(path: Path | str, project: Project, bridges: list[tuple[str, Br
     sums = []
     for name, b, blank in blocks:
         ws = book.sheet(_sheet_title(name, used))
+        if numbers is not None:
+            b = replace(b, direct=[replace(r, drawing=numbers.column(r.drawing)) for r in b.direct])
         sums.append((name, b, ws.title, *_list_sheet(book, ws, project, name, b, last, blank)))
     if project.safety.rows():
         ws = book.sheet(_sheet_title(project.safety_title, used))
         sums.append((project.safety_title, project.safety, ws.title, *_list_sheet(book, ws, project, project.safety_title, project.safety, last, False, shared=True)))
     _cost_sheet(book, cost, project, sums)
+    if numbers is not None and numbers.codes:
+        book.wb.properties.keywords = _STD_TAG + json.dumps(numbers.codes)
     book.wb.active = min(2, len(book.wb.sheetnames) - 1)
     for ws in book.wb:
         ws.sheet_view.tabSelected = ws.title == book.wb.active.title
@@ -461,6 +471,15 @@ def _cost_sheet(book: Book, ws, p: Project, sums: list):
 
 
 # ------------------------------------------------------------ 讀回假設工程 Excel
+def _saved_numbers(wb) -> Numbers:
+    tag = str(wb.properties.keywords or '')
+    try:
+        raw = json.loads(tag[len(_STD_TAG):]) if tag.startswith(_STD_TAG) else {}
+    except ValueError:
+        raw = {}
+    return Numbers({str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {})
+
+
 def read_lists(path: Path | str) -> dict[str, BridgeBudget]:
     """讀回維修一覽表：{橋名: 工項}；職業安全衛生器材以「○○派工職業安全衛生器材」為名。北港四派格式的舊檔也可讀；數量公式盡量還原成算式，引用其他儲存格者取數值。"""
     path = Path(path)
@@ -469,9 +488,12 @@ def read_lists(path: Path | str) -> dict[str, BridgeBudget]:
     with path.open('rb') as fh:
         formulas = load_workbook(fh)
         values = load_workbook(fh, data_only=True)
+        numbers = _saved_numbers(formulas)
         out: dict[str, BridgeBudget] = {}
         for ws in formulas.worksheets:
             if ws.sheet_state == 'visible' and (hit := _read_list(ws, values[ws.title])) is not None:
+                for row in hit[1].direct:
+                    row.drawing = numbers.back(row.drawing)
                 out[hit[0] if hit[0] not in out else ws.title] = hit[1]        # 同一座橋有兩個方案時，後者以工作表名稱列出
     if not out:
         raise ValueError('找不到維修一覽表（工作表需有「橋名：」與「一、維修工項」「二、假設工程」）')

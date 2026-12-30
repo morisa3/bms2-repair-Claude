@@ -29,7 +29,7 @@ from bridgefill.ui import theme
 from bridgefill.ui.browser import SITE, SiteView, make_profile
 from bridgefill.ui.fetcher import PageFetcher
 
-from ..core import folders, qty_table, repair_list, shortcuts, workspace
+from ..core import folders, qty_table, repair_list, shortcuts, std_numbers, workspace
 from ..core.budget import model as budget_model
 from ..core.photo_naming import position_tags
 from ..core.repair_list import BridgeRow, RepairListError
@@ -864,6 +864,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self.current = self.bridges[index] if 0 <= index < len(self.bridges) else None
         if self.current:
             self.settings.last_bridge = [self.current.sheet, self.current.row]
+            folder = self.folder_of(self.current)
+            std_numbers.set_sheet(folder.parent if folder else None, [b.label for b in self.bridges if (b.book, b.sheet) == (self.current.book, self.current.sheet)])
             self.overview_panel.select_bridge_silently(self.current)
         self.show_bridge()
         if self._active_track == 'budget':

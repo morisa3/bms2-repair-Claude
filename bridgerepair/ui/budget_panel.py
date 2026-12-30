@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from bridgefill.ui import theme
-from ..core import folders
+from ..core import folders, std_numbers
 from ..core.annotations import load_annotations
 from ..core.budget import assumed, barrier, drawing, duration, model, workbooks, xlsx_tools
 from ..core.budget.contract import read_contract
@@ -404,6 +404,7 @@ class BudgetPanel(QWidget):
 
         tables = QSplitter(Qt.Orientation.Vertical)
         self.direct_table, self.assumed_table = RowTable(DIRECT_COLS), RowTable(ASSUMED_COLS)
+        self.direct_table.horizontalHeaderItem([c[0] for c in DIRECT_COLS].index('drawing')).setToolTip('填標準圖的原圖號；圖面與匯出的一覽表自動換成圖目錄（A-1）重編後的圖號')
         self._active = self.direct_table
         for title, table, extra in (
                 ('一、維修工項', self.direct_table, (_btn('護欄重作…', self.add_barrier, '紐澤西式護欄 TYPE-A／TYPE-B，依標準圖 ST-1 每公尺數量表展開工項'), _btn('帶入圖面標註', self.bring_annotations, '把本橋圖面上的缺失與數量加到表格最後，契約工項可再修改'),)),
@@ -567,7 +568,7 @@ class BudgetPanel(QWidget):
         """該橋要附在圖說的維修一覽表（含尚未存檔的修改）；沒有時為 None。"""
         b = self.budgets.get(key)
         folder = next((x.folder.name for x in self.bridges if x.key == key), '')
-        return drawing.attached_table(name, b, self.project, folder) if b is not None else None
+        return drawing.attached_table(name, b, self.project, folder, std_numbers.of_sheet(self.sheet_dir)) if b is not None else None
 
     def _refresh_sums(self):
         self.edited.emit()
@@ -717,7 +718,7 @@ class BudgetPanel(QWidget):
         from ..core.sheet_layout import load_sheet_layout
         from .cad_preview_render import render_dxf_page_image
         plan = load_sheet_layout(self.bridge.folder)
-        doc, sheets, pages = drawing.preview_doc(drawing.list_table(self.bridge.name, self.budget, self.project, self.bridge.folder.name),
+        doc, sheets, pages = drawing.preview_doc(drawing.list_table(self.bridge.name, self.budget, self.project, self.bridge.folder.name, std_numbers.of_sheet(self.bridge.folder.parent)),
                                                  max(1, plan.page_count) if plan is not None else 1, default_sheet_no(self.bridge.folder),
                                                  title_frame.active(self.bridge.folder.parent))
         dlg = QDialog(self)
@@ -975,7 +976,7 @@ class BudgetPanel(QWidget):
     def export_lists(self):
         path = self._ask_path('匯出假設工程', '假設工程', '.xlsx') if self.save() else ''
         if path:
-            self._write('假設工程', lambda: workbooks.export_lists(path, self.project, self.chosen()))
+            self._write('假設工程', lambda: workbooks.export_lists(path, self.project, self.chosen(), numbers=std_numbers.of_sheet(self.sheet_dir)))
 
     def import_lists(self):
         path, _f = QFileDialog.getOpenFileName(self, '選擇假設工程 Excel', str(self.out_dir) if self.out_dir.is_dir() else '', 'Excel (*.xlsx *.xlsm)')

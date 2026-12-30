@@ -198,6 +198,11 @@ class CoverCanvas(QWidget):
             self.moved.emit(self.key, dx, dy)
 
 
+def _std_text(code: str, new: str, name: str) -> str:
+    """清單文字：圖目錄的圖號、圖名；與原圖號不同時加註。"""
+    return f'{new or "—"}' + (f'（原 {code}）' if new != code else '') + f'　{name}'
+
+
 class CoverComposer(QWidget):
     """左側：匯出、圖頁清單、標準圖、列入的橋；右側：實圖與選取物件的位置、比例。"""
 
@@ -288,7 +293,7 @@ class CoverComposer(QWidget):
         lay.addWidget(self.auto_btn)
         head('② 圖目錄列入的標準圖')
         self.std_list = QListWidget()
-        self.std_list.setToolTip('ST 圖依各橋圖面標註與預算工項的維修工法自動勾選，T、M 圖預設全部列入；都可自行勾選或取消')
+        self.std_list.setToolTip('ST 圖依各橋圖面標註與預算工項的維修工法自動勾選，T、M 圖預設全部列入；都可自行勾選或取消。\n沒有列入的跳過，後面的圖號往前遞補，各橋圖面與維修一覽表的「詳圖ST-x」一起更換')
         self.std_list.itemChanged.connect(self._on_std_ticked)
         self.std_list.itemDoubleClicked.connect(lambda it: self.edit_item(it.data(PAGE_ROLE)[0]))
         lay.addWidget(self.std_list, 3)
@@ -380,7 +385,7 @@ class CoverComposer(QWidget):
         self.bridge_head.setText(f'③ 列入的橋梁（{len(rows)} 座）')
         if rows:
             self._doc, self._sheets = cs.draw_cover(rows, self.data.state, frame=self.data.frame)
-        notes = cs.row_warnings(rows) + (self._sheets.notes if self._sheets is not None else [])
+        notes = cs.row_warnings(rows) + (cs.std_warnings(self.data.state, rows) if rows else []) + (self._sheets.notes if self._sheets is not None else [])
         self.warn_lbl.setText('\n'.join(f'⚠ {t}' for t in notes))
         self.warn_lbl.setVisible(bool(notes))
         self._fill_pages(rows)
@@ -418,14 +423,15 @@ class CoverComposer(QWidget):
         self._syncing = True
         self.std_list.clear()
         self.std_auto_btn.setVisible(self.data is not None and bool(self.data.state.marks))
-        for key in cs.STD_KEYS if self.data is not None and rows else ():
+        codes = cs.std_codes(self.data.state, rows) if self.data is not None and rows else {}
+        for key in cs.STD_KEYS if codes else ():
             items = cs.std_entries(self.data.state, key, rows)
             if not items:
                 continue
             n = sum(on for _n, _t, on in items)
             state = Qt.CheckState.Checked if n == len(items) else Qt.CheckState.Unchecked if not n else Qt.CheckState.PartiallyChecked
             for code, text, check in (('', f'{self.data.state.heading(key)}（{n}/{len(items)}）', state),
-                                      *((c, f'{c}　{t}', Qt.CheckState.Checked if on else Qt.CheckState.Unchecked) for c, t, on in items)):
+                                      *((c, _std_text(c, codes[c.upper()], t), Qt.CheckState.Checked if on else Qt.CheckState.Unchecked) for c, t, on in items)):
                 it = QListWidgetItem(text)
                 it.setData(PAGE_ROLE, (key, code))
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
@@ -624,7 +630,8 @@ class CoverComposer(QWidget):
             base.pages = st.pages
             text, default = ((join(cs.a_entries(st, rows)), join(cs.a_entries(base, rows))) if key == 'A' else
                              (join(cs.s_entries(st, rows)), join(cs.s_entries(base, rows))) if key == 'S' else (st.catalog[key], base.catalog[key]))
-            tip = '每行一張圖：圖號、空白、圖名。' + ('A-2 以後的圖名同時是該圖頁標題欄的圖名。' if key == 'A' else '沒有改過的橋會隨橋名與頁數自動更新。' if key == 'S' else '')
+            tip = '每行一張圖：圖號、空白、圖名。' + ('A-2 以後的圖名同時是該圖頁標題欄的圖名。' if key == 'A' else '沒有改過的橋會隨橋名與頁數自動更新。' if key == 'S' else
+                                          '圖號填標準圖的原圖號；圖面與圖目錄依勾選結果自動重編。')
             return TextDialog(f'編輯 {key} 類目錄', [('head', '分類標題：', st.heading(key), base.heading(key), False), ('text', '圖號與圖名：', text, default, True)], tip, win)
         pid, _s, name = key.partition('/')
         block, base = st.block(pid, name, rows), self._base().block(pid, name, rows)

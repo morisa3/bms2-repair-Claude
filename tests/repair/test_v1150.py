@@ -55,11 +55,12 @@ def test_standard_drawings_unknown_bridges_and_own_entries():
 
 def test_catalog_draws_only_ticked(tmp_path):
     rows, st = _with('裂縫寬度大於0.3mm修補', n=2), cs.CoverState()
+    names = {n: t for k in cs.STD_KEYS for n, t in cs._entries(st.catalog[k])}
     text = _texts(cs.draw_cover(rows, st)[0])
-    assert 'ST-11' in text and 'ST-1' not in text and {'T-1', 'T-2', 'M-1', 'M-8'} <= set(text)
+    assert names['ST-11'] in text and names['ST-1'] not in text and {names[n] for n in ('T-1', 'T-2', 'M-1', 'M-8')} <= set(text)
     st.marks = {'ST-11': False, 'ST-7': True, 'T-1': False, 'M-1': False}
     text = _texts(cs.draw_cover(rows, st)[0])
-    assert 'ST-7' in text and not {'ST-11', 'T-1', 'M-1'} & set(text)
+    assert names['ST-7'] in text and not {names[n] for n in ('ST-11', 'T-1', 'M-1')} & set(text)
     st.marks |= {'T-2': False}
     text = _texts(cs.draw_cover(rows, st)[0])
     assert not any(t.startswith('T.') for t in text)                      # 整類取消時分類標題也不列

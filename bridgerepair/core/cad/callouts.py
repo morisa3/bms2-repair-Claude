@@ -32,6 +32,7 @@ from ..annotations import (
     squash,
     trim_location,
 )
+from .. import std_numbers
 from ..diaphragm import DeckPlanModel
 from ..leader_layout import is_pinned, AUTO_SIDE, LIMIT_H, LIMIT_V, anchor_frac, leader_route, leader_tip, line_value, local_dims_pos, manual_route, stack_callouts
 from ..sheet_layout import (
@@ -349,7 +350,7 @@ def format_group_callout(group: list[DefectAnnotation], ref_width_m: float) -> s
     notes = list(dict.fromkeys(a.note for a in group if a.note))
     if notes:
         lines.append('備註:' + '；'.join(notes))
-    return '\n'.join(lines)
+    return std_numbers.current().text('\n'.join(lines))
 
 
 def _draw_view_extension_lines(msp, anns, ext_lines, origin_x, origin_y, ref_width_m, ref_height_m, k):
@@ -1066,4 +1067,4 @@ def format_rebar_callout_mtext(ann: DefectAnnotation, ref_width_m: float) -> str
     lines = [no, loc_line, f'劣化類型:{det}', f'維修工法:{meth}', group_quantity_formula([ann], single_fixed=True)]
     if ann.note:
         lines.append(f'備註:{ann.note}')
-    return '\n'.join(lines)
+    return std_numbers.current().text('\n'.join(lines))

@@ -20,7 +20,7 @@ from ezdxf.enums import TextEntityAlignment as Al
 from ezdxf.math import Matrix44
 from PIL import Image
 
-from . import counties, general_sheets as gs, std_drawings
+from . import counties, general_sheets as gs, std_drawings, std_numbers
 from .cad.callouts import wrap_text_lines
 from .cad.constants import FRAME_COL_STEP, FRAME_LAYER, IMAGE_SUBDIR, PHOTO_LAYER, TEXT_STYLE
 from .cad.package import _image_fix_lisp, _write_scr_text
@@ -56,8 +56,9 @@ ROW_H, ROW_MIN, TABLE_LOW, DATE_Y = 1.5, 1.25, 8.6, 11.27      # TABLE_LOW：表
 LIST_LOW = 5.6                       # 目錄文字下緣最低處（標題欄上緣再留白）
 # 圖目錄版型：左欄、右欄的 x，圖名與圖號的間距，各分類標題的 y（基線）；同公司 115 年圖檔
 LIST_X, LIST_X2, LIST_TAB = 17.2, 45.87, 3.5
-LIST_Y = {'A': 45.36, 'S': 32.8, 'ST': 45.37, 'T': 21.15, 'M': 16.06}
-LIST_H, PITCH_A, PITCH, HEAD_GAP = 0.65, 1.225, 1.77, 0.75      # 字高、A 類行距；其他分類行距＝字高×PITCH；標題基線到第一行上緣
+LIST_Y = {'A': 45.36, 'S': 32.8, 'ST': 45.37}
+LIST_H, PITCH_A, PITCH, HEAD_GAP = 0.65, 1.225, 1.77, 0.75
+GAPS = 1.9, 1.2                      # 右欄 ST、T、M 之間的間距：依列入的張數由上往下接續；放不下時改用較小的      # 字高、A 類行距；其他分類行距＝字高×PITCH；標題基線到第一行上緣
 UNKNOWN, NO_DATA = '不詳', '暫無資料'
 SCALE_MIN, SCALE_MAX = 0.5, 2.0      # 微調比例的範圍
 
@@ -99,6 +100,7 @@ class CoverRow:
     exported_no: int | None = None                      # 上次匯出 DXF 的圖框欄位
     checked: bool = True
     works: gs.Works = field(default_factory=gs.Works)   # 維修項目，用來決定 A-4 的工項與是否需要 A-6
+    built: bool = False                                 # 已建檔（有橋梁資料夾）
     drawings: int | None = None                         # 頁數中示意圖的張數，其餘為數量計算；None＝全部是示意圖
 
     @property
@@ -208,7 +210,7 @@ def build_row(bridge, folder: Path | None) -> CoverRow:
     works = gs.works_of(Path(folder)) if folder is not None else gs.Works()
     no = exported or (default_sheet_no(folder) if folder is not None else max(1, bridge.item))
     vals = cover_values(bridge.values, cad, inventory_id=bridge.inventory_id, name=bridge.name)
-    return CoverRow(f'{bridge.sheet}/{bridge.label}', no, pages, dict(vals), {**vals, 'sheet_no': no, 'pages': pages}, exported, folder is not None, works, drawings)
+    return CoverRow(f'{bridge.sheet}/{bridge.label}', no, pages, dict(vals), {**vals, 'sheet_no': no, 'pages': pages}, exported, folder is not None, works, folder is not None, drawings)
 
 
 # ------------------------------------------------------------ 存檔
@@ -217,6 +219,7 @@ class CoverState:
     titles: dict = field(default_factory=default_titles)
     catalog: dict = field(default_factory=lambda: dict(counties.load(counties.DEFAULT)['catalog']))
     checked: list[str] | None = None                    # None＝尚未存過
+    seen: list[str] | None = None                       # 上次存檔時已建檔的橋；之後才建檔的預設列入
     edits: dict[str, dict] = field(default_factory=dict)
     tweaks: dict[str, dict] = field(default_factory=dict)       # 版面微調 {物件鍵: {'dx','dy'（圖紙 m）,'scale'}}
     headings: dict[str, str] = field(default_factory=dict)      # 改過的目錄分類標題；list_title＝圖目錄標題
@@ -278,7 +281,7 @@ def use_county(st: CoverState, name: str, year: str = '') -> CoverState:
     year = year or (m[0] if (m := re.search(r'\d{3}(?=年度)', st.titles['project'])) else str(date.today().year - 1911))
     new.titles = {**st.titles, 'agency': str(raw.get('agency') or st.titles['agency']),
                   'project': str(raw.get('project') or '').replace(counties.YEAR, year) or st.titles['project']}
-    for k in ('checked', 'edits', 's_names', 's_extra'):
+    for k in ('checked', 'seen', 'edits', 's_names', 's_extra'):
         setattr(new, k, getattr(st, k))
     return new
 
@@ -304,6 +307,7 @@ def load_state(folder: Path | str, defaults: dict | None = None, county: str = '
             setattr(st, k, {})
     if isinstance(raw.get('checked'), list):
         st.checked = [str(k) for k in raw['checked']]
+        st.seen = [str(k) for k in raw['seen']] if isinstance(raw.get('seen'), list) else None
     st.edits = {str(k): dict(v) for k, v in (raw.get('edits') or {}).items() if isinstance(v, dict)}
     get = lambda k: raw[k] if isinstance(raw.get(k), dict) else {}       # noqa: E731
     st.s_names = {str(k): [[str(a), str(b)] for a, b in v] for k, v in get('s_names').items()
@@ -347,7 +351,7 @@ def _read_content(st: CoverState, raw: dict, folder: Path) -> None:
 def apply_state(rows: list[CoverRow], st: CoverState) -> None:
     for r in rows:
         if st.checked is not None:
-            r.checked = r.key in st.checked
+            r.checked = r.key in st.checked or (st.seen is not None and r.built and r.key not in st.seen)
         for k, v in st.edits.get(r.key, {}).items():
             if k in EDITABLE or k in ('sheet_no', 'pages'):
                 try:
@@ -364,10 +368,12 @@ def save_state(folder: Path | str, st: CoverState, rows: list[CoverRow]) -> Path
         if r.edited:
             edits[r.key] = {k: cur[k] for k in sorted(r.edited)}
     kept = [k for k in st.checked or [] if k not in keys]
+    st.seen = [k for k in st.seen or [] if k not in keys] + [r.key for r in rows if r.built]
     st.checked, st.edits = kept + [r.key for r in rows if r.checked], edits
+    std_numbers.touch()
     base = counties.load(st.county)['catalog']                               # 沒改過的目錄不存，範本更新後跟著更新
     return atomic_write_json(Path(folder) / STATE_FILE, {
-        'schema': SCHEMA, 'county': st.county, 'titles': st.titles, 'catalog': {k: v for k, v in st.catalog.items() if v != base.get(k)}, 'checked': st.checked, 'edits': st.edits,
+        'schema': SCHEMA, 'county': st.county, 'titles': st.titles, 'catalog': {k: v for k, v in st.catalog.items() if v != base.get(k)}, 'checked': st.checked, 'seen': st.seen, 'edits': st.edits,
         **{k: getattr(st, k) for k in ('tweaks', 'headings', 's_names', 's_extra', 'pages', 'blocks', 'marks') if getattr(st, k)}})
 
 
@@ -669,6 +675,23 @@ def std_entries(st: CoverState, key: str, rows: list[CoverRow]) -> list[tuple[st
     return [(n, t, st.marks.get(n, n in auto)) for n, t in items]
 
 
+def std_codes(st: CoverState, rows: list[CoverRow]) -> dict[str, str]:
+    """{原圖號（大寫）: 圖目錄上的圖號}：沒有列入的圖跳過，後面的圖號往前遞補；沒有列入為空白。"""
+    out = {}
+    for key in STD_KEYS:
+        out |= std_drawings.renumber([(n, on) for n, _t, on in std_entries(st, key, rows)])
+    return {k.upper(): v for k, v in out.items()}
+
+
+def std_warnings(st: CoverState, rows: list[CoverRow]) -> list[str]:
+    """維修工法引用了、圖目錄卻沒有列入的標準圖。"""
+    num, hits = std_numbers.Numbers(std_codes(st, rows)), {}
+    for r in rows:
+        for c in num.missing(r.works.methods):
+            hits.setdefault(c, []).append(r.values.get('name', ''))
+    return [f'標準圖 {c} 沒有列入圖目錄，但 {"、".join(names)} 的維修工法有引用，圖面上不會寫圖號' for c, names in hits.items()]
+
+
 def s_entries(st: CoverState, rows: list[CoverRow]) -> list[tuple[str, str]]:
     """圖目錄 S 類：每張圖一行，依圖號排列；改過的橋用自己的圖名，其餘與各頁標題欄相同。"""
     out = []
@@ -777,17 +800,19 @@ def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Pat
     head(st.heading('S'), LIST_X, s_top)
     _catalog_list(msp, s_pages[0], LIST_X, s_top - HEAD_GAP, min(LIST_H, max(0.45, room / max(1, len(s_pages[0])) * 3 / 5)), wide, ox, oy)
     rec.item('S', 'S 橋梁清單', 1)
-    shown = {k: [(n, t) for n, t, on in std_entries(st, k, rows) if on] for k in STD_KEYS}
-    right = [(k, LIST_Y[k], shown[k]) for k in STD_KEYS if shown[k]]
+    codes = std_codes(st, rows)
+    shown = {k: [(codes[n.upper()], t) for n, t, on in std_entries(st, k, rows) if on] for k in STD_KEYS}
+    right = [(k, shown[k]) for k in STD_KEYS if shown[k]]
     size = LIST_H                                                              # 右欄圖名較多時一起縮小字高
-    need = lambda part: sum(HEAD_GAP + size * PITCH * len(items) + 1.2 for _k, _at, items in part) - 1.2       # noqa: E731
-    while size > 0.4 and right and right[0][1] - need(right) < LIST_LOW:
+    room = LIST_Y['ST'] - LIST_LOW
+    need = lambda gap: sum(HEAD_GAP + size * PITCH * len(items) + gap for _k, items in right) - gap       # noqa: E731
+    while size > 0.4 and right and need(GAPS[1]) > room:
         size = round(size - 0.01, 2)
+    gap = min(GAPS[0], max(GAPS[1], (room - need(0.0)) / max(1, len(right) - 1)))
     y = LIST_Y['ST']
-    for i, (key, at, items) in enumerate(right):
-        y = min(y, max(at, LIST_LOW + need(right[i:])))
+    for key, items in right:
         head(st.heading(key), LIST_X2, y)
-        y = _catalog_list(msp, items, LIST_X2, y - HEAD_GAP, size, 30.0, ox, oy, size * PITCH) - 1.2
+        y = _catalog_list(msp, items, LIST_X2, y - HEAD_GAP, size, 30.0, ox, oy, size * PITCH) - gap
         rec.item(key, f'{key} 類清單', 1)
     for i, items in enumerate(s_pages[1:]):
         gx, gy = sheets.frame_point(1 + len(groups) + i)

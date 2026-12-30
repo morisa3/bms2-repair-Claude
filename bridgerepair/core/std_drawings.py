@@ -47,6 +47,28 @@ def _single_pipe(name: str, pipes: list[str], methods: list[str]) -> bool | None
     return new and ('小底座' in name) == small
 
 
+def renumber(items: list[tuple[str, bool]]) -> dict[str, str]:
+    """[(原圖號, 是否列入)] → {原圖號: 新圖號}：沒有列入的跳過（空白），後面往前遞補。
+
+    ST-9a、ST-9b 這類同號的一組共用一個號碼，字母依序重編；整組只剩一張時不加字母。
+    """
+    groups: dict[tuple, list[str]] = {}
+    out = {code: '' for code, _on in items}
+    for code, on in items:
+        if on:
+            m = re.fullmatch(r'([A-Za-z]+)-(\d+)([A-Za-z]?)', code)
+            if m is None:
+                out[code] = code                                      # 不是一般圖號的寫法：不重編
+            else:
+                groups.setdefault((m[1], m[2]) if m[3] else (m[1], m[2], code), []).append(code)
+    last: dict[str, int] = {}
+    for key, codes in groups.items():
+        no = last[key[0]] = last.get(key[0], 0) + 1
+        for i, code in enumerate(codes):
+            out[code] = f'{key[0]}-{no}{chr(97 + i) if len(codes) > 1 else ""}'
+    return out
+
+
 def _before_plus(m: str) -> str:
     return re.split('[+＋]', m)[0]
 
