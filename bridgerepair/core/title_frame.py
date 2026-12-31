@@ -23,11 +23,27 @@ CACHE_VERSION = 1
 CORNER = (-0.6026, -0.473)                      # 圖紙外框左下角相對圖塊插入點
 INNER = (0.0, 0.37, 78.0, 54.38)                # 圖框外框線（圖塊插入點起算）
 SIGN_CELL = (66.3, 0.37, 72.15, 3.49)           # 設計、複核簽名欄
+SEAL_CELL = (72.15, 3.49, 78.0, 8.49)           # 技師執業圖記欄（同公司 0.dwg）
+SEAL_TEXT = '技師執業圖記', 75.08, 8.07, 0.4   # 文字、中心、字高
 PROJECT_CELL = (24.93, 1.93, 41.96, 3.49)       # 工程名稱欄
 
 
 class FrameError(ValueError):
     pass
+
+
+def draw_seal(msp, x: float, y: float, k: float = 1.0, bar: float = 0.0):
+    """右下角技師執業圖記欄；x, y＝圖頁原點。簡易外框，或圖框檔內沒有這一欄時由程式畫，每一種圖頁都有。
+
+    bar＝簡易外框的標題欄高（圖頁座標）：比公司圖框高，圖記欄由標題欄線往上畫。
+    """
+    from .cad.constants import FRAME_LAYER
+    from .cad.prims import draw_prims
+    x0, y0, x1, y1 = SEAL_CELL
+    y0 = max(y0, bar / k + CORNER[1])
+    text, tx, ty, h = SEAL_TEXT
+    draw_prims(msp, [['P', [(x0, y0), (x0, y1), (x1, y1), (x1, y0)], True, 7, 0.0], ['T', text, tx, ty, h, 0.0, 'MC', 7, 1.0, 0]],
+               x - CORNER[0] * k, y - CORNER[1] * k, k, layer=FRAME_LAYER)
 
 
 @dataclass(frozen=True)
@@ -53,6 +69,8 @@ class ActiveFrame:
         from .cad.constants import FRAME_LAYER
         from .cad.prims import draw_prims
         draw_prims(msp, self.frame.prims, ox, oy, k, layer=FRAME_LAYER)
+        if not any(p[0] == 'T' and '圖記' in p[1] for p in self.frame.prims):
+            draw_seal(msp, x, y, k)
         if self.sign:
             draw_prims(msp, self.frame.signs, ox, oy, k, layer=FRAME_LAYER)
 

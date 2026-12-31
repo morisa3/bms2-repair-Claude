@@ -75,8 +75,8 @@ def test_frame_on_repair_sheets_and_list_pages(tmp_path):
         assert texts.count('複核') == 2 and not any(t.startswith('比例') for t in texts) and '甲橋 修復示意圖(二)' in texts
         x, y = plan.model_origin_of_page(1)
         borders = list(doc.modelspace().query(f'LWPOLYLINE[layer=="{FRAME_LAYER}"]'))
-        assert len(borders) == 2
-        p = borders[1].get_points('xy')[0]
+        assert len(borders) == 4                                        # 每頁外框與技師執業圖記欄
+        p = borders[2].get_points('xy')[0]
         assert p == pytest.approx((x + .6026 * plan.k, y + (.473 + .37) * plan.k), abs=1e-3)
 
 

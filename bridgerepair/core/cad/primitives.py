@@ -502,8 +502,9 @@ def page_title(bridge_name: str, kind: str, index: int, count: int) -> str:
 def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str, sheet_no: int = 1, frame=None):
     """繪製各頁圖框（圖層 BMS-圖框，插入標準圖框 dwg 時會被凍結）與標題欄文字（圖層 TXT，位置同 乾淨圖框.dwg）。
 
-    frame＝公司圖框（title_frame.ActiveFrame）；None 時只畫簡易外框與比例。
+    frame＝公司圖框（title_frame.ActiveFrame）；None 時只畫簡易外框、技師執業圖記欄與比例。
     """
+    from .. import title_frame
     k = layout_plan.k
     sw = layout_plan.sheet_width_m
     sh = layout_plan.sheet_height_m
@@ -516,6 +517,7 @@ def _draw_sheet_frames(msp, layout_plan: SheetLayoutPlan, bridge_name: str, shee
             _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
             _rect(msp, ox + 0.8 * k, oy + tbh, sw - 1.6 * k, sh - tbh - 0.8 * k, layer=FRAME_LAYER)
             msp.add_line((ox, oy + tbh), (ox + sw, oy + tbh), dxfattribs={'layer': FRAME_LAYER})
+            title_frame.draw_seal(msp, ox, oy, k, tbh)
         tx, ty, th = TITLE_POS
         _add_text(msp, page_title(bridge_name, SHEET_KIND, p, layout_plan.page_count), ox + tx * k, oy + ty * k, th * k, layer='TXT')
         nx, ny, nh = SHEET_NO_POS

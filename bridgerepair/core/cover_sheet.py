@@ -20,7 +20,7 @@ from ezdxf.enums import TextEntityAlignment as Al
 from ezdxf.math import Matrix44
 from PIL import Image
 
-from . import counties, general_sheets as gs, std_drawings, std_numbers
+from . import counties, general_sheets as gs, std_drawings, std_numbers, title_frame
 from .cad.callouts import wrap_text_lines
 from .cad.constants import FRAME_COL_STEP, FRAME_LAYER, IMAGE_SUBDIR, PHOTO_LAYER, TEXT_STYLE
 from .cad.package import _image_fix_lisp, _write_scr_text
@@ -767,6 +767,7 @@ def draw_cover(rows: list[CoverRow], st: CoverState, *, frame=None, out_dir: Pat
         else:
             _rect(msp, x, y, w, h, layer=FRAME_LAYER)
             _rect(msp, x + 0.8, y + tb, w - 1.6, h - tb - 0.8, layer=FRAME_LAYER)
+            title_frame.draw_seal(msp, x, y, bar=tb)
         _put(msp, sheets.names[p], ox + 33.45, oy + 1.15, 0.55, layer='TXT', color=7, room=16.6)
         _put(msp, code, ox + 75.08, oy + 2.35, 0.55, layer='TXT', color=7, room=2.2)
         if out_dir is not None and len(code) == 3:                  # 只在 DXF 內；和圖框同圖層，放進範本時一起凍結

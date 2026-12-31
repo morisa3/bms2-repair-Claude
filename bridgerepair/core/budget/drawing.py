@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ezdxf.enums import TextEntityAlignment as Al
 
-from .. import std_numbers
+from .. import std_numbers, title_frame
 from ..cad.constants import FRAME_LAYER, SHEET_NO_POS, TITLE_POS
 from ..cad.primitives import LIST_KIND, _add_text, _rect, _wrap_cjk_text, page_title
 from ..sheet_layout import SheetLayoutPlan, page_code, text_w
@@ -169,13 +169,13 @@ class _Page:
 
 def _arrange(plan: SheetLayoutPlan, table: ListTable):
     """(欄邊界, 表格寬, 上緣, 說明各行, 說明高, 各頁)；單位為 1:100 圖面公尺。器材表接在說明下方，放不下時另起一頁。"""
-    k, sw, sh, tb = plan.k, plan.sheet_width_m, plan.sheet_height_m, plan.title_bar_h_m
+    k, sw, sh = plan.k, plan.sheet_width_m, plan.sheet_height_m
     inner = sw / k - 2 * (0.8 + MARGIN)
     f = inner / sum(WIDTHS)
     xs = [0.0]
     for w in WIDTHS:
         xs.append(xs[-1] + w * f)
-    top, low = sh / k - 0.8 - 1.2, tb / k + 1.0
+    top, low = sh / k - 0.8 - 1.2, title_frame.SEAL_CELL[3] - title_frame.CORNER[1] + 0.3       # 表格與圖頁同寬：不蓋到技師執業圖記欄
     notes = _wrap_cjk_text(table.note, TEXT_H, inner - 1).split('\n') if table.note.strip() else []
     note_h = 0.9 * len(notes) + 0.8 if notes else 0.0
     room = top - low - HEAD_H - ROW_H
@@ -279,6 +279,7 @@ def _frame(msp, plan: SheetLayoutPlan, ox: float, oy: float, name: str, index: i
     else:
         _rect(msp, ox, oy, sw, sh, layer=FRAME_LAYER)
         _rect(msp, ox + 0.8 * k, oy + tb, sw - 1.6 * k, sh - tb - 0.8 * k, layer=FRAME_LAYER)
+        title_frame.draw_seal(msp, ox, oy, k, tb)
     tx, ty, th = TITLE_POS
     _add_text(msp, page_title(name, LIST_KIND, index or 0, 1 if index is None else 2), ox + tx * k, oy + ty * k, th * k, layer='TXT')
     nx, ny, nh = SHEET_NO_POS
