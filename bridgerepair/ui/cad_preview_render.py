@@ -52,6 +52,11 @@ def _darken_for_white_paper(hex_color: str) -> str:
     return hex_color
 
 
+def _exact_color(entity) -> bool:
+    """指定全彩的填色與文字照原色顯示（例如淺灰底、色塊上的白字），不為了看得清楚而加深。"""
+    return entity.dxftype() in ('HATCH', 'SOLID', 'TEXT') and entity.dxf.hasattr('true_color')
+
+
 def _lighten_for_dark_bg(hex_color: str) -> str:
     """黑底 CAD 模式下將純藍 #0000ff 提亮為清晰工程藍 #3b82f6。"""
     s = str(hex_color or '').strip()
@@ -144,11 +149,13 @@ def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool
         class _PreviewContext(RenderContext):
             def resolve_color(self, entity, *, resolved_layer=None):
                 c = super().resolve_color(entity, resolved_layer=resolved_layer)
+                if _exact_color(entity):
+                    return c
                 return _lighten_for_dark_bg(c) if dark else _darken_for_white_paper(c)
 
             def resolve_all(self, entity):
                 props = super().resolve_all(entity)
-                if getattr(props, 'color', None):
+                if getattr(props, 'color', None) and not _exact_color(entity):
                     props.color = _lighten_for_dark_bg(props.color) if dark else _darken_for_white_paper(props.color)
                 return props
 

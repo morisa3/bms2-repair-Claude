@@ -274,6 +274,15 @@ def test_symbols_are_as_wide_as_in_cad():
     assert all(map(ct._full_width, '中，φ≧□±①')) and not any(map(ct._full_width, 'A1.²³Ø'))      # 由公司圖檔的置中文字反算
 
 
+def test_true_colour_fills_keep_their_colour():
+    """指定全彩的淺色填色與色塊上的白字照原色，其他白色線條仍改深色。"""
+    pytest.importorskip('PySide6')
+    from bridgerepair.ui.cad_preview_render import _exact_color
+    msp = ezdxf.new().modelspace()
+    h, ln = msp.add_hatch(dxfattribs={'true_color': 0xF2F2F2}), msp.add_line((0, 0), (1, 1), dxfattribs={'true_color': 0xFFFFFF})
+    assert _exact_color(h) and not _exact_color(msp.add_hatch(color=7)) and not _exact_color(ln)
+
+
 def test_missing_fonts_use_kaiu():
     pytest.importorskip('PySide6')
     from bridgerepair.ui import cad_text as ct
