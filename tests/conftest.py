@@ -21,7 +21,8 @@ def _own_repair_types_file(tmp_path_factory, monkeypatch):
     from bridgerepair.core import title_frame                       # 不使用本機 cad\ 內的公司圖框，也不寫入快取
     monkeypatch.setattr(title_frame, 'FRAME_DIR', tmp_path_factory.mktemp('frames') / 'cad')
     monkeypatch.setattr(title_frame, 'CACHE', tmp_path_factory.mktemp('frames') / 'cache')
-    from bridgerepair.core import counties
+    from bridgerepair.core import counties, note_modules
+    monkeypatch.setattr(note_modules, 'MODULES_FILE', tmp_path_factory.mktemp('notes') / 'note_modules.json')
     monkeypatch.setattr(counties, 'USER_DIR', tmp_path_factory.mktemp('counties') / '縣市範本')
     from bridgerepair.core.budget import xlsx_tools
     monkeypatch.setattr(xlsx_tools, 'MACRO_FILE', tmp_path_factory.mktemp('macros') / 'budget_macros.bin')

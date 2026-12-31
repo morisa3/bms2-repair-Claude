@@ -18,6 +18,7 @@ from pathlib import Path
 from .annotations import ABUT_GROUPS, PLAN_PARTS, RAIL_INNER, VIEW_PLAN, is_girder_group, is_plan_page_group, plan_group_parts, plan_part_pairs, side_note_on_plan, side_out_group
 from .folders import BASIC, atomic_write_json
 from .leader_layout import TIP_ARROW, load_leader_tip
+from .note_modules import resolve
 from .qty_table import load_edits
 
 SHEET_LAYOUT_FILE = 'sheet_layout.json'
@@ -308,6 +309,7 @@ class SheetLayoutPlan:
     blocks: list[LayoutBlock] = field(default_factory=list)
     notes_text: str = ''          # 使用者自訂通則說明（空白＝使用標準說明）
     auto_note: str = field(default='', compare=False)       # 依缺失構件產生的標準說明（不存檔）；出圖與說明框高度共用
+    note_parts: str | None = field(default=None, compare=False)     # 說明標籤 [鋼筋外露構件] 的內容（不存檔）；None＝還沒計算
     confirmed_pages: list[int] = field(default_factory=list)   # 已確認配置的圖頁（0＝S-1）
     detail_h_girder_cm: int = DEFAULT_DETAIL_H_CM        # 修復示意圖：主梁側面修補高度 H
     detail_h_slab_cm: int = DEFAULT_DETAIL_SLAB_H_CM     # 修復示意圖：橋面板側面修補高度 h
@@ -373,7 +375,7 @@ class SheetLayoutPlan:
 
     @property
     def general_note(self) -> str:
-        return self.notes_text.strip('\n') if self.notes_text.strip() else self.auto_note or DEFAULT_GENERAL_NOTE
+        return resolve(self.notes_text.strip('\n'), self.note_parts) if self.notes_text.strip() else self.auto_note or DEFAULT_GENERAL_NOTE
 
     @property
     def draw_rect(self) -> tuple[float, float, float, float]:

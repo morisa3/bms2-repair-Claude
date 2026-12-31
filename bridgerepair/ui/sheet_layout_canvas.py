@@ -20,10 +20,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QIcon, QImage, Q
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QDialog,
-    QDialogButtonBox,
     QDoubleSpinBox,
-    QPlainTextEdit,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -38,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import title_frame
+from ..core import note_modules, title_frame
 from ..core.annotations import PLAN_PARTS, plan_flow_key
 from ..core.cad import photo_match
 from ..core.cad.callouts import callout_offsets, callout_rect_at
@@ -107,6 +104,7 @@ from bridgefill.ui import theme
 from .info_bar import InfoBar, bar_css, uniform
 from .wheel_guard import WheelSafeCombo
 from .list_page_view import ListPageView
+from .notes_dialog import NotesDialog
 from .title_frame_button import FrameButton
 from .zoom_area import ZoomArea
 
@@ -1116,7 +1114,7 @@ class SheetLayoutComposer(QWidget):
 
         self.notes_btn = QPushButton('✏ 編輯說明')
         self.notes_btn.setStyleSheet('QPushButton{padding:2px 7px; min-width:0px;}')
-        self.notes_btn.setToolTip('修改出圖的通則說明文字與說明框寬度（框高依文字長度自動調整）')
+        self.notes_btn.setToolTip('修改出圖的說明文字：勾選常用說明模組，或直接編輯；也可調整說明框寬度（框高依文字長度自動調整）')
         self.notes_btn.clicked.connect(self.edit_notes)
         top.addWidget(self.notes_btn)
 
@@ -2651,46 +2649,23 @@ class SheetLayoutComposer(QWidget):
         self.layout_changed.emit(self._plan)
 
     def edit_notes(self):
-        """編輯通則說明文字與說明框寬度；框高依文字長度自動調整。"""
-        blk = self._plan.block_of(BLOCK_NOTES)
-        k = self._plan.k
-        dlg = QDialog(self)
-        dlg.setWindowTitle('編輯出圖說明')
-        dlg.resize(620, 360)
-        lay = QVBoxLayout(dlg)
-        tip = QLabel('每行一段，前面空白會保留；匯出時依說明框寬度自動換行，框高自動加大，文字不會超出框。')
-        tip.setWordWrap(True)
-        tip.setStyleSheet('color:#475569;')
-        lay.addWidget(tip)
-        edit = QPlainTextEdit()
-        edit.setPlainText(self._plan.general_note)
-        lay.addWidget(edit, 1)
-        row = QHBoxLayout()
-        row.addWidget(QLabel('說明框寬度：'))
-        width_spin = QDoubleSpinBox()
-        x0, _, x1, _ = self._plan.draw_rect
-        width_spin.setRange(round(NOTES_MIN_W * k, 1), round(x1 - x0, 1))
-        width_spin.setSingleStep(0.5)
-        width_spin.setSuffix(' m')
-        width_spin.setValue(blk.width if blk is not None else 22.0 * k)
-        width_spin.setEnabled(blk is not None)
-        row.addWidget(width_spin)
-        row.addStretch()
-        reset_btn = QPushButton('恢復標準說明')
-        reset_btn.clicked.connect(lambda: edit.setPlainText(DEFAULT_GENERAL_NOTE))
-        row.addWidget(reset_btn)
-        lay.addLayout(row)
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        lay.addWidget(btns)
-        if not dlg.exec():
-            return
-        self.apply_notes(edit.toPlainText(), width_spin.value() if blk is not None else None)
+        """編輯通則說明文字、常用說明模組與說明框寬度；框高依文字長度自動調整。"""
+        plan, blk = self._plan, self._plan.block_of(BLOCK_NOTES)
+        anns = (self._cad_source or {}).get('annotations')
+        if anns is not None or plan.note_parts is None:                 # 預覽還沒畫過時也要知道本橋的構件
+            plan.note_parts = note_modules.rebar_components(anns)
+            plan.auto_note = note_modules.resolve(note_modules.STANDARD_NOTE, plan.note_parts)
+        text = plan.notes_text if plan.notes_text.strip() else note_modules.STANDARD_NOTE if plan.note_parts else plan.general_note
+        x0, _, x1, _ = plan.draw_rect
+        dlg = NotesDialog(text.strip('\n'), plan.note_parts, blk.width if blk is not None else None, (round(NOTES_MIN_W * plan.k, 1), round(x1 - x0, 1)), self)
+        if dlg.exec():
+            self.apply_notes(dlg.edit.toPlainText(), dlg.width_spin.value() if blk is not None else None)
 
     def apply_notes(self, text: str, width: float | None = None):
+        """與標準說明相同時不另存，之後仍隨標註更新。"""
         text = str(text or '').rstrip()
-        self._plan.notes_text = '' if text.strip() in (DEFAULT_GENERAL_NOTE.strip(), self._plan.auto_note.strip()) else text
+        standard = self._plan.auto_note or DEFAULT_GENERAL_NOTE
+        self._plan.notes_text = '' if note_modules.resolve(text, self._plan.note_parts).strip() == standard.strip() else text
         blk = self._plan.block_of(BLOCK_NOTES)
         if blk is not None and width:
             blk.width = round(float(width), 2)

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 
 import math
-import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -36,7 +35,7 @@ from ..annotations import (
     normalize_repair_type,
     sync_detail_wrap_heights_cm,
 )
-from .. import cad_photos, std_numbers, title_frame
+from .. import cad_photos, note_modules, std_numbers, title_frame
 from ..leader_layout import AUTO_SIDE, anchor_frac, is_horizontal, line_value, oriented, trunk_x
 from ..abutment import abutment_anti_fall, abutment_side_af_rect, abutment_view_break, compute_abutment_model, plan_support_kwargs
 from ..local_detail import annotation_bends, annotation_slab_width, drawing_from_layout, note_with_sizes
@@ -110,41 +109,8 @@ from .photo_match import format_cad_photo_caption
 
 
 def _dynamic_general_note(anns: list[DefectAnnotation]) -> str:
-    """依 S-1~S-6 實作風格自動組合通則說明：有鋼筋外露缺失時於第 2 點列出維修構件提醒，否則維持 2 點精簡通則。"""
-    from ..annotations import REPAIR_TYPE_REBAR, normalize_repair_type
-    from ..sheet_layout import DEFAULT_GENERAL_NOTE
-    members: list[str] = []
-
-    def _add(m: str):
-        if m not in members:
-            members.append(m)
-
-    for a in (anns or []):
-        if normalize_repair_type(a.repair_type) != REPAIR_TYPE_REBAR:
-            continue
-        txt = f'{a.location_text or ""} {a.component_code or ""}'.replace('版', '板')
-        up = txt.upper()
-        if '橋台' in txt or re.search(r'(?<![A-Z0-9])A\d+', up):
-            _add('橋台')
-        if '橋墩' in txt or '帽梁' in txt or re.search(r'(?<![A-Z0-9])P\d+', up):
-            _add('橋墩')
-        if '主梁' in txt or re.search(r'\d+G\d+', up):
-            _add('主梁')
-        if '隔梁' in txt or re.search(r'\d+D\d+', up):
-            _add('橫隔梁')
-        if '橋面板' in txt or '懸臂' in txt or re.search(r'\d+S\d+|S\d+-[LR]', up):
-            _add('橋面板')
-        if '護欄' in txt or '欄杆' in txt:
-            _add('護欄')
-    if not members:
-        return DEFAULT_GENERAL_NOTE
-    joined = members[0] if len(members) == 1 else f'{"、".join(members[:-1])}與{members[-1]}'
-    return (
-        '說明:\n'
-        '  1.各維修構件維修工法，報經工地工程司同意後，得依現地實際狀況於契約既有工項內調整，數量依實作數量結算。\n'
-        f'  2.本橋鋼筋外露維修構件為{joined}，請承包商若於該構件之未標註位置發現劣化，也麻煩一併修繕。\n'
-        '  3.除另有註明外，平面及斷面尺寸單位為cm，高程及里程為m。'
-    )
+    """標準說明：有鋼筋外露缺失時於第 2 點列出維修構件，否則為 2 點精簡通則。"""
+    return note_modules.resolve(note_modules.STANDARD_NOTE, note_modules.rebar_components(anns))
 
 
 def _embed_image(doc, msp, src: Path, dest: Path, box: tuple[float, float, float, float], def_name: str) -> bool:
@@ -308,7 +274,7 @@ class _SheetBuilder:
             scale=scale,
             callout_kinds=callout_block_kinds(anns),
         )
-        active_plan.auto_note = _dynamic_general_note(anns)
+        active_plan.auto_note, active_plan.note_parts = _dynamic_general_note(anns), note_modules.rebar_components(anns)
         fit_notes_block(active_plan, len(anns))   # 說明框高度依文字長度調整，文字不超出框
 
 
