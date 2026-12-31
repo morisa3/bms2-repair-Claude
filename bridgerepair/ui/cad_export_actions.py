@@ -422,6 +422,19 @@ class CadExportActionsMixin:
             theme.show_toast(self, f'✓ 已匯出封面與圖目錄等 {composer.sheet_count()} 張', kind='success')
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
+    def export_std_sheets(self):
+        """匯出圖目錄列入的 ST、T、M 標準圖。"""
+        composer = self.overview_panel.section_diagram.cover_composer
+        if not self.overview_panel._confirm_discard_if_dirty():
+            return
+        composer.reload()
+        done = composer.export_std()
+        if done:
+            for path, n in done:
+                self.log(f'已匯出標準圖 {n} 張 → {path}')
+            theme.show_toast(self, f'✓ 已匯出標準圖 {sum(n for _p, n in done)} 張', kind='success')
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(done[0][0].parent)))
+
     # ------------------------------------------------------------ 批次重新匯出
     def batch_export_dialog(self):
         """挑選目前工作表的橋梁，依各橋存好的標註與排版一次重新匯出。"""

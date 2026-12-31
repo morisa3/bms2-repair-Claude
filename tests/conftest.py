@@ -23,6 +23,8 @@ def _own_repair_types_file(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(title_frame, 'CACHE', tmp_path_factory.mktemp('frames') / 'cache')
     from bridgerepair.core import counties, note_modules
     monkeypatch.setattr(note_modules, 'MODULES_FILE', tmp_path_factory.mktemp('notes') / 'note_modules.json')
+    from bridgerepair.core import std_sheets
+    monkeypatch.setattr(std_sheets, 'USER_DIR', tmp_path_factory.mktemp('std') / '標準圖檔')
     monkeypatch.setattr(counties, 'USER_DIR', tmp_path_factory.mktemp('counties') / '縣市範本')
     from bridgerepair.core.budget import xlsx_tools
     monkeypatch.setattr(xlsx_tools, 'MACRO_FILE', tmp_path_factory.mktemp('macros') / 'budget_macros.bin')

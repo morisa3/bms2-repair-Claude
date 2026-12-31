@@ -444,6 +444,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         cover = self.overview_panel.section_diagram.cover_composer
         cover.source = self.cover_source
         cover.export_requested.connect(self.export_cover_sheets)
+        cover.std_export_requested.connect(self.export_std_sheets)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_form_visible(self.settings.form_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
