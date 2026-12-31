@@ -47,7 +47,7 @@ def _texts(doc, layout=None):
 @pytest.mark.parametrize('xref', (True, False))
 def test_pages_are_found_by_frame_and_title(tmp_path, xref):
     f = ss.read(_std_file(tmp_path / 'a.dxf', ST, xref=xref))
-    assert [(p.code, p.name) for p in f.pages] == list(ST) and f.kinds == ['ST'] and not f.fixed
+    assert [(p.code, p.name) for p in f.pages] == list(ST) and f.kinds == ['ST']
     assert {len(p.handles) for p in f.pages} == {3} and f.pages[0].blocks == ('NOT',)
 
 
@@ -101,13 +101,23 @@ def test_drawings_with_ole_stay_in_place(tmp_path):
     assert sum('INSERT,OLE2FRAME' in ln for ln in lines) == 1
 
 
+def test_sheets_of_other_projects_are_left_alone(tmp_path):
+    """圖目錄沒有的圖（別案留下的）：不輸出、不清除，含 OLE 也不影響其他圖遞補。"""
+    f = ss.read(_std_file(tmp_path / 'm.dxf', [('M-1', 'a'), ('M-2', 'b'), ('M-9', '別案'), ('M-9', '別案')]))
+    f.pages[2].ole = 2
+    puts = ss.plan(f, cs.CoverState(marks={'M-1': False}), _rows(1))
+    assert [(p.code, p.y, p.foreign) for p in puts] == [('', 0.0, False), ('M-1', 0, False), ('', 0.0, True), ('', 0.0, True)]
+    assert sum('"_.ZOOM"' in ln for ln in ss._script(f, puts, tmp_path / 'o.dxf')) == 2
+
+
 def test_differences_from_catalogue_are_reported(tmp_path):
-    ss.import_file(_std_file(tmp_path / 'a.dxf', [*ST, ('ST-7', '另一張'), ('ST-99', '新圖')]), COUNTY)
+    ss.import_file(_std_file(tmp_path / 'a.dxf', [*ST, ('ST-7', '另一張'), ('ST-99', '別案'), ('ST-99', '別案二')]), COUNTY)
     st = cs.CoverState(marks={'ST-6': False})
     assert ss.warnings(ss.load(COUNTY, ready=True), st, _rows(1)) == []         # 還沒讀圖檔時不提醒
     out = '\n'.join(ss.warnings(ss.load(COUNTY), st, _rows(1)))
-    for s in ('兩張 ST-7', 'ST-99「新圖」不在圖目錄', 'ST-1 圖內引用 ST-6', 'ST-7 圖名不同', '檔內沒有：ST-3'):
+    for s in ('兩張 ST-7', 'ST-1 圖內引用 ST-6', 'ST-7 圖名不同', '檔內沒有：ST-3'):
         assert s in out, s
+    assert 'ST-99' not in out and ss.unlisted(ss.load(COUNTY), st, _rows(1)) == ['ST-99「別案」', 'ST-99「別案二」']
 
 
 def test_import_replaces_same_kind_and_keeps_images(tmp_path):
@@ -231,6 +241,12 @@ def test_chinese_text_wraps_like_cad():
     assert _layout('一二三四五六七八九十', 10 * ct.KAI_EM).total_height == pytest.approx(one)            # 剛好放得下
     assert _layout('一二三四五六七八九十', 6 * ct.KAI_EM).total_height > one * 2                          # 沒有空白也換行
     assert ct._units('ASTM A36鋼料，（含）100mm') == ['ASTM A36', '鋼', '料，', '（含）', '100mm']
+
+
+def test_symbols_are_as_wide_as_in_cad():
+    pytest.importorskip('PySide6')
+    from bridgerepair.ui import cad_text as ct
+    assert all(map(ct._full_width, '中，φ≧□±①')) and not any(map(ct._full_width, 'A1.²³Ø'))      # 由公司圖檔的置中文字反算
 
 
 def test_missing_fonts_use_kaiu():

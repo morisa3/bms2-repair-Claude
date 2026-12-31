@@ -62,11 +62,6 @@ class StdFile:
     def kinds(self) -> list[str]:
         return [k for k in cs.STD_KEYS if any(p.kind == k for p in self.pages)]
 
-    @property
-    def fixed(self) -> bool:
-        """含 OLE 物件：各張留在原位置。"""
-        return any(p.ole for p in self.pages)
-
 
 @dataclass(frozen=True)
 class Placed:
@@ -75,6 +70,7 @@ class Placed:
     name: str = ''
     x: float = 0.0                                  # 輸出位置
     y: float = 0.0
+    foreign: bool = False                           # 圖目錄沒有這張圖：不輸出，公司圖檔內的原圖也不清除
 
 
 # ------------------------------------------------------------ 讀檔
@@ -291,16 +287,23 @@ def _names(st: cs.CoverState, rows) -> dict[str, str]:
 def plan(f: StdFile, st: cs.CoverState, rows) -> list[Placed]:
     """每張圖的輸出圖號、圖名與位置；同分類內依序遞補到前面的圖框。"""
     codes, names = cs.std_codes(st, rows), _names(st, rows)
-    slots = {k: [(p.x, p.y) for p in f.pages if p.kind == k] for k in f.kinds}
+    fixed = any(p.ole for p in f.pages if codes.get(p.code.upper()))      # 含 OLE 物件的圖要輸出時，各張留在原位置
+    slots = {k: [(p.x, p.y) for p in f.pages if p.kind == k and p.code.upper() in codes] for k in f.kinds}
     out = []
     for p in f.pages:
         code = codes.get(p.code.upper(), '')
         if not code:
-            out.append(Placed(p))
+            out.append(Placed(p, foreign=p.code.upper() not in codes))
             continue
-        x, y = (p.x, p.y) if f.fixed else slots[p.kind].pop(0)
+        x, y = (p.x, p.y) if fixed else slots[p.kind].pop(0)
         out.append(Placed(p, code, names.get(p.code.upper()) or p.name, x, y))
     return out
+
+
+def unlisted(files: list[StdFile], st: cs.CoverState, rows) -> list[str]:
+    """圖檔內有、圖目錄沒有的圖：預設不出圖，公司圖檔內的原圖也不動。"""
+    codes = cs.std_codes(st, rows)
+    return [f'{p.code.split("#")[0]}「{p.name}」' for f in files for p in f.pages if p.code.split('#')[0].upper() not in codes]
 
 
 def _same(a: str, b: str) -> bool:
@@ -329,10 +332,9 @@ def warnings(files: list[StdFile], st: cs.CoverState, rows) -> list[str]:
         for p in f.pages:
             code = p.code.split('#')[0]
             if '#' in p.code:
-                out.append(f'標準圖檔有兩張 {code}，第二張「{p.name}」請改圖號後重新匯入，目前不輸出')
-            elif p.code.upper() not in codes:
-                out.append(f'標準圖檔的 {code}「{p.name}」不在圖目錄，不輸出；需要時請編輯圖目錄加入')
-            elif codes[p.code.upper()]:
+                if code.upper() in codes:                               # 圖目錄沒有的圖不必提醒，見 unlisted()
+                    out.append(f'標準圖檔有兩張 {code}，第二張「{p.name}」請改圖號後重新匯入，目前不輸出')
+            elif codes.get(p.code.upper()):
                 if not _same(p.name, names[p.code.upper()]):
                     out.append(f'{code} 圖名不同：圖檔為「{p.name}」，輸出改用圖目錄的「{names[p.code.upper()]}」')
                 if miss := list(dict.fromkeys(c for _e, cc in _refs(f, p) for c in cc if not num.of(c))):
@@ -500,6 +502,8 @@ def _script(f: StdFile, puts: list[Placed], path: Path) -> list[str]:
              f'(progn (setq bms_ss (ssget "_X" (list (cons 0 "INSERT") (cons 2 {_lisp_str(_wc_escape(base) + "-*")}))))'
              ' (if bms_ss (command "_.ERASE" bms_ss "")) (setq bms_ss nil) (princ))']
     for put in puts:                                                    # 原本的每個圖框都清除，遞補後空出來的也是
+        if put.foreign:                                                 # 圖目錄沒有的圖（例如別案留下的）不輸出也不清除
+            continue
         clear = cs._clear_page(put.page.x, put.page.y)
         if put.code and put.page.ole:                                   # OLE 物件留在範本原處
             clear = [t.replace('(cons -4 "<NOT") (cons 0 "INSERT")', '(cons -4 "<NOT") (cons 0 "INSERT,OLE2FRAME")') for t in clear]

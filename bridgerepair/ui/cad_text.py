@@ -9,6 +9,7 @@ ezdxf 直接畫這類圖檔有幾處與 CAD 不同，這裡逐一補上，只影
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 from pathlib import Path
 
 from ezdxf import ARROWS
@@ -41,6 +42,17 @@ _NO_END = set('（「『【〔《〈([{')
 
 def _wide(ch: str) -> bool:
     return ord(ch) > 0x2E7F
+
+
+@lru_cache(maxsize=None)
+def _full_width(ch: str) -> bool:
+    """標楷體佔全形寬的字：中文，以及 Big5 收錄的符號（φ、≧、□、±…）；² ³ 等不在 Big5 內的是半形。"""
+    if ord(ch) < 0x7F:
+        return False
+    try:
+        return _wide(ch) or len(ch.encode('cp950')) == 2
+    except UnicodeEncodeError:
+        return False
 
 
 def _available(names) -> str:
@@ -109,7 +121,7 @@ class CadGlyphs(TTFontRenderer):
         if ch in self._glyph_width_cache:
             return self._glyph_width_cache[ch]
         if getattr(self, '_full', None) and self._mono:
-            w = self._full if _wide(ch) else self._full / 2.0
+            w = self._full if _full_width(ch) else self._full / 2.0
         else:
             src, c, k = self._resolve(ch)
             w = self._plain_width(c) if src is None else src.get_glyph_width(c) * k

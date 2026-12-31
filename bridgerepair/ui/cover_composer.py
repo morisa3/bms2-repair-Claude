@@ -478,8 +478,10 @@ class CoverComposer(QWidget):
         files = ss.stored(county) if county else []
         kinds = [k for k in cs.STD_KEYS if any(k in ss.kinds_of(p) for p in files)]
         self.std_import_btn.setEnabled(bool(county))
+        extra = ss.unlisted(ss.load(county, ready=True), self.data.state, self.chosen()) if county and self.chosen() else []
         self.std_import_btn.setToolTip('選擇公司的 ST、T、M 標準圖 DXF（可一次選多個），存為這個縣市的標準圖，再次匯入會取代。\n'
-                                       + (f'{county}已匯入：{"、".join(kinds)} 圖' if kinds else f'{county or "目前"}尚未匯入標準圖檔'))
+                                       + (f'{county}已匯入：{"、".join(kinds)} 圖' if kinds else f'{county or "目前"}尚未匯入標準圖檔')
+                                       + (f'\n圖目錄沒有列、預設不出圖：{"、".join(extra)}' if extra else ''))
         self.std_export_btn.setEnabled(bool(kinds) and bool(self.chosen()))
 
     def _on_std_ticked(self, it: QListWidgetItem):
