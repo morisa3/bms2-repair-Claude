@@ -1,14 +1,14 @@
 """照片對應編號：列出 05.otherPic 每張照片目前對應的 No.x，可逐張改為指定編號、自動判斷或不標編號。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QDialog, QDialogButtonBox, QHeaderView, QLabel, QMenu, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout
 
 from bridgefill.ui import theme
 from ..core.cad.photo_match import SRC_MANUAL, SRC_OFF, SRC_UNSURE, PhotoMatch, match_photo
 from ..core.sheet_layout import page_code
-from .photo_viewer import read_image
+from .photo_files import read_image
 
 AUTO, OFF = 'auto', 'off'
 

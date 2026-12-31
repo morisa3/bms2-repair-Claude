@@ -6,6 +6,7 @@ import time
 import pytest
 
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 
 from .test_v900 import BASE
@@ -16,8 +17,9 @@ def diagram():
     pytest.importorskip('PySide6')
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
-    from bridgerepair.ui.section_diagram import SectionDiagramWidget, TAB_LAYOUT
-    lay = sl.build_default_layout(full_width_m=8.6, span_length_m=20)
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
+    from bridgerepair.ui.diagram_tabs import TAB_LAYOUT
+    lay = layout_catalog.build_default_layout(full_width_m=8.6, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id='pier', kind=sl.BLOCK_PIER, label='墩', x=3, y=8, width=20, height=12, ref=1, custom_scale=1.5),
                   sl.LayoutBlock(id='pier_left', kind=sl.BLOCK_PIER_LEFT, label='側', x=45, y=8, width=12, height=12, ref=1)]
     ann = DefectAnnotation(id='a', view='pier', span_index=1, x=1, y=3.6, width=0.6, height=0.4, target_no='No.1', component_code='P1帽梁')
@@ -87,5 +89,5 @@ def test_restore_scale_and_page(diagram):
 
 
 def test_long_plan_keeps_its_initial_length_ratio():
-    assert sl.default_scale_y(sl.BLOCK_PLAN_LOWER_ALL, 84.0, 1.0) == 0.5
-    assert sl.default_scale_y(sl.BLOCK_PLAN_LOWER, 84.0, 1.0) == 1.0
+    assert layout_catalog.default_scale_y(sl.BLOCK_PLAN_LOWER_ALL, 84.0, 1.0) == 0.5
+    assert layout_catalog.default_scale_y(sl.BLOCK_PLAN_LOWER, 84.0, 1.0) == 1.0

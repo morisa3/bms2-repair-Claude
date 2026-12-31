@@ -7,6 +7,7 @@ import pytest
 from bridgerepair.core import dxf_status as ds
 from bridgerepair.core import folders, workspace
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 
 
@@ -14,7 +15,7 @@ from bridgerepair.core.annotations import DefectAnnotation
 def bridge(tmp_path):
     folder = folders.ensure(tmp_path / '01.測試橋')
     _save(folder)
-    plan = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
     workspace.save_bridge_sheet_layout(folder, plan)
     (folder / folders.BASIC / 'cad.json').write_text(json.dumps({'dimensions': {'length': '20', 'pier_data': ''}}), encoding='utf-8')
     photo = folder / folders.OTHER / '01.橋頭近照.jpg'

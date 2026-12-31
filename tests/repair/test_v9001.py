@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 from .test_v900 import BASE
 
@@ -47,7 +48,7 @@ def test_failure_is_reported_not_shown_as_ok(composer, monkeypatch):
 
 
 def test_same_drawing_twice_in_a_layout_still_draws():
-    lay = sl.build_default_layout(full_width_m=8.6, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=8.6, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id=i, kind=sl.BLOCK_PIER_LEFT, label='圖', x=x, y=10, width=14, height=14, ref=1, custom_scale=1.5) for i, x in (('a', 5), ('b', 35))]
     doc, _act = cad_export.build_preview_dxf_doc(None, '橋', BASE, scale=100, annotations=[], layout_plan=lay)
     names = [e.dxf.name for e in doc.modelspace() if e.dxftype() == 'INSERT' and 'PIER_P1L' in e.dxf.name]

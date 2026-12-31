@@ -15,8 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QMessageBox, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
+    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from bridgefill.core.local_files import LOG_DIR
@@ -46,6 +45,9 @@ class CompareView(QWidget):
         self.model: compare.SideCompareModel | None = None
         self.title = ''
         self._popup: OfflinePhotoPopupDialog | None = None
+        self._render_timer = QTimer(self, singleShot=True, interval=60)     # 切換橋梁：主畫面先更新，連續切換只排版最後一座
+        self._render_timer.timeout.connect(self._render_if_shown)
+        self._stale = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 4, 6, 6)
@@ -161,7 +163,8 @@ class CompareView(QWidget):
         self._sync_header_and_combo()
         self.render()
 
-    def set_data(self, data, title: str = ''):
+    def set_data(self, data, title: str = '', *, later: bool = False):
+        """later＝比對表稍後再排版（表格長時要 0.1 秒以上）；沒有顯示時等到切換過來才排版。"""
         self.data, self.title = data, title
         if data is None or (data.latest is None and data.prior is None):
             self.model = None
@@ -171,7 +174,11 @@ class CompareView(QWidget):
                 bridge_title=title,
             )
         self._sync_header_and_combo()
-        self.render()
+        if later:
+            self._stale = True
+            self._render_timer.start()
+        else:
+            self.render()
         # 若離線照片小窗正開著（例：剛下載完本橋照片），同步刷新小窗內容
         if self._popup is not None and self._popup.isVisible() and self.model is not None and self._popup.last_key:
             sec_idx, row_idx = self._popup.last_key
@@ -235,12 +242,23 @@ class CompareView(QWidget):
 
     def _jump_to_component(self, index: int):
         anchor = self.comp_combo.itemData(index)
+        self._render_if_shown()
         if not anchor:
             self.browser.verticalScrollBar().setValue(0)
             return
         self.browser.scrollToAnchor(str(anchor))
 
+    def _render_if_shown(self):
+        if self._stale and self.isVisible():
+            self.render()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._render_if_shown()
+
     def render(self, *_):
+        self._stale = False
+        self._render_timer.stop()
         if self.model is None:
             t = theme.tokens()
             self.browser.setHtml(
@@ -366,7 +384,7 @@ class CompareView(QWidget):
 
     def _on_anchor_clicked(self, url: QUrl):
         raw = url.toString()
-        if not raw.startswith('photo://') or self.model is None:
+        if not raw.startswith('photo://') or self.model is None or self._stale:     # 畫面仍是前一座橋
             return
         parsed = urlparse(raw)
         side = parsed.netloc or 'current'

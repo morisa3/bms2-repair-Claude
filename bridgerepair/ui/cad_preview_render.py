@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 from PySide6.QtCore import QRectF, Qt
@@ -85,13 +86,21 @@ def _photo(path: str, _mtime: float, _size: int) -> QImage | None:
 def _load_photos(photos) -> list[tuple[QImage, QRectF]]:
     """[(影像, 模型空間範圍)]，與 DXF 相同等比置中於框內。"""
     from ..core.cad_photos import fit_in_box
-    out = []
-    for path, (bx, by, bw, bh) in photos or ():
+
+    def load(path):
         try:
             st = os.stat(path)
         except OSError:
-            continue
-        img = _photo(path, st.st_mtime, st.st_size)
+            return None
+        return _photo(path, st.st_mtime, st.st_size)
+
+    photos = list(photos or ())
+    if not photos:
+        return []
+    out = []
+    with ThreadPoolExecutor(min(4, len(photos))) as pool:       # 解碼最花時間，同時進行
+        images = list(pool.map(load, [path for path, _box in photos]))
+    for img, (_path, (bx, by, bw, bh)) in zip(images, photos, strict=True):
         if img is not None:
             dx, dy, w, h = fit_in_box(img.width(), img.height(), bw, bh)
             out.append((img, QRectF(bx + dx, by + dy, w, h)))

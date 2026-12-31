@@ -7,6 +7,7 @@ import ezdxf
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad.page_check import collect_pages
 
@@ -16,7 +17,7 @@ ANNS = [DefectAnnotation(id=i, view='plan', span_index=1, x=4.05, y=y, width=1.2
 
 
 def _build(tweaks=None, kind=sl.BLOCK_PLAN_LOWER, **kw):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
     lay.blocks = [sl.LayoutBlock(id='p', kind=kind, label='圖', x=6, y=10, width=24, height=30, ref=1, tweaks=tweaks or {}, **kw),
                   sl.LayoutBlock(id='q', kind=sl.BLOCK_PLAN_UPPER, label='圖', x=45, y=10, width=13, height=26, ref=2)]
     doc, act = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=ANNS, layout_plan=lay)
@@ -88,7 +89,7 @@ def test_composer_delete_key_undo_and_restore():
     from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
     QApplication.instance() or QApplication([])
     c = SheetLayoutComposer()
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
     lay.blocks = [sl.LayoutBlock(id='p', kind=sl.BLOCK_PLAN_LOWER, label='圖', x=8, y=10, width=24, height=30, ref=1)]
     c.set_bridge_context(bridge_name='橋', full_width_m=9, span_length_m=20, span_count=3, photos=[], saved_plan=lay)
     c.set_cad_preview_source(data=None, excel_values=BRIDGE, annotations=ANNS)
@@ -115,7 +116,7 @@ def test_side_dims_of_abutment_elevation_are_aligned():
     from bridgerepair.core.cad import _state
 
     def lines(*anns):
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20)
         lay.blocks = [sl.LayoutBlock(id='s', kind=sl.BLOCK_SECTION_ABUT, label='圖', x=6, y=10, width=24, height=12, ref=1)]
         cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=list(anns), layout_plan=lay)
         return {d.owner or d.label: round(d.v, 3) for d in _state.DIMS if d.block == 's' and not d.horiz}

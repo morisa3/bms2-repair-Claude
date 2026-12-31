@@ -9,6 +9,7 @@ import ezdxf
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad import _state
 from bridgerepair.core.cad.hatch_gaps import _area, polygon_minus_boxes, rect_minus_boxes
@@ -21,7 +22,7 @@ def _anns(**kw):
 
 
 def _build(anns, kind=sl.BLOCK_PLAN_LOWER, tip='dot', **kw):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
     lay.leader_tip = tip
     tweaks = kw.pop('tweaks', {})
     lay.blocks = [sl.LayoutBlock(id='p', kind=kind, label='圖', x=8, y=10, width=24, height=30, ref=1, tweaks=tweaks, **kw)]
@@ -191,7 +192,7 @@ def test_composer_drag_flip_undo_and_tip():
     sd = SectionDiagramWidget()
     sd.set_annotations(_anns())
     c = sd.layout_composer
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
     lay.blocks = [sl.LayoutBlock(id='p', kind=sl.BLOCK_PLAN_LOWER, label='圖', x=8, y=10, width=24, height=30, ref=1)]
     c.set_bridge_context(bridge_name='橋', full_width_m=9, span_length_m=20, span_count=3, photos=[], saved_plan=lay)
     c.set_cad_preview_source(data=None, excel_values=BRIDGE, annotations=sd._annotations)

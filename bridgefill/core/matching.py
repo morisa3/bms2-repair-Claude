@@ -93,14 +93,6 @@ class Defect:
         """清單用的簡短位置代碼（A1、P2/P02N-1、S3/G1、鋪面…）；判斷不出來時用原本的位置文字。"""
         return short_code(self.component, self.context) or self.label
 
-    def damage_url(self, edit=False):
-        """第二級缺失頁（下方有損壞照片）。本期用編輯頁（可刪照片），前期用檢視頁。"""
-        if not (self.der_id and self.inspect_id):
-            return ''
-        page = 'edit_damage' if edit else 'view_damage'
-        return (f'https://bms2.iot.gov.tw/bms3/inspect/damage/{page}/der_id,{self.der_id}/inspect_id,{self.inspect_id}/'
-                f'component_form,{self.row[0]}/component_id,{self.row[1]}/_popup,1/')
-
 
 @dataclass
 class Pair:
@@ -301,19 +293,19 @@ def score(prior, current):
 
 # ---------------------------------------------------------------- 配對
 
-def best_assignment(priors, currents, scores):
+def best_assignment(priors, currents, scores, threshold=ACCEPT):
     """同一列內找總分最高的一對一組合（每列筆數少，直接列舉；過多時改逐一取最高分）。"""
     if not priors or not currents:
         return []
     small, large, flip = (priors, currents, False) if len(priors) <= len(currents) else (currents, priors, True)
     if len(large) > 8:
-        return greedy(scores)
+        return greedy(scores, threshold)
     best, best_total = [], -1
     for chosen in permutations(range(len(large)), len(small)):
         picks = []
         for i, j in zip(range(len(small)), chosen):
             p, c = (j, i) if flip else (i, j)
-            if scores.get((p, c)) is not None and scores[(p, c)][0] >= ACCEPT:
+            if scores.get((p, c)) is not None and scores[(p, c)][0] >= threshold:
                 picks.append((p, c))
         total = sum(scores[pc][0] for pc in picks)
         if total > best_total:
@@ -321,10 +313,10 @@ def best_assignment(priors, currents, scores):
     return best
 
 
-def greedy(scores):
+def greedy(scores, threshold=ACCEPT):
     used_p, used_c, picks = set(), set(), []
     for (p, c), (points, _) in sorted(scores.items(), key=lambda kv: -kv[1][0]):
-        if points >= ACCEPT and p not in used_p and c not in used_c:
+        if points >= threshold and p not in used_p and c not in used_c:
             picks.append((p, c))
             used_p.add(p)
             used_c.add(c)
@@ -588,17 +580,6 @@ FUZZY_CATEGORIES = (
 )
 
 
-@dataclass
-class BlankIssue:
-    """本期缺失漏填／空白欄位輔助檢核結果（供「認可已完成」前提示使用者補齊）。"""
-    pair: object
-    component: str
-    code: str
-    remark: str
-    missing: list
-    method_id: str = ''
-
-
 def _char_jaccard(a, b):
     sa, sb = set(re.findall(r'[\u4e00-\u9fff]', a or '')), set(re.findall(r'[\u4e00-\u9fff]', b or ''))
     if not sa or not sb:
@@ -672,31 +653,6 @@ def _fuzzy_score(prior, current):
     return points, reasons
 
 
-def _best_fuzzy_assignment(priors, currents, scores, threshold):
-    if not priors or not currents:
-        return []
-    small, large, flip = (priors, currents, False) if len(priors) <= len(currents) else (currents, priors, True)
-    if len(large) <= 8:
-        best, best_total = [], -1
-        for chosen in permutations(range(len(large)), len(small)):
-            picks = []
-            for i, j in zip(range(len(small)), chosen):
-                p, c = (j, i) if flip else (i, j)
-                if scores.get((p, c)) is not None and scores[(p, c)][0] >= threshold:
-                    picks.append((p, c))
-            total = sum(scores[pc][0] for pc in picks)
-            if total > best_total:
-                best, best_total = picks, total
-        return best
-    used_p, used_c, picks = set(), set(), []
-    for (p, c), (points, _) in sorted(scores.items(), key=lambda kv: -kv[1][0]):
-        if points >= threshold and p not in used_p and c not in used_c:
-            picks.append((p, c))
-            used_p.add(p)
-            used_c.add(c)
-    return picks
-
-
 def match_fuzzy(prior_defects, current_defects):
     """認可已完成（跳過①②）專用：最大化模糊比對。
     1. 先保留標準配對（高精準不破壞）；
@@ -727,7 +683,7 @@ def match_fuzzy(prior_defects, current_defects):
                 res = _fuzzy_score(p, c)
                 if res is not None:
                     scores[(i, j)] = res
-        picks = _best_fuzzy_assignment(ps, cs, scores, FUZZY_ROW_ACCEPT)
+        picks = best_assignment(ps, cs, scores, FUZZY_ROW_ACCEPT)
         mp, mc = {i for i, _ in picks}, {j for _, j in picks}
         for i, j in picks:
             pts, rsn = scores[(i, j)]
@@ -765,7 +721,7 @@ def match_fuzzy(prior_defects, current_defects):
                 sim = pattern_similarity(pa, pc) or 0.0
                 if pts >= FUZZY_CROSS_ACCEPT and (sim >= 0.45 or p.deterioration == c.deterioration):
                     cross_scores[(i, j)] = (pts, rsn)
-        cpicks = _best_fuzzy_assignment(rem_p, rem_c, cross_scores, FUZZY_CROSS_ACCEPT)
+        cpicks = best_assignment(rem_p, rem_c, cross_scores, FUZZY_CROSS_ACCEPT)
         mp, mc = {i for i, _ in cpicks}, {j for _, j in cpicks}
         for i, j in cpicks:
             p, c = rem_p[i], rem_c[j]
@@ -786,7 +742,3 @@ def match_fuzzy(prior_defects, current_defects):
                               reasons=['自動模糊比對後本期未找到對應（疑似漏建，請自行核對）']))
     all_pairs = [check_location(pair) for pair in fixed + fuzzy_pairs + leftovers]
     return MatchResult(cross_hints(all_pairs))
-
-
-def match_scans_fuzzy(prior_scan, current_scan):
-    return match_fuzzy(defects_from_scan(prior_scan, '前期'), defects_from_scan(current_scan, '本期'))

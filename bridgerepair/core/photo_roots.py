@@ -158,11 +158,12 @@ def _score(name: str, keys: dict) -> int:
 
 
 def find_bridge_folders(roots, *, name='', code='', inventory='', sheet='', periods=None,
-                        depth=MAX_DEPTH) -> list[Match]:
+                        depth=MAX_DEPTH, bases=None, cancelled=lambda: False) -> list[Match]:
     """在所有根資料夾往下 depth 層內，找名稱含本橋橋名／橋梁編號／二代系統ID 的資料夾或捷徑。
 
     排序：本期根資料夾 → 前期 → 不分期；同期別內分數高者在前。找到本橋資料夾就不再往下
     （底下是本橋的分類子資料夾）；捷徑只當終點，不沿著捷徑往下展開。
+    bases＝已解析的 {根資料夾: 實際位置}；cancelled() 為真時中止（背景尋找途中又換了橋）。
     """
     periods = clean_periods(periods)
     keys = {'name': norm(name), 'code': norm(code), 'inventory': norm(inventory)}
@@ -172,13 +173,15 @@ def find_bridge_folders(roots, *, name='', code='', inventory='', sheet='', peri
     found: list[Match] = []
     seen: set[str] = set()
     for root in clean_roots(roots):
-        base = resolve(root)
+        base = resolve(root) if bases is None else bases.get(root)
         if base is None:
             continue
         frontier = [(base, '', '')]                    # (資料夾, 顯示路徑, 第一層分組名)
         for _level in range(max(1, depth)):
             nxt = []
             for folder, trail, group in frontier:
+                if cancelled():
+                    return []
                 for entry in subfolders(folder):
                     label = f'{trail} › {entry.name}' if trail else entry.name
                     s = _score(entry.name, keys)

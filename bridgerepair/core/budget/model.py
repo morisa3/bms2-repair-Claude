@@ -324,13 +324,6 @@ class Totals:
     selfs: dict[str, int] = field(default_factory=dict)
     total: int = 0
 
-    @property
-    def balance_base(self) -> int:
-        return self.contract_work
-
-
-SELF_ITEMS = (('sampling', '一', '機關及監造單位材料抽驗費'), ('air', '二', '空氣汙染防制費'), ('manage', '三', '工程管理費'), ('design', '四', '委託設計監造費'))
-
 
 def build_scope(project: Project) -> list[str]:
     """建造費用包含的類別：各類工項加上環保、品管費，不含利潤、保險與營業稅。"""

@@ -6,7 +6,9 @@ import json
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
-from bridgerepair.core.annotations import DefectAnnotation, normalize_plan_flows, plan_flow_of
+from bridgerepair.core import layout_catalog
+from bridgerepair.core.annotations import DefectAnnotation
+from bridgerepair.core.flow import normalize_plan_flows, plan_flow_of
 from bridgerepair.core.cad import _state
 from bridgerepair.core.qty_table import build_repair_qty_rows, edited_rows, edits_of, load_edits
 
@@ -18,7 +20,7 @@ def _clean():
 
 
 def _draw(kind, rotation=0, tweak=None, **kw):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.blocks = [sl.LayoutBlock(id='p', kind=kind, label='圖', x=8, y=8, width=20, height=30, ref=1, rotation=rotation, **kw)]
     if tweak:
         lay.blocks[0].set_tweak('note#0', **tweak)
@@ -76,7 +78,7 @@ def test_clean_text_break_and_reset_base():
 
 
 def test_detail_title_matches_other_drawings():
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.blocks = [sl.LayoutBlock(id='d', kind=sl.BLOCK_SECTION_DETAIL, label='', x=6, y=10, width=13, height=14),
                   sl.LayoutBlock(id='q', kind=sl.BLOCK_QTY_TABLE, label='', x=30, y=10, width=17, height=9.5)]
     doc, _a = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=[], layout_plan=lay)
@@ -96,7 +98,8 @@ def test_upper_plan_with_flow_only_can_be_marked_and_saved():
     pytest.importorskip('PySide6.QtWidgets')
     from PySide6.QtWidgets import QApplication
 
-    from bridgerepair.ui.section_diagram import SectionDiagramWidget, TAB_PLAN
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
+    from bridgerepair.ui.diagram_tabs import TAB_PLAN
     app = QApplication.instance() or QApplication([])
     sd = SectionDiagramWidget()
     sd.set_annotations([], diagram_state={'plan_layer': 'upper'})
@@ -140,7 +143,7 @@ def test_qty_edits():
     assert [(r.no, r.name, r.qty) for r in got] == [('一', '乙工法（含廢料清運）', '2.00 m²'), ('2', '交通維持', '1 式'), ('3', '甲工法', '5.00 m²')]
     assert edited_rows(_rows(3.0), edits)[2].qty == '3.00 m²'          # 標註數量變了：不沿用舊數字
     assert edits_of(got) == edits[:3]
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20)
     lay.qty_edits = edits
     assert sl.SheetLayoutPlan.from_dict(json.loads(json.dumps(lay.to_dict()))).qty_edits == edits
 
@@ -170,7 +173,7 @@ def test_qty_dialog_and_drawing():
     assert again.table.item(1, 2).text() == '甲工法'
     again.btns['reset'].click()
     assert again.edits() == []
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id='q', kind=sl.BLOCK_QTY_TABLE, label='', x=30, y=10, width=17, height=9.5)]
     lay.qty_edits = e
     anns = [DefectAnnotation(id='a', view='plan', width=1, height=1.0, method='甲工法'), DefectAnnotation(id='b', view='plan', width=2.0, height=1.0, method='乙工法')]
@@ -217,7 +220,7 @@ def test_flow_position_same_on_canvas_and_sheet(layer, rot, flow, spans):
         return (c._flow_at[0] - d.left()) / d.width(), (c._flow_at[1] - d.top()) / d.height()
 
     def sheet(rel):
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
         lay.blocks = [sl.LayoutBlock(id='p', kind=kind, label='圖', x=12, y=10, width=20, height=30, ref=1, rotation=rot, scale_y=0.5)]
         key = f'{layer}@{0 if all_ else 1}'
         doc, _a = cad_export.build_preview_dxf_doc(None, '橋', {**BRIDGE, 'crossover': '測試溪'}, scale=100, annotations=[], layout_plan=lay,

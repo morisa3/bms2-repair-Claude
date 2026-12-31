@@ -9,7 +9,7 @@ from bridgerepair.core.annotations import load_annotations_extras
 
 @pytest.mark.parametrize('layer,key,other', [('upper', 'upper@3', 'lower'), ('lower', 'lower@3', 'upper')])
 def test_direction_is_saved_without_editing_annotations(sd, tmp_path, layer, key, other):  # noqa: F811
-    from bridgerepair.ui.section_diagram import TAB_PLAN
+    from bridgerepair.ui.diagram_tabs import TAB_PLAN
 
     def show(name):
         sd.plan_layer_box.setCurrentIndex(sd.plan_layer_box.findData(name))

@@ -12,7 +12,9 @@ pytest.importorskip('PySide6')
 from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import annotations as an
+from bridgerepair.core import flow
 from bridgerepair.core import cad_export, folders, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.diaphragm import compute_deck_plan_model
 from bridgerepair.core.section import compute_section_model
 from bridgerepair.ui.section_diagram import SectionDiagramWidget
@@ -63,19 +65,19 @@ def _shown(sd):
 def test_each_plan_keeps_its_own_flow(sd, tmp_path):
     for layer in ('upper', 'lower'):
         _show(sd, 0, layer)
-        _pick(sd, an.FLOW_L2R)
-        assert _shown(sd) == {(0, layer): an.FLOW_L2R}
+        _pick(sd, flow.FLOW_L2R)
+        assert _shown(sd) == {(0, layer): flow.FLOW_L2R}
         _show(sd, 0, layer)
-        _pick(sd, an.FLOW_NONE)
+        _pick(sd, flow.FLOW_NONE)
         assert _shown(sd) == {}
     _show(sd, 0, 'upper')
-    _pick(sd, an.FLOW_L2R)
+    _pick(sd, flow.FLOW_L2R)
     sd._on_plan_flow_dragged(0.1, -0.2)
     _show(sd, 2, 'lower:主梁')
-    assert sd.flow_dir_box.findData(an.FLOW_R2L) < 0               # 8.80：方向與其他圖面一致
-    _pick(sd, an.FLOW_L2R)
+    assert sd.flow_dir_box.findData(flow.FLOW_R2L) < 0               # 8.80：方向與其他圖面一致
+    _pick(sd, flow.FLOW_L2R)
     assert sd.plan_canvas.flow_offset_rel() == (0.0, 0.0)          # 拖曳位置也不互相影響
-    want = {(0, 'upper'): an.FLOW_L2R, (2, 'lower:主梁'): an.FLOW_L2R}
+    want = {(0, 'upper'): flow.FLOW_L2R, (2, 'lower:主梁'): flow.FLOW_L2R}
     assert _shown(sd) == want
     # 存檔後重開：平面圖不變，橋墩／側視圖不會跟著出現水流
     folder = folders.ensure(tmp_path / '01.橋')
@@ -92,21 +94,21 @@ def test_each_plan_keeps_its_own_flow(sd, tmp_path):
 
 
 def test_legacy_file_keeps_showing_until_changed(sd):
-    sd.set_annotations([], flow_direction='', flow_direction_upper='', flow_direction_lower=an.FLOW_L2R,
+    sd.set_annotations([], flow_direction='', flow_direction_upper='', flow_direction_lower=flow.FLOW_L2R,
                        flow_offset_rel=(0.1, 0.0), diagram_state={})
     assert len(_shown(sd)) == 16
     _show(sd, 0, 'lower')
-    _pick(sd, an.FLOW_NONE)
+    _pick(sd, flow.FLOW_NONE)
     shown = _shown(sd)
     assert len(shown) == 15 and (0, 'lower') not in shown
 
 
 @pytest.mark.parametrize('rot', [0, 90])
 def test_dxf_flow_per_plan(rot):
-    flows = {an.plan_flow_key(True, '', 0): {'dir': an.FLOW_L2R}, an.plan_flow_key(False, an.PART_GIRDER, 2): {'dir': an.FLOW_L2R}}
+    flows = {flow.plan_flow_key(True, '', 0): {'dir': flow.FLOW_L2R}, flow.plan_flow_key(False, an.PART_GIRDER, 2): {'dir': flow.FLOW_L2R}}
 
     def count(kind, ref=0, group=''):
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
         for b in lay.blocks:
             b.visible = False
         lay.blocks = [b for b in lay.blocks if b.kind != kind]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.cad.page_check import owner_at
 
 BASE = {'spans': '3', 'length': '60', 'distribution': '3@20', 'full_width': '8.6', 'width_min': '8', 'girder_count': '3', 'girder_type': 'T型梁',
@@ -11,7 +12,7 @@ BASE = {'spans': '3', 'length': '60', 'distribution': '3@20', 'full_width': '8.6
 
 
 def _doc(kind, ref, **vals):
-    lay = sl.build_default_layout(full_width_m=8.6, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=8.6, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='圖', x=6, y=10, width=24, height=14, ref=ref)]
     doc, _act = cad_export.build_preview_dxf_doc(None, '橋', {**BASE, **vals}, scale=100, annotations=[], layout_plan=lay)
     return [e for i, e in enumerate(doc.modelspace()) if owner_at(i)[0] == 's']         # 只看這個圖塊
@@ -51,5 +52,5 @@ def test_name_in_the_shaft():
 
 
 def test_vertical_cut_keeps_everything_left():
-    from bridgerepair.core.cad.views import _clip_right
+    from bridgerepair.core.cad.view_section import _clip_right
     assert _clip_right([(0, 0), (4, 0), (4, 2), (0, 2)], 3) == [(0, 0), (3, 0), (3, 2), (0, 2)]

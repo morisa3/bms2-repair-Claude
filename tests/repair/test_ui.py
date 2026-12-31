@@ -200,7 +200,8 @@ def test_main_window_offline(tmp_path, profile):
         window.save_bridge_sheet_layout(sd.sheet_layout())
         before, show_detail = layout_file.read_bytes(), panel.show_bridge_detail
         from bridgerepair.core import sheet_layout
-        other = sheet_layout.build_default_layout(full_width_m=5, span_length_m=9, span_count=1, scale=50)
+        from bridgerepair.core import layout_catalog
+        other = layout_catalog.build_default_layout(full_width_m=5, span_length_m=9, span_count=1, scale=50)
 
         def _show(*args):
             panel.sheet_layout_changed.emit(other)
@@ -241,7 +242,7 @@ def test_main_window_offline(tmp_path, profile):
             assert run.called
 
         # v11.30 封面與目錄排版預覽：帶入本工作表的橋，圖號與頁數取自排版與上次匯出；可微調並匯出
-        from bridgerepair.ui.section_diagram import TAB_COVER
+        from bridgerepair.ui.diagram_tabs import TAB_COVER
         window.switch_workspace_track('draw')
         sd.show_tab(TAB_COVER)
         cover = sd.cover_composer

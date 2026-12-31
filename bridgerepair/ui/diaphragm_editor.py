@@ -13,7 +13,9 @@ from ..core.diaphragm import (
     build_row_descriptors, default_diaphragm_spec, default_row_count_for_span,
     resolve_diaphragm_spec,
 )
-from ..core.section import KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, to_float
+from ..core.section import KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel
+from ..core.girder_specs import fmt_num
+from ..core.widened_spec import to_float
 from bridgefill.ui import theme
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
@@ -326,10 +328,7 @@ class DiaphragmEditor(QWidget):
             'row_count': new_rc,
             'rows': rows,
             'cells': {rk: list(bays_for_row) for rk in rows},
-            'end_width_m': to_float(self.end_w_edit.text()) or 0.25,
-            'mid_width_m': to_float(self.mid_w_edit.text()) or 0.20,
-            'height_m': to_float(self.height_edit.text()) or 0.60,
-            'cant_tip_m': self._cant_tip_value(),
+            **self._sizes(),
             'customized': True,
         }
         self._row_descs = build_row_descriptors(new_rc, self._span_len)
@@ -345,6 +344,14 @@ class DiaphragmEditor(QWidget):
             if was_up:
                 self.setUpdatesEnabled(True)
         self.spec_changed.emit(dict(self._spec))
+
+    def _sizes(self) -> dict:
+        return {
+            'end_width_m': to_float(self.end_w_edit.text()) or 0.25,
+            'mid_width_m': to_float(self.mid_w_edit.text()) or 0.20,
+            'height_m': to_float(self.height_edit.text()) or 0.60,
+            'cant_tip_m': self._cant_tip_value(),
+        }
 
     def _collect_and_emit(self):
         rc = len(self._row_descs)
@@ -365,10 +372,7 @@ class DiaphragmEditor(QWidget):
             'row_count': rc if enabled else 0,
             'rows': rows if enabled else [],
             'cells': cells if enabled else {},
-            'end_width_m': to_float(self.end_w_edit.text()) or 0.25,
-            'mid_width_m': to_float(self.mid_w_edit.text()) or 0.20,
-            'height_m': to_float(self.height_edit.text()) or 0.60,
-            'cant_tip_m': self._cant_tip_value(),
+            **self._sizes(),
             'customized': True,
         }
         self._loading = True

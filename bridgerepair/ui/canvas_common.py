@@ -1,13 +1,10 @@
-"""平面圖、橋墩、側視圖畫布共用的色票與水流方向箭頭（由 plan_pier_canvas.py 拆出）。"""
+"""平面圖、橋墩、側視圖畫布共用的色票與水流方向箭頭。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 
-from ..core.annotations import (
-    FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
-    normalize_flow_direction, rotate_flow_direction,
-)
+from ..core.flow import FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B, normalize_flow_direction, rotate_flow_direction
 
 
 _BG = QColor('#ffffff')
@@ -16,7 +13,6 @@ _OUTLINE = QColor('#1e293b')
 _MUTED = QColor('#64748b')
 _DIM = QColor('#0369a1')
 _WARN = QColor('#dc2626')
-_OK = QColor('#15803d')
 _FLOW_COLOR = QColor('#0284c7')
 _FLOW_TEXT = QColor('#0369a1')
 _FLOW_BG = QColor(224, 242, 254, 225)
@@ -25,7 +21,6 @@ _FLOW_BG = QColor(224, 242, 254, 225)
 _SUPPORT_FILL = QColor('#bfdbfe')
 _SUPPORT_EDGE = QColor('#1d4ed8')
 _SLAB_FILL = QColor('#f8fafc')
-_RAIL_STRIP = QColor('#e2e8f0')
 _GIRDER_PLAN_FILL = QColor('#bbf7d0')
 _GIRDER_PLAN_EDGE = QColor('#15803d')
 _DIAPHRAGM_FILL = QColor('#fde68a')
@@ -47,6 +42,81 @@ _AF_FILL = QColor('#fed7aa')
 _AF_EDGE = QColor('#c2410c')
 _AF_WARN_FILL = QColor('#fecaca')
 _GROUND = QColor('#78716c')
+
+
+class FlowDragMixin:
+    """畫布上的水流箭頭：方向、位置與滑鼠拖曳（繪圖時由各畫布更新 _flow_rect）。"""
+
+    def _init_flow(self):
+        self._flow_dir = FLOW_NONE
+        self._flow_rel = [0.0, 0.0]
+        self._flow_rect: QRectF | None = None
+        self._flow_dragging = False
+        self._flow_drag_start = QPointF()
+        self._flow_drag_orig = (0.0, 0.0)
+
+    def _flow_drag_from(self) -> tuple[float, float]:
+        return (self._flow_rel[0], self._flow_rel[1])
+
+    def _flow_drag_to(self, d: QPointF) -> list[float]:
+        rw, rh = max(80.0, float(self.width())), max(80.0, float(self.height()))
+        return [self._flow_drag_orig[0] + d.x() / rw, self._flow_drag_orig[1] + d.y() / rh]
+
+    def set_flow_direction(self, flow_dir: str):
+        prev = self._flow_dir
+        self._flow_dir = normalize_flow_direction(flow_dir)
+        if prev == FLOW_NONE and self._flow_dir != FLOW_NONE:
+            self._flow_rel = [0.0, 0.0]
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._flow_rect is not None and self._flow_rect.contains(event.position()):
+            self._flow_dragging = True
+            self._flow_drag_start = event.position()
+            self._flow_drag_orig = self._flow_drag_from()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._flow_dragging:
+            d = event.position() - self._flow_drag_start
+            self._flow_rel = self._flow_drag_to(d)
+            self.update()
+            event.accept()
+            return
+        if self._flow_rect is not None and self._flow_rect.contains(event.position()):
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._flow_dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._flow_dragging = False
+            self.unsetCursor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+def draw_color_legend(p: QPainter, rect: QRect, items) -> None:
+    """右上角色塊圖例；items＝[(填色, 邊色, 文字)]，由右往左排。"""
+    p.save()
+    p.setFont(QFont('Microsoft JhengHei', 7.5))
+    fm = QFontMetrics(p.font())
+    rx = rect.right() - 10.0
+    ry = rect.top() + 10.0
+    for fill, edge, txt in reversed(items):
+        tw = fm.horizontalAdvance(txt)
+        rx -= tw
+        p.setPen(_OUTLINE)
+        p.drawText(QPointF(rx, ry + 9.0), txt)
+        rx -= 15.0
+        p.setBrush(fill)
+        p.setPen(QPen(edge, 1.0))
+        p.drawRect(QRectF(rx, ry + 1.0, 11.0, 9.0))
+        rx -= 10.0
+    p.restore()
 
 
 def draw_flow_direction(

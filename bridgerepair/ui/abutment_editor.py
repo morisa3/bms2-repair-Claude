@@ -11,7 +11,8 @@ from ..core.abutment import (
     default_abutment_spec, effective_abutment_af_spec, normalize_abutment_type, resolve_abutment_spec, seat_choices,
 )
 from ..core.pier import ANTI_FALL_KEYS, resolve_pier_spec
-from ..core.section import SectionModel, fmt_num
+from ..core.section import SectionModel
+from ..core.girder_specs import fmt_num
 from .anti_fall_form import AntiFallForm
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 

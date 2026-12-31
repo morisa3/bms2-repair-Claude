@@ -188,16 +188,6 @@ class BridgeData:
             return Path(root) / folders.safe(self.bridge_name) / REPAIR_EXPORT_SUBDIR
         return self.work_cad_export_dir()
 
-    def resolved_cad_export_dir(self) -> Path:
-        """讀取用 cad_export 路徑：維修資料夾讀不到 .dxf 時自動回退程式端工作資料夾備份。"""
-        primary = self.cad_export_dir()
-        if primary.is_dir() and any(primary.glob('*.dxf')):
-            return primary
-        work_exp = self.work_cad_export_dir()
-        if work_exp.is_dir() and any(work_exp.glob('*.dxf')):
-            return work_exp
-        return primary
-
     def photo_index(self) -> dict:
         return read_index(self.photo_root)
 

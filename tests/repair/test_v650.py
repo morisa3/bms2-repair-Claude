@@ -101,7 +101,8 @@ def _dxf_text(anns, rot):
         _b, text, lines = _dxf(anns, rot)
     else:
         from bridgerepair.core import cad_export, sheet_layout as sl
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+        from bridgerepair.core import layout_catalog
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
         lay.blocks = [sl.LayoutBlock(id='p', kind=sl.BLOCK_PLAN_LOWER, label='S3', x=10, y=14, ref=3)]
         doc, _ = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=anns, layout_plan=lay)
         msp = doc.modelspace()

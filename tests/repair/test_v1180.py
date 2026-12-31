@@ -2,6 +2,7 @@
 import pytest
 
 from bridgerepair.core import cad_export, note_modules as nm, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import REPAIR_TYPE_VEG, DefectAnnotation
 
 REBAR, SOIL, STEEL = nm.BUILTIN
@@ -42,7 +43,7 @@ def test_tag_follows_annotations():
 
 
 def test_drawing_uses_the_tag():
-    lay = sl.build_default_layout(full_width_m=8.5, span_length_m=15)
+    lay = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15)
     lay.block_of(sl.BLOCK_NOTES).visible, lay.notes_text = True, nm.add(nm.STANDARD_NOTE, STEEL)
     base = {'spans': '1', 'length': '15', 'full_width': '8.5', 'girder_type': 'T型梁', 'girder_count': '4'}
 
@@ -96,7 +97,7 @@ def test_dialog(app, monkeypatch):
 def test_canvas_keeps_auto_note_and_can_drop_the_rebar_line(app, monkeypatch):
     from bridgerepair.ui import sheet_layout_canvas as ui
     c = ui.SheetLayoutComposer()
-    c.set_plan(sl.build_default_layout(full_width_m=8.5, span_length_m=15))
+    c.set_plan(layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15))
     c._cad_source = {'annotations': [ann('1S1-1')]}
     act = []
     monkeypatch.setattr(ui.NotesDialog, 'exec', lambda self: act.append(self.edit.toPlainText()) or [b.click() for m, b in self.boxes if m.name in pick] or 1)

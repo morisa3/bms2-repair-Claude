@@ -29,39 +29,13 @@ from PySide6.QtWidgets import (
 from ..core.qty_table import clean_method_label, contract_names, split_methods
 from ..core.leader_layout import AUTO_SIDE, dims_pos, leader_pos, set_leader_pos
 from ..core.annotations import (
-    DEFAULT_LOCATIONS,
-    REPAIR_TYPE_CLEAN,
-    SECTION_ABUT_GROUPS,
-    VIEW_SECTION,
-    UNIT_LABELS,
-    UNIT_M3,
-    VIEW_PLAN,
-    DefectAnnotation,
-    abut_group_of,
-    allowed_wrap_sides,
-    plan_diaphragm_of,
-    wrap_side_labels,
-    callout_group_key,
-    number_peers,
-    is_rail_inner,
-    default_deterioration,
-    default_method,
-    holds_group_location,
-    deterioration_options,
-    menu_repair_types,
-    method_options,
-    normalize_repair_type,
-    parse_photo_caption,
-    shares_callout,
-    short_name,
-    shown_group,
-    stored_group,
-    side_note_on_plan,
-    side_notes_for_plan,
-    squash,
-    trim_location,
-    unit_of,
+    abut_group_of, callout_group_key, default_deterioration, DEFAULT_LOCATIONS, default_method, DefectAnnotation,
+    deterioration_options, holds_group_location, is_rail_inner, menu_repair_types, method_options,
+    normalize_repair_type, number_peers, SECTION_ABUT_GROUPS, shares_callout, short_name, shown_group,
+    side_note_on_plan, squash, stored_group, trim_location, UNIT_LABELS, UNIT_M3, unit_of, VIEW_PLAN, VIEW_SECTION,
 )
+from ..core.annotation_wraps import allowed_wrap_sides, plan_diaphragm_of, side_notes_for_plan, wrap_side_labels
+from ..core.repair_targets import parse_photo_caption
 
 PRESET_GROUPS = ('橋面板', '主梁', '橫隔梁', '護欄', '橋墩', 'A1橋台', 'A2橋台', '支承', '伸縮縫')
 
@@ -578,7 +552,7 @@ class AnnotationNoteDialog(QDialog):
 
     def _fill_auto_texts(self, *, init: bool = False):
         """維修位置、劣化類型、維修工法直接帶入文字框；使用者改過的欄位不動，編號或種類變更時更新未改過的欄位。"""
-        from ..core.cad.callouts import auto_location_text, group_location_text, member_locations
+        from ..core.cad.callout_text import auto_location_text, group_location_text, member_locations
         ann = self.result_annotation()
         group = self._group_of(ann)
         side = side_note_on_plan(ann)

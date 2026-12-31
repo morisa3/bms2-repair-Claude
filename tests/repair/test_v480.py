@@ -10,8 +10,10 @@ from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
-from bridgerepair.core.annotations import DefectAnnotation, girder_side_location, load_annotations, save_annotations, side_notes_for_plan
-from bridgerepair.core.cad.callouts import format_group_callout
+from bridgerepair.core import layout_catalog
+from bridgerepair.core.annotations import DefectAnnotation, girder_side_location, load_annotations, save_annotations
+from bridgerepair.core.annotation_wraps import side_notes_for_plan
+from bridgerepair.core.cad.callout_text import format_group_callout
 from bridgerepair.core.diaphragm import compute_deck_plan_model
 from bridgerepair.core.section import compute_section_model
 
@@ -71,7 +73,7 @@ def test_side_defects_join_plan_callout():
 
 
 def test_new_box_appears_on_active_side_view(sd):
-    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE, TAB_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_GIRDER_SIDE, TAB_SIDE
     sd.set_annotations(_bottoms(sd._plan_model))
     sd.show_tab(TAB_GIRDER_SIDE)
     sd.girder_only_box.setCurrentIndex(sd.girder_only_box.findData('3G1'))
@@ -95,7 +97,7 @@ def test_new_box_appears_on_active_side_view(sd):
 
 
 def test_copy_bend_is_independent(sd):
-    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_GIRDER_SIDE
     sd.set_annotations(_bottoms(sd._plan_model))
     sd.show_tab(TAB_GIRDER_SIDE)
     sd.girder_only_box.setCurrentIndex(sd.girder_only_box.findData('3G1'))
@@ -111,7 +113,7 @@ def test_copy_bend_is_independent(sd):
 
 
 def test_pick_component_on_side_view(sd):
-    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE, TAB_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_GIRDER_SIDE, TAB_SIDE
     sd.set_annotations([])
     sd.show_tab(TAB_GIRDER_SIDE)
     sd.girder_only_box.setCurrentIndex(sd.girder_only_box.findData('3G2'))
@@ -132,7 +134,7 @@ def test_pick_component_on_side_view(sd):
 
 def test_dxf_side_tags_and_single_plan_callout(tmp_path):
     anns = [*_bottoms(_plan()), _side(output_group='3G1')]
-    layout = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    layout = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     for b in layout.blocks:
         b.visible = False
     layout.blocks += [sl.LayoutBlock(id='pl', kind=sl.BLOCK_PLAN_LOWER, label='S3', x=4, y=8, ref=3),
@@ -215,7 +217,7 @@ def test_sync_does_not_overwrite_side_positions(sd, monkeypatch):
 
 def test_side_views_face_the_bridge(sd):
     """左側視圖 A2 在左、A1 在右；右側視圖相反（畫布與 DXF）。"""
-    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_GIRDER_SIDE
     anns = _bottoms(sd._plan_model)
     for a in anns:
         a.wrap_right_m = 0.18
@@ -223,7 +225,7 @@ def test_side_views_face_the_bridge(sd):
     sd.show_tab(TAB_GIRDER_SIDE)
     sd.girder_only_box.setCurrentIndex(sd.girder_only_box.findData('3G1'))
     QApplication.processEvents()
-    layout = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    layout = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     for b in layout.blocks:
         b.visible = False
     layout.blocks += [sl.LayoutBlock(id=k, kind=k, label=k, x=20, y=y, ref=3, group='3G1')

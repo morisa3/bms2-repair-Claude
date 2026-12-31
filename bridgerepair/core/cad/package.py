@@ -7,10 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-from ..annotations import (
-    DefectAnnotation,
-    ExtensionLine,
-)
 from ..folders import safe
 from ..sheet_layout import (
     BASE_PAGE_STEP_Y_M,
@@ -81,12 +77,6 @@ def _clean_images(img_dir: Path, keep: set[str]) -> list[Path]:
     if not img_dir.is_dir():
         return []
     return remove_files([p for p in img_dir.iterdir() if p.is_file() and p.name not in keep])
-
-
-def _scr_path(path: Path) -> str:
-    """轉換成 ZWCAD / AutoCAD .scr 指令可用的 Windows 路徑字串（加雙引號防空白或中文中斷）。"""
-    s = str(path)
-    return f'"{s}"'
 
 
 def _image_fix_lisp(export_dir: Path, stamp: str) -> list[str]:
@@ -183,10 +173,17 @@ def page_callouts(layout_plan: SheetLayoutPlan, page: int) -> list[dict]:
     return out
 
 
+def _extents_box(e) -> tuple[float, float, float, float] | None:
+    from ezdxf import bbox as _ezbbox
+    try:
+        ext = _ezbbox.extents([e], fast=True)
+        return (ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y) if ext.has_data else None
+    except Exception:
+        return None
+
+
 def _entity_boxes(doc) -> list[tuple[str, str, tuple, str | None]]:
     """圖面各圖元的 (種類, 名稱, 模型空間外接框, 圖塊 id)，供各頁超框檢核共用。"""
-    from ezdxf import bbox as _ezbbox
-
     out = []
     for i, e in enumerate(doc.modelspace()):
         layer = str(getattr(e.dxf, 'layer', '') or '')
@@ -202,22 +199,12 @@ def _entity_boxes(doc) -> list[tuple[str, str, tuple, str | None]]:
             first = (e.plain_text().strip().splitlines() or ['文字'])[0][:12]
             label = f'文字「{first}」'
         elif et == 'TEXT':
-            try:
-                ext = _ezbbox.extents([e], fast=True)
-                if ext.has_data:
-                    box = (ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y)
-            except Exception:
-                box = None
+            box = _extents_box(e)
             kind = 'text'
             txt_s = str(getattr(e.dxf, 'text', '') or '').replace('%%U', '').replace('%%u', '').strip()[:12]
             label = f'文字「{txt_s or "標註"}」'
         elif et in ('LINE', 'LWPOLYLINE', 'INSERT'):
-            try:
-                ext = _ezbbox.extents([e], fast=True)
-                if ext.has_data:
-                    box = (ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y)
-            except Exception:
-                box = None
+            box = _extents_box(e)
             if et == 'LINE' and layer == '2':
                 kind = 'leader'
                 label = '引線／標線'
@@ -313,23 +300,13 @@ def export_zwcad_package(
     excel_values: dict,
     *,
     export_dir: Path,
-    scale: int = 100,
-    annotations: list[DefectAnnotation] | None = None,
-    flow_direction: str | None = None,
-    flow_direction_upper: str | None = None,
-    flow_direction_lower: str | None = None,
-    flow_offset_rel: tuple[float, float] | None = None,
-    flow_plans: dict | None = None,
-    extension_lines: list[ExtensionLine] | None = None,
-    include_location: bool = True,
-    include_photos: bool = True,
-    layout_plan: SheetLayoutPlan | None = None,
-    sheet_no: int | None = None,
     sheets_per_dwg: int = 0,
     list_table=None,
+    **options,
 ) -> ExportResult:
     """一鍵匯出 ZWCAD 標準版／AutoCAD 素材包（.dxf 向量工程圖 ＋ .scr 貼圖／插入腳本 ＋ 說明）。
 
+    options＝比例、標註、水流、排版等圖面參數（見 sheet._SheetBuilder）。
     list_table＝維修一覽表（budget.drawing.ListTable），接在示意圖最後一頁之後。
     """
     export_dir = Path(export_dir)
@@ -343,14 +320,7 @@ def export_zwcad_package(
         except OSError:
             pass
 
-    st = _build_dxf_document(
-        data, bridge_name, excel_values,
-        scale=scale, annotations=annotations, flow_direction=flow_direction,
-        flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-        flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
-        include_location=include_location, include_photos=include_photos,
-        layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,
-    )
+    st = _build_dxf_document(data, bridge_name, excel_values, img_dir=img_dir, stamp=stamp, **options)
     doc = st['doc']
     active_plan = st['active_plan']
     page_checks = check_pages(doc, active_plan)

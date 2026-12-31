@@ -4,12 +4,6 @@ from __future__ import annotations
 
 
 
-from ..sheet_layout import (
-    DEFAULT_GENERAL_NOTE,
-)
-
-
-
 EXPORT_SUBDIR = 'cad_export'
 IMAGE_SUBDIR = 'images'
 TEMPLATE_SCR_NAME = '載入本橋到範本.scr'
@@ -28,8 +22,6 @@ TITLE_POS = (29.96, 1.41, 0.55)
 SHEET_NO_POS = (75.09, 2.55, 0.45)
 _CN_NUM = '一二三四五六七八九十'
 VALID_SCALES = (50, 100, 200)
-
-_STANDARD_GENERAL_NOTE = DEFAULT_GENERAL_NOTE   # 向後相容
 
 
 STRUCT_LAYER = '4'        # 基本圖面結構線條圖層（ACI 4 青藍色，對應 ZWCAD 圖層 4）

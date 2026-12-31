@@ -8,18 +8,19 @@ from .test_v720 import _ann, diagram  # noqa: F401
 
 from bridgerepair.core import cad_export, dxf_status, folders
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 CTX = dict(full_width_m=9, span_length_m=20, span_count=3, girder_height_m=1.2, pier_height_m=4)
 
 
 def _plan(*pages):
     """每頁一組 (種類, 編號, x, y)。"""
-    plan = sl.build_initial_layout(**CTX)
+    plan = layout_catalog.build_initial_layout(**CTX)
     plan.blocks = [b for b in plan.blocks if b.kind != sl.BLOCK_LOCATION] + [sl.LayoutBlock(id='location', kind=sl.BLOCK_LOCATION, label='位置圖', visible=False)]
-    cat = {(i.kind, i.ref): i for i in reversed(sl.drawing_catalog(3))}
+    cat = {(i.kind, i.ref): i for i in reversed(layout_catalog.drawing_catalog(3))}
     for p, items in enumerate(pages):
         for kind, ref, x, y in items:
-            b = sl.place_drawing(plan, cat[kind, ref], p, context=CTX)
+            b = layout_catalog.place_drawing(plan, cat[kind, ref], p, context=CTX)
             b.x, b.y = x, y
     return plan
 
@@ -87,7 +88,7 @@ def test_exported_pages_only_when_comparable(tmp_path):
 def test_lights_links_and_focus(diagram):  # noqa: F811
     from PySide6.QtCore import Qt
 
-    from bridgerepair.ui import sheet_layout_canvas as slc
+    from bridgerepair.ui import layout_pages as slc
     c = diagram.layout_composer
     plan = c.plan()
     lower = next(b for b in plan.blocks if b.visible)

@@ -42,7 +42,8 @@ def test_cantilever_is_pickable_and_detected(cant):
 
 
 def test_pick_narrow_cantilever_by_mouse_and_keep_mode_on_miss():
-    from bridgerepair.ui.section_diagram import TAB_PLAN, SectionDiagramWidget
+    from bridgerepair.ui.diagram_tabs import TAB_PLAN
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
     QApplication.instance() or QApplication([])
     sec = compute_section_model(_bridge(0.11))
     w = SectionDiagramWidget()

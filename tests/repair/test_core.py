@@ -253,6 +253,7 @@ def test_workspace_roundtrip(tmp_path):
 
 def test_section_rules_pci_table_and_width_validation():
     from bridgerepair.core import section
+    from bridgerepair.core import girder_specs
 
     # 1. 實心板梁規則：主梁數量 = 0，大梁高度 = 0
     b = basic()
@@ -265,17 +266,17 @@ def test_section_rules_pci_table_and_width_validation():
 
     # 2. 預力混凝土 I 型梁：依跨徑自動判讀表 4（Type I ~ VII）
     assert section.max_span_from_text('1@35M+1@35.5M+2@35M') == 35.5
-    assert section.match_pci_type_by_span(20.0) == 'Type I'
-    assert section.match_pci_type_by_span(25.3) == 'Type II'
-    assert section.match_pci_type_by_span(30.0) == 'Type III'
-    assert section.match_pci_type_by_span(35.5) == 'Type IV'
-    assert section.match_pci_type_by_span(40.0) == 'Type V'
-    assert section.match_pci_type_by_span(45.0) == 'Type VI'
+    assert girder_specs.match_pci_type_by_span(20.0) == 'Type I'
+    assert girder_specs.match_pci_type_by_span(25.3) == 'Type II'
+    assert girder_specs.match_pci_type_by_span(30.0) == 'Type III'
+    assert girder_specs.match_pci_type_by_span(35.5) == 'Type IV'
+    assert girder_specs.match_pci_type_by_span(40.0) == 'Type V'
+    assert girder_specs.match_pci_type_by_span(45.0) == 'Type VI'
 
-    spec = section.build_pci_spec(35.5, 1.95)
+    spec = girder_specs.build_pci_spec(35.5, 1.95)
     assert spec['type'] == 'Type IV' and spec['GTF'] == 110 and spec['GBF'] == 67 and spec['GHT'] == 195.0
-    txt = section.format_pci_dimensions(spec)
-    parsed = section.parse_pci_dimensions(txt)
+    txt = girder_specs.format_pci_dimensions(spec)
+    parsed = girder_specs.parse_pci_dimensions(txt)
     assert parsed is not None and parsed['type'] == 'Type IV' and parsed['GHT'] == 195.0 and parsed['F2'] == 23.5
 
     # 3. 斷面寬度分配不得超過全寬檢核 ＋ 自動分配
@@ -377,27 +378,28 @@ def test_section_rules_pci_table_and_width_validation():
 def test_widened_segmented_section_and_girder_origin():
     """方案 B：同型／異型擴建分段（2+3、0+3、1+3+1）、非對稱左右懸臂換算、主梁起始點標註與 cad.json 輸出。"""
     from bridgerepair.core import section
+    from bridgerepair.core import widened_spec
 
-    assert section.parse_section_group('2+3') == [2, 3]
-    assert section.parse_section_group(' 1＋3＋1 ') == [1, 3, 1]
-    assert section.parse_section_group('0+3') == [0, 3]
-    assert section.parse_section_group('5') == []
+    assert widened_spec.parse_section_group('2+3') == [2, 3]
+    assert widened_spec.parse_section_group(' 1＋3＋1 ') == [1, 3, 1]
+    assert widened_spec.parse_section_group('0+3') == [0, 3]
+    assert widened_spec.parse_section_group('5') == []
 
     # 非對稱懸臂換算：段寬 4.0m、2 支梁寬 0.5m、左外懸臂 0.8m、右內懸臂(靠縫) 0.2m → 內板寬 = 4.0-0.8-0.2-1.0 = 2.0，中心距 = 2.5
     assert section.spacing_from_cantilevers(4.0, 2, 0.5, 0.8, 0.2) == (2.5, 2.0)
 
     # 1. 同型擴建 2+3（左 2 支 T 梁 + 縫 0.05m + 右 3 支 T 梁），測試左起／右起／各段自訂標註
-    spec = section.build_default_widened_spec(
+    spec = widened_spec.build_default_widened_spec(
         [2, 3], 10.05,
         {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'deck': '0.25', 'girder_height': '1.2', 'girder_width': '0.5'},
-        joint_width=0.05, origin=section.ORIGIN_LEFT,
+        joint_width=0.05, origin=widened_spec.ORIGIN_LEFT,
     )
     spec['segments'][0].update({'width': '4.0', 'left_cantilever': '0.8', 'right_cantilever': '0.2', 'inner_slab_width': '2.0', 'girder_spacing': '2.5'})
     spec['segments'][1].update({'width': '6.0', 'left_cantilever': '0.2', 'right_cantilever': '0.8', 'inner_slab_width': '1.75', 'girder_spacing': '2.25'})
 
     m_left = section.compute_section_model({
         'full_width': '10.05', 'girder_count': '5', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
-        'section_group': '2+3', 'widened_section': section.format_widened_spec(spec),
+        'section_group': '2+3', 'widened_section': widened_spec.format_widened_spec(spec),
     })
     assert m_left.is_widened and not m_left.exceeds_full_width and len(m_left.segments) == 2
     assert m_left.segments[0].x_offset == 0.0 and abs(m_left.segments[1].x_offset - 4.05) < 1e-4
@@ -414,26 +416,26 @@ def test_widened_segmented_section_and_girder_origin():
     ]
 
     # 右起連續編號：最右為 G1，由左到右顯示 G5, G4 | G3, G2, G1
-    spec_r = section.apply_girder_numbering(spec, section.ORIGIN_RIGHT)
+    spec_r = widened_spec.apply_girder_numbering(spec, widened_spec.ORIGIN_RIGHT)
     m_right = section.compute_section_model({
         'full_width': '10.05', 'girder_count': '5', 'girder_type': 'T型梁',
-        'section_group': '2+3', 'widened_section': section.format_widened_spec(spec_r),
+        'section_group': '2+3', 'widened_section': widened_spec.format_widened_spec(spec_r),
     })
     assert m_right.girder_labels == ['G5', 'G4', 'G3', 'G2', 'G1']
 
     # 各段自訂前綴與起號：左擴段 擴G1, 擴G2 ｜ 原橋 G1, G2, G3
-    spec_c = dict(spec, girder_origin=section.ORIGIN_CUSTOM)
+    spec_c = dict(spec, girder_origin=widened_spec.ORIGIN_CUSTOM)
     spec_c['segments'] = [dict(s) for s in spec['segments']]
     spec_c['segments'][0].update({'label_prefix': '擴G', 'label_start': 1, 'label_direction': 'left'})
     spec_c['segments'][1].update({'label_prefix': 'G', 'label_start': 1, 'label_direction': 'left'})
     m_cust = section.compute_section_model({
         'full_width': '10.05', 'girder_count': '5', 'girder_type': 'T型梁',
-        'section_group': '2+3', 'widened_section': section.format_widened_spec(spec_c),
+        'section_group': '2+3', 'widened_section': widened_spec.format_widened_spec(spec_c),
     })
     assert m_cust.girder_labels == ['擴G1', '擴G2', 'G1', 'G2', 'G3']
 
     # 2. 異型擴建 0+3（左段實心板梁 + 右段預力I梁）＋ cad.json 輸出驗證
-    spec_mix = section.build_default_widened_spec(
+    spec_mix = widened_spec.build_default_widened_spec(
         [0, 3], 10.05,
         {'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'deck': '0.25', 'distribution': '1@30M'},
     )
@@ -441,7 +443,7 @@ def test_widened_segmented_section_and_girder_origin():
     spec_mix['segments'][1].update({'width': '7.0', 'girder_type': 'I型梁', 'girder_material': '預力混凝土', 'girder_height': '1.7'})
     cad_mix = summary.cad_data('10', basic(), None, None, excel_values={
         'full_width': '10.05', 'distribution': '1@30M', 'girder_type': 'I型梁', 'girder_material': '預力混凝土',
-        'section_group': '0+3', 'widened_section': section.format_widened_spec(spec_mix),
+        'section_group': '0+3', 'widened_section': widened_spec.format_widened_spec(spec_mix),
     })
     assert cad_mix['cad_geometry']['lower']['is_widened'] is True
     segs_cad = cad_mix['cad_geometry']['lower']['segments']
@@ -505,6 +507,7 @@ def test_widened_segmented_section_and_girder_origin():
 def test_diaphragm_deck_plan_and_pier_models_with_cad_export(tmp_path):
     """v1.6：橋面板平面圖（橫隔梁預設規則＋圖 3.2-2 編碼）＋ 4 種橋墩型式與防落設施（梁間預設板寬／懸臂手動寬高）。"""
     from bridgerepair.core import diaphragm, pier, section
+    from bridgerepair.core import widened_spec
 
     # 1. 板橋（實心板梁）：預設無橫隔梁，僅單塊橋面板 1S1
     sec_slab = section.compute_section_model({
@@ -622,7 +625,7 @@ def test_diaphragm_deck_plan_and_pier_models_with_cad_export(tmp_path):
     assert 'pier' not in cad_1span['cad_geometry']
 
     # 6. 擴建分段（3+2）：分離縫（G3~G4）左右拆成兩個獨立懸臂格位（s1R 與 s2L），可分開勾選且絕不跨縫
-    spec_w = section.build_default_widened_spec(
+    spec_w = widened_spec.build_default_widened_spec(
         [3, 2], 11.9,
         {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '11.9', 'deck': '0.25',
          'girder_height': '1.0', 'girder_width': '0.3'},
@@ -635,7 +638,7 @@ def test_diaphragm_deck_plan_and_pier_models_with_cad_export(tmp_path):
     spec_w['segments'][1]['right_cantilever'] = 0.60
     sec_w = section.compute_section_model({
         'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
-        'girder_count': '5', 'section_group': '3+2', 'widened_section': section.format_widened_spec(spec_w),
+        'girder_count': '5', 'section_group': '3+2', 'widened_section': widened_spec.format_widened_spec(spec_w),
         'distribution': '1@15M', 'spans': '1',
     })
     bays_w = diaphragm.bay_descriptors_from_section(sec_w)
@@ -775,10 +778,11 @@ def test_leader_callouts_group_same_number(tmp_path):
     assert len(drops) == 5
     # 有引線說明的圖面，預設排版右側預留文字寬度
     from bridgerepair.core import sheet_layout
+    from bridgerepair.core import layout_catalog
     kinds = sheet_layout.callout_block_kinds(anns)
     assert kinds == (sheet_layout.BLOCK_PLAN_LOWER, sheet_layout.BLOCK_SIDE_LEFT)
-    plain = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12)
-    wide = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12, callout_kinds=kinds)
+    plain = layout_catalog.build_default_layout(full_width_m=8, span_length_m=12)
+    wide = layout_catalog.build_default_layout(full_width_m=8, span_length_m=12, callout_kinds=kinds)
     lo = sheet_layout.BLOCK_PLAN_LOWER
     assert abs((wide.block_of(lo).width - plain.block_of(lo).width) - sheet_layout.CALLOUT_RESERVE_W_M) < 1e-6
     sec = sheet_layout.BLOCK_SECTION
@@ -789,6 +793,7 @@ def test_section_detail_partial_cross_section(tmp_path):
     """v2.6.009：主梁、橋面板修復示意圖（橫斷面局部＋垂直截斷線，H、h 可設定並保存）。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout as sl
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.section import compute_section_model
 
     ev = {'spans': '1', 'length': '12', 'full_width': '8', 'girder_type': 'T型梁', 'girder_count': '3',
@@ -797,10 +802,10 @@ def test_section_detail_partial_cross_section(tmp_path):
     sec = compute_section_model(ev)
     cx0, bw, cut = cad_export.section_detail_cut_x(sec)
     assert abs(cx0 - 0.975) < 1e-6 and abs(bw - 0.35) < 1e-6 and cx0 + bw / 2 < cut < cx0 + 2.5
-    plan = sl.build_default_layout(full_width_m=8, span_length_m=12)
+    plan = layout_catalog.build_default_layout(full_width_m=8, span_length_m=12)
     assert plan.block_of(sl.BLOCK_SECTION_DETAIL) is None   # 預設不放，需要時由圖面清單插入
-    cat = {i.key: i for i in sl.drawing_catalog(1, [])}
-    blk = sl.place_drawing(plan, cat[sl.BLOCK_SECTION_DETAIL], 0, context={'full_width_m': 8, 'girder_height_m': 0.9})
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(1, [])}
+    blk = layout_catalog.place_drawing(plan, cat[sl.BLOCK_SECTION_DETAIL], 0, context={'full_width_m': 8, 'girder_height_m': 0.9})
     plan.detail_h_girder_cm, plan.detail_h_slab_cm = 20, 12
     rt = sl.SheetLayoutPlan.from_dict(plan.to_dict())
     assert (rt.detail_h_girder_cm, rt.detail_h_slab_cm) == (20, 12)
@@ -853,15 +858,16 @@ def test_sheet_layout_and_multipage_dxf_export(tmp_path):
     """v1.12：出圖排版模型（79.4×55.4m @ 1:100 圖框鎖定、重疊/超出檢核、多頁 S-1/S-1a 匯出與持久化）。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_catalog
 
     # 1. 單跨橋梁不應出現橋墩區塊；多跨長橋於 1:50 自動分頁
-    p1 = sheet_layout.build_default_layout(
+    p1 = layout_catalog.build_default_layout(
         full_width_m=9.0, span_length_m=12.0, span_count=1, photo_count=2, annotation_count=1, scale=100,
     )
     assert p1.block_of(sheet_layout.BLOCK_PIER) is None
     assert p1.sheet_width_m == 79.4 and p1.sheet_height_m == 55.4
 
-    p2 = sheet_layout.build_default_layout(
+    p2 = layout_catalog.build_default_layout(
         full_width_m=12.0, span_length_m=30.0, span_count=3, photo_count=4, annotation_count=2, scale=50,
     )
     assert p2.block_of(sheet_layout.BLOCK_PIER) is not None
@@ -915,7 +921,7 @@ def test_sheet_layout_and_multipage_dxf_export(tmp_path):
     assert f'{x5:.4f},{y5:.4f}' in tpl and abs(x5 - (4 * 88.7 - 0.6026)) < 1e-6
 
     # 5. v1.13：獨立照片框、更名同步、平面圖 90° 旋轉、上/下構平面與左/右側視圖可自選插入
-    p3 = sheet_layout.build_default_layout(
+    p3 = layout_catalog.build_default_layout(
         full_width_m=9.0, span_length_m=14.0, span_count=1,
         photos=[
             {'filename': 'A.jpg', 'caption': '舊標題A'},
@@ -991,8 +997,9 @@ def test_layout_locked_to_yellow_frame_and_editable_notes(tmp_path):
     """v2.0：排版鎖定在標準圖框黃色內框；通則說明可修改並存檔；說明框高度依文字長度自動調整。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_catalog
 
-    plan = sheet_layout.build_default_layout(full_width_m=11.9, span_length_m=15.0, photo_count=6, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=11.9, span_length_m=15.0, photo_count=6, scale=100)
     assert plan.draw_rect == (0.6, 3.97, 78.6, 54.85)
     assert plan.check_issues() == []
     notes = plan.block_of(sheet_layout.BLOCK_NOTES)
@@ -1076,9 +1083,10 @@ def test_settings_photo_roots_migrate(tmp_path):
 
 def test_crack_and_vegetation_annotation_quantities():
     from bridgerepair.core.annotations import (
-        REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, DefectAnnotation,
-        extract_rebar_targets, summarize_annotations, summary_text,
+        DefectAnnotation, REPAIR_TYPE_CRACK, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, summarize_annotations, summary_text,
+        VIEW_PLAN,
     )
+    from bridgerepair.core.repair_targets import extract_rebar_targets
     items = [
         DefectAnnotation(id='a1', view=VIEW_PLAN, width=1.5, height=0.8),
         DefectAnnotation(id='a2', view=VIEW_PLAN, width=0.15, height=2.4, repair_type=REPAIR_TYPE_CRACK),
@@ -1211,10 +1219,12 @@ def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
     """多跨橋梁：① 出圖數量 → ② 每頁選擇插入圖面（S1 上構、S2 下構、P2 立面）→ ③ 自動排列 → ④ 確認，並依跨號／墩號出圖。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout as sl
+    from bridgerepair.core import layout_arrange
+    from bridgerepair.core import layout_catalog
 
-    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=3, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=3, scale=100)
     assert plan.block_of(sl.BLOCK_PLAN_LOWER).ref_no == 1 and 'S1' in plan.block_of(sl.BLOCK_PLAN_LOWER).label
-    cat = {i.key: i for i in sl.drawing_catalog(3, [])}
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(3, [])}
     assert {'plan_upper_s2', 'plan_lower_s3', 'pier', 'pier_p2', 'side_left_s3'} <= set(cat)
     assert 'pier_p3' not in cat
     assert cat['pier_p2'].title == 'P2橋墩立面（正面）' and cat['plan_lower_s2'].title == 'S2下構平面'
@@ -1227,13 +1237,13 @@ def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
     pg = sl.add_sheet_page(plan)
     assert sl.page_code(pg) == 'S-1a'
     ctx = {'full_width_m': 9.0, 'span_length_m': 20.0}
-    b_lo2 = sl.place_drawing(plan, cat['plan_lower_s2'], pg, context=ctx)
-    b_p2 = sl.place_drawing(plan, cat['pier_p2'], pg, context=ctx)
+    b_lo2 = layout_catalog.place_drawing(plan, cat['plan_lower_s2'], pg, context=ctx)
+    b_p2 = layout_catalog.place_drawing(plan, cat['pier_p2'], pg, context=ctx)
     assert b_lo2.ref == 2 and b_p2.ref == 2 and b_lo2.id == 'plan_lower_s2'
-    assert sl.item_placement(plan, cat['plan_lower_s2']) == pg
-    assert sl.item_placement(plan, cat['plan_lower']) is None
+    assert layout_catalog.item_placement(plan, cat['plan_lower_s2']) == pg
+    assert layout_catalog.item_placement(plan, cat['plan_lower']) is None
     # ③ 自動排列 → ④ 確認
-    assert sl.auto_arrange_page(plan, pg)
+    assert layout_arrange.auto_arrange_page(plan, pg)
     assert sl.confirm_page(plan, pg) == [] and pg in plan.confirmed_pages
     assert 'S-1 尚未插入任何圖面' in sl.confirm_page(plan, 0)[0]
     b_p2.x += 1.0
@@ -1242,10 +1252,10 @@ def test_sheet_layout_per_page_drawings_multi_span(tmp_path):
     # 保存／載入保留 ref 與已確認頁
     sl.confirm_page(plan, pg)
     re = sl.SheetLayoutPlan.from_dict(plan.to_dict())
-    assert sl.find_block(re, sl.BLOCK_PIER, 2).ref == 2 and re.confirmed_pages == [pg]
+    assert layout_catalog.find_block(re, sl.BLOCK_PIER, 2).ref == 2 and re.confirmed_pages == [pg]
     # 刪除第 1 頁：S-1a 往前遞補為 S-1
     assert sl.remove_sheet_page(re, 0)
-    assert re.page_count == 1 and sl.find_block(re, sl.BLOCK_PIER, 2).page == 0 and re.confirmed_pages == [0]
+    assert re.page_count == 1 and layout_catalog.find_block(re, sl.BLOCK_PIER, 2).page == 0 and re.confirmed_pages == [0]
 
     folder = folders.ensure(tmp_path / '07.多跨橋')
     excel_vals = {
@@ -1294,6 +1304,7 @@ def test_break_lines_and_abutment_cross_sections(tmp_path):
     import ezdxf
     from bridgerepair.core import abutment as ab
     from bridgerepair.core import cad_export, sheet_layout as sl
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core import pier as pr
     from bridgerepair.core.section import KIND_T_GIRDER, SectionModel
 
@@ -1322,14 +1333,14 @@ def test_break_lines_and_abutment_cross_sections(tmp_path):
     assert not pr.compute_pier_model(full, None, span_count=2).break_h_on
 
     # 出圖清單：S1 橫斷面（不含橋台）＋ A1／A2 橫斷面（含橋台）
-    cat = {i.key: i for i in sl.drawing_catalog(1, [])}
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(1, [])}
     assert cat['section'].title == 'S1 橫斷面（不含橋台）'
     assert cat['section_abut_a1'].title.startswith('A1') and cat['section_abut_a2'].ref == 2
-    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=2, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=2, scale=100)
     pg = sl.add_sheet_page(plan)
     ctx = {'full_width_m': 9.0, 'span_length_m': 20.0, 'pier_height_m': 3.0}
-    b1 = sl.place_drawing(plan, cat['section_abut_a1'], pg, context=ctx)
-    b2 = sl.place_drawing(plan, cat['section_abut_a2'], pg, context=ctx)
+    b1 = layout_catalog.place_drawing(plan, cat['section_abut_a1'], pg, context=ctx)
+    b2 = layout_catalog.place_drawing(plan, cat['section_abut_a2'], pg, context=ctx)
     assert b1.ref == 1 and b2.ref == 2 and b1.height > plan.block_of(sl.BLOCK_SECTION).height
 
     folder = folders.ensure(tmp_path / '08.橋台斷面橋')
@@ -1355,8 +1366,9 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
     """v2.6.001：擴建分段共用橋台、T 梁懸臂隔梁梯形（端部寬）、橋台寬不超過全寬。"""
     import ezdxf
     from bridgerepair.core import abutment as ab, cad_export, diaphragm, section
+    from bridgerepair.core import widened_spec
 
-    spec_w = section.build_default_widened_spec(
+    spec_w = widened_spec.build_default_widened_spec(
         [3, 2], 11.9,
         {'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土', 'full_width': '11.9', 'deck': '0.25',
          'girder_height': '1.0', 'girder_width': '0.3'},
@@ -1365,7 +1377,7 @@ def test_widened_shared_abutment_and_tapered_cantilever_diaphragms():
     spec_w['segments'][1].update(width=4.05, left_cantilever=0.45, right_cantilever=0.60)
     sec = section.compute_section_model({
         'full_width': '11.9', 'width_min': '10.8', 'girder_type': 'T型梁', 'girder_material': '鋼筋混凝土',
-        'girder_count': '5', 'section_group': '3+2', 'widened_section': section.format_widened_spec(spec_w),
+        'girder_count': '5', 'section_group': '3+2', 'widened_section': widened_spec.format_widened_spec(spec_w),
         'distribution': '2@15M', 'spans': '2',
     })
     dsp = diaphragm.default_diaphragm_spec(sec, 15.0)
@@ -1433,12 +1445,13 @@ def test_abutment_anti_fall_height_editable():
 
     # DXF：橋墩未勾防落，橋台勾防落＋指定 55cm → A1 橫斷面仍畫出 55cm 防落
     from bridgerepair.core import sheet_layout as sl
-    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=2, scale=100)
+    from bridgerepair.core import layout_catalog
+    plan = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=2, scale=100)
     for b in plan.blocks:
         b.visible = False
     plan.page_count = 1
-    cat = {i.key: i for i in sl.drawing_catalog(2, [])}
-    sl.place_drawing(plan, cat['section_abut_a1'], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0})
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(2, [])}
+    layout_catalog.place_drawing(plan, cat['section_abut_a1'], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0})
     import tempfile
     from pathlib import Path
     from bridgerepair.core import folders, workspace
@@ -1529,10 +1542,10 @@ def test_v27_rail_u_filter_photo_caption_wrap_dims_and_output_groups(tmp_path):
     """v2.7.000：金屬護欄損傷（m）、U≥2 過濾、照片標題帶入、90° 轉折面積、尺寸線位置、輸出分組重複出圖。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout
-    from bridgerepair.core.annotations import (
-        REPAIR_TYPE_RAIL, REPAIR_TYPES, VIEW_PLAN, DefectAnnotation, classify_repair_type, dimension_chains,
-        extract_rebar_targets, parse_photo_caption, side_wrap_strips,
-    )
+    from bridgerepair.core import layout_catalog
+    from bridgerepair.core.annotations import DefectAnnotation, dimension_chains, REPAIR_TYPE_RAIL, REPAIR_TYPES, VIEW_PLAN
+    from bridgerepair.core.repair_targets import classify_repair_type, extract_rebar_targets, parse_photo_caption
+    from bridgerepair.core.annotation_wraps import side_wrap_strips
 
     # 1. 金屬護欄損傷：單位 m
     assert REPAIR_TYPE_RAIL in REPAIR_TYPES
@@ -1577,16 +1590,16 @@ def test_v27_rail_u_filter_photo_caption_wrap_dims_and_output_groups(tmp_path):
     assert any(right for _x, right, _ys in ch['v'])
 
     # 3. 輸出分組 → 圖面清單出現「橋面板修復平面示意圖」，DXF 中分組圖面只畫該組缺失
-    groups = sheet_layout.output_groups_of([a, b])
+    groups = layout_catalog.output_groups_of([a, b])
     assert groups == [(sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')]
-    cat = sheet_layout.drawing_catalog(1, groups=groups)
+    cat = layout_catalog.drawing_catalog(1, groups=groups)
     gitem = next(it for it in cat if it.out_group == '橋面板')
     assert gitem.title == '下構平面（橋面板）' and sum(1 for it in cat if it.out_group == '橋面板') == 1
-    plan = sheet_layout.build_default_layout(full_width_m=8, span_length_m=12)
-    sheet_layout.place_drawing(plan, gitem, 0)
-    blk = sheet_layout.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')
+    plan = layout_catalog.build_default_layout(full_width_m=8, span_length_m=12)
+    layout_catalog.place_drawing(plan, gitem, 0)
+    blk = layout_catalog.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板')
     assert blk is not None and blk.group == '橋面板'
-    assert sheet_layout.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1).group == ''
+    assert layout_catalog.find_block(plan, sheet_layout.BLOCK_PLAN_LOWER, 1).group == ''
 
     folder = folders.ensure(tmp_path / '07.分組橋')
     data = workspace.load(folder)
@@ -1609,12 +1622,15 @@ def test_v28_mirror_leader_merge_and_side_wrap_fixes(tmp_path):
     """v2.8.000：fmt_num 整數去零修正、右側視圖 X 鏡像、CAD 鏡像操作、相同劣化引線合併與解除。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import (
-        REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, VIEW_SECTION, DefectAnnotation,
-        auto_merge_same_defects, callout_group_key, merge_annotations_leader, mirror_annotation,
-        side_wrap_strips, unmerge_annotations_leader,
+        callout_group_key, DefectAnnotation, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, VIEW_PLAN, VIEW_SECTION,
     )
-    from bridgerepair.core.section import fmt_num
+    from bridgerepair.core.annotation_merge import (
+        auto_merge_same_defects, merge_annotations_leader, mirror_annotation, unmerge_annotations_leader,
+    )
+    from bridgerepair.core.annotation_wraps import side_wrap_strips
+    from bridgerepair.core.girder_specs import fmt_num
 
     # 1. fmt_num(20.0, 0) 不可把整數尾端的 0 截成 '2'
     assert fmt_num(20.0, 0) == '20'
@@ -1688,7 +1704,7 @@ def test_v28_mirror_leader_merge_and_side_wrap_fixes(tmp_path):
     folder = folders.ensure(tmp_path / '08.合併引線橋')
     data = workspace.load(folder)
     excel_vals = {'spans': '1', 'length': '6.3', 'full_width': '10.1', 'girder_type': '實心板梁', 'deck': '0.45', 'railing': '0.85'}
-    plan = sheet_layout.build_default_layout(full_width_m=10.1, span_length_m=6.3)
+    plan = layout_catalog.build_default_layout(full_width_m=10.1, span_length_m=6.3)
     res = cad_export.export_zwcad_package(data, '合併引線橋', excel_vals, export_dir=tmp_path / 'out2', scale=100,
                                           annotations=[d1, d2, d3], include_photos=False, include_location=False,
                                           layout_plan=plan)
@@ -1701,11 +1717,13 @@ def test_v28_out_of_bounds_extension_lines_and_flow_direction(tmp_path):
     """v2.8.000：橋梁本體外側標註（負座標／超出邊界）、自動與手動延伸線段、水流方向（上下游側）存檔與 DXF 匯出。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_catalog
+    from bridgerepair.core.flow import FLOW_L2R, FLOW_R2L, side_flow_tag
     from bridgerepair.core.annotations import (
-        FLOW_L2R, FLOW_R2L, REPAIR_TYPE_VEG, VIEW_PLAN, DefectAnnotation, ExtensionLine,
-        boundary_extension_lines, dimension_chains, load_annotations_extras, mirror_annotation,
-        save_annotations, side_flow_tag,
+        boundary_extension_lines, DefectAnnotation, dimension_chains, ExtensionLine, load_annotations_extras,
+        REPAIR_TYPE_VEG, save_annotations, VIEW_PLAN,
     )
+    from bridgerepair.core.annotation_merge import mirror_annotation
 
     # 1. 木本植生放在 (0, 0) 左下外側 (-0.30, -0.30) 與右側超出邊界：自動產生邊界延伸線與正確連續尺寸
     veg_bl = DefectAnnotation(
@@ -1755,7 +1773,7 @@ def test_v28_out_of_bounds_extension_lines_and_flow_direction(tmp_path):
         'spans': '2', 'length': '20', 'full_width': '10.1',
         'girder_type': 'T型梁', 'girder_count': '4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
     }
-    plan = sheet_layout.build_default_layout(full_width_m=10.1, span_length_m=10.0, span_count=2)
+    plan = layout_catalog.build_default_layout(full_width_m=10.1, span_length_m=10.0, span_count=2)
     sl_blk = plan.block_of(sheet_layout.BLOCK_SIDE_LEFT)
     if sl_blk is not None:
         sl_blk.visible = True
@@ -1778,12 +1796,13 @@ def test_v29_presets_cad_fixes_rotation_and_girder_side_pairs(tmp_path):
     """v2.9：橋面清理與預設工項調整、指北針最上層／標題清除／位置圖參考地標／90°水平引線／主梁左右側成對出圖。"""
     import ezdxf
     from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import (
-        DEFAULT_LOCATIONS, DEFAULT_METHOD_OPTIONS, DEFAULT_TEXTS,
-        REPAIR_TYPE_CLEAN, REPAIR_TYPE_CRACK, REPAIR_TYPE_OTHER, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG,
-        UNIT_BRIDGE, VIEW_PLAN_UPPER, VIEW_SIDE_LEFT, DefectAnnotation,
-        classify_repair_type, save_annotations, summary_text,
+        DEFAULT_LOCATIONS, DEFAULT_METHOD_OPTIONS, DEFAULT_TEXTS, DefectAnnotation, REPAIR_TYPE_CLEAN, REPAIR_TYPE_CRACK,
+        REPAIR_TYPE_OTHER, REPAIR_TYPE_REBAR, REPAIR_TYPE_VEG, save_annotations, summary_text, UNIT_BRIDGE, VIEW_PLAN_UPPER,
+        VIEW_SIDE_LEFT,
     )
+    from bridgerepair.core.repair_targets import classify_repair_type
 
     # 1. 新增工項「橋面清理」與預設工項調整
     assert DEFAULT_LOCATIONS[REPAIR_TYPE_CLEAN] == '橋梁路面'
@@ -1805,7 +1824,7 @@ def test_v29_presets_cad_fixes_rotation_and_girder_side_pairs(tmp_path):
     # 2. 主梁側視分組自動成對列出左＋右側視圖，支援出圖時同時勾選
     ann_g2 = DefectAnnotation(id='g2_l', view=VIEW_SIDE_LEFT, span_index=1, x=2.0, y=0.2, width=1.0, height=0.4,
                               target_no='No.2', output_group='1G2', component_code='1G2')
-    og = sheet_layout.output_groups_of([ann_g2])
+    og = layout_catalog.output_groups_of([ann_g2])
     assert (sheet_layout.BLOCK_SIDE_LEFT, 1, '1G2') in og
     assert (sheet_layout.BLOCK_SIDE_RIGHT, 1, '1G2') in og
 
@@ -1818,7 +1837,7 @@ def test_v29_presets_cad_fixes_rotation_and_girder_side_pairs(tmp_path):
         'girder_type': 'T型梁', 'girder_count': '3', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
         'lat': '23.7099', 'lon': '120.3576', 'landmark': '虎尾鎮北馬光聚落旁',
     }
-    plan = sheet_layout.build_default_layout(full_width_m=8.0, span_length_m=15.0, span_count=1)
+    plan = layout_catalog.build_default_layout(full_width_m=8.0, span_length_m=15.0, span_count=1)
     up_blk = plan.block_of(sheet_layout.BLOCK_PLAN_UPPER)
     assert up_blk is not None
     up_blk.rotate_90()
@@ -1846,6 +1865,7 @@ def test_v210_clean_leader_bend_sync_and_custom_block_scale(tmp_path):
     """v2.10：其他損傷可選單位(預設m)、彎折高度同步修復示意圖、個別圖說縮放與長橋非等比 N.T.S.。"""
     import ezdxf
     from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import (
         REPAIR_TYPE_OTHER, REPAIR_TYPE_REBAR, UNIT_M, UNIT_M2, VIEW_PLAN,
         DefectAnnotation, save_annotations, sync_detail_wrap_heights_cm,
@@ -1871,7 +1891,7 @@ def test_v210_clean_leader_bend_sync_and_custom_block_scale(tmp_path):
         'spans': '1', 'length': '40', 'full_width': '8.0',
         'girder_type': 'T型梁', 'girder_count': '3', 'girder_height': '1.0', 'deck': '0.25', 'railing': '0.85',
     }
-    plan = sheet_layout.build_default_layout(full_width_m=8.0, span_length_m=40.0, span_count=1)
+    plan = layout_catalog.build_default_layout(full_width_m=8.0, span_length_m=40.0, span_count=1)
     up = plan.block_of(sheet_layout.BLOCK_PLAN_UPPER)
     sec_b = plan.block_of(sheet_layout.BLOCK_SECTION)
     assert up is not None and sec_b is not None
@@ -1899,16 +1919,15 @@ def test_v211_full_bridge_plan_wrap_rules_leader_pos_and_side_railing(tmp_path):
     """v2.11：多跨全橋上下構平面、主梁雙側彎折顯示與懸臂單側判斷、引線位置調整、側視圖隱藏護欄。"""
     import ezdxf
     from bridgerepair.core import cad_export, diaphragm, folders, section, sheet_layout, workspace
-    from bridgerepair.core.annotations import (
-        REPAIR_TYPE_REBAR, VIEW_PLAN, DefectAnnotation,
-        allowed_wrap_sides, save_annotations, side_wrap_strips,
-    )
+    from bridgerepair.core import layout_catalog
+    from bridgerepair.core.annotations import DefectAnnotation, REPAIR_TYPE_REBAR, save_annotations, VIEW_PLAN
+    from bridgerepair.core.annotation_wraps import allowed_wrap_sides, side_wrap_strips
 
     # 1. 多跨橋梁目錄包含「全橋上構平面」「全橋下構平面」
-    cat2 = sheet_layout.drawing_catalog(span_count=3)
+    cat2 = layout_catalog.drawing_catalog(span_count=3)
     kinds2 = [it.kind for it in cat2]
     assert sheet_layout.BLOCK_PLAN_UPPER_ALL in kinds2 and sheet_layout.BLOCK_PLAN_LOWER_ALL in kinds2
-    cat1 = sheet_layout.drawing_catalog(span_count=1)
+    cat1 = layout_catalog.drawing_catalog(span_count=1)
     assert sheet_layout.BLOCK_PLAN_UPPER_ALL not in [it.kind for it in cat1]
 
     # 2. 主梁寬度＝梁寬 → 啟動雙側彎折；懸臂緊貼左緣 → 只啟左側；緊貼右緣 → 只啟右側
@@ -1942,7 +1961,7 @@ def test_v211_full_bridge_plan_wrap_rules_leader_pos_and_side_railing(tmp_path):
         'spans': '2', 'length': '30', 'full_width': '8.5',
         'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.3', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
     }
-    plan = sheet_layout.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=2)
+    plan = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=2)
     plan.side_show_railing = False
     plan.blocks.append(sheet_layout.LayoutBlock(
         id=sheet_layout.BLOCK_PLAN_LOWER_ALL, kind=sheet_layout.BLOCK_PLAN_LOWER_ALL,
@@ -1965,6 +1984,7 @@ def test_v212_custom_title_hatch_scale_and_defect_dim_filter(tmp_path):
     """v2.12：自訂圖名輸出、比例置於底下、填充比例依圖面比例縮放、緊貼構件不重複標註劣化尺寸。"""
     import ezdxf
     from bridgerepair.core import cad_export, diaphragm, folders, section, sheet_layout, workspace
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import REPAIR_TYPE_REBAR, VIEW_PLAN, DefectAnnotation, save_annotations
 
     sec = section.compute_section_model({
@@ -1985,7 +2005,7 @@ def test_v212_custom_title_hatch_scale_and_defect_dim_filter(tmp_path):
         'spans': '1', 'length': '15', 'full_width': '8.5',
         'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
     }
-    plan = sheet_layout.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1)
+    plan = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1)
     lo = plan.block_of(sheet_layout.BLOCK_PLAN_LOWER)
     assert lo is not None
     lo.custom_title = '自訂下構修復平面圖'
@@ -2009,14 +2029,15 @@ def test_v214002_full_bridge_preview_callouts_clean_and_90deg_dims(tmp_path):
     """v2.14.002：全橋平面圖預覽依跨數計算、橋面清理置中、90° 保留 No.1 引線且尺寸恆在下左。"""
     import ezdxf
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import (
         DefectAnnotation, REPAIR_TYPE_CLEAN, REPAIR_TYPE_OTHER, VIEW_PLAN_UPPER, save_annotations,
     )
 
-    plan = sheet_layout.build_default_layout(full_width_m=7.9, span_length_m=35.0, span_count=7, scale=100)
-    cat = sheet_layout.drawing_catalog(7, [])
+    plan = layout_catalog.build_default_layout(full_width_m=7.9, span_length_m=35.0, span_count=7, scale=100)
+    cat = layout_catalog.drawing_catalog(7, [])
     item_all = next(it for it in cat if it.kind == sheet_layout.BLOCK_PLAN_UPPER_ALL)
-    blk_all = sheet_layout.place_drawing(
+    blk_all = layout_catalog.place_drawing(
         plan, item_all, 0,
         context={'full_width_m': 7.9, 'span_length_m': 35.0, 'span_count': 7},
     )
@@ -2078,9 +2099,11 @@ def test_v216_pe_seal_four_zone_edge_guard_and_cross_view_merge(tmp_path):
     import ezdxf
     from bridgerepair.core import annotations as ann_mod
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_arrange
+    from bridgerepair.core import layout_catalog
 
     # 1. 8 張照片 → 左上位置＋正下方說明 (Zone A2)、首頁 6 張 (2×3)、續頁頂部單列 2 張 (非 L 形)
-    plan = sheet_layout.build_default_layout(
+    plan = layout_catalog.build_default_layout(
         full_width_m=9.0, span_length_m=14.0, span_count=1, photo_count=8, scale=100,
     )
     loc = plan.block_of(sheet_layout.BLOCK_LOCATION)
@@ -2102,7 +2125,7 @@ def test_v216_pe_seal_four_zone_edge_guard_and_cross_view_merge(tmp_path):
     # 3. 連動對齊平面＋側視，並驗證跨視圖 A1/A2 虛線投影與共用 No.5 合併拉線（面積不重複計算）
     sl = plan.block_of(sheet_layout.BLOCK_SIDE_LEFT)
     sl.visible = True
-    sheet_layout.apply_leader_standard_layout(plan)
+    layout_arrange.apply_leader_standard_layout(plan)
     lo = plan.block_of(sheet_layout.BLOCK_PLAN_LOWER)
     assert lo.rotation == 90 and lo.page == sl.page and abs(lo.x - sl.x) < 1e-6
     assert not plan.block_hits_seal(lo) and not plan.block_hits_seal(sl)
@@ -2159,6 +2182,8 @@ def test_v217_preview_dxf_and_bbox_overflow_audit():
     """v2.17.000：記憶體內同源 DXF 預覽建置與 ezdxf.bbox 實算壓框／切邊／壓圖記稽核。"""
     from bridgerepair.core import annotations as ann_mod
     from bridgerepair.core import cad_export, sheet_layout
+    from bridgerepair.core import layout_arrange
+    from bridgerepair.core import layout_catalog
 
     vals = {
         'spans': '1', 'length': '18', 'distribution': '1@18M',
@@ -2173,11 +2198,11 @@ def test_v217_preview_dxf_and_bbox_overflow_audit():
             target_no='No.1', x=2.0, y=5.0, width=1.2, height=0.8, leader_side='top',
         ),
     ]
-    plan = sheet_layout.build_default_layout(
+    plan = layout_catalog.build_default_layout(
         full_width_m=8.5, span_length_m=18.0, span_count=1,
         girder_height_m=1.1, pier_height_m=3.5, annotation_count=1, scale=100,
     )
-    sheet_layout.apply_leader_standard_layout(plan, annotation_count=1)
+    layout_arrange.apply_leader_standard_layout(plan, annotation_count=1)
 
     # 1. 標準純拉線排版：零磁碟寫入建出有效 DXF，且實算無任何壓框或切邊
     doc, active = cad_export.build_preview_dxf_doc(
@@ -2215,7 +2240,8 @@ def test_v217_preview_dxf_and_bbox_overflow_audit():
 
 def test_cad_photo_caption_manual_link_and_leader_merge():
     """備註彈窗手動帶入的照片關聯：檔名含底線／排序編號／舊 No.x 仍正確對應；引線群組合併不混用各編號照片。"""
-    from bridgerepair.core.annotations import DefectAnnotation, merge_annotations_leader
+    from bridgerepair.core.annotations import DefectAnnotation
+    from bridgerepair.core.annotation_merge import merge_annotations_leader
     from bridgerepair.core.cad.sheet import format_cad_photo_caption
 
     def cap(fn, anns):
@@ -2254,7 +2280,7 @@ def test_annotation_volume_depth_and_formula():
     """損傷體積：修補深度 × 面積（含 90° 轉折）；m³ 計價、面積附體積算式、合計與存檔還原、檢測備註解析深度。"""
     from bridgerepair.core.annotations import (
         UNIT_M3, VIEW_PLAN, DefectAnnotation, parse_depth_from_text, summarize_annotations, summary_text)
-    from bridgerepair.core.cad.callouts import group_quantity_formula
+    from bridgerepair.core.cad.callout_text import group_quantity_formula
 
     a = DefectAnnotation(id='a', view=VIEW_PLAN, width=0.5, height=0.5, depth_m=0.05)
     assert a.area_m2 == 0.25 and a.volume_m3 == 0.01 and a.quantity_text() == '0.25m²'
@@ -2312,6 +2338,7 @@ def test_v221_support_labels_clearance_chain_and_abutment_elevation(tmp_path):
     from bridgerepair.core import cad_export
     from bridgerepair.core import pier as pr
     from bridgerepair.core import sheet_layout as sl
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.diaphragm import support_end_label
     from bridgerepair.core.section import KIND_T_GIRDER, SectionModel
 
@@ -2336,14 +2363,14 @@ def test_v221_support_labels_clearance_chain_and_abutment_elevation(tmp_path):
     assert not a.dim_flip
     assert ab.compute_abutment_model(sec, {'dim_flip': True}, clearance_m=3.0).dim_flip
 
-    cat = {i.key: i for i in sl.drawing_catalog(1, [])}
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(1, [])}
     assert cat['abut_elev_a1'].title == 'A1橋台側視圖' and cat['abut_elev_a2'].ref == 2
-    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=1, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=1, scale=100)
     for b in plan.blocks:
         b.visible = False
     plan.page_count = 1
     for key in ('abut_elev_a1', 'abut_elev_a2'):
-        sl.place_drawing(plan, cat[key], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0, 'clearance_m': 3.0})
+        layout_catalog.place_drawing(plan, cat[key], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0, 'clearance_m': 3.0})
     from bridgerepair.core import folders, workspace
     folder = folders.ensure(tmp_path / '01.測試橋')
     ev = {'spans': '1', 'length': '15', 'distribution': '1@15M', 'full_width': '9.0', 'girder_type': 'T型梁',
@@ -2370,6 +2397,7 @@ def test_v221_diaphragm_tags_side_break_and_section_railing(tmp_path):
     from bridgerepair.core import cad_export, folders, workspace
     from bridgerepair.core import pier as pr
     from bridgerepair.core import sheet_layout as sl
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.diaphragm import compute_deck_plan_model, end_diaphragm_tags
     from bridgerepair.core.section import compute_section_model
 
@@ -2387,7 +2415,7 @@ def test_v221_diaphragm_tags_side_break_and_section_railing(tmp_path):
 
     assert sl.normalize_side_break_m(0) == 0.0 and sl.normalize_side_break_m('x') == sl.DEFAULT_SIDE_BREAK_M
     assert sl.normalize_side_break_m(0.1) == 0.3
-    plan = sl.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=2, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=15.0, span_count=2, scale=100)
     plan.side_break_m = 0.8
     plan.section_show_railing = False
     back = sl.SheetLayoutPlan.from_dict(plan.to_dict())
@@ -2395,9 +2423,9 @@ def test_v221_diaphragm_tags_side_break_and_section_railing(tmp_path):
     for b in plan.blocks:
         b.visible = False
     plan.page_count = 1
-    cat = {i.key: i for i in sl.drawing_catalog(2, [])}
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(2, [])}
     for key in ('section_abut_a1', 'section_abut_a2', 'side_left'):
-        sl.place_drawing(plan, cat[key], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0})
+        layout_catalog.place_drawing(plan, cat[key], 0, context={'full_width_m': 9.0, 'span_length_m': 15.0})
     folder = folders.ensure(tmp_path / '01.測試橋')
     ev = dict(vals, spans='2', length='30', distribution='2@15M', railing='0.85', height_now='3.0',
               abutment_data=ab.format_abutment_spec({'abut_type': '重力式'}),
@@ -2416,7 +2444,7 @@ def test_v221_diaphragm_tags_side_break_and_section_railing(tmp_path):
 def test_v221001_callout_line_breaks_formula_wrap_and_cantilever_code():
     """v2.21.001：維修位置含斷句時合併引線不殘留重複行；過長算式斷行保留總和；懸臂端預設 S1-L／S1-R。"""
     from bridgerepair.core.annotations import DefectAnnotation, detect_plan_component
-    from bridgerepair.core.cad.callouts import format_group_callout, wrap_callout_for_cad, wrap_formula_lines
+    from bridgerepair.core.cad.callout_text import format_group_callout, wrap_callout_for_cad, wrap_formula_lines
     from bridgerepair.core.diaphragm import compute_deck_plan_model
     from bridgerepair.core.section import compute_section_model
 
@@ -2451,10 +2479,11 @@ def test_v222_component_pick_location_codes_and_abutment_section_groups(tmp_path
     """v2.22.000：點選構件（梯形懸臂隔梁、主梁底面扣 B2）、主梁位置代碼、橫斷面 A1／A2 獨立圖面與 DXF。"""
     import ezdxf
     from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import (
         VIEW_PLAN, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT, DefectAnnotation, is_section_abut_group,
     )
-    from bridgerepair.core.cad.callouts import format_group_callout, group_quantity_formula
+    from bridgerepair.core.cad.callout_text import format_group_callout, group_quantity_formula
     from bridgerepair.core.component_pick import (
         apply_shape, detect_shape_code, plan_component_shapes, section_component_shapes, shape_at,
     )
@@ -2514,13 +2543,13 @@ def test_v222_component_pick_location_codes_and_abutment_section_groups(tmp_path
                               target_no='No.7', output_group='A1')
     plain = DefectAnnotation(id='s2', view=VIEW_SECTION, x=3.0, y=0.3, width=0.5, height=0.3, target_no='No.8')
     assert is_section_abut_group(ann_a1) and not is_section_abut_group(plain)
-    assert sheet_layout.output_groups_of([ann_a1, plain]) == []
+    assert layout_catalog.output_groups_of([ann_a1, plain]) == []
     assert sheet_layout.callout_block_kinds([ann_a1]) == (sheet_layout.BLOCK_SECTION_ABUT,)
-    assert sheet_layout.group_drawing_title(sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板', 2) == 'S1橋面板修復平面示意圖'
+    assert layout_catalog.group_drawing_title(sheet_layout.BLOCK_PLAN_LOWER, 1, '橋面板', 2) == 'S1橋面板修復平面示意圖'
 
-    cat = {i.key: i for i in sheet_layout.drawing_catalog(1, [])}
-    plan = sheet_layout.build_default_layout(full_width_m=8.1, span_length_m=15)
-    sheet_layout.place_drawing(plan, cat['section_abut_a1'], 0, context={'full_width_m': 8.1, 'span_length_m': 15.0})
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(1, [])}
+    plan = layout_catalog.build_default_layout(full_width_m=8.1, span_length_m=15)
+    layout_catalog.place_drawing(plan, cat['section_abut_a1'], 0, context={'full_width_m': 8.1, 'span_length_m': 15.0})
     folder = folders.ensure(tmp_path / '08.橋台分組橋')
     excel_vals = {'spans': '1', 'length': '15', 'full_width': '8.1', 'girder_type': 'T型梁', 'girder_count': '3',
                   'girder_height': '1.0', 'girder_width': '0.4', 'cantilever_width': '1.0', 'inner_slab_width': '2.45',
@@ -2580,7 +2609,7 @@ def test_v225_quantity_split_by_method_and_user_default_methods():
 def test_v225001_nj_type_b_side_view_step_line():
     """v2.25.001：紐澤西 TYPE-B 護欄於側視圖距護欄頂 0.40m 加畫外凸折線（畫面與 DXF）；其他型式不加。"""
     import ezdxf
-    from bridgerepair.core.cad.views import _draw_side_elevation
+    from bridgerepair.core.cad.view_side import _draw_side_elevation
     from bridgerepair.core.diaphragm import DeckPlanModel
     from bridgerepair.core.section import (
         RAILING_NJ_A, RAILING_NJ_B, RAILING_NJ_B_PIPE, RAILING_OPEN_2PIPE, SectionModel, side_railing_lines,
@@ -2612,6 +2641,7 @@ def test_v225002_custom_titles_for_sections_detail_and_abutments(tmp_path):
     """v2.25.002：橫斷面圖（一般／A1、A2 橋台端）、主梁橋面板修復示意圖、橋台立面圖的自訂圖名皆帶入 DXF（原本只有分組橫斷面會帶入）。"""
     import ezdxf
     from bridgerepair.core import cad_export, folders, sheet_layout, workspace
+    from bridgerepair.core import layout_catalog
     from bridgerepair.core.annotations import save_annotations
 
     folder = folders.ensure(tmp_path / '05.v2252驗證橋')
@@ -2621,7 +2651,7 @@ def test_v225002_custom_titles_for_sections_detail_and_abutments(tmp_path):
         'spans': '1', 'length': '15', 'full_width': '8.5',
         'girder_type': 'T型梁', 'girder_count': '3', 'girder_width': '0.4', 'girder_height': '0.9', 'deck': '0.25', 'railing': '0.85',
     }
-    plan = sheet_layout.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1)
+    plan = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15.0, span_count=1)
     want = {}
     for kind, ref, title in ((sheet_layout.BLOCK_SECTION, 0, '自訂橫斷面圖'),
                              (sheet_layout.BLOCK_SECTION_DETAIL, 0, '自訂修復示意圖'),
@@ -2789,6 +2819,7 @@ def test_v390_multi_position_remark_goes_to_each_span():
 def test_v440001_pci_plan_gbf_default_and_gtf_for_slab_group():
     """v4.40.001：預力 I 梁仰視平面圖預設／主梁採 GBF（下翼緣寬），橋面板分組出圖自動改採 GTF（上翼緣寬）。"""
     from bridgerepair.core import annotations as A, cad_export, diaphragm as D, section as S, sheet_layout as SL
+    from bridgerepair.core import layout_catalog
 
     ev = {
         'spans': '1', 'length': '25', 'full_width': '9.0', 'net_width': '8.0',
@@ -2824,11 +2855,11 @@ def test_v440001_pci_plan_gbf_default_and_gtf_for_slab_group():
     assert D.infer_pci_flange_mode('', [a_girder, a_slab]) == D.PCI_FLANGE_GBF
 
     # CAD 依構件分別出圖：主梁圖顯示 GBF=50cm、橋面板圖顯示 GTF=100cm
-    lp = SL.build_default_layout(full_width_m=9.0, span_length_m=25.0, span_count=1)
-    cat = {i.key: i for i in SL.drawing_catalog(1, [], groups=SL.output_groups_of([a_girder, a_slab]))}
+    lp = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=25.0, span_count=1)
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(1, [], groups=layout_catalog.output_groups_of([a_girder, a_slab]))}
     for k_item, item in cat.items():
         if item.kind == SL.BLOCK_PLAN_LOWER and item.group in ('主梁', '橋面板'):
-            SL.place_drawing(lp, item, 0, context={'full_width_m': 9.0, 'span_length_m': 25.0})
+            layout_catalog.place_drawing(lp, item, 0, context={'full_width_m': 9.0, 'span_length_m': 25.0})
     doc, _ = cad_export.build_preview_dxf_doc(None, '預力測試橋', ev, scale=100, annotations=[a_girder, a_slab], layout_plan=lp)
     dim_txts = [e.dxf.text for e in doc.modelspace().query('TEXT') if e.dxf.layer == 'DIM']
     assert '50' in dim_txts and '100' in dim_txts
@@ -2837,7 +2868,7 @@ def test_v440001_pci_plan_gbf_default_and_gtf_for_slab_group():
 def test_v440004_merge_girder_locations_in_callout():
     """v4.40.004：同引線群組內同主梁（2G1、2G2…）多段里程依梁號與起始里程排序並以「、」合併。"""
     from bridgerepair.core.annotations import VIEW_PLAN, DefectAnnotation
-    from bridgerepair.core.cad.callouts import format_group_callout
+    from bridgerepair.core.cad.callout_text import format_group_callout
 
     grp = [
         DefectAnnotation(id='1', view=VIEW_PLAN, span_index=2, target_no='No.1', component_code='2G1', y=8.5, height=3.0),
@@ -2855,7 +2886,7 @@ def test_v440006_span_distribution_formats():
     """v4.40.006：跨數分配多種寫法 → 各跨實際跨長；製圖區與 DXF 一致，無法判讀時以總長平均。"""
     from bridgerepair.core.cad.sheet import _resolve_span_lengths
     from bridgerepair.core.section import max_span_from_text, parse_span_distribution
-    from bridgerepair.ui.overview_panel import _parse_span_lengths
+    from bridgerepair.ui.overview_section import _parse_span_lengths
 
     want = [15.0, 15.0, 18.0]
     for text in ('2@15M+1@18M', '2@15+18', '15+15+18', '15M + 15M + 18M', '2＠15＋18', '2*15+1*18', '2x15+18', '2×15、18', '15、15、18',

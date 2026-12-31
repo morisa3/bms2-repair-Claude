@@ -6,12 +6,14 @@ import pytest
 pytest.importorskip('PySide6.QtWidgets')
 
 from bridgerepair.core import annotations as an, cad_export, sheet_layout as sl
+from bridgerepair.core import flow
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.cad import _state
-from bridgerepair.ui.section_diagram import TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
+from bridgerepair.ui.diagram_tabs import TAB_PIER, TAB_PLAN, TAB_SECTION, TAB_SIDE
 
 from .test_v510 import BRIDGE, _pick, _show, _shown, sd  # noqa: F401
 
-DIRS = [d for d, _t in an.FLOW_CHOICES if d]
+DIRS = [d for d, _t in flow.FLOW_CHOICES if d]
 
 
 def _dirs(w):
@@ -19,7 +21,7 @@ def _dirs(w):
 
 
 def test_rotation():
-    rot = an.rotate_flow_direction
+    rot = flow.rotate_flow_direction
     assert [rot(d, 90) for d in ('L2R', 'R2L', 'T2B', 'B2T', '')] == ['B2T', 'T2B', 'L2R', 'R2L', '']
     assert [rot(d, 270) for d in ('L2R', 'R2L', 'T2B', 'B2T')] == ['T2B', 'B2T', 'R2L', 'L2R']
     assert all(rot(rot(d, 90), 270) == d == rot(d, 0) for d in DIRS)
@@ -85,7 +87,7 @@ def test_old_file_with_mixed_directions_can_be_unified(sd):  # noqa: F811
 
 def test_pier_side_dims_aligned():
     def lines(*anns, spec=None):
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20)
         lay.blocks = [sl.LayoutBlock(id='s', kind=sl.BLOCK_PIER, label='圖', x=6, y=10, width=24, height=14, ref=1)]
         cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=list(anns), layout_plan=lay)
         return {d.owner or d.label: d for d in _state.DIMS if d.block == 's' and not d.horiz}
@@ -102,7 +104,7 @@ def test_pier_side_dims_aligned():
 def test_pier_shows_diaphragm_codes(sd, back):  # noqa: F811
     from bridgerepair.core.cad.page_check import collect_pages, owner_at
     kind = sl.BLOCK_PIER_BACK if back else sl.BLOCK_PIER
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='圖', x=6, y=10, width=24, height=14, ref=1)]
     doc, act = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=[], layout_plan=lay)
     rows = [(e.get_placement()[1].x, e.dxf.text) for i, e in enumerate(doc.modelspace())

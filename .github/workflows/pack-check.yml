@@ -1,0 +1,31 @@
+name: 打包.bat 檢查（暫時）
+# 只確認在 Windows 上雙擊打包能完成；不上傳附件，不占用儲存額度
+on:
+  push:
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: 執行打包.bat
+        shell: cmd
+        run: call 打包.bat < nul
+      - name: 檢查成品，再打包一次確認舊資料夾保留
+        shell: pwsh
+        run: |
+          $d = Get-ChildItem release -Directory | Select-Object -First 1
+          Get-ChildItem release | Format-Table Name, Length
+          Get-ChildItem $d.FullName -Recurse -File | Where-Object FullName -notmatch '_internal' | ForEach-Object { $_.FullName }
+          if (-not (Get-ChildItem $d.FullName -Filter *.exe)) { throw '沒有 exe' }
+          if (Get-ChildItem "$($d.FullName)\user_data" -Recurse -File) { throw 'user_data 不是空的' }
+          Set-Content "$($d.FullName)\user_data\mine.txt" 'mine'
+          cmd /c "打包.bat < nul"
+          if ($LASTEXITCODE) { throw '第二次打包失敗' }
+          Get-ChildItem release | Format-Table Name, Length
+          if (-not (Get-ChildItem release -Recurse -Filter mine.txt | Where-Object FullName -match '舊')) { throw '舊資料夾沒有保留' }

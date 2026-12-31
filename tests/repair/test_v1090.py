@@ -5,6 +5,7 @@ import pytest
 
 from bridgerepair.core import cad_export, open_railing as rail
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import RAIL_INNER, DefectAnnotation, ExtensionLine, is_rail_inner, shares_callout
 from bridgerepair.core.budget.components import places
 from bridgerepair.core.cad import _state
@@ -70,21 +71,21 @@ def test_section_matches_both_faces(outer, inner):
 # ── 圖面清單與出圖 ──
 
 def _plan(*keys, spans=1):
-    plan = sl.build_default_layout(full_width_m=6, span_length_m=10, span_count=spans, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=6, span_length_m=10, span_count=spans, scale=100)
     for b in plan.blocks:
         b.visible = False
-    cat = {i.key: i for i in sl.drawing_catalog(spans)}
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(spans)}
     ctx = dict(full_width_m=6, span_length_m=10, span_count=spans)
     for k in keys:
-        sl.place_drawing(plan, cat[k], 0, context=ctx)
+        layout_catalog.place_drawing(plan, cat[k], 0, context=ctx)
     return plan
 
 
 def test_catalog_lists_inner_views_each_span():
-    cat = {i.key: i.title for i in sl.drawing_catalog(2)}
+    cat = {i.key: i.title for i in layout_catalog.drawing_catalog(2)}
     assert cat['side_right__護欄內側'] == 'S1左護欄內側視圖' and cat['side_left_s2__護欄內側'] == 'S2右護欄內側視圖'
     anns = [_ann('a', 'side_right')]
-    assert len([i for i in sl.drawing_catalog(1, groups=sl.output_groups_of(anns)) if i.out_group == RAIL_INNER]) == 2      # 不重複列
+    assert len([i for i in layout_catalog.drawing_catalog(1, groups=layout_catalog.output_groups_of(anns)) if i.out_group == RAIL_INNER]) == 2      # 不重複列
 
 
 def test_dxf_draws_inner_only_in_its_own_view():
@@ -110,7 +111,7 @@ def test_inner_dxf_has_no_substructure_and_measures_from_deck():
 
 def test_marks_point_to_inner_drawing():
     anns = [_ann('in', 'side_right')]
-    items = sl.drawing_catalog(1, groups=sl.output_groups_of(anns))
+    items = layout_catalog.drawing_catalog(1, groups=layout_catalog.output_groups_of(anns))
     marks = drawing_marks(items, _plan('side_right'), anns)
     assert [k for k, m in marks.items() if m.missing or m.text] == ['side_right__護欄內側'] and marks['side_right__護欄內側'].missing
 
@@ -131,7 +132,7 @@ def _mode(sd, m):  # noqa: F811
 
 
 def test_dropdown_annotates_the_right_railing(sd):  # noqa: F811
-    from bridgerepair.ui.section_diagram import TAB_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_SIDE
     sd.show_tab(TAB_SIDE)
     _mode(sd, 'in_left')
     assert sd.side_canvas.is_inner() and sd.side_girder_box.isHidden() and sd.side_break_spin.isHidden()
@@ -155,7 +156,7 @@ def test_dropdown_annotates_the_right_railing(sd):  # noqa: F811
 
 
 def test_mode_is_restored_and_outer_views_unchanged(sd):  # noqa: F811
-    from bridgerepair.ui.section_diagram import TAB_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_SIDE
     sd.show_tab(TAB_SIDE)
     for mode, sides in (('both', ('left', 'right')), ('in_both', ('right', 'left')), ('left', ('left',)), ('in_left', ('right',)), ('right', ('right',)), ('both', ('left', 'right'))):
         _mode(sd, mode)

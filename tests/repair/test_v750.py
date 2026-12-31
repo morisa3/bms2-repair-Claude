@@ -100,7 +100,7 @@ def test_drag_block_snaps_and_alt_does_not(diagram):  # noqa: F811
 
 def test_preview_redrawn_at_screen_resolution(diagram):  # noqa: F811
     from PySide6.QtWidgets import QApplication
-    from bridgerepair.ui.section_diagram import TAB_LAYOUT
+    from bridgerepair.ui.diagram_tabs import TAB_LAYOUT
     c = diagram.layout_composer
     diagram.diagram_tabs.setCurrentIndex(TAB_LAYOUT)
     diagram.show()
@@ -133,7 +133,8 @@ def test_page_filter_draws_same_page():
 def test_drawing_list_folds_other_spans():
     from PySide6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
-    from bridgerepair.ui.sheet_layout_canvas import _GROUP_ROLE, SheetLayoutComposer
+    from bridgerepair.ui.layout_drawings import _GROUP_ROLE
+    from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
     c = SheetLayoutComposer()
     c.set_bridge_context(bridge_name='甲', **CTX, saved_plan=_plan([(UP, 2, 3, 20)], []))
     lst = c.drawing_list

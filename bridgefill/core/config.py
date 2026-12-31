@@ -1,16 +1,6 @@
-from pathlib import Path
-import os
-import sys
-from .local_files import APP_DIR, RULES_DIR
 
 BASE_URL = "https://bms2.iot.gov.tw/bms3/"
-APP_VERSION = "1.00"
-# 備註與數量規則已更新，重新檢查舊版完成項目；pending 仍保留。
-RULES_VERSION = "0.9.0"
 LOGIN_URL = BASE_URL + "public/public/login/"
-DATA_DIR = RULES_DIR if getattr(sys,"frozen",False) else Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "BridgeFill"
-FIELD_IDS = ("deterioration", "d_location", "method", "amount", "unit", "price", "remark")
-LABELS = dict(zip(FIELD_IDS, ("劣化類型", "損壞位置", "維修工法", "數量", "單位", "單價", "備註")))
 # 僅固定構件表格 ID；列、DERU 與動作欄位置皆由實際表格辨識。
 COMPONENTS = {
     "引道路堤": "approach_bank",

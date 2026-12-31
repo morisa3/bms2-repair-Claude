@@ -15,7 +15,7 @@ from ezdxf.enums import TextEntityAlignment as Al
 
 from bridgefill.core.local_files import RESOURCE_DIR, TEMPLATES_DIR
 
-from .cad.callouts import wrap_text_lines
+from .cad.callout_text import wrap_text_lines
 from .cad.constants import TEXT_STYLE
 from .cad.prims import draw_prims
 from .sheet_layout import text_w

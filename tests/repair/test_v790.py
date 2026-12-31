@@ -11,6 +11,7 @@ from PIL import Image
 
 from bridgerepair.core import cad_photos
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.workspace import BridgeData
 
 
@@ -64,7 +65,7 @@ def test_whole_plan_covers_part_drawings(grouped):
     def missing(*groups):
         plan, cat = _setup(anns)
         for g in groups:
-            sl.place_drawing(plan, _item(cat, sl.BLOCK_PLAN_LOWER, 2, g), 0, context=CTX)
+            layout_catalog.place_drawing(plan, _item(cat, sl.BLOCK_PLAN_LOWER, 2, g), 0, context=CTX)
         return {a.id for m in drawing_marks(cat, plan, anns, span_count=3, parts=PARTS).values() for a in m.missing}
     assert missing('') == missing('主梁', '橋面板') == set()
     assert missing('主梁') == {'s'} and missing() == {'g', 's'}

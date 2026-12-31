@@ -7,6 +7,7 @@ from .test_v480 import BRIDGE, _side
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 
 RAIL = DefectAnnotation(id='r', view='side_left', span_index=3, x=2.0, y=1.4, width=1.0, height=0.4, target_no='No.5', component_code='S3-L護欄',
@@ -14,7 +15,7 @@ RAIL = DefectAnnotation(id='r', view='side_left', span_index=3, x=2.0, y=1.4, wi
 
 
 def _draw(anns, **kw):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     b = sl.LayoutBlock(id='s', kind=sl.BLOCK_SIDE_LEFT, label='S3', x=10, y=20, width=20 + 3.4 + 13, height=9, ref=3, **kw)
     lay.blocks = [b]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=anns, layout_plan=lay)

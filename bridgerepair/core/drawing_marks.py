@@ -12,9 +12,10 @@ from .annotations import (
     plan_group_parts, plan_part_of, side_group_match, side_note_on_plan,
 )
 from .sheet_layout import (
-    _VIEW_TO_BLOCK, BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL, BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL, BLOCK_SECTION, BLOCK_SECTION_ABUT,
-    BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, DrawingItem, SheetLayoutPlan, item_placement,
+    _VIEW_TO_BLOCK, BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL, BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL, BLOCK_SECTION,
+    BLOCK_SECTION_ABUT, BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, DrawingItem, SheetLayoutPlan,
 )
+from .layout_catalog import item_placement
 
 _ALL_OF = {BLOCK_PLAN_LOWER_ALL: BLOCK_PLAN_LOWER, BLOCK_PLAN_UPPER_ALL: BLOCK_PLAN_UPPER}
 

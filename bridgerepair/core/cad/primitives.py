@@ -9,14 +9,7 @@ from pathlib import Path
 
 from ezdxf.enums import TextEntityAlignment
 
-from ..annotations import (
-    FLOW_L2R,
-    FLOW_NONE,
-    FLOW_R2L,
-    FLOW_T2B,
-    plan_flow_point,
-    normalize_flow_direction,
-)
+from ..flow import FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B, normalize_flow_direction, plan_flow_point
 from ..leader_layout import TIP_ARROW
 from ..sheet_layout import (
     SheetLayoutPlan,

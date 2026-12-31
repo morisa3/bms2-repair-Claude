@@ -320,45 +320,6 @@ def parse_defect_list(source):
     return found
 
 
-def extract_detail_edit_urls(source, base_url=''):
-    """從第一級「詳細資料（der_list）」HTML 解析出第二級「編輯／照片頁」網址清單（適用 良好／無法檢測 與一般缺失）。
-    嚴格排除刪除（delete）連結，優先回傳 edit_damage 或標示「編輯／修改／照片」的網址，其次才回傳 view_damage。"""
-    doc = tree(source)
-    base = page_base(doc) or base_url
-    urls = []
-    for item in parse_defect_list(source):
-        if item.edit_url and item.edit_url not in urls:
-            urls.append(item.edit_url)
-    if urls:
-        return urls
-    # 備援：良好／無法檢測頁面若不是標準 edit_damage 結構，搜尋編輯／修改／照片／view_damage 連結或 onclick 網址
-    edit_hits, view_hits = [], []
-    for elem in doc.xpath('//a[@href] | //*[@onclick]'):
-        href = (elem.get('href') or '').strip()
-        onclick = (elem.get('onclick') or '').strip()
-        label = text(elem)
-        candidates = []
-        if href and not href.lower().startswith(('javascript:', '#')):
-            candidates.append(href)
-        if onclick:
-            for m in re.findall(r"""['"]([^'"]*(?:edit_damage|view_damage|damage/|der_id,)[^'"]*)['"]""", onclick):
-                candidates.append(m)
-        for raw in candidates:
-            low = raw.lower()
-            if any(bad in low for bad in ('delete', 'del_from', '/add', 'add_damage')):
-                continue
-            full = resolve(raw, base)
-            if not full:
-                continue
-            if 'edit_damage' in low or 'edit' in low or any(w in label for w in ('編輯', '修改', '照片')):
-                if full not in edit_hits:
-                    edit_hits.append(full)
-            elif 'view_damage' in low or 'der_id,' in low:
-                if full not in view_hits:
-                    view_hits.append(full)
-    return edit_hits or view_hits
-
-
 # ---------------------------------------------------------------- 第二級：單筆缺失表單
 
 FORM_FIELDS = ('d', 'e', 'r', 'u', 'deterioration', 'deterioration_text', 'long', 'width', 'depth', 'd_location',
@@ -510,60 +471,6 @@ def parse_history(source):
     return []
 
 
-def parse_inspect_search_page(source):
-    """解析定期檢測進階查詢結果頁（每頁 20 筆）：回傳 (records, page_info)。
-
-    page_info 包含：
-    - total_count: 總筆數（如「搜尋結果：9,070筆」→ 9070）
-    - current_page: 目前頁碼（1 起算）
-    - total_pages: 總頁數（由「...454」或 ceil(total_count / 20) 推算）
-    - next_url: 下一頁網址（若網站分頁為直接 <a href> 連結則帶出，否則空字串）
-    """
-    import math
-    doc = tree(source)
-    base = page_base(doc)
-    records = parse_history(doc)
-    full_txt = text(doc)
-
-    total_count = len(records)
-    m_cnt = re.search(r'搜尋結果\s*[：:]\s*([\d,]+)\s*筆', full_txt)
-    if m_cnt:
-        total_count = int(m_cnt.group(1).replace(',', ''))
-
-    current_page = 1
-    page_inp = next(iter(doc.xpath('//input[@type="text" and (contains(@name,"page") or contains(@id,"page"))]')), None)
-    if page_inp is not None and str(page_inp.get('value') or '').strip().isdigit():
-        current_page = max(1, int(str(page_inp.get('value')).strip()))
-    else:
-        for strong in doc.xpath('//strong|//span[contains(@class,"current") or contains(@class,"active")]|//a[contains(@class,"active")]'):
-            t = text(strong)
-            if t.isdigit():
-                current_page = max(1, int(t))
-                break
-
-    total_pages = max(1, math.ceil(total_count / 20)) if total_count else 1
-    next_url = ''
-    target_next = str(current_page + 1)
-    for a in doc.xpath('//a[@href]'):
-        label = text(a)
-        href = (a.get('href') or '').strip()
-        m_last = re.fullmatch(r'\.{2,3}(\d+)', label)
-        if m_last:
-            total_pages = max(total_pages, int(m_last.group(1)))
-        if label.isdigit():
-            total_pages = max(total_pages, int(label))
-        if not next_url and href and not href.lower().startswith('javascript:') and href != '#':
-            if label == target_next or label in ('下一頁', '>', '›'):
-                next_url = resolve(href, base)
-
-    return records, {
-        'total_count': total_count,
-        'current_page': current_page,
-        'total_pages': total_pages,
-        'next_url': next_url,
-    }
-
-
 @dataclass
 class BridgeMatch:
     """查詢結果中的一座橋（以橋梁系統ID區分；龍門大橋與龍門大橋(2)是不同的橋）。"""
@@ -588,12 +495,6 @@ def group_bridges(records):
     for bridge in bridges.values():
         bridge.records.sort(key=lambda r: r.date, reverse=True)
     return list(bridges.values())
-
-
-def needs_choice(bridges, name):
-    """只有一座、且橋名與輸入完全相同時可直接使用；否則請使用者確認。"""
-    exact = [b for b in bridges if b.name == name.strip()]
-    return not (len(bridges) == 1 and len(exact) == 1)
 
 
 def previous_inspection(history, inspect_id, date=''):

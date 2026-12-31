@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import cad_export, open_railing as rail, repair_list
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.section import RAILING_OPEN_OLD, compute_section_model
 
 from .samples import make_list
@@ -67,7 +68,7 @@ def test_section_offset_and_width():
 
 
 def _side_lines(values, span=1):
-    lay = sl.build_default_layout(full_width_m=6, span_length_m=10, span_count=2, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=6, span_length_m=10, span_count=2, scale=100)
     for b in lay.blocks:
         b.visible, b.page = b.kind == sl.BLOCK_SIDE_LEFT, 0
         if b.kind == sl.BLOCK_SIDE_LEFT:
@@ -110,7 +111,8 @@ def test_full_bridge_side_view_draws_each_span(monkeypatch):
 
 
 def test_form_saves_reloads_and_copies(tmp_path):
-    from bridgerepair.ui.overview_panel import _RAIL_GROUP, OverviewPanel
+    from bridgerepair.ui.overview_form import _RAIL_GROUP
+    from bridgerepair.ui.overview_panel import OverviewPanel
     app = QApplication.instance() or QApplication([])
     path = tmp_path / '總表.xlsx'
     make_list(path)

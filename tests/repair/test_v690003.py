@@ -8,11 +8,12 @@ from .test_v630001 import _edges
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 
 def _block(rot, pos, **kw):
-    w, h = sl.block_size_for(sl.BLOCK_PLAN_LOWER, k=1.0, full_width_m=9, span_length_m=20, callout_kinds=(sl.BLOCK_PLAN_LOWER,))
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    w, h = layout_catalog.block_size_for(sl.BLOCK_PLAN_LOWER, k=1.0, full_width_m=9, span_length_m=20, callout_kinds=(sl.BLOCK_PLAN_LOWER,))
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     b = sl.LayoutBlock(id='p', kind=sl.BLOCK_PLAN_LOWER, label='S3', x=10, y=14, width=w, height=h, ref=3, rotation=rot, **kw)
     lay.blocks = [b]
     before = b.effective_size()

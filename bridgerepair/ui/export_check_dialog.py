@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
 from bridgefill.ui import theme
-from ..core.cad.callouts import auto_location_text
+from ..core.cad.callout_text import auto_location_text
 from ..core.export_check import NO_TEXT, missing_annotations, missing_drawing_hint
 from ..core.sheet_layout import page_code
 from .annotation_list import drawing_name

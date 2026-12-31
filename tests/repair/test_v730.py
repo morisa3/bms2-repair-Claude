@@ -10,6 +10,7 @@ import pytest
 from bridgerepair.core import cover_sheet as cs
 from bridgerepair.core import folders
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 V = {'length': '30', 'full_width': '9.2', 'spans': '1', 'girder_type': '預力I型梁', 'township': '古坑鄉', 'grade': '縣道', 'route': '154乙線',
      'corrosion_steel': 'C2', 'corrosion_zinc': 'C4', 'crossover': '崁頂溪', 'lon': '120.55532233', 'lat': '23.63366824',
@@ -93,7 +94,7 @@ def _bridge(i, name, **v):
 def test_rows_state_and_export(tmp_path):
     f = folders.ensure(tmp_path / '03.甲橋')
     (f / folders.BASIC / '基本資料.json').write_text(json.dumps({'header': {'管理機關': '西螺鎮公所', '竣工年月': '84年4月'}, 'basic': {}}, ensure_ascii=False), encoding='utf-8')
-    plan = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
     plan.page_count = 3
     sl.save_sheet_layout(f, plan)
     (f / folders.BASIC / 'export_state.json').write_text('{"options": {"sheet_no": 5}}', encoding='utf-8')

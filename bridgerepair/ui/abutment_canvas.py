@@ -11,16 +11,13 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..core.abutment import (
-    abutment_side_af_rect,
-    ABUT_CANTILEVER, ABUT_STUB, BREAK_DEPTH_M, AbutmentModel, abutment_clearance_chain, profile_x_extent,
-)
+from ..core.abutment import abutment_side_af_rect, ABUT_CANTILEVER, ABUT_STUB, AbutmentModel, abutment_clearance_chain, profile_x_extent
 from ..core.pier import max_anti_fall_height
-from ..core.section import SectionModel, fmt_num
+from ..core.section import SectionModel
+from ..core.girder_specs import fmt_num
 
 ABUT_FILL = QColor('#e7e2d8')
 ABUT_EDGE = QColor('#44403c')
-SEAT_GHOST = QColor(120, 113, 108, 40)
 GIRDER_FILL = QColor('#dbeafe')
 GIRDER_EDGE = QColor('#1e3a8a')
 DECK_FILL = QColor('#e2e8f0')

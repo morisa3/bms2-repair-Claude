@@ -8,6 +8,7 @@ from .test_v480 import BRIDGE
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.leader_layout import leader_route, trunk_x
 
@@ -18,7 +19,7 @@ def _edges(leader_h=None):
 
 
 def _dxf(anns, rot):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.blocks = [sl.LayoutBlock(id='p', kind=sl.BLOCK_PLAN_LOWER, label='S3', x=10, y=14, width=25.6, height=25.8, ref=3, rotation=rot)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=anns, layout_plan=lay)
     msp = doc.modelspace()

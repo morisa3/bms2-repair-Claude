@@ -6,6 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest  # noqa: E402
 
 from bridgerepair.core import annotations as an  # noqa: E402
+import dataclasses
 from bridgerepair.core.budget import components as cp  # noqa: E402
 from bridgerepair.core.budget import duration  # noqa: E402
 from bridgerepair.core.budget import model as m  # noqa: E402
@@ -54,7 +55,7 @@ def test_merged_quantity_matches_drawing_total(contract):
         anns = [ann(i, f'No.{i}', '1G1', width=round(rnd.uniform(.1, 2), 2), height=round(rnd.uniform(.1, 2), 2), wrap_left_m=rnd.choice((0, 0, .35)), depth_m=.05) for i in range(1, n + 1)]
         [row] = m.rows_from_annotations(anns, contract)
         assert row.qty(0) == build_repair_qty_rows(anns)[0].qty
-        solid = [an.replace(a, unit='m3') for a in anns]
+        solid = [dataclasses.replace(a, unit='m3') for a in anns]
         [row] = m.rows_from_annotations(solid, Contract())
         assert row.qty(0) == build_repair_qty_rows(solid)[0].qty
     [row] = m.rows_from_annotations([ann(i, f'{i}', '1G1', width=.35, height=.35) for i in (1, 2)], contract)

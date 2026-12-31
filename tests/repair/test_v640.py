@@ -10,6 +10,7 @@ from .test_v550 import OWN, VALS, _panel
 from bridgerepair.core import abutment as ab
 from bridgerepair.core import cad_export, section
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.pier import compute_pier_model, side_anti_fall
 
 LONG = {**OWN, 'left_cant_af_enabled': True, 'left_cant_af_width_m': 0.35, 'left_cant_af_length_m': 0.25, 'right_cant_af_length_m': 0.5}
@@ -72,7 +73,7 @@ def test_slab_bridge_has_no_anti_fall_but_keeps_setting(tmp_path):
 def test_dxf_side_view_matches(cant):
     spec = LONG if cant else {**LONG, 'inner_af_enabled': True, 'left_cant_af_enabled': False, 'right_cant_af_enabled': False,
                               'inner_af_length_m': 0.5, 'inner_af_height_m': 0.35}
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
     lay.blocks = [sl.LayoutBlock(id='a', kind=sl.BLOCK_ABUT_ELEV, label='t', x=5, y=10, ref=1)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', {**VALS, 'abutment_data': json.dumps({**spec, 'seat_cm': 60})}, scale=100,
                                               annotations=[], layout_plan=lay)
@@ -94,7 +95,7 @@ LEFT = {**INNER, 'left_cant_af_enabled': True, 'left_cant_af_height_m': 0.33, 'l
     (LEFT, sl.BLOCK_SIDE_LEFT, '', False), (LEFT, sl.BLOCK_SIDE_RIGHT, '', True), (INNER, sl.BLOCK_SIDE_LEFT, '', True),
     (LEFT, sl.BLOCK_SIDE_LEFT, '1G1', False), (LEFT, sl.BLOCK_SIDE_LEFT, '1G2', True)])
 def test_span_side_view_dxf_draws_anti_fall_at_both_supports(spec, kind, code, dashed):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
     lay.blocks = [sl.LayoutBlock(id='a', kind=kind, label='t', x=5, y=10, ref=1, group=code)]
     vals = {**VALS, 'abutment_data': json.dumps({**spec, 'seat_cm': 60}), 'pier_data': json.dumps(spec)}
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', vals, scale=100, annotations=[], layout_plan=lay)

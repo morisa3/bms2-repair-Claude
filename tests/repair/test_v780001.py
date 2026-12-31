@@ -5,6 +5,7 @@ import pytest
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import detect_plan_component
 from bridgerepair.core.diaphragm import compute_deck_plan_model
 from bridgerepair.core.section import compute_section_model
@@ -31,7 +32,7 @@ def test_gapped_girders_keep_codes():
 @pytest.mark.parametrize('spacing, shown', [('1.85', False), ('1.95', True)])
 @pytest.mark.parametrize('kind', [sl.BLOCK_PLAN_LOWER, sl.BLOCK_PLAN_LOWER_ALL])
 def test_exported_plan(spacing, shown, kind):
-    lay = sl.build_default_layout(full_width_m=15.6, span_length_m=28, span_count=1, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=15.6, span_length_m=28, span_count=1, scale=100)
     lay.blocks = [sl.LayoutBlock(id='p', kind=kind, label='', x=5, y=8, width=30, height=34)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', {**BOX, 'girder_spacing': spacing}, annotations=[], layout_plan=lay)
     ents = [x for e in doc.modelspace() for x in (e.virtual_entities() if e.dxftype() == 'INSERT' else [e])]

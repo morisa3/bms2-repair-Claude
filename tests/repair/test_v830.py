@@ -6,7 +6,8 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
-from bridgerepair.core.cad.views import local_detail_block_mag
+from bridgerepair.core import layout_catalog
+from bridgerepair.core.cad.view_details import local_detail_block_mag
 from bridgerepair.core.local_detail import KEY_COMBO, KEY_DIA_END, KEY_GIRDER, KEY_SLAB, available_details, build_local_detail
 
 from .test_v460 import T_BRIDGE, widget  # noqa: F401
@@ -149,6 +150,6 @@ def test_combo_only_for_girder_bridges_and_replaces_old_sketch(widget):  # noqa:
     lc = widget.layout_composer
     kinds = lambda: [i.kind for i in lc._catalog()]                  # noqa: E731
     assert sl.BLOCK_SECTION_DETAIL not in kinds()
-    old = next(i for i in sl.drawing_catalog(1) if i.kind == sl.BLOCK_SECTION_DETAIL)
-    sl.place_drawing(lc.plan(), old, 0)
+    old = next(i for i in layout_catalog.drawing_catalog(1) if i.kind == sl.BLOCK_SECTION_DETAIL)
+    layout_catalog.place_drawing(lc.plan(), old, 0)
     assert sl.BLOCK_SECTION_DETAIL in kinds()                        # 已插入的舊圖仍可取消

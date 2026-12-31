@@ -9,17 +9,18 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..core.abutment import AbutmentModel
-from ..core.annotations import (
-    FLOW_B2T, FLOW_L2R, FLOW_NONE, FLOW_R2L, FLOW_T2B,
-    VIEW_PLAN, VIEW_PLAN_UPPER, normalize_flow_direction,
-)
-from ..core.annotations import plan_flow_offset, plan_flow_point
+from ..core.flow import FLOW_L2R, FLOW_NONE, FLOW_R2L, normalize_flow_direction
+from ..core.annotations import VIEW_PLAN, VIEW_PLAN_UPPER
+from ..core.flow import plan_flow_offset, plan_flow_point
 from ..core.leader_layout import leader_pos
 from ..core.diaphragm import DeckPlanModel, support_end_label
 from ..core.annotations import PART_BOTTOM_SLAB, PART_DIAPHRAGM, PART_GIRDER, PART_SLAB, PART_TOP_SLAB
-from ..core.section import KIND_BOX_CULVERT, fmt_num
-from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from ..core.section import KIND_BOX_CULVERT
+from ..core.girder_specs import fmt_num
+from .annotation_overlay import InteractiveAnnotationOverlay
+from .overlay_paint import WorldTransform
 from .canvas_common import (
+    FlowDragMixin, draw_color_legend,
     _AXIS_RED,
     _BG,
     _BORDER,
@@ -45,7 +46,14 @@ _BAND_TEXT_MIN = 12.0     # 支承帶窄於此（px）時，名稱改寫在帶�
 _BAND_TEXT_H = 15.0
 
 
-class DeckPlanCanvas(QWidget):
+def _fit_aspect(avail_w: float, avail_h: float, aspect: float) -> tuple[float, float]:
+    """在可用範圍內放得下的最大寬、高（aspect＝高／寬）。"""
+    if avail_w * aspect <= avail_h:
+        return avail_w, avail_w * aspect
+    return avail_h / aspect, avail_h
+
+
+class DeckPlanCanvas(FlowDragMixin, QWidget):
     """橋面板平面圖畫布（主梁＋橫隔梁＋橋面板＋圖 3.2-2 構件編碼）。"""
 
     flow_offset_changed = Signal(float, float)
@@ -56,15 +64,10 @@ class DeckPlanCanvas(QWidget):
         self._part = ''
         self._layer_mode = 'lower'  # 'lower' (下構：主梁＋橫隔梁) | 'upper' (上構：路面＋護欄)
         self._rotation_deg = 0      # 0 (直向：A1在下、A2在上) | 90 (橫向90°：A1在右、A2在左，同CAD rotation=90)
-        self._flow_dir = FLOW_NONE
         self._crossover = ''
-        self._flow_rel = [0.0, 0.0]   # 相對橋面寬／長的偏移比例（縮放畫布不跑版）
+        self._init_flow()             # _flow_rel＝相對橋面寬／長的偏移比例（縮放畫布不跑版）
         self._flow_deck = QRectF(0.0, 0.0, 200.0, 200.0)      # 橋面在畫布上的範圍
         self._flow_at = [0.0, 0.0]                              # 實際畫出的箭頭中心
-        self._flow_rect: QRectF | None = None
-        self._flow_dragging = False
-        self._flow_drag_start = QPointF()
-        self._flow_drag_orig = (0.0, 0.0)
         self._span_plans: list[DeckPlanModel] = []  # 全橋下構：各跨的平面模型
         self._full_bridge_spans: list[float] = []  # 非空時以四湖N7簡單版繪製全橋（P1..Pn-1 中心虛線＋左側標籤）
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_PLAN, self)
@@ -97,26 +100,11 @@ class DeckPlanCanvas(QWidget):
         self.overlay.set_full_bridge_spans(self._full_bridge_spans, self._span_plans)
         self.update()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._flow_rect is not None and self._flow_rect.contains(event.position()):
-            self._flow_dragging = True
-            self._flow_drag_start = event.position()
-            self._flow_drag_orig = tuple(self._flow_at)
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
-            return
-        super().mousePressEvent(event)
+    def _flow_drag_from(self) -> tuple[float, float]:
+        return tuple(self._flow_at)
 
-    def mouseMoveEvent(self, event):
-        if self._flow_dragging:
-            d = event.position() - self._flow_drag_start
-            self._flow_rel = self._flow_rel_at(self._flow_drag_orig[0] + d.x(), self._flow_drag_orig[1] + d.y())
-            self.update()
-            event.accept()
-            return
-        if self._flow_rect is not None and self._flow_rect.contains(event.position()):
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-        super().mouseMoveEvent(event)
+    def _flow_drag_to(self, d: QPointF) -> list[float]:
+        return self._flow_rel_at(self._flow_drag_orig[0] + d.x(), self._flow_drag_orig[1] + d.y())
 
     def mouseReleaseEvent(self, event):
         if self._flow_dragging and event.button() == Qt.MouseButton.LeftButton:
@@ -296,12 +284,7 @@ class DeckPlanCanvas(QWidget):
         # 溫和限縮長寬比，避免極長跨或極寬橋變得過細看不清文字
         aspect = span_l / full_w
         clamped_aspect = max(0.55, min(1.85, aspect))
-        if avail_w * clamped_aspect <= avail_h:
-            draw_w = avail_w
-            draw_h = avail_w * clamped_aspect
-        else:
-            draw_h = avail_h
-            draw_w = avail_h / clamped_aspect
+        draw_w, draw_h = _fit_aspect(avail_w, avail_h, clamped_aspect)
 
         deck_l = rect.left() + pad_l + (avail_w - draw_w) / 2.0
         deck_t = rect.top() + pad_t + (avail_h - draw_h) / 2.0
@@ -644,13 +627,9 @@ class DeckPlanCanvas(QWidget):
             _arrow_v(p, span_x, span_t, span_b, f'跨長 {fmt_num(span_l, 2)}m', _DIM, right=False, font_size=8.0,
                      ext_from=deck_l - 2)
 
-    def _plan_draw_width_dims(self, p, rect, st):
-        """下側橫向尺寸：內層構件寬度，外層全寬。"""
-        deck_l, deck_r, full_w, m, span_b, sup_h = st.deck_l, st.deck_r, st.full_w, st.m, st.span_b, st.sup_h
-        wx = st.wx
-        # 下側：內層為各構件寬度（懸臂／主梁／板間距），外層為全寬
-        bot_y_in = span_b + sup_h + 24          # 尺寸線離開橋台帶／橫隔梁編號，不壓圖面
-        ext_from_b = span_b + sup_h + 5         # 尺寸界線由圖形下緣外側起畫，不穿過橋台帶
+    def _width_breaks(self, full_w: float) -> list[float]:
+        """橫向尺寸的分段位置：上構為護欄內緣，下構為各主梁邊緣。"""
+        m = self._model
         comp_xs = [0.0]
         if self._layer_mode == 'upper' and m.railing_width_m > 0.05:
             comp_xs.extend([round(m.railing_width_m, 4), round(full_w - m.railing_width_m, 4)])
@@ -658,7 +637,16 @@ class DeckPlanCanvas(QWidget):
             for g in sorted(m.girders, key=lambda item: item.x_left):
                 comp_xs.extend([round(g.x_left, 4), round(g.x_right, 4)])
         comp_xs.append(round(full_w, 4))
-        comp_xs = sorted({x for x in comp_xs if 0.0 <= x <= full_w + 1e-4})
+        return sorted({x for x in comp_xs if 0.0 <= x <= full_w + 1e-4})
+
+    def _plan_draw_width_dims(self, p, rect, st):
+        """下側橫向尺寸：內層構件寬度，外層全寬。"""
+        deck_l, deck_r, full_w, m, span_b, sup_h = st.deck_l, st.deck_r, st.full_w, st.m, st.span_b, st.sup_h
+        wx = st.wx
+        # 下側：內層為各構件寬度（懸臂／主梁／板間距），外層為全寬
+        bot_y_in = span_b + sup_h + 24          # 尺寸線離開橋台帶／橫隔梁編號，不壓圖面
+        ext_from_b = span_b + sup_h + 5         # 尺寸界線由圖形下緣外側起畫，不穿過橋台帶
+        comp_xs = self._width_breaks(full_w)
         has_inner = len(comp_xs) > 2
         if has_inner:
             for xa, xb in zip(comp_xs, comp_xs[1:]):
@@ -788,12 +776,7 @@ class DeckPlanCanvas(QWidget):
         span_l = max(3.0, sum(self._full_bridge_spans)) if is_full_all else max(3.0, m.span_length_m)
         aspect = full_w / span_l
         clamped_aspect = max(0.32, min(1.35, aspect))
-        if avail_w * clamped_aspect <= avail_h:
-            draw_w = avail_w
-            draw_h = avail_w * clamped_aspect
-        else:
-            draw_h = avail_h
-            draw_w = avail_h / clamped_aspect
+        draw_w, draw_h = _fit_aspect(avail_w, avail_h, clamped_aspect)
 
         span_l_px = rect.left() + pad_l + (avail_w - draw_w) / 2.0
         span_t_px = rect.top() + pad_t + (avail_h - draw_h) / 2.0
@@ -1005,14 +988,7 @@ class DeckPlanCanvas(QWidget):
         # 左側：內層構件寬（護欄／淨寬 或 懸臂／主梁／板間距）＋外層全寬
         left_x_in = span_l_px - sup_w - 26.0       # 尺寸線離開橋台帶，不壓圖面
         ext_from_l = span_l_px - sup_w - 5.0
-        comp_xs = [0.0]
-        if self._layer_mode == 'upper' and m.railing_width_m > 0.05:
-            comp_xs.extend([round(m.railing_width_m, 4), round(full_w - m.railing_width_m, 4)])
-        else:
-            for g in sorted(m.girders, key=lambda item: item.x_left):
-                comp_xs.extend([round(g.x_left, 4), round(g.x_right, 4)])
-        comp_xs.append(round(full_w, 4))
-        comp_xs = sorted({x for x in comp_xs if 0.0 <= x <= full_w + 1e-4})
+        comp_xs = self._width_breaks(full_w)
         has_left_w = len(comp_xs) > 2
         if has_left_w:
             for xa, xb in zip(comp_xs, comp_xs[1:]):
@@ -1043,19 +1019,4 @@ class DeckPlanCanvas(QWidget):
             (_DIAPHRAGM_FILL, _DIAPHRAGM_EDGE, '梁間隔梁 D'),
             (_DIAPHRAGM_CANT_FILL, _DIAPHRAGM_CANT_EDGE, '懸臂隔梁'),
         ]
-        p.save()
-        p.setFont(QFont('Microsoft JhengHei', 7.5))
-        fm = QFontMetrics(p.font())
-        rx = rect.right() - 10.0
-        ry = rect.top() + 10.0
-        for fill, edge, txt in reversed(items):
-            tw = fm.horizontalAdvance(txt)
-            rx -= tw
-            p.setPen(_OUTLINE)
-            p.drawText(QPointF(rx, ry + 9.0), txt)
-            rx -= 15.0
-            p.setBrush(fill)
-            p.setPen(QPen(edge, 1.0))
-            p.drawRect(QRectF(rx, ry + 1.0, 11.0, 9.0))
-            rx -= 10.0
-        p.restore()
+        draw_color_legend(p, rect, items)

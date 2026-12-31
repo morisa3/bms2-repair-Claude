@@ -12,80 +12,25 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
-import threading
-import time
-from collections import OrderedDict
-from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QSlider, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
+    QMenu, QMessageBox, QPushButton, QSlider, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..core import cad_photos, photo_roots
 from ..core.folders import BASIC
-from ..core.lnk import LnkError, parse_lnk
-from ..core.photo_naming import validate_photo_stem
-from ..core.photos import IMAGE_EXT, list_images
 from .photo_rename_dialog import PhotoRenameDialog
-from .wheel_guard import WheelSafeCombo, install_wheel_guard
-
-_MAX_THUMB_CACHE = 400
-_THUMB_CACHE_LOCK = threading.Lock()
-_THUMB_CACHE: OrderedDict[tuple[str, int], QImage] = OrderedDict()
-_NATURAL_RE = re.compile(r'(\d+)')
-
-
-def _natural_key(name: str) -> list:
-    return [int(t) if t.isdigit() else t.casefold() for t in _NATURAL_RE.split(str(name or ''))]
-
-
-def _cache_get(key: tuple[str, int]) -> QImage | None:
-    with _THUMB_CACHE_LOCK:
-        img = _THUMB_CACHE.get(key)
-        if img is not None:
-            _THUMB_CACHE.move_to_end(key)
-        return img
-
-
-def _cache_put(key: tuple[str, int], img: QImage) -> None:
-    with _THUMB_CACHE_LOCK:
-        _THUMB_CACHE[key] = img
-        _THUMB_CACHE.move_to_end(key)
-        while len(_THUMB_CACHE) > _MAX_THUMB_CACHE:
-            _THUMB_CACHE.popitem(last=False)
-
-
-def _cache_move_path(old_path: str, new_path: str) -> None:
-    """照片改名後同步搬移縮圖快取鍵，無需重新解碼縮圖。"""
-    if old_path == new_path:
-        return
-    with _THUMB_CACHE_LOCK:
-        hits = [(k, _THUMB_CACHE.pop(k)) for k in list(_THUMB_CACHE.keys()) if k[0] == old_path]
-        for (_p, sz), img in hits:
-            _THUMB_CACHE[(new_path, sz)] = img
-
-
-def _cache_remove_path(path_str: str) -> None:
-    with _THUMB_CACHE_LOCK:
-        for k in [k for k in _THUMB_CACHE.keys() if k[0] == path_str]:
-            _THUMB_CACHE.pop(k, None)
-
-
-def _is_within_dir(target: Path, parent: Path) -> bool:
-    try:
-        target.resolve().relative_to(parent.resolve())
-        return True
-    except ValueError:
-        return False
+from .photo_files import (
+    _cache_get, _cache_remove_path, _is_within_dir, batch_rename_photo_files, delete_other_pic_file, read_image,
+    rename_photo_file,
+)
+from .photo_workers import _DirScanWorker, _LocateWorker, _PreviewWorker, _shared_pool, _ThumbWorker, _WorkerSignals, ExplorerEntry
 
 
 COPY_TO_OTHER_PIC_KEY = 'Ctrl+D'
@@ -101,128 +46,10 @@ def _notify_copied(widget, copied: int, skipped: int, target: Path):
         QMessageBox.information(widget, '複製照片', f'{msg}\n{target}')
 
 
-def delete_other_pic_file(path: Path, allowed_root: Path, retries: int = 12, delay: float = 0.05) -> None:
-    """安全刪除 05.otherPic 內的照片（優先移至 Windows 資源回收筒，並嚴格禁止刪除 05.otherPic 以外檔案）。"""
-    p = Path(path)
-    root = Path(allowed_root)
-    if not _is_within_dir(p, root):
-        raise PermissionError('安全保護：僅允許刪除 05.otherPic 資料夾內的照片，禁止刪除原始照片資料夾檔案。')
-    if not p.is_file():
-        return
-    for attempt in range(retries):
-        try:
-            if QFile.moveToTrash(str(p)):
-                _cache_remove_path(str(p))
-                return
-            p.unlink()
-            _cache_remove_path(str(p))
-            return
-        except PermissionError:
-            if attempt >= retries - 1:
-                raise
-            time.sleep(delay)
-
-
-def _safe_rename(src: Path, dest: Path, retries: int = 12, delay: float = 0.05) -> None:
-    """Windows 上背景縮圖／預覽執行緒可能短暫占用檔案控制碼，重試等候釋放再更名。"""
-    for attempt in range(retries):
-        try:
-            src.rename(dest)
-            return
-        except PermissionError:
-            if attempt >= retries - 1:
-                raise
-            time.sleep(delay)
-
-
-def rename_photo_file(src: Path, new_stem: str) -> Path:
-    """安全修改單張照片檔名（自動保留原副檔名，支援大小寫更名並防止覆蓋同名檔案）。"""
-    src = Path(src)
-    if not src.is_file():
-        raise FileNotFoundError(f'找不到照片檔案：{src}')
-    stem = validate_photo_stem(new_stem)
-    dest = src.with_name(f'{stem}{src.suffix}')
-    if dest == src:
-        return src
-    same_ci = dest.name.casefold() == src.name.casefold()
-    if not same_ci and dest.exists():
-        raise FileExistsError(f'同資料夾已存在同名檔案：{dest.name}')
-    if same_ci:
-        tmp = src.with_name(f'__rename_tmp_{os.getpid()}_{src.name}')
-        _safe_rename(src, tmp)
-        _safe_rename(tmp, dest)
-    else:
-        _safe_rename(src, dest)
-    _cache_move_path(str(src), str(dest))
-    return dest
-
-
-def batch_rename_photo_files(
-    paths: list[Path], stems: list[str],
-) -> list[tuple[Path, Path]]:
-    """安全批次修改多張照片檔名（stems＝各張的新主檔名；先全數檢查衝突再兩階段執行，避免覆蓋與半套改名）。"""
-    if not paths:
-        return []
-    src_list = [Path(p) for p in paths]
-    src_ci_set = {(p.parent.resolve(), p.name.casefold()) for p in src_list}
-    planned: list[tuple[Path, Path]] = []
-    dest_ci_seen: set[tuple[Path, str]] = set()
-
-    for src, stem in zip(src_list, stems, strict=True):
-        if not src.is_file():
-            raise FileNotFoundError(f'找不到照片檔案：{src}')
-        dest = src.with_name(f'{validate_photo_stem(stem)}{src.suffix}')
-        key = (dest.parent.resolve(), dest.name.casefold())
-        if key in dest_ci_seen:
-            raise FileExistsError(f'批次命名產生重複檔名：{dest.name}')
-        dest_ci_seen.add(key)
-        if key not in src_ci_set and dest.exists():
-            raise FileExistsError(f'同資料夾已存在同名檔案：{dest.name}')
-        planned.append((src, dest))
-
-    # 兩階段更名：先改至暫存檔名再改至目標檔名，避免同批順序互換造成碰撞
-    pid = os.getpid()
-    temps: list[tuple[Path, Path, Path]] = []
-    for i, (src, dest) in enumerate(planned):
-        if src == dest:
-            continue
-        tmp = src.with_name(f'__batch_tmp_{pid}_{i}_{src.name}')
-        _safe_rename(src, tmp)
-        temps.append((src, tmp, dest))
-    for src, tmp, dest in temps:
-        _safe_rename(tmp, dest)
-        _cache_move_path(str(src), str(dest))
-    return planned
-
-
 # Qt 6 預設拒絕解碼超過 256MB 的影像（約 8000×8000 以上的 PNG／TIFF／BMP、超高畫素手機照片），
 # 縮圖與預覽因此整張空白；放寬至 1GB（JPEG 仍以縮小尺寸解碼，不會真的配置原圖記憶體）。
 if 0 < QImageReader.allocationLimit() < 1024:
     QImageReader.setAllocationLimit(1024)
-
-
-def read_image(path, max_size: QSize | None = None) -> QImage:
-    """讀照片（依 EXIF 轉正）；max_size 為框時先以縮小尺寸解碼（JPEG 快很多），純執行緒安全。
-
-    縮小解碼失敗時（部分格式／外掛不支援 setScaledSize）改以原尺寸解碼再縮小；仍失敗回傳空 QImage。
-    """
-    reader = QImageReader(str(path))
-    reader.setAutoTransform(True)
-    scaled = False
-    if max_size is not None:
-        size = reader.size()
-        if size.isValid() and (size.width() > max_size.width() or size.height() > max_size.height()):
-            size.scale(max_size, Qt.AspectRatioMode.KeepAspectRatio)
-            reader.setScaledSize(size)
-            scaled = True
-    img = reader.read()
-    if img.isNull() and scaled:
-        retry = QImageReader(str(path))
-        retry.setAutoTransform(True)
-        img = retry.read()
-        if not img.isNull():
-            img = img.scaled(max_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    return img
 
 
 def _visible_row_range(lw: QListWidget, count: int, before: int = 12, after: int = 24) -> tuple[int, int]:
@@ -256,168 +83,6 @@ def _visible_row_range(lw: QListWidget, count: int, before: int = 12, after: int
             hi = mid - 1
     last = lo
     return max(0, first - before), min(count - 1, last + after)
-
-
-def _shared_pool() -> QThreadPool:
-    pool = getattr(_shared_pool, '_pool', None)
-    if pool is None:
-        pool = QThreadPool()
-        pool.setMaxThreadCount(4)  # 限制同時 I/O 數，避免網路磁碟／SMB 壅塞
-        _shared_pool._pool = pool
-    return pool
-
-
-# ================================================================ 背景工作元件
-
-@dataclass
-class ExplorerEntry:
-    kind: str               # 'folder' | 'shortcut' | 'image'
-    name: str               # 檔名
-    display: str            # 顯示名稱（.lnk 去副檔名）
-    path: Path              # 實體檔案或資料夾路徑
-    target: Path | None     # 導覽目標（folder=path; shortcut=解析結果; image=path）
-    error: str = ''
-
-
-class _WorkerSignals(QObject):
-    dir_ready = Signal(int, str, list, str)                      # gen, folder_str, list[ExplorerEntry], error
-    tree_ready = Signal(int, object, list)                       # gen, tree_item_id, list[ExplorerEntry]
-    thumb_ready = Signal(int, int, QImage, str)                  # gen, row, image, path_str（列號位移時據以校正）
-    preview_ready = Signal(int, str, QImage, int, int, str)      # gen, path_str, image, orig_w, orig_h, mtime_str
-
-
-class _DirScanWorker(QRunnable):
-    """背景單層目錄列舉（不遞迴），同時解析 .lnk 捷徑。"""
-
-    def __init__(self, gen: int, folder: Path, signals: _WorkerSignals, *, folders_only: bool = False, tag=None):
-        super().__init__()
-        self.setAutoDelete(True)
-        self.gen = gen
-        self.folder = Path(folder)
-        self.signals = signals
-        self.folders_only = folders_only
-        self.tag = tag
-
-    def run(self):
-        folders: list[ExplorerEntry] = []
-        images: list[ExplorerEntry] = []
-        error = ''
-        try:
-            with os.scandir(self.folder) as it:
-                for de in it:
-                    name = de.name
-                    if name.startswith('.'):
-                        continue
-                    try:
-                        is_dir = de.is_dir()
-                    except OSError:
-                        is_dir = False
-                    if is_dir:
-                        p = Path(de.path)
-                        folders.append(ExplorerEntry('folder', name, name, p, p))
-                        continue
-                    low = name.lower()
-                    if low.endswith('.lnk'):
-                        p = Path(de.path)
-                        target_path, err = None, ''
-                        try:
-                            info = parse_lnk(p)
-                            if info.target:
-                                target_path = Path(info.target)
-                            else:
-                                err = '捷徑無目標路徑'
-                        except (LnkError, OSError, ValueError) as exc:
-                            err = str(exc)
-                        folders.append(ExplorerEntry('shortcut', name, p.stem, p, target_path, err))
-                    elif not self.folders_only and os.path.splitext(low)[1] in IMAGE_EXT:
-                        p = Path(de.path)
-                        images.append(ExplorerEntry('image', name, name, p, p))
-        except OSError as exc:
-            error = f'無法讀取資料夾：{exc}'
-
-        folders.sort(key=lambda e: _natural_key(e.display))
-        images.sort(key=lambda e: _natural_key(e.display))
-        entries = folders if self.folders_only else (folders + images)
-        try:
-            if self.folders_only:
-                self.signals.tree_ready.emit(self.gen, self.tag, entries)
-            else:
-                self.signals.dir_ready.emit(self.gen, str(self.folder), entries, error)
-        except RuntimeError:
-            pass
-
-
-class _ThumbWorker(QRunnable):
-    """背景縮圖解碼（帶版本號取消機制與 LRU 快取）。"""
-
-    def __init__(self, gen: int, row: int, path: Path, size: int, gen_getter, signals: _WorkerSignals):
-        super().__init__()
-        self.setAutoDelete(True)
-        self.gen = gen
-        self.row = row
-        self.path = path
-        self.size = size
-        self.gen_getter = gen_getter
-        self.signals = signals
-
-    def run(self):
-        if self.gen != self.gen_getter():
-            return
-        key = (str(self.path), self.size)
-        img = _cache_get(key)
-        if img is None:
-            if self.gen != self.gen_getter():
-                return
-            img = read_image(self.path, QSize(self.size, self.size))
-            if not img.isNull():
-                _cache_put(key, img)
-        if self.gen != self.gen_getter():
-            return
-        try:
-            self.signals.thumb_ready.emit(self.gen, self.row, img, str(self.path))
-        except RuntimeError:
-            pass
-
-
-class _PreviewWorker(QRunnable):
-    """背景大圖預覽解碼＋檔案資訊讀取，快速翻頁不卡畫面。"""
-
-    def __init__(self, gen: int, path: Path, gen_getter, signals: _WorkerSignals):
-        super().__init__()
-        self.setAutoDelete(True)
-        self.gen = gen
-        self.path = path
-        self.gen_getter = gen_getter
-        self.signals = signals
-
-    def run(self):
-        if self.gen != self.gen_getter():
-            return
-        orig_w = orig_h = 0
-        stamp = ''
-        try:
-            stamp = datetime.fromtimestamp(self.path.stat().st_mtime).strftime('%Y-%m-%d %H:%M')
-        except OSError:
-            pass
-        reader = QImageReader(str(self.path))
-        reader.setAutoTransform(True)
-        sz = reader.size()
-        if sz.isValid():
-            orig_w, orig_h = sz.width(), sz.height()
-            max_box = QSize(1600, 1600)
-            if sz.width() > max_box.width() or sz.height() > max_box.height():
-                scaled = QSize(sz)
-                scaled.scale(max_box, Qt.AspectRatioMode.KeepAspectRatio)
-                reader.setScaledSize(scaled)
-        if self.gen != self.gen_getter():
-            return
-        img = reader.read()
-        if self.gen != self.gen_getter():
-            return
-        try:
-            self.signals.preview_ready.emit(self.gen, str(self.path), img, orig_w, orig_h, stamp)
-        except RuntimeError:
-            pass
 
 
 # ================================================================ 預覽元件與圖示工具
@@ -655,6 +320,7 @@ class ShortcutPhotoExplorer(QWidget):
         self._signals = _WorkerSignals(self)
         self._signals.dir_ready.connect(self._on_dir_ready)
         self._signals.tree_ready.connect(self._on_tree_ready)
+        self._signals.located.connect(self._on_located)
         self._signals.thumb_ready.connect(self._on_thumb_ready)
         self._signals.preview_ready.connect(self._on_preview_ready)
 
@@ -664,6 +330,9 @@ class ShortcutPhotoExplorer(QWidget):
         self._bridge = {'name': '', 'code': '', 'inventory': '', 'sheet': ''}
         self._matches: list[photo_roots.Match] = []
         self._located_for = None                         # 已定位過的橋（同一座橋不重複掃描）
+        self._bases: dict[str, Path | None] = {}         # {根資料夾: 實際位置}；背景尋找時更新，切橋時不必再連網路磁碟
+        self._locate_gen = 0
+        self._locating: tuple | None = None              # 尋找中：(手動按定位, 找到後開啟, 開始時的 _dir_gen)
         self._sync = True
         self._other_pic_path: Path | None = None
         self._copy_target: Path | None = None
@@ -856,7 +525,6 @@ class ShortcutPhotoExplorer(QWidget):
         if self._copy_target and not self.is_in_other_pic() and self._selected_image_rows():
             self.copy_selected()
 
-
     # ------------------------------------------------------------ 根目錄與目前橋梁
 
     def set_root(self, root_path: str | Path | None):
@@ -878,12 +546,12 @@ class ShortcutPhotoExplorer(QWidget):
         """設定捷徑根資料夾（可多個）與期別標記，回到第一個根資料夾（不直接跳進照片）。"""
         self._roots = photo_roots.clean_roots(roots)
         self._periods = photo_roots.clean_periods(self._periods if periods is None else periods, self._roots)
-        bases = [(r, photo_roots.resolve(r)) for r in self._roots]
-        first = next(((r, b) for r, b in bases if b is not None), None)
+        self._bases = {r: photo_roots.resolve(r) for r in self._roots}
+        first = next(((r, b) for r, b in self._bases.items() if b is not None), None)
         self._root_path = first[1] if first else None
         self.pick_root_btn.setText(f'📁 捷徑資料夾（{len(self._roots)}）…')
         self._history.clear()
-        self._located_for = None
+        self._stop_locating()
         self._matches = []
         self._rebuild_tree()
         if emit:
@@ -934,7 +602,7 @@ class ShortcutPhotoExplorer(QWidget):
                'inventory': str(inventory or '').strip(), 'sheet': str(sheet or '').strip()}
         if new != self._bridge:
             self._bridge = new
-            self._located_for = None
+            self._stop_locating()
             self._matches = []
             self._rebuild_tree()
         self._update_bridge_label()
@@ -950,7 +618,9 @@ class ShortcutPhotoExplorer(QWidget):
         b = self._bridge
         parts = [p for p in (b['name'], b['code'] and f"編號 {b['code']}", b['inventory'] and f"ID {b['inventory']}") if p]
         text = '本橋：' + ('・'.join(parts) if parts else '（尚未選擇橋梁）')
-        if self._located_for == self._bridge_key():
+        if self._locating is not None:
+            text += '　｜　尋找本橋資料夾中…'
+        elif self._located_for == self._bridge_key():
             if self._matches:
                 cnt = {}
                 for m in self._matches:
@@ -973,34 +643,50 @@ class ShortcutPhotoExplorer(QWidget):
         QTimer.singleShot(0, self.auto_locate)
 
     def locate_bridge(self, *, interactive=True, open_first=True):
-        """在所有捷徑資料夾內找本橋資料夾：全部釘在左側最上方（本期 → 前期 → 不分期），並開啟第一個。"""
+        """在所有捷徑資料夾內找本橋資料夾（背景執行）：全部釘在左側最上方（本期 → 前期 → 不分期），並開啟第一個。"""
         if not self._roots:
             if interactive:
                 self.edit_roots()
-            return None
+            return
         if not self._bridge_known():
             if interactive:
                 QMessageBox.information(self, '自行拍攝照片', '尚未選擇橋梁：請先在總覽點選一座橋梁，再按「定位本橋」。')
-            return None
+            return
+        self._stop_locating()
         self._located_for = self._bridge_key()
-        b = self._bridge
-        self._matches = photo_roots.find_bridge_folders(
-            self._roots, name=b['name'], code=b['code'], inventory=b['inventory'], sheet=b['sheet'],
-            periods=self._periods,
-        )[:self.MAX_PINNED]
+        open_first = open_first or interactive
+        if open_first and self._nav_stack:          # 清掉前一座橋的照片，尋找途中不會誤選、誤複製
+            self._clear_entries()
+            self.info_label.setText('尋找本橋資料夾中…')
+        self._locating = (interactive, open_first, self._dir_gen)
+        self._update_bridge_label()
+        self._pool.start(_LocateWorker(self._locate_gen, self._roots, self._bridge, self._periods, lambda: self._locate_gen, self._signals))
+
+    def _stop_locating(self):
+        """放棄進行中的尋找；換橋或改根資料夾後需重新定位。"""
+        self._locate_gen += 1
+        self._locating = self._located_for = None
+
+    def _on_located(self, gen: int, bases: dict, matches: list):
+        if gen != self._locate_gen or self._locating is None:
+            return
+        (interactive, open_first, dir_gen), self._locating = self._locating, None
+        self._bases = bases
+        self._matches = matches[:self.MAX_PINNED]
         self._rebuild_tree()
         self._update_bridge_label()
-        if not self._matches:
-            if interactive:
-                QMessageBox.information(
-                    self, '自行拍攝照片',
-                    f'在 {len(self._roots)} 個捷徑資料夾內找不到「{b["name"] or b["code"] or b["inventory"]}」的資料夾，'
-                    '請由左側資料夾樹手動選擇。',
-                )
-            return None
-        if open_first or interactive:
-            self.open_match(0)
-        return self._matches[0]
+        if open_first and dir_gen == self._dir_gen:     # 尋找途中自己點開了別的資料夾：不搶走
+            if self._matches:
+                self.open_match(0)
+            else:
+                self.refresh_current()
+        if interactive and not self._matches:
+            b = self._bridge
+            QMessageBox.information(
+                self, '自行拍攝照片',
+                f'在 {len(self._roots)} 個捷徑資料夾內找不到「{b["name"] or b["code"] or b["inventory"]}」的資料夾，'
+                '請由左側資料夾樹手動選擇。',
+            )
 
     def open_match(self, index=0):
         if not 0 <= index < len(self._matches):
@@ -1018,12 +704,6 @@ class ShortcutPhotoExplorer(QWidget):
         self._refresh_other_tree_node(bridge_label)
         self._update_nav_buttons()
 
-    def open_shortcut_target(self, display_trail: list[tuple[str, Path]]):
-        """跳至指定資料夾（保留從根目錄往下展開的麵包屑層級）。"""
-        if not display_trail:
-            return
-        self._navigate_stack(display_trail, record_history=True)
-
     # ------------------------------------------------------------ 資料夾樹
 
     def _period_of_stack(self, stack) -> str:
@@ -1032,7 +712,7 @@ class ShortcutPhotoExplorer(QWidget):
             return ''
         top = os.path.normcase(str(stack[0][1]))
         for r in self._roots:
-            base = photo_roots.resolve(r)
+            base = self._bases.get(r)
             if base is not None and os.path.normcase(str(base)) == top:
                 return self._periods.get(r, '')
         return ''
@@ -1063,7 +743,7 @@ class ShortcutPhotoExplorer(QWidget):
             self._add_dummy(item)
             self.tree.addTopLevelItem(item)
         for r in self._roots:
-            base = photo_roots.resolve(r)
+            base = self._bases.get(r)
             label = self._root_label(r, base)
             root_item = QTreeWidgetItem([label + ('' if base else '（找不到，可能是網路磁碟未連線）')])
             root_item.setIcon(0, _folder_icon(style, False, 20))
@@ -1161,6 +841,16 @@ class ShortcutPhotoExplorer(QWidget):
 
     # ------------------------------------------------------------ 導覽與非同步載入
 
+    def _clear_entries(self):
+        self._dir_gen += 1
+        self._preview_gen += 1                          # 前一張大圖若還在載入，不再顯示
+        self._thumb_queued.clear()
+        self.entries = []
+        self.files = []
+        self.list.clear()
+        self.preview.set_image(None, '（點選照片預覽；雙擊資料夾進入）')
+        self.caption.setText('')
+
     def _navigate_stack(self, stack: list[tuple[str, Path]], *, record_history: bool = True):
         if not stack:
             return
@@ -1171,14 +861,8 @@ class ShortcutPhotoExplorer(QWidget):
         self._nav_stack = list(stack)
         folder = stack[-1][1]
         self._current_path = folder
-        self._dir_gen += 1
+        self._clear_entries()
         gen = self._dir_gen
-        self._thumb_queued.clear()
-        self.entries = []
-        self.files = []
-        self.list.clear()
-        self.preview.set_image(None, '（點選照片預覽；雙擊資料夾進入）')
-        self.caption.setText('')
         crumb = '  ▸  '.join(name for name, _p in self._nav_stack)
         period = self._period_of_stack(self._nav_stack)
         self.path_label.setText(f'📁 {crumb}' + (f'　（{period}照片）' if period else ''))
@@ -1351,7 +1035,7 @@ class ShortcutPhotoExplorer(QWidget):
 
     def go_home(self):
         if self._root_path and self._root_path.is_dir():
-            root = next((r for r in self._roots if photo_roots.resolve(r) == self._root_path), str(self._root_path))
+            root = next((r for r in self._roots if self._bases.get(r) == self._root_path), str(self._root_path))
             self._navigate_stack([(self._root_label(root, self._root_path), self._root_path)], record_history=True)
 
     def refresh_current(self):
@@ -1665,256 +1349,3 @@ class ShortcutPhotoExplorer(QWidget):
             self.delete_btn.setText('🗑 刪除照片')
         self.open_file_btn.setEnabled(has_img)
         self.copy_button.setEnabled(bool(self._copy_target and (not in_other) and (has_img or has_imgs)))
-
-
-# ================================================================ 一般照片清單（非同步版，向下相容）
-
-class PhotoBrowser(QWidget):
-    """一般照片清單＋非同步縮圖與預覽元件（PhotoDialog 共用）。"""
-
-    current_changed = Signal(str)
-
-    def __init__(self, parent=None, copy_label: str = '複製到 05.otherPic'):
-        super().__init__(parent)
-        self._pool = _shared_pool()
-        self._signals = _WorkerSignals(self)
-        self._signals.thumb_ready.connect(self._on_thumb_ready)
-        self._signals.preview_ready.connect(self._on_preview_ready)
-
-        self.sources: list[tuple[str, Path]] = []
-        self.files: list[Path] = []
-        self.copy_target: Path | None = None
-        self.thumb = 140
-        self._gen = 0
-        self._preview_gen = 0
-        self._queued: set[int] = set()
-        self._scroll_timer = QTimer(self, singleShot=True, interval=40)
-        self._scroll_timer.timeout.connect(self._schedule_visible)
-
-        self.source_box = WheelSafeCombo()
-        self.source_box.currentIndexChanged.connect(self._source_changed)
-        self.info = QLabel('')
-        self.info.setStyleSheet('color:#555')
-        self.open_folder_button = QPushButton('開啟資料夾')
-        self.open_folder_button.clicked.connect(self.open_folder)
-        self.open_button = QPushButton('以預設程式開啟')
-        self.open_button.clicked.connect(self.open_current)
-        self.copy_button = QPushButton(copy_label)
-        self.copy_button.setToolTip(f'把選取的照片複製到 05.otherPic（快捷鍵 {COPY_TO_OTHER_PIC_KEY}）')
-        self.copy_button.clicked.connect(self.copy_selected)
-        QShortcut(QKeySequence(COPY_TO_OTHER_PIC_KEY), self,
-                  lambda: self.copy_selected() if self.copy_target is not None and self.selected_paths() else None,
-                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.size_slider = QSlider(Qt.Orientation.Horizontal)
-        self.size_slider.setRange(80, 320)
-        self.size_slider.setValue(self.thumb)
-        self.size_slider.setFixedWidth(120)
-        self.size_slider.sliderReleased.connect(lambda: self.set_thumb(self.size_slider.value()))
-
-        self.list = QListWidget()
-        self.list.setViewMode(QListView.ViewMode.IconMode)
-        self.list.setResizeMode(QListView.ResizeMode.Adjust)
-        self.list.setMovement(QListView.Movement.Static)
-        self.list.setUniformItemSizes(True)
-        self.list.setWordWrap(True)
-        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.list.currentRowChanged.connect(self._show)
-        self.list.itemDoubleClicked.connect(lambda _i: self.open_current())
-        self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._scroll_timer.start())
-
-        self.preview = ImageLabel()
-        self.preview.double_clicked.connect(self.open_current)
-        self.caption = QLabel('')
-        self.caption.setWordWrap(True)
-        self.caption.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.preview, 1)
-        rl.addWidget(self.caption)
-
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(self.list)
-        self.splitter.addWidget(right)
-        self.splitter.setStretchFactor(0, 2)
-        self.splitter.setStretchFactor(1, 3)
-
-        bar = QHBoxLayout()
-        bar.addWidget(QLabel('來源'))
-        bar.addWidget(self.source_box, 1)
-        bar.addWidget(self.size_slider)
-        for b in (self.open_folder_button, self.open_button, self.copy_button):
-            bar.addWidget(b)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(bar)
-        layout.addWidget(self.info)
-        layout.addWidget(self.splitter, 1)
-
-        for key, step in ((Qt.Key.Key_Right, 1), (Qt.Key.Key_Left, -1), (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_PageUp, -1)):
-            QShortcut(QKeySequence(key), self, lambda s=step: self.step(s),
-                      context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._update_buttons()
-
-    def set_sources(self, sources, copy_target=None, message=''):
-        self.sources = [(name, Path(folder)) for name, folder in sources if folder]
-        self.copy_target = Path(copy_target) if copy_target else None
-        self.source_box.blockSignals(True)
-        self.source_box.clear()
-        if len(self.sources) > 1:
-            self.source_box.addItem('全部來源')
-        for name, folder in self.sources:
-            self.source_box.addItem(name, str(folder))
-        self.source_box.blockSignals(False)
-        self._message = message
-        self._source_changed()
-
-    def _source_changed(self, *_):
-        index = self.source_box.currentIndex()
-        chosen = self.sources if (len(self.sources) > 1 and index <= 0) else \
-            self.sources[index - (1 if len(self.sources) > 1 else 0):][:1] if self.sources else []
-        files, notes = [], []
-        for name, folder in chosen:
-            try:
-                reachable = folder.is_dir()
-            except OSError:
-                reachable = False
-            if not reachable:
-                notes.append(f'{name}：找不到資料夾 {folder}')
-                continue
-            found = list_images(folder, recursive=False)
-            files += found
-            notes.append(f'{name}：{len(found)} 張')
-        text = '；'.join(x for x in [getattr(self, '_message', '')] + notes if x)
-        self.set_files(files, info=text)
-
-    def set_files(self, files, start=0, info=''):
-        self._gen += 1
-        self._queued.clear()
-        self.files = [Path(f) for f in files]
-        self.list.clear()
-        self.info.setText(info or f'{len(self.files)} 張')
-        self.list.setIconSize(QSize(self.thumb, self.thumb))
-        self.list.setGridSize(QSize(self.thumb + 16, self.thumb + 34))
-        icon = _make_placeholder_icon(self.thumb)
-        hint = QSize(self.thumb + 12, self.thumb + 30)
-        for path in self.files:
-            item = QListWidgetItem(icon, path.name)
-            item.setToolTip(str(path))
-            item.setSizeHint(hint)
-            self.list.addItem(item)
-        if self.files:
-            self.list.setCurrentRow(max(0, min(start, len(self.files) - 1)))
-            self._scroll_timer.start()
-        else:
-            self._show(-1)
-        self._update_buttons()
-
-    def set_thumb(self, size):
-        self.thumb = int(size)
-        self.set_files(self.files, self.list.currentRow(), self.info.text())
-
-    def _schedule_visible(self):
-        if not self.files:
-            return
-        lo, hi = _visible_row_range(self.list, min(len(self.files), self.list.count()), before=10, after=20)
-        gen = self._gen
-        for row in range(lo, hi + 1):
-            if row in self._queued:
-                continue
-            self._queued.add(row)
-            self._pool.start(_ThumbWorker(gen, row, self.files[row], self.thumb, lambda: self._gen, self._signals))
-
-    def _on_thumb_ready(self, gen: int, row: int, img: QImage, path_str: str = ''):
-        if gen != self._gen:
-            return
-        if path_str and not (0 <= row < len(self.files) and str(self.files[row]) == path_str):
-            row = next((i for i, f in enumerate(self.files) if str(f) == path_str), -1)
-        item = self.list.item(row) if row >= 0 else None
-        if item is None:
-            return
-        _apply_thumb(item, img, self.thumb, path_str)
-
-    def current_path(self) -> Path | None:
-        row = self.list.currentRow()
-        return self.files[row] if 0 <= row < len(self.files) else None
-
-    def _show(self, row):
-        path = self.files[row] if 0 <= row < len(self.files) else None
-        self._preview_gen += 1
-        if path is None:
-            self.preview.set_image(None, '（沒有照片）')
-            self.caption.setText('')
-        else:
-            self.preview.set_loading(f'載入中：{path.name}')
-            self.caption.setText(f'{row + 1}／{len(self.files)}　{path.name}\n{path.parent}')
-            self._pool.start(_PreviewWorker(self._preview_gen, path, lambda: self._preview_gen, self._signals))
-            self.current_changed.emit(str(path))
-        self._update_buttons()
-
-    def _on_preview_ready(self, gen: int, path_str: str, img: QImage, orig_w: int, orig_h: int, stamp: str):
-        if gen != self._preview_gen:
-            return
-        self.preview.set_image(img, '（無法讀取這張照片）')
-        p = Path(path_str)
-        dims = f'　{orig_w}×{orig_h}' if orig_w and orig_h else ''
-        self.caption.setText(f'{p.name}{dims}{"　" + stamp if stamp else ""}\n{p.parent}')
-
-    def step(self, delta):
-        if self.files:
-            self.list.setCurrentRow((self.list.currentRow() + delta) % len(self.files))
-
-    def open_current(self):
-        path = self.current_path()
-        if path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-
-    def open_folder(self):
-        path = self.current_path()
-        folder = path.parent if path else next((f for _n, f in self.sources if f.is_dir()), None)
-        if folder:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-
-    def selected_paths(self):
-        rows = sorted({i.row() for i in self.list.selectedIndexes()})
-        return [self.files[r] for r in rows if r < len(self.files)]
-
-    def copy_selected(self):
-        if not self.copy_target:
-            return
-        paths = [p for p in self.selected_paths() if self.copy_target not in p.parents]
-        if not paths:
-            QMessageBox.information(self, '複製照片', '請先選取要複製的照片（Ctrl／Shift 可多選）。')
-            return
-        self.copy_target.mkdir(parents=True, exist_ok=True)
-        copied = skipped = 0
-        for p in paths:
-            dest = self.copy_target / p.name
-            if dest.exists():
-                skipped += 1
-                continue
-            shutil.copy2(p, dest)
-            copied += 1
-        _notify_copied(self, copied, skipped, self.copy_target)
-
-    def _update_buttons(self):
-        has = self.current_path() is not None
-        self.open_button.setEnabled(has)
-        self.copy_button.setVisible(self.copy_target is not None)
-        self.copy_button.setEnabled(has and self.copy_target is not None)
-        self.source_box.setVisible(bool(self.sources))
-
-
-class PhotoDialog(QDialog):
-    """單獨的照片檢視視窗。"""
-
-    def __init__(self, files, start=0, title='照片', parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.resize(1200, 800)
-        self.browser = PhotoBrowser(self)
-        self.browser.splitter.setSizes([260, 940])
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.browser)
-        self.browser.set_files(files, start, info=title)

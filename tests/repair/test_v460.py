@@ -10,11 +10,12 @@ from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import local_detail as ld
 from bridgerepair.core import sheet_layout as sl
-from bridgerepair.core.annotations import (
-    DefectAnnotation, end_diaphragm_wrap_shapes, plan_part_of, plan_parts_for, wrap_side_labels,
-)
+from bridgerepair.core import layout_catalog
+from bridgerepair.core.annotations import DefectAnnotation, plan_part_of, plan_parts_for
+from bridgerepair.core.annotation_wraps import end_diaphragm_wrap_shapes, wrap_side_labels
 from bridgerepair.core.diaphragm import compute_deck_plan_model
-from bridgerepair.core.section import RAILING_NJ_B, compute_section_model, pci_end_outline_points, pci_face_width_m
+from bridgerepair.core.section import compute_section_model, RAILING_NJ_B
+from bridgerepair.core.section_outline import pci_end_outline_points, pci_face_width_m
 
 T_BRIDGE = {'spans': '1', 'length': '20', 'full_width': '8.5', 'width_min': '7.7', 'girder_type': 'T型梁', 'girder_count': '3',
             'girder_height': '1.2', 'girder_width': '0.4', 'cantilever_width': '0.9', 'inner_slab_width': '2.75', 'deck': '0.22',
@@ -131,12 +132,12 @@ def test_part_drawings_in_dxf_keep_other_spans(tmp_path):
     from bridgerepair.core import cad_export
     vals = {**T_BRIDGE, 'spans': '2', 'length': '40', 'distribution': '2@20'}
     anns = [_ann(1, '1G1'), _ann(2, '1S1-1'), _ann(3, '2G1', span_index=2)]
-    plan = sl.build_default_layout(full_width_m=8.5, span_length_m=20.0, span_count=2)
+    plan = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=20.0, span_count=2)
     for b in plan.blocks:
         b.visible = False
-    cat = {i.key: i for i in sl.drawing_catalog(2)}
+    cat = {i.key: i for i in layout_catalog.drawing_catalog(2)}
     for key in ('plan_lower', 'plan_lower__主梁', 'plan_lower_s2'):
-        sl.place_drawing(plan, cat[key], 0, context={'full_width_m': 8.5, 'span_length_m': 20.0})
+        layout_catalog.place_drawing(plan, cat[key], 0, context={'full_width_m': 8.5, 'span_length_m': 20.0})
     doc, _ = cad_export.build_preview_dxf_doc(None, '測試橋', vals, scale=100, annotations=anns, layout_plan=plan)
     assert not doc.audit().errors
     txt = [e.plain_text() if e.dxftype() == 'MTEXT' else e.dxf.text for e in doc.modelspace() if e.dxftype() in ('MTEXT', 'TEXT')]
@@ -146,7 +147,7 @@ def test_part_drawings_in_dxf_keep_other_spans(tmp_path):
 
 def test_catalog_grouped_by_span():
     groups = [('plan_upper', 1, '護欄'), ('pier', 1, '橋墩'), ('plan_lower', 2, '橋面板')]
-    items = sl.drawing_catalog(4, [], groups=groups, local_details={ld.KEY_GIRDER: ''})
+    items = layout_catalog.drawing_catalog(4, [], groups=groups, local_details={ld.KEY_GIRDER: ''})
     order = list(dict.fromkeys(i.group for i in items))
     assert order == ['位置圖與照片', '全橋平面', 'S1（A1、S1、P1）', 'S2（S2、P2）', 'S3（S3、P3）', 'S4（S4、A2）', '橫斷面', '局部斷面圖', '說明與統計']
     s1 = [i.key for i in items if i.group == order[2]]
@@ -155,7 +156,7 @@ def test_catalog_grouped_by_span():
                   'pier', 'pier__橋墩', 'pier_back', 'pier_left', 'pier_right', 'abut_elev_a1', 'side_left', 'side_right',
                   'side_right__護欄內側', 'side_left__護欄內側']
     assert len({i.key for i in items}) == len(items)
-    assert sl.drawing_catalog(1)[1].group == 'S1（A1、S1、A2）'
+    assert layout_catalog.drawing_catalog(1)[1].group == 'S1（A1、S1、A2）'
 
 
 def test_pci_end_section_and_diaphragm_bend_on_abutment():

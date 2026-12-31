@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 
 BASIC, DEFECTS, PHOTOS, LOCATION, OTHER = '01.brigdeFEdata', '02.brigdedata', '03.brigdePic', '04.location', '05.otherPic'
 SUBFOLDERS = (BASIC, DEFECTS, PHOTOS, LOCATION, OTHER)
 DEFAULT_COUNTY = '未分縣市'
-LAYOUTS = ('nested', 'joined')
 
 
 def government(text) -> str:
@@ -34,6 +34,12 @@ def atomic_write_json(path, payload, indent=2) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + '.tmp')
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=indent), encoding='utf-8')
+    for wait in (0.05, 0.1, 0.2, 0.4):
+        try:
+            tmp.replace(path)
+            return path
+        except PermissionError:          # 防毒或同步軟體掃描時會暫時鎖住檔案，稍候重試
+            time.sleep(wait)
     tmp.replace(path)
     return path
 

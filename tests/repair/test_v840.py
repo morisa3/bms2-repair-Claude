@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 from .test_v480 import BRIDGE
 
@@ -23,7 +24,7 @@ def lc():
 
 
 def _load(c, name):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     B = sl.LayoutBlock
     lay.blocks = [B(id='u', kind=sl.BLOCK_PLAN_UPPER, label='上構', x=5, y=10, width=13, height=26, ref=1),
                   B(id='r', kind=sl.BLOCK_PLAN_UPPER, label='上構', x=20, y=40, width=13, height=26, ref=2, rotation=90),

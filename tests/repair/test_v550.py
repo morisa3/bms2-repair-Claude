@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import abutment as ab, cad_export, repair_list, section
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.workspace import BridgeData
 
 VALS = {'spans': '2', 'length': '30', 'distribution': '2@15', 'full_width': '9.0', 'width_min': '8.0', 'girder_type': 'T型梁',
@@ -92,7 +93,7 @@ def test_basic_preview_has_abutment_elevation_and_side(tmp_path):
 
 
 def test_girder_side_tab_stays_visible_for_single_span(tmp_path):
-    from bridgerepair.ui.section_diagram import TAB_GIRDER_SIDE, TAB_PIER
+    from bridgerepair.ui.diagram_tabs import TAB_GIRDER_SIDE, TAB_PIER
     panel = _panel(tmp_path, spans='1', length='15', distribution='1@15')
     panel.set_workspace_mode('draw')
     tabs = panel.section_diagram.diagram_tabs
@@ -101,7 +102,7 @@ def test_girder_side_tab_stays_visible_for_single_span(tmp_path):
 
 def test_dxf_draws_only_selected_positions():
     def boxes(spec, no):
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
         lay.blocks = [sl.LayoutBlock(id='a', kind=sl.BLOCK_SECTION_ABUT, label='t', x=5, y=10, ref=no)]
         doc, _ = cad_export.build_preview_dxf_doc(None, '橋', {**VALS, 'pier_data': json.dumps(PIER), 'abutment_data': json.dumps(spec)},
                                                   scale=100, annotations=[], layout_plan=lay)

@@ -10,11 +10,12 @@ from dataclasses import dataclass, field
 
 from .annotations import VIEW_PLAN
 from .section import (
-    KIND_CONCRETE_BOX, KIND_PCI, KIND_STEEL_I, KIND_T_GIRDER, PCI_TYPES,
+    KIND_CONCRETE_BOX, KIND_PCI, KIND_STEEL_I, KIND_T_GIRDER, nj_type_a_top_width, normalize_railing_type,
     RAILING_BLOCK_CONTINUOUS, RAILING_BLOCK_SPACED, RAILING_NJ_A, RAILING_NJ_A_PIPE, RAILING_NJ_B, RAILING_NJ_B_PIPE,
-    RAILING_OPEN_2PIPE, RAILING_OPEN_3PIPE, RAILING_OPEN_OLD,
-    SectionModel, nj_type_a_top_width, normalize_railing_type, pci_outline_points,
+    RAILING_OPEN_2PIPE, RAILING_OPEN_3PIPE, RAILING_OPEN_OLD, SectionModel,
 )
+from .girder_specs import PCI_TYPES
+from .section_outline import pci_outline_points
 
 KEY_DIA_MID = 'detail_diaphragm'
 KEY_DIA_END = 'detail_diaphragm_end'

@@ -3,18 +3,19 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
 from ..core.section import (
-    KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, LOCK_SPACING, LOCK_WIDTH,
-    ORIGIN_CUSTOM, ORIGIN_LEFT, ORIGIN_RIGHT, PCI_TYPE_ORDER, apply_girder_numbering,
-    auto_distribute_asymmetric_widths, auto_distribute_segment_widths, build_pci_spec,
-    classify_section_kind, fmt_num, format_pci_dimensions, hidden_section_fields,
-    is_solid_slab, segment_girder_labels, spacing_from_cantilevers, to_float,
-    width_from_dimensions, width_from_spacing,
+    classify_section_kind, hidden_section_fields, KIND_PCI, KIND_SOLID_SLAB, KIND_STEEL_I, KIND_T_GIRDER, LOCK_WIDTH,
+    PCI_TYPE_ORDER, spacing_from_cantilevers, width_from_dimensions, width_from_spacing,
 )
+from ..core.widened_spec import (
+    apply_girder_numbering, auto_distribute_asymmetric_widths, auto_distribute_segment_widths, is_solid_slab,
+    LOCK_SPACING, ORIGIN_CUSTOM, ORIGIN_LEFT, ORIGIN_RIGHT, segment_girder_labels, to_float,
+)
+from ..core.girder_specs import build_pci_spec, fmt_num, format_pci_dimensions
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 
 
@@ -875,11 +876,7 @@ class WidenedSectionEditor(QFrame):
             self.total_lbl.setStyleSheet('color:#475569; font-size:9pt;')
             self.total_lbl.setText(f'合計 {tot:.2f} m')
 
-    def _on_origin_changed(self):
-        if self._loading:
-            return
-        origin = str(self.origin_box.currentData() or ORIGIN_LEFT)
-        spec = apply_girder_numbering(self.current_spec(), origin)
+    def _number_tabs(self, spec: dict):
         prev = self._loading
         self._loading = True
         for tab, sdata in zip(self._tabs_list, spec['segments']):
@@ -888,8 +885,16 @@ class WidenedSectionEditor(QFrame):
                 int(sdata.get('label_start') or 1),
                 str(sdata.get('label_direction') or 'left'),
             )
-            tab.numbering_touched = False
         self._loading = prev
+
+    def _on_origin_changed(self):
+        if self._loading:
+            return
+        origin = str(self.origin_box.currentData() or ORIGIN_LEFT)
+        spec = apply_girder_numbering(self.current_spec(), origin)
+        self._number_tabs(spec)
+        for tab in self._tabs_list:
+            tab.numbering_touched = False
         self.spec_changed.emit(self.current_spec())
 
     def _on_tab_changed(self):
@@ -909,15 +914,7 @@ class WidenedSectionEditor(QFrame):
             origin = str(self.origin_box.currentData() or ORIGIN_LEFT)
             if origin in (ORIGIN_LEFT, ORIGIN_RIGHT):
                 spec = apply_girder_numbering(self.current_spec(), origin)
-                prev = self._loading
-                self._loading = True
-                for tab, sdata in zip(self._tabs_list, spec['segments']):
-                    tab.set_numbering(
-                        str(sdata.get('label_prefix') or 'G'),
-                        int(sdata.get('label_start') or 1),
-                        str(sdata.get('label_direction') or 'left'),
-                    )
-                self._loading = prev
+                self._number_tabs(spec)
         self._update_total_badge()
         self._update_progress_table()
         self.spec_changed.emit(self.current_spec())
@@ -928,13 +925,6 @@ class WidenedSectionEditor(QFrame):
         self._update_total_badge()
         self._update_progress_table()
         self.spec_changed.emit(self.current_spec())
-
-    def _refresh_tab_titles(self):
-        pos_tags = self._pos_tags(len(self._tabs_list))
-        for idx, tab in enumerate(self._tabs_list):
-            cnt = int(round(to_float(tab.edits['girder_count'].text()) or 0))
-            title = f'段{idx + 1} ({cnt}支·{pos_tags[idx]})' if cnt > 0 else f'段{idx + 1} (板·{pos_tags[idx]})'
-            self.tab_widget.setTabText(idx, title)
 
     def _on_lock_mode_changed(self):
         if self._loading:

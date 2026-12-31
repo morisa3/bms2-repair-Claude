@@ -9,6 +9,7 @@ from .test_v480 import BRIDGE, sd  # noqa: F401
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.local_detail import KEY_GIRDER, KEY_SLAB, note_with_sizes
 
 
@@ -53,8 +54,8 @@ def test_edit_updates_screen_layout_and_dxf(sd, monkeypatch):  # noqa: F811
     assert d.title == 'G1梁修補詳圖' and '現場確認' in d.note and 'G1主梁' in [t for *_x, t in d.labels]
     sd._local_bend_spins[KEY_GIRDER].setValue(35)                                # 註解的長度跟著更新
     assert '平均35cm，\n現場確認' in _shown(sd, KEY_GIRDER).note
-    item = next(i for i in sl.drawing_catalog(1, [], local_details={KEY_GIRDER: ''}) if i.kind == sl.BLOCK_LOCAL_DETAIL)
-    sl.place_drawing(plan, item, 0)
+    item = next(i for i in layout_catalog.drawing_catalog(1, [], local_details={KEY_GIRDER: ''}) if i.kind == sl.BLOCK_LOCAL_DETAIL)
+    layout_catalog.place_drawing(plan, item, 0)
     rt = sl.SheetLayoutPlan.from_dict(plan.to_dict())
     lines, notes, _ = _texts(rt)
     assert '%%UG1梁修補詳圖' in lines and 'G1主梁' in lines and any('平均35cm，現場確認' in n for n in notes)
@@ -68,8 +69,8 @@ def test_edit_updates_screen_layout_and_dxf(sd, monkeypatch):  # noqa: F811
 def test_title_field_in_layout_page_stays_in_sync(sd, monkeypatch):  # noqa: F811
     lc = sd.layout_composer
     sd._local_detail_chks[KEY_SLAB].setChecked(True)
-    item = next(i for i in sl.drawing_catalog(1, [], local_details={KEY_SLAB: ''}) if i.kind == sl.BLOCK_LOCAL_DETAIL)
-    blk = sl.place_drawing(lc.plan(), item, 0)
+    item = next(i for i in layout_catalog.drawing_catalog(1, [], local_details={KEY_SLAB: ''}) if i.kind == sl.BLOCK_LOCAL_DETAIL)
+    blk = layout_catalog.place_drawing(lc.plan(), item, 0)
     lc._selected_id = blk.id
     _edit(monkeypatch, title='甲', note='')
     lc._on_block_double_clicked(blk.id)
@@ -97,10 +98,10 @@ def test_double_click_card_opens_editor(sd):  # noqa: F811
 
 
 def test_repair_sketch_note_wraps_and_is_editable(sd, monkeypatch):  # noqa: F811
-    plan = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     plan.blocks = []
-    item = next(i for i in sl.drawing_catalog(1, []) if i.kind == sl.BLOCK_SECTION_DETAIL)
-    blk = sl.place_drawing(plan, item, 0, context={'full_width_m': 9, 'girder_height_m': 1.0})
+    item = next(i for i in layout_catalog.drawing_catalog(1, []) if i.kind == sl.BLOCK_SECTION_DETAIL)
+    blk = layout_catalog.place_drawing(plan, item, 0, context={'full_width_m': 9, 'girder_height_m': 1.0})
     _l, _n, msp = _texts(plan)
     note = next(e for e in msp.query('MTEXT') if '側面修補高度' in e.plain_text())
     title = next(e for e in msp.query('TEXT') if e.dxf.text.startswith('%%U主梁、橋面板修復'))

@@ -10,11 +10,12 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from ezdxf.fonts.font_measurements import FontMeasurements
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import REPAIR_TYPE_CLEAN, DefectAnnotation
-from bridgerepair.core.cad.callouts import wrap_text_lines
+from bridgerepair.core.cad.callout_text import wrap_text_lines
 from bridgerepair.core.cad.page_check import owner_at
 from bridgerepair.core.cad.primitives import fit_photo_caption
-from bridgerepair.core.cad.views import _QTY_FRACS, _cell_lines
+from bridgerepair.core.cad.view_details import _cell_lines, _QTY_FRACS
 from bridgerepair.ui.cad_fonts import cad_measurements
 
 BASE = {'spans': '1', 'length': '15', 'full_width': '8.5', 'width_min': '7.5', 'girder_count': '3', 'girder_type': 'T型梁', 'girder_height': '0.9',
@@ -26,7 +27,7 @@ def cad_w(text, h):
 
 
 def _mtexts(kind, anns):
-    lay = sl.build_default_layout(full_width_m=8.5, span_length_m=15)
+    lay = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15)
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='圖', x=6, y=10, width=14, height=24)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', dict(BASE), scale=100, annotations=anns, layout_plan=lay)
     return [e for i, e in enumerate(doc.modelspace()) if owner_at(i)[0] == 's' and e.dxftype() == 'MTEXT']
@@ -86,7 +87,7 @@ def test_preview_font_uses_cad_size_for_kaiu_only():
 def test_note_frame_height_matches_the_generated_note():
     from bridgerepair.core.cad.sheet import _dynamic_general_note
     ann = DefectAnnotation(id='s', view='plan', x=1, y=5, width=1, height=1, target_no='No.2', component_code='1S1-1')
-    lay = sl.build_default_layout(full_width_m=8.5, span_length_m=15)
+    lay = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15)
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', dict(BASE), scale=100, annotations=[ann], layout_plan=lay)
     blk = lay.block_of(sl.BLOCK_NOTES)
     if not blk.visible:
@@ -103,7 +104,7 @@ def test_confirming_the_generated_note_does_not_freeze_it():
     from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
     app = QApplication.instance() or QApplication([])
     c = SheetLayoutComposer()
-    lay = sl.build_default_layout(full_width_m=8.5, span_length_m=15)
+    lay = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15)
     c.set_plan(lay)
     c.plan().auto_note = '說明:\n  1.依缺失產生'
     c.apply_notes(c.plan().general_note)
@@ -131,7 +132,7 @@ def test_caption_in_the_last_photo_column(cap, bad):
     import ezdxf
     from bridgerepair.core.cad.package import audit_dxf_page_overflows
     from bridgerepair.core.cad.primitives import _add_mtext, _setup_doc
-    lay = sl.build_default_layout(full_width_m=8.5, span_length_m=15)
+    lay = layout_catalog.build_default_layout(full_width_m=8.5, span_length_m=15)
     ox, oy = lay.model_origin_of_page(0)
     doc = ezdxf.new('R2010')
     _setup_doc(doc)

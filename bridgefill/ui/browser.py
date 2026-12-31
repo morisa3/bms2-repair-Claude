@@ -21,10 +21,6 @@ PROFILE_DIR = BROWSER_PROFILE_DIR
 PROFILE_NAME = 'bms2'
 LITE_GRACE_S = 2.0          # 主頁面載入完成幾秒後的照片視為使用者操作載入，不擋
 SITE = 'https://bms2.iot.gov.tw/bms3/'
-SHORTCUTS = {
-    '定期檢測資料進階查詢選項': SITE + 'inspect/inspect/search/',
-    '基本資料進階查詢': SITE + 'basic/inventory/search/',
-}
 
 # 網站最上層選單是 href="javascript:return false;"，設計為滑鼠移上去才展開；直接點會產生
 # 「Illegal return statement」錯誤且沒有反應。這段腳本讓它改成點一下展開／收合（只改畫面，不送出資料）。
@@ -163,19 +159,6 @@ class LiteInterceptor(QWebEngineUrlRequestInterceptor):
                 and not re.search(r'/(img|css|images|js)/', path):
             info.block(True)
             self.blocked += 1
-
-
-def set_lite(profile, on, views=()):
-    """切換精簡網頁：之後開啟的頁面套用；目前開著的頁面立即切換（不重新載入）。"""
-    interceptor = getattr(profile, 'lite_interceptor', None)
-    if interceptor is not None:
-        interceptor.enabled = on
-    scripts = profile.scripts()
-    for old in scripts.find('bms-lite'):
-        scripts.remove(old)
-    scripts.insert(lite_script(on))
-    for view in views:
-        view.page().runJavaScript(LITE_JS % ('true' if on else 'false'), QWebEngineScript.ScriptWorldId.ApplicationWorld)
 
 
 def menu_script():

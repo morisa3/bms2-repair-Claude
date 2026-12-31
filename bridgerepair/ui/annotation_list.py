@@ -13,7 +13,7 @@ from ..core.annotations import (
     PIER_SIDE_VIEWS, VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT, DefectAnnotation,
     is_rail_inner, is_section_abut_group, shown_group,
 )
-from ..core.cad.callouts import auto_location_text
+from ..core.cad.callout_text import auto_location_text
 
 COLUMNS = ('編號', '圖面', '維修位置', '劣化類型', '數量', '輸出分組')
 _PLACE = {VIEW_PLAN: '下構平面圖', VIEW_PLAN_UPPER: '上構平面圖', VIEW_SIDE_LEFT: '左側視圖', VIEW_SIDE_RIGHT: '右側視圖'}

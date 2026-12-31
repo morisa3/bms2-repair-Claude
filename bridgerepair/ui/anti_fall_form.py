@@ -5,7 +5,9 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from ..core.pier import AF_LENGTH_M, default_inner_anti_fall_width
-from ..core.section import SectionModel, fmt_num, to_float
+from ..core.section import SectionModel
+from ..core.girder_specs import fmt_num
+from ..core.widened_spec import to_float
 
 
 class AntiFallForm(QFrame):

@@ -12,16 +12,15 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from ..core.abutment import AbutmentModel
 from ..core.diaphragm import DeckPlanModel, end_cantilever_diaphragms, end_diaphragm_tags
 from ..core.pier import PierModel
 from ..core.section import SectionModel
 from .abutment_canvas import AbutmentElevationCanvas
-from .cross_section_canvas import _BridgeCrossSectionCanvas, _GirderDetailCanvas
+from .cross_section_canvas import _BridgeCrossSectionCanvas
+from .girder_detail_canvas import _GirderDetailCanvas
 from .deck_plan_canvas import DeckPlanCanvas
 from .pier_canvas import PierElevationCanvas
 from .pier_side_canvas import PierSideCanvas

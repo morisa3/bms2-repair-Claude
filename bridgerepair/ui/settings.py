@@ -38,6 +38,7 @@ class Settings:
     form_visible: bool = True           # 總覽分頁中欄基本資料輸入區（建檔完成後可一鍵收合騰出製圖空間）
     list_visible: bool = True
     theme_mode: str = 'light'
+    main_track: str = ''                # 主螢幕只放這一個滑軌、其餘移到獨立視窗（副螢幕）；空白＝不指定
     last_bridge: list = field(default_factory=list)   # [工作表, 列號]
     splitter: list = field(default_factory=list)
     sheets_per_dwg: int = 6             # 標準圖框每張 dwg 放幾座橋（S-7 回到第 1 欄）；0＝不分張，一直往右排

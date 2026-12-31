@@ -8,7 +8,6 @@ from .contract import key as name_key
 from .model import Row
 
 DRAWING = 'ST-1'
-TYPES = ('TYPE-A', 'TYPE-B')
 GENERAL, MARINE = ENVS = ('一般環境', '海洋鹽害環境')
 HOLES = 10                      # 每公尺植筋孔數（沒有標題列的舊資料用來反算長度）
 

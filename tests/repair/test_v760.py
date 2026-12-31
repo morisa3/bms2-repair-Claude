@@ -11,7 +11,7 @@ from .test_v740 import _plan
 
 from bridgerepair.core import cad_export, dxf_status
 from bridgerepair.core import sheet_layout as sl
-from bridgerepair.core.cad.views import _cell_lines
+from bridgerepair.core.cad.view_details import _cell_lines
 from bridgerepair.core.qty_table import build_repair_qty_rows
 from bridgerepair.core.sheet_layout import _char_w
 

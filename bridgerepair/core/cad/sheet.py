@@ -10,31 +10,13 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
 from ..annotations import (
-    PLAN_PARTS, plan_group_parts, plan_lower_text, plan_part_of, plan_parts_for,
-    FLOW_NONE,
-    VIEW_PLAN,
-    side_group_match,
-    side_out_group,
-    RAIL_INNER,
-    is_rail_inner,
-    side_note_on_plan,
-    side_notes_for_plan,
-    VIEW_PLAN_UPPER,
-    VIEW_SIDE_LEFT,
-    VIEW_SIDE_RIGHT,
-    VIEW_SECTION,
-    is_section_abut_group,
-    REPAIR_TYPE_CLEAN,
-    DefectAnnotation,
-    ExtensionLine,
-    normalize_flow_direction,
-    normalize_plan_flows,
-    plan_flow_key,
-    plan_flow_of,
-    rotate_flow_direction,
-    normalize_repair_type,
-    sync_detail_wrap_heights_cm,
+    DefectAnnotation, ExtensionLine, is_rail_inner, is_section_abut_group, normalize_repair_type, plan_group_parts,
+    plan_lower_text, plan_part_of, PLAN_PARTS, plan_parts_for, RAIL_INNER, REPAIR_TYPE_CLEAN, side_group_match,
+    side_note_on_plan, side_out_group, sync_detail_wrap_heights_cm, VIEW_PLAN, VIEW_PLAN_UPPER, VIEW_SECTION,
+    VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
 )
+from ..flow import FLOW_NONE, normalize_flow_direction, normalize_plan_flows, plan_flow_key, plan_flow_of, rotate_flow_direction
+from ..annotation_wraps import side_notes_for_plan
 from .. import cad_photos, note_modules, std_numbers, title_frame
 from ..leader_layout import AUTO_SIDE, anchor_frac, is_horizontal, line_value, oriented, trunk_x
 from ..abutment import abutment_anti_fall, abutment_side_af_rect, abutment_view_break, compute_abutment_model, plan_support_kwargs
@@ -54,55 +36,27 @@ from ..section import (
     parse_span_distribution,
 )
 from ..sheet_layout import (
-    REF_KINDS,
-    BASE_LOC_H_M,
-    BASE_LOC_W_M,
-    BASE_PHOTO_H_M,
-    BASE_PHOTO_W_M,
-    BLOCK_LOCATION,
-    BLOCK_NOTES,
-    BLOCK_PHOTO,
-    BLOCK_PIER_BACK,
-    BLOCK_PIER_LEFT,
-    PIER_KINDS,
-    PIER_SIDE_KINDS,
-    BLOCK_PLAN_LOWER,
-    BLOCK_PLAN_LOWER_ALL,
-    FULL_LOWER_DIM_M,
-    BLOCK_PLAN_UPPER,
-    BLOCK_PLAN_UPPER_ALL,
-    BLOCK_SECTION,
-    BLOCK_ABUT_ELEV,
-    BLOCK_LOCAL_DETAIL,
-    BLOCK_QTY_TABLE,
-    QTY_TABLE_W,
-    BLOCK_SECTION_ABUT,
-    BLOCK_SECTION_DETAIL,
-    DEFAULT_SIDE_BREAK_M,
-    DETAIL_MAG,
-    LOCAL_DETAIL_BY_REF,
-    BLOCK_SIDE_LEFT,
-    BLOCK_SIDE_RIGHT,
-    NOTE_TEXT_H,
-    SheetLayoutPlan,
-    build_default_layout,
-    callout_block_kinds,
-    group_drawing_title,
-    fit_notes_block,
-    wrap_note,
+    BASE_LOC_H_M, BASE_LOC_W_M, BASE_PHOTO_H_M, BASE_PHOTO_W_M, BLOCK_ABUT_ELEV, BLOCK_LOCAL_DETAIL, BLOCK_LOCATION,
+    BLOCK_NOTES, BLOCK_PHOTO, BLOCK_PIER_BACK, BLOCK_PIER_LEFT, BLOCK_PLAN_LOWER, BLOCK_PLAN_LOWER_ALL,
+    BLOCK_PLAN_UPPER, BLOCK_PLAN_UPPER_ALL, BLOCK_QTY_TABLE, BLOCK_SECTION, BLOCK_SECTION_ABUT, BLOCK_SECTION_DETAIL,
+    BLOCK_SIDE_LEFT, BLOCK_SIDE_RIGHT, callout_block_kinds, DEFAULT_SIDE_BREAK_M, DETAIL_MAG, fit_notes_block,
+    FULL_LOWER_DIM_M, LOCAL_DETAIL_BY_REF, NOTE_TEXT_H, PIER_KINDS, PIER_SIDE_KINDS, QTY_TABLE_W, REF_KINDS,
+    SheetLayoutPlan, wrap_note,
 )
+from ..layout_catalog import build_default_layout, group_drawing_title
 from ..workspace import BridgeData, collect_other_photos
 
 from .constants import NORTH_LAYER, PHOTO_LAYER, STRUCT_LAYER, VALID_SCALES
 from .hatch_gaps import clear_behind_text
 from .tweaks import apply_tweaks, body_top
 from .primitives import fit_photo_caption, _add_mtext, _add_text, _draw_drawing_title, _draw_flow_arrow_dxf, _draw_hdim, _draw_north_arrow, _draw_sheet_frames, _draw_vdim, _rect, _setup_doc, cad_block_base, default_sheet_no
-from .callouts import _ann_key, _draw_annotations_in_view, _draw_callout_groups
-from .views import (
-    _draw_abutment_elevation, abutment_elevation_extent, _draw_cross_section, _draw_deck_plan, _draw_deck_plan_upper,
-    _draw_local_detail, _draw_pier_elevation, _draw_pier_side, _draw_qty_table, _draw_section_detail, _draw_side_elevation, section_detail_note,
-    detail_section_height,
-)
+from .callout_text import _ann_key
+from .callouts import _draw_annotations_in_view, _draw_callout_groups
+from .view_supports import _draw_abutment_elevation, _draw_pier_elevation, _draw_pier_side, abutment_elevation_extent
+from .view_section import _draw_cross_section, _draw_section_detail, detail_section_height, section_detail_note
+from .view_plan import _draw_deck_plan, _draw_deck_plan_upper
+from .view_details import _draw_local_detail, _draw_qty_table
+from .view_side import _draw_side_elevation
 from . import _state
 from .page_check import FRAME_OWNER
 from .photo_match import format_cad_photo_caption
@@ -1299,63 +1253,15 @@ class _SheetBuilder:
                        width=notes_w * 1.1)
 
 
-def _build_dxf_document(
-    data: BridgeData | None,
-    bridge_name: str,
-    excel_values: dict,
-    *,
-    scale: int = 100,
-    annotations: list[DefectAnnotation] | None = None,
-    flow_direction: str | None = None,
-    flow_direction_upper: str | None = None,
-    flow_direction_lower: str | None = None,
-    flow_offset_rel: tuple[float, float] | None = None,
-    flow_plans: dict | None = None,
-    extension_lines: list[ExtensionLine] | None = None,
-    include_location: bool = True,
-    include_photos: bool = True,
-    layout_plan: SheetLayoutPlan | None = None,
-    sheet_no: int | None = None,
-    img_dir: Path | None = None,
-    stamp: str = 'preview',
-):
-    """建立完整 1:1 向量工程圖 DXF 文件（img_dir=None 時純記憶體預覽、不寫磁碟副本）。"""
+def _build_dxf_document(data: BridgeData | None, bridge_name: str, excel_values: dict, **options):
+    """建立完整 1:1 向量工程圖 DXF 文件（options 見 _SheetBuilder；img_dir=None 時純記憶體預覽、不寫磁碟副本）。"""
     with std_numbers.sheet_of(getattr(data, 'folder', None)):
-        return _SheetBuilder(
-            data, bridge_name, excel_values,
-            scale=scale, annotations=annotations, flow_direction=flow_direction,
-            flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-            flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
-            include_location=include_location, include_photos=include_photos,
-            layout_plan=layout_plan, sheet_no=sheet_no, img_dir=img_dir, stamp=stamp,
-        ).build()
+        return _SheetBuilder(data, bridge_name, excel_values, **options).build()
 
 
 def build_preview_dxf_doc(
-    data: BridgeData | None,
-    bridge_name: str,
-    excel_values: dict,
-    *,
-    scale: int = 100,
-    annotations: list[DefectAnnotation] | None = None,
-    flow_direction: str | None = None,
-    flow_direction_upper: str | None = None,
-    flow_direction_lower: str | None = None,
-    flow_offset_rel: tuple[float, float] | None = None,
-    flow_plans: dict | None = None,
-    extension_lines: list[ExtensionLine] | None = None,
-    include_location: bool = True,
-    include_photos: bool = True,
-    layout_plan: SheetLayoutPlan | None = None,
-    sheet_no: int | None = None,
+    data: BridgeData | None, bridge_name: str, excel_values: dict, **options,
 ) -> tuple[ezdxf.document.Drawing, SheetLayoutPlan]:
     """純記憶體建立與正式匯出 1:1 相同的 DXF 文件，供「出圖排版預覽」所見即所得渲染與 bbox 碰撞檢核。"""
-    st = _build_dxf_document(
-        data, bridge_name, excel_values,
-        scale=scale, annotations=annotations, flow_direction=flow_direction,
-        flow_direction_upper=flow_direction_upper, flow_direction_lower=flow_direction_lower,
-        flow_offset_rel=flow_offset_rel, flow_plans=flow_plans, extension_lines=extension_lines,
-        include_location=include_location, include_photos=include_photos,
-        layout_plan=layout_plan, sheet_no=sheet_no, img_dir=None, stamp='preview',
-    )
+    st = _build_dxf_document(data, bridge_name, excel_values, **options)
     return st['doc'], st['active_plan']

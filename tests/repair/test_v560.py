@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 CTX = dict(bridge_name='橋', full_width_m=9.0, span_length_m=20.0, span_count=3)
 PHOTOS = [{'filename': f'{i}.jpg', 'caption': f'照片{i}'} for i in range(9)]
@@ -63,7 +64,7 @@ def test_scale_change_before_ticking_resizes_location():
 
 
 def test_saved_layout_kept_and_new_photos_not_inserted():
-    saved = sl.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=3, photos=PHOTOS[:2])
+    saved = layout_catalog.build_default_layout(full_width_m=9.0, span_length_m=20.0, span_count=3, photos=PHOTOS[:2])
     saved = sl.SheetLayoutPlan.from_dict(saved.to_dict())
     before = _visible(saved)
     c = _composer(photos=PHOTOS[:2], saved_plan=saved)

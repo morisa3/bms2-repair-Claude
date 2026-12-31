@@ -9,9 +9,10 @@ import pytest
 
 from bridgerepair.core import abutment, cad_export, cover_sheet as cs, folders, history, pier, workspace
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad.primitives import _setup_doc
-from bridgerepair.core.cad.views import _draw_pier_elevation, _draw_pier_side
+from bridgerepair.core.cad.view_supports import _draw_pier_elevation, _draw_pier_side
 from bridgerepair.core.section import compute_section_model
 
 from .test_v480 import sd  # noqa: F401
@@ -111,7 +112,7 @@ def _load(sd):  # noqa: F811
 def test_break_controls(sd):  # noqa: F811
     from PySide6.QtWidgets import QApplication
 
-    from bridgerepair.ui.section_diagram import TAB_PIER, TAB_SECTION
+    from bridgerepair.ui.diagram_tabs import TAB_PIER, TAB_SECTION
     ab, pm = _load(sd)
     z = pm.drawn_foot_h + pm.drawn_shaft_h + 0.1
     sd.set_annotations([DefectAnnotation(id='p', view='pier', span_index=1, x=1, y=z, width=0.5, height=0.3),
@@ -144,7 +145,7 @@ def test_break_controls(sd):  # noqa: F811
     assert sd.sheet_layout().pier_break_m == 2.0 and ctx()['pier_height_m'] == 2.0
     assert sd.side_canvas._pier.break_h_on == pm.break_h_on
     # 換橋：帶回各橋自己的折斷
-    other = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
+    other = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3)
     other.abut_break_m = 1.5
     sd.set_sheet_layout_context(bridge_name='乙橋', full_width_m=9.0, span_length_m=20.0, saved_plan=other)
     assert (sd.abut_break_spin.value(), sd.pier_break_spin.value()) == (1.5, 0.0) and sd.pier_canvas.drawn_pier().cut_base_m == 0

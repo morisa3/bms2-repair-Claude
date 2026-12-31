@@ -298,7 +298,7 @@ class CadExportActionsMixin:
     def _fix_export_photos(self, layout_plan) -> list[Path]:
         """出圖前直接修正 05.otherPic 內要入圖、格式會影響 CAD 貼圖的照片（不備份）；原始現場照片與位置圖不動。"""
         from ..core import cad_photos, dxf_status
-        from .photo_viewer import _cache_remove_path
+        from .photo_files import _cache_remove_path
         if self.data is None:
             return []
         root = Path(self.data.other_photos)

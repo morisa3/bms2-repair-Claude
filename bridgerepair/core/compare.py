@@ -279,10 +279,6 @@ class CompareRow:
         return self.diff_status != 'same' or bool(self.diff_fields)
 
     @property
-    def deru_text(self) -> str:
-        return f'{self.d or "_"}{self.e or "_"}{self.r or "_"}{self.u or "_"}'
-
-    @property
     def u_int(self) -> int:
         return int(self.u) if str(self.u or '').isdigit() else 0
 

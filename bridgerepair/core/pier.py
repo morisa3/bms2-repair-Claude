@@ -19,7 +19,9 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 
-from .section import KIND_PCI, SectionModel, fmt_num, to_float
+from .section import KIND_PCI, SectionModel
+from .girder_specs import fmt_num
+from .widened_spec import to_float
 
 PIER_PILE_BENT = '樁排架式'
 PIER_SINGLE_COL = '(單)柱式'
@@ -175,10 +177,6 @@ class PierModel:
     @property
     def upper_cap_height_m(self) -> float:
         return self.cap_height_m - (self.lower_cap_height_m if self.cap_split else 0.0)
-
-    @property
-    def max_cap_short_m(self) -> float:
-        return max(self.cap_short_m, self.lower_cap_short_m) if self.cap_split else self.cap_short_m
 
     def mirrored(self) -> 'PierModel':
         """背面立面：以橋寬中線左右對調墩柱、支承與防落（帽梁置中不變；垂直截斷仍保留圖面左側）。"""

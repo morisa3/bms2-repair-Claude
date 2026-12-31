@@ -6,6 +6,7 @@ import pytest
 
 from bridgerepair.core import folders, history, workspace
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation, load_annotations
 
 
@@ -38,7 +39,7 @@ def _save(folder, *items, **state):
 
 
 def _plan():
-    return sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
+    return layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
 
 
 def _counts(folder):

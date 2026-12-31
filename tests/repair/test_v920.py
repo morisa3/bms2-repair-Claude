@@ -10,11 +10,13 @@ from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad.page_check import owner_at
 from bridgerepair.core.diaphragm import compute_deck_plan_model
 from bridgerepair.core.section import compute_section_model
-from bridgerepair.ui.section_diagram import TAB_PLAN, SectionDiagramWidget
+from bridgerepair.ui.diagram_tabs import TAB_PLAN
+from bridgerepair.ui.section_diagram import SectionDiagramWidget
 
 BASE = {'spans': '2', 'length': '26', 'distribution': '11+15', 'full_width': '8.6', 'width_min': '8', 'girder_count': '3', 'girder_type': 'T型梁',
         'girder_height': '0.9', 'girder_width': '0.4', 'cantilever_width': '1.1', 'inner_slab_width': '2.6', 't_haunch_height': '0.2', 'deck': '0.2', 'railing': '0.8'}
@@ -109,7 +111,7 @@ def test_picked_component_belongs_to_the_clicked_span(widget):
 
 
 def _block(rot):
-    lay = sl.build_default_layout(full_width_m=8.6, span_length_m=11)
+    lay = layout_catalog.build_default_layout(full_width_m=8.6, span_length_m=11)
     lay.blocks = [sl.LayoutBlock(id='s', kind=sl.BLOCK_PLAN_LOWER_ALL, label='圖', x=6, y=5, width=14, height=34, rotation=rot)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', dict(BASE), scale=100, annotations=[], layout_plan=lay)
     out = []

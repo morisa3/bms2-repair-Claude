@@ -10,11 +10,13 @@ from .test_v550 import PIER, VALS, _panel
 from bridgerepair.core import abutment as ab
 from bridgerepair.core import cad_export, section
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import (
-    VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_SECTION, VIEW_SIDE_LEFT, DefectAnnotation, detect_upper_component, mirror_annotation,
-    refresh_abut_group, shown_group, stored_group, synced_output_group,
+    DefectAnnotation, detect_upper_component, refresh_abut_group, shown_group, stored_group, synced_output_group,
+    VIEW_PIER, VIEW_PIER_BACK, VIEW_PLAN, VIEW_SECTION, VIEW_SIDE_LEFT,
 )
-from bridgerepair.core.cad.callouts import format_group_callout
+from bridgerepair.core.annotation_merge import mirror_annotation
+from bridgerepair.core.cad.callout_text import format_group_callout
 from bridgerepair.core.component_pick import culvert_shapes, shape_at
 from bridgerepair.core.pier import compute_pier_model
 
@@ -44,7 +46,7 @@ def _mid(s):
 
 
 def _open_abut(sd, end):
-    from bridgerepair.ui.section_diagram import TAB_SECTION
+    from bridgerepair.ui.diagram_tabs import TAB_SECTION
     from PySide6.QtWidgets import QApplication
     sd.show_tab(TAB_SECTION)
     sd.show_abut_cb.setChecked(True)
@@ -96,7 +98,7 @@ def test_drag_below_girder_reaches_abutment(sd):
 
 @pytest.mark.parametrize('back', [False, True])
 def test_pier_elevation_pick_and_detect(sd, back):
-    from bridgerepair.ui.section_diagram import TAB_PIER
+    from bridgerepair.ui.diagram_tabs import TAB_PIER
     from PySide6.QtWidgets import QApplication
     sd.show_tab(TAB_PIER)
     sd.pier_face_box.setCurrentIndex(int(back))
@@ -122,7 +124,7 @@ def test_pier_elevation_pick_and_detect(sd, back):
 
 def test_side_view_detects_supports_and_groups(sd):
     from PySide6.QtWidgets import QApplication
-    from bridgerepair.ui.section_diagram import TAB_SIDE
+    from bridgerepair.ui.diagram_tabs import TAB_SIDE
     sd.show_tab(TAB_SIDE)
     sd.span_box.setCurrentIndex(sd.span_box.findData(1))
     QApplication.processEvents()
@@ -192,7 +194,7 @@ def test_group_names_in_note_dialog(sd):
 
 def test_dxf_labels_and_group_title():
     def texts(kind, no):
-        lay = sl.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
+        lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=15, span_count=2, scale=100)
         lay.blocks = [sl.LayoutBlock(id='a', kind=kind, label='t', x=5, y=10, ref=no)]
         doc, _ = cad_export.build_preview_dxf_doc(None, '橋', {**VALS, 'pier_data': json.dumps(AF), 'abutment_data': json.dumps(AF)},
                                                   scale=100, annotations=[], layout_plan=lay)
@@ -202,4 +204,4 @@ def test_dxf_labels_and_group_title():
         t = texts(sl.BLOCK_SECTION_ABUT, no)
         assert {f'A{no}-{i}' for i in range(1, 6)} <= set(t)
     assert {f'P1-{i}' for i in range(1, 6)} <= set(texts(sl.BLOCK_PIER, 1))
-    assert sl.group_drawing_title(sl.BLOCK_PLAN_LOWER, 1, 'A1橋台', 3) == 'A1橋台修復平面示意圖'
+    assert layout_catalog.group_drawing_title(sl.BLOCK_PLAN_LOWER, 1, 'A1橋台', 3) == 'A1橋台修復平面示意圖'

@@ -8,13 +8,10 @@
 import re
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, QTimer, Qt
-from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QPalette, QTextDocument
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLayout, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QDialog, QLabel, QLayout, QWidget
 
 FONT = '"Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif'
-ACCENT = '#0067c0'
-SEND_BG = '#107c10'
-DANGER_FG = '#c42b1c'
 
 THEMES = {
     'light': {
@@ -264,13 +261,6 @@ _DARK_BORDER_MAP = {
 
 _CURRENT_MODE = 'light'
 _DIALOG_FILTER = None
-
-
-# 字級（四級）：次要 9pt≈12px、內文 9.5pt≈13px、區塊標題 10.5pt 粗體、橋名 13.5pt≈18px
-FS_SMALL = '9pt'
-FS_BODY = '9.5pt'
-FS_TITLE = '10.5pt'
-FS_HERO = '13.5pt'
 
 
 def _hex_expand(color: str) -> str:
@@ -565,9 +555,6 @@ QFrame#ToolbarGroup {{ background: {t['toolbar_bg']}; border: 1px solid {t['bord
 """
 
 
-STYLE = build_stylesheet('light')
-
-
 class FlowLayout(QLayout):
     """自動換行響應式排版：寬螢幕維持單行，1080p 或窄視窗自動折成兩行，按鈕絕不切字。"""
 
@@ -645,52 +632,6 @@ class FlowLayout(QLayout):
             y += row_h + self._vs
         total_h = (y - self._vs - rect.y() + m.bottom()) if lines else (m.top() + m.bottom())
         return total_h
-
-
-HTML_ROLE = Qt.ItemDataRole.UserRole + 10
-
-
-class HtmlDiffDelegate(QStyledItemDelegate):
-    """表格儲存格富文字渲染器：用於 ② 回填網站逐行高對比顯示「【欄位】原值 ➜ 新值」。"""
-
-    def _doc(self, option, index):
-        doc = QTextDocument()
-        doc.setDefaultFont(option.font)
-        doc.setDocumentMargin(4)
-        html = index.data(HTML_ROLE)
-        if html:
-            text_color = tokens()['text']
-            doc.setDefaultStyleSheet(f'body, div, span {{ color: {text_color}; }}')
-            doc.setHtml(str(html))
-        else:
-            doc.setPlainText(str(index.data(Qt.ItemDataRole.DisplayRole) or ''))
-        width = option.rect.width()
-        if width > 40:
-            doc.setTextWidth(width - 4)
-        return doc
-
-    def paint(self, painter, option, index):
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        opt.text = ''
-        style = opt.widget.style() if opt.widget else QApplication.style()
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
-        doc = self._doc(opt, index)
-        painter.save()
-        painter.translate(opt.rect.left() + 2, opt.rect.top() + max(0, (opt.rect.height() - doc.size().height()) / 2))
-        ctx = QAbstractTextDocumentLayout.PaintContext()
-        if opt.state & QStyle.StateFlag.State_Selected:
-            ctx.palette.setColor(QPalette.ColorRole.Text, opt.palette.color(QPalette.ColorRole.HighlightedText))
-        else:
-            ctx.palette.setColor(QPalette.ColorRole.Text, QColor(tokens()['text']))
-        doc.documentLayout().draw(painter, ctx)
-        painter.restore()
-
-    def sizeHint(self, option, index):
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        doc = self._doc(opt, index)
-        return QSize(int(doc.idealWidth()) + 12, max(28, int(doc.size().height()) + 6))
 
 
 def _repolish(button):

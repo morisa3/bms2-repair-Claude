@@ -8,10 +8,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.pier import (
-    DOUBLE_ROW_TYPES, PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_TYPES, PIER_WALL,
-    ANTI_FALL_KEYS, default_lower_cap_short_m, default_pier_spec, normalize_pier_type, resolve_pier_spec,
+    DOUBLE_ROW_TYPES, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_TYPES, PIER_WALL, ANTI_FALL_KEYS, default_lower_cap_short_m,
+    default_pier_spec, normalize_pier_type, resolve_pier_spec,
 )
-from ..core.section import SectionModel, fmt_num, to_float
+from ..core.section import SectionModel
+from ..core.girder_specs import fmt_num
+from ..core.widened_spec import to_float
 from .anti_fall_form import AntiFallForm
 from .wheel_guard import WheelSafeCombo, install_wheel_guard
 

@@ -4,6 +4,7 @@ import json
 import pytest
 
 from bridgerepair.core import dxf_status, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.layout_owner import clean_foreign, find_foreign, owner_key
 
 A, B, C = owner_key('北港', '過港橋'), owner_key('斗六', '馬光二號橋-鄉'), owner_key('斗六', '三和橋-631')
@@ -13,7 +14,7 @@ NOTE = '說明:\n  1.依實作數量結算。\n  2.本橋維修構件為S2~S4主
 
 
 def _plan(**kw):
-    return sl.build_initial_layout(**CTX, span_count=kw.pop('span_count', 1), scale=100)
+    return layout_catalog.build_initial_layout(**CTX, span_count=kw.pop('span_count', 1), scale=100)
 
 
 def test_owner_is_saved_and_does_not_affect_dxf_status():

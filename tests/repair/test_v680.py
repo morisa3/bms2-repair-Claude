@@ -7,7 +7,7 @@ from .test_v480 import sd  # noqa: F401
 
 from bridgerepair.core import annotations as an
 from bridgerepair.core.annotations import DefectAnnotation, load_annotations, save_annotations
-from bridgerepair.core.cad.callouts import format_group_callout
+from bridgerepair.core.cad.callout_text import format_group_callout
 from bridgerepair.core.qty_table import build_repair_qty_rows
 
 PEEL = {'key': '塗裝剝落', 'name': '塗裝剝落', 'unit': 'm2'}

@@ -6,6 +6,7 @@ import re
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 
 from .test_v480 import BRIDGE
 
@@ -18,7 +19,7 @@ def test_slots():
 
 
 def test_script_uses_first_column_and_keeps_the_number(tmp_path):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20)
     lay.page_count = 2
 
     def run(no, per):

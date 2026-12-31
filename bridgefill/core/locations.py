@@ -58,60 +58,6 @@ def normalize_location(value,component='',context=None):
     return value
 
 
-def history_spans(item):
-    result=spans(item.context)
-    if not result:
-        location=item.fields.get('d_location','') or item.fields.get('remark','').split(' ',1)[0]
-        match=re.match(r'^(?:S0*(\d+)(?:$|[-GD])|(\d+)[GD])',key(location))
-        if match:result.add(int(match[1] or match[2]))
-    return result
-
-
-def basic_location(component,context=None):
-    """僅供空白新缺失的可編輯建議，不改變前期身份比對。"""
-    context=context or {}
-    numbers=[]
-    for label,value in context.items():
-        if label.startswith('_') or '編號' not in label:continue
-        numbers.extend(part.strip() for part in str(value).split('｜') if part.strip())
-    elements=[v for v in numbers if not re.fullmatch(r'S\d+',key(v))]
-    candidates=list(dict.fromkeys(elements or numbers))
-    if not candidates:
-        for label,value in context.items():
-            if '位置' in label and not label.startswith('_'):
-                candidates.extend(part.strip() for part in str(value).split('｜') if
-                    re.fullmatch(r'[APS]\d+(?:[-A-Za-z0-9,~]*)?',part.strip(),re.I) or part.strip() in ('橋頭','橋尾'))
-    if not candidates:return ''
-    longest=max(candidates,key=len)
-    if not all(longest==candidate or (longest.startswith(candidate) and not longest[len(candidate)].isdigit()) for candidate in candidates):return ''
-    value={'橋頭':'A1','橋尾':'A2'}.get(longest,longest)
-    value=re.sub(r'^([APS])0*(\d+)',lambda m:m[1].upper()+str(int(m[2])),value,flags=re.I)
-    span=spans(context)
-    if component=='主梁' and re.fullmatch(r'G\d+',value,re.I) and len(span)==1:
-        value=f'S{next(iter(span))}'+value
-    return normalize_location(value,component,context)
-
-
-def physical_owner(context=None, fields=None):
-    """Exact abutment/pier identity; leading zeroes never imply a prefix match."""
-    context=context or {};fields=fields or {}
-    values=[str(v) for k,v in context.items() if any(w in k for w in ('位置','編號'))]
-    family='P' if any('橋墩' in v for v in values) else 'A' if any('橋台' in v for v in values) else ''
-    if not family:
-        match=re.match(r'^([AP])\d+',key(fields.get('d_location','')))
-        if match:family=match[1]
-    owners=set()
-    for value in values:
-        for part in value.split('｜'):
-            m=re.fullmatch(r'([AP])0*(\d+)(?:N)?',key(part))
-            if m:owners.add(m[1]+str(int(m[2])))
-            elif family and re.fullmatch(r'\d+',part.strip()):owners.add(family+str(int(part)))
-    if len(owners)==1:return next(iter(owners))
-    if owners:return '|'.join(sorted(owners))
-    m=re.match(r'^([AP])0*(\d+)(?!\d)',key(fields.get('d_location','')))
-    return m[1]+str(int(m[2])) if m else ''
-
-
 def short_code(component, context=None):
     """清單用的簡短位置代碼：橋頭＝A1、橋尾＝A2，去掉欄名與重複編號。
     例：引道路堤 A1；伸縮縫「位置：橋台(A)｜編號：001」→ A1；墩柱與帽梁 P2/P02N-1；主梁 S3/G1；

@@ -6,6 +6,7 @@ import json
 import pytest
 
 from bridgerepair.core import cad_export, dxf_status, folders, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad.callouts import callout_offsets, callout_rect_at
 
@@ -20,7 +21,7 @@ def _ann(view, side='', dx=0.0, dy=0.0):
 
 
 def _layout(kind, ref, cs, page=0):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.page_count = 2
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='圖', page=page, x=6, y=22, width=36, height=11, ref=ref, custom_scale=cs)]
     return lay

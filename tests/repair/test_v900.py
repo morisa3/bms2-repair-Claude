@@ -6,6 +6,7 @@ import json
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad.page_check import owner_at
 from bridgerepair.core.component_pick import pier_side_shapes
@@ -18,7 +19,7 @@ SPEC = {'pier_type': '(多)柱式', 'cap_split': True, 'has_anti_fall': True, 'l
 
 
 def _doc(kind, ref=1, anns=(), spec=SPEC, flow='', cs=1.0):
-    lay = sl.build_default_layout(full_width_m=8.6, span_length_m=20)
+    lay = layout_catalog.build_default_layout(full_width_m=8.6, span_length_m=20)
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='圖', x=6, y=10, width=14, height=14, ref=ref, custom_scale=cs)]
     doc, act = cad_export.build_preview_dxf_doc(None, '橋', {**BASE, 'pier_data': json.dumps(spec)}, scale=100, annotations=list(anns), layout_plan=lay,
                                                 flow_direction=flow)
@@ -80,9 +81,9 @@ def test_frame_is_narrow_and_other_scale_draws():
 
 
 def test_catalog():
-    titles = [i.title for i in sl.drawing_catalog(3)]
+    titles = [i.title for i in layout_catalog.drawing_catalog(3)]
     assert {'P1橋墩側視（左側）', 'P1橋墩側視（右側）', 'P2橋墩側視（左側）'} <= set(titles)
-    assert not any('橋墩側視' in i.title for i in sl.drawing_catalog(1))
+    assert not any('橋墩側視' in i.title for i in layout_catalog.drawing_catalog(1))
 
 
 @pytest.fixture
@@ -106,7 +107,7 @@ def diagram():
 
 
 def test_single_girder_detail_is_visible(diagram):
-    from bridgerepair.ui.section_diagram import TAB_SECTION
+    from bridgerepair.ui.diagram_tabs import TAB_SECTION
     w, app = diagram
     w.show_tab(TAB_SECTION)
     for mode, section, detail in ((2, False, True), (0, True, True), (1, True, False)):
@@ -118,7 +119,7 @@ def test_single_girder_detail_is_visible(diagram):
 
 def test_pier_side_page(diagram):
     from bridgerepair.ui.annotation_list import drawing_name
-    from bridgerepair.ui.section_diagram import TAB_PIER, TAB_PLAN
+    from bridgerepair.ui.diagram_tabs import TAB_PIER, TAB_PLAN
     w, app = diagram
     w.show_tab(TAB_PIER)
     w.pier_no_box.setCurrentIndex(1)

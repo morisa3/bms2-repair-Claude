@@ -7,20 +7,23 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..core.annotations import (
-    FLOW_NONE, PIER_FACES, VIEW_PIER, mirror_flow_direction, normalize_flow_direction, side_flow_tag,
-)
+from ..core.annotations import PIER_FACES, VIEW_PIER
+from ..core.flow import mirror_flow_direction, side_flow_tag
 from ..core.pier import (
     max_anti_fall_height, pier_face_info, pier_face_name, pier_label_room,
     PIER_MULTI_COL, PIER_PILE_BENT, PIER_SINGLE_COL, PIER_WALL, PierModel,
 )
-from ..core.cad.views import section_girder_height
-from ..core.section import KIND_PCI, SectionModel, fmt_num
+from ..core.cad.view_section import section_girder_height
+from ..core.section import SectionModel
+from ..core.girder_specs import fmt_num
 from .abutment_canvas import draw_anti_fall_tag, draw_break_line, draw_vbreak_line
-from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform
+from .annotation_overlay import InteractiveAnnotationOverlay
+from .overlay_paint import WorldTransform
 from .pier_side_canvas import draw_pier_side
-from .cross_section_canvas import _CONCRETE_FILL, _BridgeCrossSectionCanvas
+from .section_style import _CONCRETE_FILL
+from .cross_section_canvas import _BridgeCrossSectionCanvas
 from .canvas_common import (
+    FlowDragMixin, draw_color_legend,
     _AF_EDGE,
     _AF_FILL,
     _AF_WARN_FILL,
@@ -41,17 +44,7 @@ from .canvas_common import (
 )
 
 
-def _girder_pci_spec(sec, g: dict) -> dict | None:
-    """主梁為預力 I 梁時回傳其 PCI 尺寸（cm），否則 None。"""
-    if g.get('kind') != KIND_PCI:
-        return None
-    if sec.is_widened:
-        seg = next((sg for sg in sec.segments if sg.index == g.get('segment')), None)
-        return dict(seg.pci_spec) if (seg is not None and seg.pci_spec) else None
-    return dict(sec.pci_spec) if sec.pci_spec else None
-
-
-class PierElevationCanvas(QWidget):
+class PierElevationCanvas(FlowDragMixin, QWidget):
     """橋墩與防落設施立面圖畫布（支援樁排架式／單柱式／多柱式／牆壁式＋梁間與懸臂端防落）。"""
 
     def __init__(self, parent=None):
@@ -60,53 +53,11 @@ class PierElevationCanvas(QWidget):
         self._pier = PierModel()
         self._face: tuple[int, bool, int] | None = None   # (墩號, 背面, 跨數)；None＝不分墩（基本資料預覽）
         self._side = ''                         # 'left'／'right'＝橋墩側視圖（順橋向）
-        self._flow_dir = FLOW_NONE
-        self._flow_rel = [0.0, 0.0]
-        self._flow_rect: QRectF | None = None
-        self._flow_dragging = False
-        self._flow_drag_start = QPointF()
-        self._flow_drag_orig = (0.0, 0.0)
+        self._init_flow()
         self.overlay = InteractiveAnnotationOverlay(self, VIEW_PIER, self)
         self.overlay.callout_gap_px = 80.0   # 右側有防落高／帽梁高尺寸，引線說明再往外避開
         self.setMinimumHeight(340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
-    def set_flow_direction(self, flow_dir: str):
-        prev = self._flow_dir
-        self._flow_dir = normalize_flow_direction(flow_dir)
-        if prev == FLOW_NONE and self._flow_dir != FLOW_NONE:
-            self._flow_rel = [0.0, 0.0]
-        self.update()
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._flow_rect is not None and self._flow_rect.contains(event.position()):
-            self._flow_dragging = True
-            self._flow_drag_start = event.position()
-            self._flow_drag_orig = (self._flow_rel[0], self._flow_rel[1])
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if self._flow_dragging:
-            d = event.position() - self._flow_drag_start
-            rw, rh = max(80.0, float(self.width())), max(80.0, float(self.height()))
-            self._flow_rel = [self._flow_drag_orig[0] + d.x() / rw, self._flow_drag_orig[1] + d.y() / rh]
-            self.update()
-            event.accept()
-            return
-        if self._flow_rect is not None and self._flow_rect.contains(event.position()):
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if self._flow_dragging and event.button() == Qt.MouseButton.LeftButton:
-            self._flow_dragging = False
-            self.unsetCursor()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
 
     def set_face(self, pier_no: int, back: bool, span_count: int, side: str = ''):
         """指定墩號與正／背面（side＝'left'／'right' 改畫側視圖）：背面左右對調，主梁編號加上對應橋跨（P2 正面 2G1…、背面 3G1…）。"""
@@ -242,12 +193,7 @@ class PierElevationCanvas(QWidget):
         total_w_m = max(2.0, max_x - min_x)
 
         deck_h = sec.deck_thickness if sec.deck_thickness > 0 else 0.25
-        girder_h = 0.0 if sec.is_slab_like else (
-            sec.girder_height if sec.girder_height > 0 else 0.85
-        )
-        if sec.is_widened and sec.segments:
-            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
-            girder_h = max(ghs) if ghs else 0.85
+        girder_h = sec.drawn_girder_height(0.85)
         bear_h = pm.bearing_height_m
         cap_h = pm.cap_height_m if pm.has_cap_beam else 0.0
         pier_h, foot_h = pm.drawn_shaft_h, pm.drawn_foot_h      # 水平截斷線：墩身截斷、省略基礎與地面
@@ -632,19 +578,4 @@ class PierElevationCanvas(QWidget):
         ]
         if has_af:
             items.append((_AF_FILL, _AF_EDGE, '防落設施'))
-        p.save()
-        p.setFont(QFont('Microsoft JhengHei', 7.5))
-        fm = QFontMetrics(p.font())
-        rx = rect.right() - 10.0
-        ry = rect.top() + 10.0
-        for fill, edge, txt in reversed(items):
-            tw = fm.horizontalAdvance(txt)
-            rx -= tw
-            p.setPen(_OUTLINE)
-            p.drawText(QPointF(rx, ry + 9.0), txt)
-            rx -= 15.0
-            p.setBrush(fill)
-            p.setPen(QPen(edge, 1.0))
-            p.drawRect(QRectF(rx, ry + 1.0, 11.0, 9.0))
-            rx -= 10.0
-        p.restore()
+        draw_color_legend(p, rect, items)

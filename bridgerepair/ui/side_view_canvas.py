@@ -9,19 +9,19 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from ..core.abutment import AbutmentModel, abutment_side_af_rect, profile_x_extent
-from ..core.annotations import (
-    FLOW_NONE, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT,
-    normalize_flow_direction, rail_inner_code, side_flow_tag,
-)
+from ..core.flow import FLOW_NONE, normalize_flow_direction, side_flow_tag
+from ..core.annotations import rail_inner_code, VIEW_SIDE_LEFT, VIEW_SIDE_RIGHT
 from ..core.diaphragm import DeckPlanModel
 from ..core.pier import (
     PierModel, pier_side_af_spans, pier_side_half, side_view_face,
 )
 from ..core import open_railing
 from ..core.local_detail import inner_railing_lines
-from ..core.section import SectionModel, fmt_num, side_railing_lines
+from ..core.section import SectionModel, side_railing_lines
+from ..core.girder_specs import fmt_num
 from .abutment_canvas import draw_break_line, draw_ground, draw_label_in_block, draw_profile_mapped, profile_span_at, side_profile_mapper
-from .annotation_overlay import InteractiveAnnotationOverlay, WorldTransform, stack_tag
+from .annotation_overlay import InteractiveAnnotationOverlay
+from .overlay_paint import stack_tag, WorldTransform
 from .canvas_common import (
     _AF_EDGE,
     _AF_FILL,
@@ -102,13 +102,7 @@ class SideElevationCanvas(QWidget):
 
     def _girder_h(self) -> float:
         """側視圖主梁高（m）；實心版梁＝0（無主梁）。"""
-        sec = self._sec
-        if sec.is_widened and sec.segments:
-            ghs = [s.girder_height for s in sec.segments if s.girder_height > 0]
-            return max(ghs) if ghs else 0.90
-        if sec.is_slab_like:
-            return 0.0
-        return sec.girder_height if sec.girder_height > 0 else 0.90
+        return self._sec.drawn_girder_height()
 
     def detect_component(self, x: float, y: float, w: float, h: float, girder_code: str = '') -> str:
         """側視圖構件判讀：防落（看得到者）、支承、橋台、橋墩優先，其次主梁；全橋外側另含橋面板端緣與護欄。

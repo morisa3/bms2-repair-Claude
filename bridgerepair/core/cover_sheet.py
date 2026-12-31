@@ -21,7 +21,7 @@ from ezdxf.math import Matrix44
 from PIL import Image
 
 from . import counties, general_sheets as gs, std_drawings, std_numbers, title_frame
-from .cad.callouts import wrap_text_lines
+from .cad.callout_text import wrap_text_lines
 from .cad.constants import FRAME_COL_STEP, FRAME_LAYER, IMAGE_SUBDIR, PHOTO_LAYER, TEXT_STYLE
 from .cad.package import _image_fix_lisp, _write_scr_text
 from .cad.primitives import LIST_KIND, SHEET_KIND, _lisp_str, _rect, _setup_doc, _wc_escape, default_sheet_no, page_title

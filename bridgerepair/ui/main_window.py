@@ -602,6 +602,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         if not self._shown_once:
             self._shown_once = True
             self._apply_site_splitter_sizes()
+            QTimer.singleShot(0, self._restore_main_track)
 
     # ================================================================ 紀錄與狀態
     def log(self, text):
@@ -752,10 +753,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         else:
             QMessageBox.information(self, APP_TITLE, '尚未選擇總表。')
 
-    def pick_links(self):
-        """管理自行拍攝照片的捷徑資料夾（可多個、可標本期／前期）。"""
-        self.own_explorer.edit_roots()
-
     def _on_photo_roots_changed(self, roots, periods):
         self.settings.set_photo_roots(roots, periods)
         try:
@@ -831,13 +828,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
             self.own_explorer.set_roots(roots, periods=self.settings.shortcut_periods)
         if roots:
             self.log(f'照片捷徑資料夾 {len(roots)} 個（掃描到 {len(self.links)} 個捷徑）：' + '；'.join(roots))
-
-    def restore_selection(self):
-        last = self.settings.last_bridge
-        if len(last) == 2:
-            target = next((b for b in self.bridges if b.sheet == last[0] and b.row == last[1]), None)
-            if target:
-                self.select_bridge(target)
 
     # ================================================================ 橋梁切換
     def folder_of(self, bridge: BridgeRow, create=False, county='') -> Path | None:
@@ -938,7 +928,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         finally:
             self._loading_bridge = False
         title = f'{b.sheet} {b.label}' if b else ''
-        self.compare.set_data(self.data, title)
+        self.compare.set_data(self.data, title, later=True)
         self.update_explorer_bridge_context()
         self.overview_panel.section_diagram.cover_composer.refresh_if_shown()
         self._refresh_steps()
@@ -1151,13 +1141,17 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         show_site = vis and bool(self.settings.site_visible)
         self.site.setVisible(show_site)
         if show_site:
-            sizes = self.splitter.sizes()
-            if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
-                total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)
-                self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
+            self._widen_site()
         if toast:
             msg = '🌐 已展開左側 BMS2 網站畫面' if vis else '🌐 已於背景維持 BMS2 連線並隱藏網站畫面（可直接下載資料）'
             theme.show_toast(self, msg, kind='info')
+
+    def _widen_site(self):
+        """網站畫面太窄時恢復預設寬度。"""
+        sizes = self.splitter.sizes()
+        if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
+            total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)
+            self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
 
     def set_work_mode(self, online: bool, *, toast: bool = False):
         on = bool(online)
@@ -1169,10 +1163,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self._apply_top_styles()
         self._sync_browser_toggle_btn()
         if show_site:
-            sizes = self.splitter.sizes()
-            if len(sizes) != 2 or sizes[0] < MIN_SITE_WIDTH:
-                total = sum(sizes) if sum(sizes) > 0 else max(self.width(), 1520)
-                self.splitter.setSizes([DEFAULT_SITE_WIDTH, max(600, total - DEFAULT_SITE_WIDTH)])
+            self._widen_site()
         if toast:
             msg = '🌐 已切換為連網建檔模式' if on else '📐 已切換為離線設計模式（已釋放網站與工具列空間）'
             theme.show_toast(self, msg, kind='info')

@@ -8,6 +8,7 @@ import ezdxf
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation, squash
 
 from .test_v480 import BRIDGE
@@ -20,7 +21,7 @@ def _anns():
 
 
 def _layout(kind, *, scale=100, **kw):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=scale)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=scale)
     size = {sl.BLOCK_SECTION_DETAIL: (12.0, 14.0)}.get(kind, (40.0, 28.0))
     lay.blocks = [sl.LayoutBlock(id='p', kind=kind, label='圖', x=6, y=12, width=size[0], height=size[1], ref=3, **kw)]
     return lay

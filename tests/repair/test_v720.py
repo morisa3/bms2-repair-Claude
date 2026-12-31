@@ -9,6 +9,7 @@ from .test_v480 import BRIDGE, _side
 
 from bridgerepair.core import cad_export, export_check
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad import _state
 from bridgerepair.core.cad.callouts import callout_offsets, callout_rect_at
@@ -28,7 +29,7 @@ ANNS = {
 
 
 def _build(kind, anns, **kw):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.blocks = [sl.LayoutBlock(id='s', kind=kind, label='', x=12, y=14, width=36, height=30 if 'plan' in kind else 12, ref=1, **kw),
                   *(sl.LayoutBlock(id=f'h{i}', kind=k, label='', visible=False, ref=1) for i, k in enumerate(ANNS) if k != kind)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=anns, layout_plan=lay)
@@ -118,7 +119,7 @@ def diagram():
     sd = SectionDiagramWidget()
     c = sd.layout_composer
     sd.set_annotations([replace(a) for a in ANNS[sl.BLOCK_PLAN_LOWER]])
-    plan = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
+    plan = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=1, scale=100)
     for b in plan.blocks:
         b.visible = b.kind == sl.BLOCK_PLAN_LOWER
         if b.visible:

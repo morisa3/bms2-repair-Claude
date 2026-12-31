@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import json
 import math
 import re
 import unicodedata
@@ -18,14 +17,15 @@ from dataclasses import asdict, dataclass, field, replace
 
 from . import open_railing
 from .open_railing import OpenRailing
+from .girder_specs import (
+    build_pci_spec, default_concrete_box_spec, match_h_beam_spec, match_steel_box_spec, parse_pci_dimensions, PCI_TYPES,
+)
+from .widened_spec import (
+    apply_girder_numbering, build_default_widened_spec, is_solid_slab, ORIGIN_CUSTOM, ORIGIN_LEFT, ORIGIN_RIGHT,
+    parse_section_group, parse_widened_spec, segment_girder_labels, to_float,
+)
 
-# 主梁編號起算模式
-ORIGIN_LEFT = 'left'       # 由左而右連續編號（G1, G2, ...）
-ORIGIN_RIGHT = 'right'     # 由右而左連續編號（最右為 G1，往左遞增）
-ORIGIN_CUSTOM = 'custom'   # 各段自訂前綴、起始編號與方向（例：左擴段 擴G1~2、原橋 G1~3）
 
-# 擴建分段尺寸連動鎖定模式
-LOCK_SPACING = 'spacing'   # 鎖定梁間距：修改左／右懸臂或梁間距時，自動更新段寬（擴建分組預設）
 LOCK_WIDTH = 'width'       # 鎖定段寬：修改段寬或左／右懸臂時，自動以剩餘段寬換算梁間距
 
 # 欄杆／護欄型式（9 種工程標準型式，依圖說與現場分類）
@@ -40,11 +40,6 @@ RAILING_BLOCK_CONTINUOUS = '塊狀護欄(連續式)'       # 實心連續式混�
 RAILING_BLOCK_SPACED = '塊狀護欄(間隔式)'           # 梯形截角塊狀護欄（35cm 底／30cm 頂／長 100cm，預設間隔 0.5m 一處）
 DEFAULT_RAILING_SPACING = 0.5                       # 塊狀護欄(間隔式) 預設淨距 (m)
 
-# 舊版三型式別名（向後相容）
-RAILING_BLOCK = RAILING_BLOCK_CONTINUOUS
-RAILING_NEW_JERSEY = RAILING_NJ_A
-RAILING_OPEN = RAILING_OPEN_2PIPE
-
 RAILING_TYPES: tuple[str, ...] = (
     RAILING_NJ_A,
     RAILING_NJ_B,
@@ -57,26 +52,8 @@ RAILING_TYPES: tuple[str, ...] = (
     RAILING_BLOCK_SPACED,
 )
 
-# 表 4 各類型 PCI 型梁標準尺寸表（跨徑為 m；其餘尺寸單位皆為 cm）
-PCI_TYPES: dict[str, dict[str, float]] = {
-    'Type I':   {'span_m': 20, 'GTF': 42,  'GBF': 56, 'GHT': 115, 'TFT': 18, 'BFT': 18, 'GWB': 20,
-                 'H1': 12, 'H2': 0, 'H3': 19, 'F1': 0, 'F2': 18.0, 'GBL': 130, 'GBH': 100},
-    'Type II':  {'span_m': 25, 'GTF': 100, 'GBF': 50, 'GHT': 150, 'TFT': 15, 'BFT': 20, 'GWB': 20,
-                 'H1': 12, 'H2': 0, 'H3': 12, 'F1': 0, 'F2': 15.0, 'GBL': 115, 'GBH': 100},
-    'Type III': {'span_m': 30, 'GTF': 100, 'GBF': 55, 'GHT': 170, 'TFT': 15, 'BFT': 24, 'GWB': 20,
-                 'H1': 15, 'H2': 0, 'H3': 21, 'F1': 0, 'F2': 17.5, 'GBL': 130, 'GBH': 200},
-    'Type IV':  {'span_m': 35, 'GTF': 110, 'GBF': 67, 'GHT': 200, 'TFT': 15, 'BFT': 24, 'GWB': 20,
-                 'H1': 15, 'H2': 0, 'H3': 21, 'F1': 0, 'F2': 23.5, 'GBL': 150, 'GBH': 200},
-    'Type V':   {'span_m': 40, 'GTF': 120, 'GBF': 70, 'GHT': 200, 'TFT': 15, 'BFT': 25, 'GWB': 20,
-                 'H1': 15, 'H2': 0, 'H3': 35, 'F1': 0, 'F2': 25.0, 'GBL': 150, 'GBH': 200},
-    'Type VI':  {'span_m': 45, 'GTF': 130, 'GBF': 70, 'GHT': 220, 'TFT': 18, 'BFT': 33, 'GWB': 20,
-                 'H1': 15, 'H2': 0, 'H3': 25, 'F1': 0, 'F2': 25.0, 'GBL': 165, 'GBH': 200},
-    'Type VII': {'span_m': 45, 'GTF': 140, 'GBF': 70, 'GHT': 220, 'TFT': 20, 'BFT': 35, 'GWB': 20,
-                 'H1': 15, 'H2': 0, 'H3': 25, 'F1': 0, 'F2': 25.0, 'GBL': 165, 'GBH': 200},
-}
 
 PCI_TYPE_ORDER: tuple[str, ...] = tuple(PCI_TYPES.keys())
-PCI_DIM_KEYS: tuple[str, ...] = ('GHT', 'GTF', 'GBF', 'GWB', 'TFT', 'BFT', 'H1', 'H2', 'H3', 'F1', 'F2', 'GBL', 'GBH')
 
 KIND_SOLID_SLAB = 'solid_slab'
 KIND_BOX_CULVERT = 'box_culvert'
@@ -86,167 +63,6 @@ KIND_STEEL_I = 'steel_i'
 KIND_STEEL_BOX = 'steel_box'
 KIND_CONCRETE_BOX = 'concrete_box'
 KIND_OTHER = 'other'
-
-# CNS / 錦德鋼鐵標準 H 型鋼公稱尺寸表（單位 mm：(H, B, t1腹板厚, t2翼緣厚, r圓角)）
-H_BEAM_SPECS: tuple[tuple[int, int, float, float, float], ...] = (
-    (100, 100, 6.0, 8.0, 8.0),
-    (125, 125, 6.5, 9.0, 8.0),
-    (150, 75, 5.0, 7.0, 8.0),
-    (150, 150, 7.0, 10.0, 8.0),
-    (175, 90, 5.0, 8.0, 8.0),
-    (175, 175, 7.5, 11.0, 13.0),
-    (200, 100, 5.5, 8.0, 8.0),
-    (200, 200, 8.0, 12.0, 13.0),
-    (250, 125, 6.0, 9.0, 8.0),
-    (250, 250, 9.0, 14.0, 16.0),
-    (300, 150, 6.5, 9.0, 13.0),
-    (300, 300, 10.0, 15.0, 18.0),
-    (350, 175, 7.0, 11.0, 13.0),
-    (350, 350, 12.0, 19.0, 20.0),
-    (400, 200, 8.0, 13.0, 16.0),
-    (400, 400, 13.0, 21.0, 22.0),
-    (450, 200, 9.0, 14.0, 18.0),
-    (500, 200, 10.0, 16.0, 18.0),
-    (600, 200, 11.0, 17.0, 22.0),
-    (600, 300, 12.0, 20.0, 22.0),
-    (700, 300, 13.0, 24.0, 28.0),
-    (800, 300, 14.0, 26.0, 28.0),
-    (900, 300, 16.0, 28.0, 28.0),
-)
-
-
-def match_h_beam_spec(height_m: float, width_m: float = 0.0, manual_text: str = '') -> dict:
-    """依梁高 (m) 對照 CNS／錦德型鋼公稱尺寸表回傳 H×B×t1×t2×r (mm)；
-    若輸入梁高不在公稱表內，依相鄰公稱尺寸線性內插／比例推算合理值，並支援手動覆寫。
-    """
-    h_mm = max(100.0, round(float(height_m or 0.50) * 1000.0, 1))
-    b_hint = round(float(width_m or 0.0) * 1000.0, 1)
-    exact = [row for row in H_BEAM_SPECS if abs(row[0] - h_mm) <= 5.0]
-    if exact:
-        best = min(exact, key=lambda r: abs(r[1] - b_hint)) if b_hint > 10 else exact[0]
-        spec = {
-            'nominal': True,
-            'H': float(best[0]), 'B': float(best[1]),
-            't1': float(best[2]), 't2': float(best[3]), 'r': float(best[4]),
-            'label': f'H{best[0]}×{best[1]}×{fmt_num(best[2], 1)}×{fmt_num(best[3], 1)}',
-        }
-    else:
-        by_h: list[tuple[int, int, float, float, float]] = []
-        seen_h: set[int] = set()
-        for row in H_BEAM_SPECS:
-            if row[0] not in seen_h:
-                seen_h.add(row[0])
-                by_h.append(row)
-        by_h.sort(key=lambda r: r[0])
-        if h_mm <= by_h[0][0]:
-            r0 = by_h[0]
-            est_b, est_t1, est_t2, est_r = float(r0[1]), float(r0[2]), float(r0[3]), float(r0[4])
-        elif h_mm >= by_h[-1][0]:
-            r_last = by_h[-1]
-            ratio = h_mm / float(r_last[0])
-            est_b = round(min(600.0, max(300.0, r_last[1] * (ratio ** 0.5))) / 10.0) * 10.0
-            est_t1 = round(min(32.0, r_last[2] * (ratio ** 0.7)), 1)
-            est_t2 = round(min(50.0, r_last[3] * (ratio ** 0.7)), 1)
-            est_r = float(r_last[4])
-        else:
-            lo = max((r for r in by_h if r[0] < h_mm), key=lambda r: r[0])
-            hi = min((r for r in by_h if r[0] > h_mm), key=lambda r: r[0])
-            f = (h_mm - lo[0]) / max(1.0, float(hi[0] - lo[0]))
-            est_b = round((lo[1] + (hi[1] - lo[1]) * f) / 5.0) * 5.0
-            est_t1 = round(lo[2] + (hi[2] - lo[2]) * f, 1)
-            est_t2 = round(lo[3] + (hi[3] - lo[3]) * f, 1)
-            est_r = round(lo[4] + (hi[4] - lo[4]) * f, 1)
-        if b_hint > 10:
-            est_b = b_hint
-        spec = {
-            'nominal': False,
-            'H': h_mm, 'B': float(est_b),
-            't1': float(est_t1), 't2': float(est_t2), 'r': float(est_r),
-            'label': f'推估 H{fmt_num(h_mm, 0)}×{fmt_num(est_b, 0)}×{fmt_num(est_t1, 1)}×{fmt_num(est_t2, 1)}',
-        }
-    if manual_text:
-        for k_ in ('H', 'B', 't1', 't2', 'r'):
-            m_ = re.search(rf'\b{k_}\s*[=:]\s*(\d+(?:\.\d+)?)', manual_text, re.I)
-            if m_:
-                spec[k_] = float(m_.group(1))
-        tag = 'H' if spec['nominal'] else '自訂 H'
-        spec['label'] = f"{tag}{fmt_num(spec['H'], 0)}×{fmt_num(spec['B'], 0)}×{fmt_num(spec['t1'], 1)}×{fmt_num(spec['t2'], 1)}"
-    return spec
-
-
-def match_steel_box_spec(height_m: float, width_m: float = 0.0, manual_text: str = '') -> dict:
-    """鋼結構箱型梁尺寸參數（H×B×t，mm）：厚度 t 預設採用同梁高 H 型鋼之 t2（翼緣厚），支援手動覆寫。"""
-    hb = match_h_beam_spec(height_m, width_m)
-    h_mm = max(150.0, round(float(height_m or 0.80) * 1000.0, 1))
-    b_mm = round(float(width_m or 0.0) * 1000.0, 1) if (width_m and width_m > 0.05) else round(max(300.0, min(h_mm, 1200.0)), 1)
-    t_mm = float(hb['t2'])
-    spec = {
-        'nominal': bool(hb['nominal']),
-        'H': h_mm, 'B': b_mm, 't': t_mm, 't1': t_mm, 't2': t_mm,
-        'label': f"BOX {fmt_num(h_mm, 0)}×{fmt_num(b_mm, 0)}×t{fmt_num(t_mm, 1)}",
-    }
-    if manual_text:
-        for k_ in ('H', 'B', 't'):
-            m_ = re.search(rf'\b{k_}\s*[=:]\s*(\d+(?:\.\d+)?)', manual_text, re.I)
-            if m_:
-                spec[k_] = float(m_.group(1))
-        spec['t1'] = spec['t2'] = spec['t']
-        spec['label'] = f"BOX {fmt_num(spec['H'], 0)}×{fmt_num(spec['B'], 0)}×t{fmt_num(spec['t'], 1)}"
-    return spec
-
-
-def default_concrete_box_spec(
-    height_m: float, full_width_m: float, cant_w_m: float = 0.0, deck_t_m: float = 0.25,
-) -> dict:
-    """混凝土箱型梁基本參數推估（對照 p03-1 標準單室梯形腹板箱型梁）。"""
-    h = max(1.0, float(height_m or 2.2))
-    fw = max(4.0, float(full_width_m or 10.0))
-    top_t = max(0.20, float(deck_t_m or 0.25))
-    bot_t = round(max(0.20, min(0.35, h * 0.10)), 2)
-    web_t = round(max(0.30, min(0.50, h * 0.16)), 2)
-    cant_w = float(cant_w_m) if (cant_w_m and cant_w_m > 0.2) else round(max(1.0, min(3.0, fw * 0.22)), 2)
-    web_slope = 0.25  # 1:4 傾斜腹板
-    top_box_w = max(2.0, fw - 2.0 * cant_w)
-    bot_w = max(1.4, round(top_box_w - 2.0 * h * web_slope, 2))
-    return {
-        'H': round(h, 2), 'full_w': round(fw, 2),
-        'top_t': round(top_t, 2), 'bot_t': bot_t, 'web_t': web_t,
-        'cant_w': round(cant_w, 2), 'top_box_w': round(top_box_w, 2),
-        'bot_w': bot_w, 'web_slope': web_slope,
-    }
-
-
-def to_float(value) -> float | None:
-    """文字轉浮點數（去掉單位或空白）；無法解析回傳 None。"""
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    m = re.search(r'-?\d+(?:\.\d+)?', text)
-    if not m:
-        return None
-    try:
-        return float(m.group(0))
-    except ValueError:
-        return None
-
-
-def fmt_num(value: float | None, decimals: int = 2) -> str:
-    """格式化浮點數：去掉小數點後尾端多餘 0（例：1.50 -> '1.5'，20.0 (decimals=0) -> '20'，0.0 -> '0'）。"""
-    if value is None:
-        return ''
-    rounded = round(float(value), decimals)
-    if abs(rounded) < 1e-9:
-        return '0'
-    if decimals <= 0:
-        return str(int(round(rounded)))
-    text = f'{rounded:.{decimals}f}'
-    if '.' in text:
-        text = text.rstrip('0').rstrip('.')
-    return text or '0'
 
 
 def normalize_railing_type(text: str | None) -> str:
@@ -352,12 +168,6 @@ def railing_spec_dict(
     return base
 
 
-def is_solid_slab(girder_type: str) -> bool:
-    """是否為實心板梁（實心板／實心版梁；不含具有多支預鑄主梁的空心／版梁）。"""
-    t = str(girder_type or '').strip()
-    return bool(re.search(r'實心[板版]|solid\s*slab', t, re.I))
-
-
 def is_box_culvert(girder_type: str, bridge_code: str = '') -> bool:
     """判斷是否為箱涵構造（主梁型式／結構型式含「箱涵」或「涵洞」）。"""
     gt = str(girder_type or '').strip()
@@ -452,75 +262,6 @@ def max_span_from_text(distribution: str = '', length=None, spans=None) -> float
             return round(l_val / s_val, 2)
         return l_val
     return None
-
-
-def match_pci_type_by_span(span_m: float | None, *, spacing_cm: float | None = None) -> str:
-    """依橋梁跨徑（m）對應表 4 之 PCI 型式（Type I ~ Type VII）。
-    20m→Type I、25m→Type II、30m→Type III、35m→Type IV、40m→Type V、45m→Type VI（大間距重載可選 Type VII）。
-    """
-    if span_m is None or span_m <= 22.5:
-        return 'Type I'
-    if span_m <= 27.5:
-        return 'Type II'
-    if span_m <= 32.5:
-        return 'Type III'
-    if span_m <= 37.5:
-        return 'Type IV'
-    if span_m <= 42.5:
-        return 'Type V'
-    if spacing_cm is not None and spacing_cm >= 255:
-        return 'Type VII'
-    return 'Type VI'
-
-
-def build_pci_spec(
-    span_m: float | None,
-    girder_height_m: float | None = None,
-    *,
-    preferred_type: str | None = None,
-    spacing_cm: float | None = None,
-) -> dict[str, float | str]:
-    """依跨徑（或指定型式）建立 PCI 尺寸字典（cm）；若使用者已輸入大梁高度(m)，以輸入高度覆寫 GHT。"""
-    ptype = preferred_type if preferred_type in PCI_TYPES else match_pci_type_by_span(span_m, spacing_cm=spacing_cm)
-    spec: dict[str, float | str] = {'type': ptype}
-    spec.update(PCI_TYPES[ptype])
-    if girder_height_m is not None and girder_height_m > 0:
-        spec['GHT'] = round(float(girder_height_m) * 100.0, 1)
-    if span_m is not None and span_m > 0:
-        spec['bridge_span_m'] = round(float(span_m), 2)
-    return spec
-
-
-def format_pci_dimensions(spec: dict[str, float | str]) -> str:
-    """將 PCI 尺寸字典轉成寫入總表「預力I梁尺寸資料」的清晰字串（單位 cm）。"""
-    ptype = str(spec.get('type') or 'Type I')
-    span = spec.get('span_m')
-    head = f'{ptype}(跨徑{fmt_num(span, 1)}m)' if span else ptype
-    parts = [f'{k}={fmt_num(spec.get(k), 1)}' for k in PCI_DIM_KEYS if spec.get(k) is not None]
-    return f'{head}｜' + ', '.join(parts) + ' (cm)'
-
-
-def parse_pci_dimensions(text: str) -> dict[str, float | str] | None:
-    """從「預力I梁尺寸資料」文字還原 PCI 尺寸字典；無法解析回傳 None。"""
-    raw = str(text or '').strip()
-    if not raw:
-        return None
-    spec: dict[str, float | str] = {}
-    m_type = re.search(r'Type\s*(VII|VI|IV|V|III|II|I)\b', raw, re.I)
-    if m_type:
-        norm_roman = m_type.group(1).upper()
-        ptype = f'Type {norm_roman}'
-        if ptype in PCI_TYPES:
-            spec['type'] = ptype
-            spec.update(PCI_TYPES[ptype])
-    for key in PCI_DIM_KEYS:
-        m = re.search(rf'\b{key}\s*[=:]\s*(\d+(?:\.\d+)?)', raw, re.I)
-        if m:
-            spec[key] = float(m.group(1))
-    if not any(k in spec for k in ('GTF', 'GBF', 'GHT')):
-        return None
-    spec.setdefault('type', 'Type I')
-    return spec
 
 
 def auto_distribute_widths(
@@ -642,233 +383,6 @@ def width_from_spacing(
     if seg_w is None:
         return None
     return seg_w, inner_w
-
-
-def parse_section_group(text: str) -> list[int]:
-    """解析「斷面分組」字串（例：'2+3'、'3+2'、'0+3'、'1+3+1'、'2＋3'），回傳各段主梁數。
-    少於 2 段或格式不符時回傳空串列（代表單一斷面）。
-    """
-    raw = str(text or '').strip().replace('＋', '+').replace(' ', '')
-    if '+' not in raw:
-        return []
-    parts = [p for p in raw.split('+') if p != '']
-    if len(parts) < 2:
-        return []
-    counts: list[int] = []
-    for p in parts:
-        if not p.isdigit():
-            return []
-        counts.append(int(p))
-    return counts
-
-
-def auto_distribute_segment_widths(
-    full_width: float,
-    counts: list[int],
-    joints: list[float] | None = None,
-) -> list[float]:
-    """依全寬、各段主梁數與接縫寬度自動分配各段寬度，保證總和精準等於全寬。"""
-    n_seg = len(counts)
-    if n_seg == 0:
-        return []
-    j_sum = sum(max(0.0, float(j)) for j in (joints or [])[: max(0, n_seg - 1)])
-    avail = max(0.0, full_width - j_sum)
-    if avail <= 0:
-        return [0.0] * n_seg
-    weights = [max(1.5, float(c)) for c in counts]
-    w_sum = sum(weights)
-    widths: list[float] = []
-    used = 0.0
-    for idx, wt in enumerate(weights):
-        if idx == n_seg - 1:
-            widths.append(round(max(0.0, avail - used), 3))
-        else:
-            val = round(avail * wt / w_sum, 3)
-            widths.append(val)
-            used += val
-    return widths
-
-
-def auto_distribute_asymmetric_widths(
-    seg_width: float,
-    girder_count: int,
-    girder_width: float,
-    *,
-    is_left_outer: bool = True,
-    is_right_outer: bool = True,
-) -> tuple[float, float, float] | None:
-    """依段寬、主梁數與大梁寬自動建議 (左懸臂, 右懸臂, 梁與梁間板寬)。
-    靠接縫側（非外側）優先配較小內懸臂（約 0.15m 或依比例縮小），靠護欄外側配典型懸臂寬。
-    """
-    if seg_width <= 0 or girder_count <= 0 or girder_width <= 0:
-        return None
-    rem = seg_width - girder_count * girder_width
-    if rem < -1e-6:
-        return None
-    rem = max(0.0, rem)
-    bays = max(0, girder_count - 1)
-    if bays == 0:
-        if is_left_outer and not is_right_outer:
-            rc = round(min(0.15, rem * 0.2), 3)
-            return round(rem - rc, 3), rc, 0.0
-        if is_right_outer and not is_left_outer:
-            lc = round(min(0.15, rem * 0.2), 3)
-            return lc, round(rem - lc, 3), 0.0
-        half = round(rem / 2.0, 3)
-        return half, round(rem - half, 3), 0.0
-    # 內側接縫邊懸臂比例較小（0.15），外側護欄邊比例較大（0.45）
-    wl = 0.45 if is_left_outer else 0.12
-    wr = 0.45 if is_right_outer else 0.12
-    raw_s = rem / (bays + wl + wr)
-    s = round(raw_s, 3)
-    if bays * s > rem:
-        s = math.floor(raw_s * 1000.0 + 1e-9) / 1000.0
-    cant_rem = max(0.0, rem - bays * s)
-    if wl + wr > 0:
-        lc = round(cant_rem * wl / (wl + wr), 3)
-        rc = round(max(0.0, cant_rem - lc), 3)
-    else:
-        lc = rc = 0.0
-    return lc, rc, s
-
-
-def segment_girder_labels(count: int, prefix: str = 'G', start: int = 1, direction: str = 'left') -> list[str]:
-    """產生單段由左至右的每支主梁標註名稱（direction='right' 時由右往左遞增）。"""
-    if count <= 0:
-        return []
-    pfx = str(prefix or 'G').strip() or 'G'
-    st = max(1, int(start or 1))
-    nums = list(range(st, st + count))
-    if direction == 'right':
-        nums.reverse()
-    return [f'{pfx}{n}' for n in nums]
-
-
-def apply_girder_numbering(spec: dict, origin: str | None = None) -> dict:
-    """依起算模式（left / right / custom）更新各段的主梁前綴、起號與方向。"""
-    out = dict(spec or {})
-    segs = [dict(s) for s in (out.get('segments') or [])]
-    mode = origin or str(out.get('girder_origin') or ORIGIN_LEFT)
-    if mode not in (ORIGIN_LEFT, ORIGIN_RIGHT, ORIGIN_CUSTOM):
-        mode = ORIGIN_LEFT
-    out['girder_origin'] = mode
-    if mode == ORIGIN_LEFT:
-        cursor = 1
-        for s in segs:
-            cnt = int(round(to_float(s.get('girder_count')) or 0))
-            s['label_prefix'] = 'G'
-            s['label_start'] = cursor
-            s['label_direction'] = 'left'
-            cursor += max(0, cnt)
-    elif mode == ORIGIN_RIGHT:
-        cursor = 1
-        for s in reversed(segs):
-            cnt = int(round(to_float(s.get('girder_count')) or 0))
-            s['label_prefix'] = 'G'
-            s['label_start'] = cursor
-            s['label_direction'] = 'right'
-            cursor += max(0, cnt)
-    else:
-        # custom：補齊預設值但不覆寫使用者自訂
-        cursor = 1
-        for s in segs:
-            cnt = int(round(to_float(s.get('girder_count')) or 0))
-            if not str(s.get('label_prefix') or '').strip():
-                s['label_prefix'] = 'G'
-            if not s.get('label_start'):
-                s['label_start'] = cursor
-            if s.get('label_direction') not in ('left', 'right'):
-                s['label_direction'] = 'left'
-            cursor += max(0, cnt)
-    out['segments'] = segs
-    return out
-
-
-def build_default_widened_spec(
-    counts: list[int],
-    full_width: float,
-    base_values: dict | None = None,
-    *,
-    joint_width: float = 0.05,
-    origin: str = ORIGIN_LEFT,
-) -> dict:
-    """依分組數量（如 [2, 3]、[0, 3]、[1, 3, 1]）建立預設分段擴建規格字典。"""
-    base = dict(base_values or {})
-    n_seg = len(counts)
-    joints = [round(max(0.0, float(joint_width)), 3) for _ in range(max(0, n_seg - 1))]
-    widths = auto_distribute_segment_widths(full_width, counts, joints)
-    base_gt = str(base.get('girder_type') or '').strip()
-    base_gm = str(base.get('girder_material') or '').strip()
-    base_deck = str(base.get('deck') or '').strip()
-    base_gh = str(base.get('girder_height') or '').strip()
-    base_gw = str(base.get('girder_width') or '').strip()
-    base_ht = str(base.get('t_haunch_height') or '').strip()
-    base_pci = str(base.get('pci_dimensions') or '').strip()
-
-    segs: list[dict] = []
-    for idx, cnt in enumerate(counts):
-        w = widths[idx] if idx < len(widths) else 0.0
-        is_solid = cnt == 0
-        gt = '實心板梁' if is_solid else (base_gt if not is_solid_slab(base_gt) else 'T型梁')
-        gm = base_gm or ('鋼筋混凝土' if is_solid else '')
-        seg_dict = {
-            'label': f'段{idx + 1}',
-            'width': fmt_num(w, 3) if w > 0 else '',
-            'girder_type': gt,
-            'girder_material': gm,
-            'deck': base_deck,
-            'girder_count': str(cnt),
-            'girder_height': '0' if is_solid else base_gh,
-            'girder_width': '' if is_solid else base_gw,
-            'left_cantilever': '',
-            'right_cantilever': '',
-            'inner_slab_width': '',
-            'girder_spacing': '',
-            't_haunch_height': '' if is_solid else base_ht,
-            'pci_dimensions': '' if is_solid else base_pci,
-            'label_prefix': 'G',
-            'label_start': 1,
-            'label_direction': 'left',
-        }
-        # 若已知段寬與大梁寬度，預先試算一組合法的左右懸臂與梁間板寬，讓使用者打開立刻看到正確圖形
-        gw_f = to_float(seg_dict['girder_width']) or 0.0
-        if not is_solid and w > 0 and cnt > 0 and gw_f > 0:
-            dist = auto_distribute_asymmetric_widths(
-                w, cnt, gw_f,
-                is_left_outer=(idx == 0),
-                is_right_outer=(idx == n_seg - 1),
-            )
-            if dist is not None:
-                lc, rc, iw = dist
-                seg_dict['left_cantilever'] = fmt_num(lc, 3)
-                seg_dict['right_cantilever'] = fmt_num(rc, 3)
-                seg_dict['inner_slab_width'] = fmt_num(iw, 3)
-                seg_dict['girder_spacing'] = fmt_num(gw_f + iw, 3) if cnt > 1 else '0'
-        segs.append(seg_dict)
-
-    spec = {'girder_origin': origin, 'lock_mode': LOCK_SPACING, 'joints': joints, 'segments': segs}
-    return apply_girder_numbering(spec, origin)
-
-
-def format_widened_spec(spec: dict | None) -> str:
-    """分段擴建規格 → 精簡 JSON 字串（存入 Excel「擴建斷面資料」欄）。"""
-    if not spec or not spec.get('segments'):
-        return ''
-    return json.dumps(spec, ensure_ascii=False, separators=(',', ':'))
-
-
-def parse_widened_spec(text: str) -> dict | None:
-    """解析 Excel「擴建斷面資料」欄的 JSON 字串。"""
-    raw = str(text or '').strip()
-    if not raw or not raw.startswith('{'):
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get('segments'), list) or len(data['segments']) < 2:
-        return None
-    return data
 
 
 # 實心板梁不需顯示／輸出的大梁細部欄位（保留橋面板厚 deck）
@@ -1051,6 +565,14 @@ class SectionModel:
     def is_slab_like(self) -> bool:
         """沒有主梁的單一斷面（實心板梁／箱涵）：主梁高一律為 0。"""
         return self.kind in (KIND_SOLID_SLAB, KIND_BOX_CULVERT) and not self.is_widened
+
+    def drawn_girder_height(self, default: float = 0.90) -> float:
+        """畫圖用的主梁高：沒有主梁＝0；擴建斷面取最大；未填用 default。"""
+        if self.is_slab_like:
+            return 0.0
+        if self.is_widened and self.segments:
+            return max((s.girder_height for s in self.segments if s.girder_height > 0), default=default)
+        return self.girder_height if self.girder_height > 0 else default
 
     @property
     def max_girder_height(self) -> float:
@@ -1269,17 +791,15 @@ def layout_girder_height(m: SectionModel) -> float:
     return float(m.girder_height or 1.0)
 
 
-def culvert_cell_polygon(geo: dict, index: int) -> list[tuple[float, float]]:
-    """第 index 孔（0 起算）內緣八角形（含上下截角），Y 向上、原點為底板底左緣。"""
-    x_l = geo['headwall'] + index * (geo['cell_width'] + geo['midwall'])
-    x_r = x_l + geo['cell_width']
-    y_b = geo['bottom_slab']
-    y_t = y_b + geo['clear_height']
-    ctw, cth, cbw, cbh = (geo[f'haunch_{k}'] for k in ('top_w', 'top_h', 'bottom_w', 'bottom_h'))
-    pts = [(x_l + ctw, y_t), (x_r - ctw, y_t), (x_r, y_t - cth), (x_r, y_b + cbh),
-           (x_r - cbw, y_b), (x_l + cbw, y_b), (x_l, y_b + cbh), (x_l, y_t - cth)]
-    # 無斜板或斜板占滿半孔時相鄰頂點重合，去除重複點
-    return [p for i, p in enumerate(pts) if max(abs(p[0] - pts[i - 1][0]), abs(p[1] - pts[i - 1][1])) > 1e-6]
+def _resolve_pci(pci_spec: dict | None, span_m: float, g_h: float, g_w: float) -> tuple[dict | None, float]:
+    """PCI 梁規格：未填時依跨徑與梁高帶入標準斷面；已填梁高時以梁高為準。回傳 (規格, 梁寬)。"""
+    if pci_spec is None and g_h > 0:
+        pci_spec = build_pci_spec(span_m, g_h)
+    elif pci_spec is not None and g_h > 0:
+        pci_spec['GHT'] = round(g_h * 100.0, 1)
+    if pci_spec is not None and g_w <= 0:
+        g_w = round(float(pci_spec.get('GTF', 0)) / 100.0, 3)
+    return pci_spec, g_w
 
 
 def _compute_segment_model(
@@ -1317,12 +837,7 @@ def _compute_segment_model(
 
     pci_spec = parse_pci_dimensions(pci_txt)
     if kind == KIND_PCI:
-        if pci_spec is None and g_h > 0:
-            pci_spec = build_pci_spec(span_m, g_h)
-        elif pci_spec is not None and g_h > 0:
-            pci_spec['GHT'] = round(g_h * 100.0, 1)
-        if pci_spec is not None and g_w <= 0:
-            g_w = round(float(pci_spec.get('GTF', 0)) / 100.0, 3)
+        pci_spec, g_w = _resolve_pci(pci_spec, span_m, g_h, g_w)
 
     if spacing > 0 and inner_w <= 0 and g_w > 0:
         inner_w = max(0.0, round(spacing - g_w, 3))
@@ -1577,12 +1092,7 @@ def _compute_single_section_model(values: dict, common: dict, g_cnt: int) -> Sec
     steel_spec = None
     box_spec = None
     if kind == KIND_PCI:
-        if pci_spec is None and g_h > 0:
-            pci_spec = build_pci_spec(span_m, g_h)
-        elif pci_spec is not None and g_h > 0:
-            pci_spec['GHT'] = round(g_h * 100.0, 1)
-        if pci_spec is not None and g_w <= 0:
-            g_w = round(float(pci_spec.get('GTF', 0)) / 100.0, 3)
+        pci_spec, g_w = _resolve_pci(pci_spec, span_m, g_h, g_w)
     elif kind == KIND_STEEL_I:
         steel_spec = match_h_beam_spec(g_h or 0.50, g_w, manual_text=pci_raw)
         if g_w <= 0:
@@ -1690,89 +1200,3 @@ def _single_section_layout(cant_w, full_w, g_cnt, g_h, g_w, inner_w, kind, origi
             if ght > 0 and ght <= flanges_sum:
                 warnings.append(f'PCI 大梁高度 GHT ({ght:.0f} cm) 小於上下翼板與斜坡總高 ({flanges_sum:.0f} cm)')
     return allocated, centers_x, exceeds, g_labels, warnings, width_diff
-
-
-def pci_outline_points(cx: float, deck_bot_y: float, spec: dict, g_h: float) -> list[tuple[float, float]]:
-    """PCI 預力 I 梁 12 點多邊形（公尺座標，Y 軸向上）。"""
-    gtf = float(spec.get('GTF', 100)) / 100.0
-    gbf = float(spec.get('GBF', 55)) / 100.0
-    ght = g_h if g_h > 0.2 else float(spec.get('GHT', 170)) / 100.0
-    tft = float(spec.get('TFT', 15)) / 100.0
-    bft = float(spec.get('BFT', 24)) / 100.0
-    gwb = float(spec.get('GWB', 20)) / 100.0
-    h1 = float(spec.get('H1', 15)) / 100.0
-    h3 = float(spec.get('H3', 21)) / 100.0
-    flange_sum = tft + h1 + h3 + bft
-    if ght < flange_sum + 0.05:
-        ratio = max(0.3, (ght - 0.05) / max(flange_sum, 0.1))
-        tft, h1, h3, bft = tft * ratio, h1 * ratio, h3 * ratio, bft * ratio
-    pts_rel = [
-        (-gtf / 2, 0.0), (gtf / 2, 0.0),
-        (gtf / 2, -tft), (gwb / 2, -(tft + h1)),
-        (gwb / 2, -(ght - bft - h3)), (gbf / 2, -(ght - bft)),
-        (gbf / 2, -ght), (-gbf / 2, -ght),
-        (-gbf / 2, -(ght - bft)), (-gwb / 2, -(ght - bft - h3)),
-        (-gwb / 2, -(tft + h1)), (-gtf / 2, -tft),
-    ]
-    return [(cx + dx, deck_bot_y + dy) for dx, dy in pts_rel]
-
-
-def pci_face_width_m(spec: dict | None) -> float:
-    """預力 I 梁裝設橫隔梁處的梁側面寬（m）＝min(GTF, GBF)：Type I 切齊 GTF，Type II～VII 切齊 GBF；無資料回傳 0。"""
-    try:
-        gtf, gbf = float((spec or {}).get('GTF') or 0), float((spec or {}).get('GBF') or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    vals = [v for v in (gtf, gbf) if v > 0]
-    return round(min(vals) / 100.0, 4) if vals else 0.0
-
-
-def pci_end_edge(spec: dict, g_h: float, depth: float | None = None) -> list[tuple[float, float]]:
-    """預力 I 梁端部（端塊）單側輪廓 [(半寬, 自梁頂往下深度)]（m）；depth＝只取到該深度（隔梁底）。
-
-    端塊腹板加厚至 min(GTF, GBF)（標準圖各 Type 端部斷面）：
-    - Type II～VII（GTF>GBF）：上翼板 TFT 直下，再沿上翼板原斜率收至 GBF，之後直通梁底；
-    - Type I（GTF<GBF）：以 GTF 直下，再沿下翼板原斜率放寬至 GBF，最後為 BFT。
-    """
-    v = {k: float(spec.get(k) or d) / 100.0 for k, d in (
-        ('GTF', 100), ('GBF', 55), ('GHT', 170), ('TFT', 15), ('BFT', 24), ('GWB', 20), ('H1', 15), ('H3', 21))}
-    h = g_h if g_h > 0.2 else v['GHT']
-    top, bot = v['GTF'] / 2.0, v['GBF'] / 2.0
-    web = v['GWB'] / 2.0
-    if top >= bot:
-        taper = v['H1'] * (top - bot) / max(top - web, 1e-6)
-        pts = [(top, 0.0), (top, min(v['TFT'], h)), (bot, min(v['TFT'] + taper, h)), (bot, h)]
-    else:
-        taper = v['H3'] * (bot - top) / max(bot - web, 1e-6)
-        y2 = max(0.0, h - v['BFT'])
-        pts = [(top, 0.0), (top, max(0.0, y2 - taper)), (bot, y2), (bot, h)]
-    if depth is None or depth >= h:
-        return pts
-    out = [pts[0]]
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
-        if y1 <= depth + 1e-9:
-            out.append((x1, y1))
-            continue
-        t = (depth - y0) / max(y1 - y0, 1e-9)
-        if t > 0:
-            out.append((x0 + (x1 - x0) * t, depth))
-        break
-    return out
-
-
-def pci_end_outline_points(cx: float, deck_bot_y: float, spec: dict, g_h: float) -> list[tuple[float, float]]:
-    """預力 I 梁端部斷面多邊形（公尺座標，Y 軸向上）；橋台、橋墩處的梁端與隔梁處皆用此斷面。"""
-    edge = pci_end_edge(spec, g_h)
-    return [(cx + x, deck_bot_y - y) for x, y in edge] + [(cx - x, deck_bot_y - y) for x, y in reversed(edge)]
-
-
-def girder_pci_spec(sec: 'SectionModel', g: dict) -> dict | None:
-    """該支主梁的預力 I 梁規格；非預力 I 梁回傳 None。"""
-    if str(g.get('kind') or sec.kind) != KIND_PCI:
-        return None
-    if sec.is_widened and sec.segments:
-        seg = next((sg for sg in sec.segments if sg.index == g.get('segment')), None)
-        spec = seg.pci_spec if seg is not None else None
-    else:
-        spec = sec.pci_spec
-    return dict(spec) if spec else None

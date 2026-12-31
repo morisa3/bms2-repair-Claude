@@ -8,9 +8,10 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 from ..core.pier import (
     PIER_FOOT_PAD_M, PIER_PILE_BENT, PierModel, max_anti_fall_height, pier_face_name, pier_side_half, pier_side_info, pier_side_over, side_anti_fall,
 )
-from ..core.section import SectionModel, fmt_num
+from ..core.section import SectionModel
+from ..core.girder_specs import fmt_num
 from .abutment_canvas import draw_break_line, draw_ground
-from .annotation_overlay import WorldTransform
+from .overlay_paint import WorldTransform
 from .canvas_common import (
     _AF_EDGE, _AF_FILL,
     _BEARING_FILL, _BG, _BORDER, _CAP_FILL, _DIM, _FOOTING_FILL, _OUTLINE, _SHAFT_FILL, _UPPER_GHOST_EDGE,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from bridgerepair.core import cad_export, sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 from bridgerepair.core.cad.page_check import bbox_of, collect_pages
 
@@ -13,9 +14,9 @@ CTX = dict(full_width_m=9, span_length_m=20, span_count=3, girder_height_m=1.2, 
 
 
 def _place(kind, ref=1, ctx=None, anns=(), **plan_kw):
-    item = next(i for i in sl.drawing_catalog(3, [], []) if i.kind == kind and i.ref == ref)
+    item = next(i for i in layout_catalog.drawing_catalog(3, [], []) if i.kind == kind and i.ref == ref)
     lay = sl.SheetLayoutPlan(**plan_kw)
-    b = sl.place_drawing(lay, item, 0, context={**CTX, **(ctx or {})})
+    b = layout_catalog.place_drawing(lay, item, 0, context={**CTX, **(ctx or {})})
     return lay, b, _above(lay, b, anns)
 
 
@@ -59,7 +60,7 @@ def test_new_abutment_drawing_uses_its_own_clearance():
     QApplication.instance() or QApplication([])
     c = SheetLayoutComposer()
     c._context.update(CTX, pier_height_m=9.0)
-    size = lambda: sl.block_size_for(sl.BLOCK_SECTION_ABUT, k=1.0, **{k: v for k, v in c._place_context().items()        # noqa: E731
+    size = lambda: layout_catalog.block_size_for(sl.BLOCK_SECTION_ABUT, k=1.0, **{k: v for k, v in c._place_context().items()        # noqa: E731
                                                                      if k in (*CTX, 'clearance_m')})[1]
     tall = size()
     c.set_abutment_depth(2.0)
@@ -103,8 +104,8 @@ def test_export_dialog_does_not_open_folder_by_default(monkeypatch):
 def test_flow_text_and_river_name_share_one_height(flow, rotation):
     """v8.50.003：水流方向與河川名稱字高相同。"""
     lay = sl.SheetLayoutPlan()
-    item = next(i for i in sl.drawing_catalog(3, [], []) if i.kind == sl.BLOCK_PLAN_UPPER)
-    sl.place_drawing(lay, item, 0, context=CTX, rotation=rotation)
+    item = next(i for i in layout_catalog.drawing_catalog(3, [], []) if i.kind == sl.BLOCK_PLAN_UPPER)
+    layout_catalog.place_drawing(lay, item, 0, context=CTX, rotation=rotation)
     doc, _act = cad_export.build_preview_dxf_doc(None, '橋', {**BRIDGE, 'crossover': '有才寮大排'}, scale=100, annotations=[], layout_plan=lay,
                                                  flow_direction_upper=flow)
     high = {e.dxf.text: e.dxf.height for e in doc.modelspace().query('TEXT') if e.dxf.text in ('水流方向', '有才寮大排')}

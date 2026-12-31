@@ -6,7 +6,8 @@ import pytest
 from .test_v480 import _bottoms, _dialog, _plan, _side, sd  # noqa: F401
 from .test_v650001 import _both
 
-from bridgerepair.core.annotations import DefectAnnotation, load_annotations, save_annotations, side_ann_tag, side_notes_for_plan
+from bridgerepair.core.annotations import DefectAnnotation, load_annotations, save_annotations, side_ann_tag
+from bridgerepair.core.annotation_wraps import side_notes_for_plan
 from bridgerepair.core.cad_export import format_group_callout
 
 

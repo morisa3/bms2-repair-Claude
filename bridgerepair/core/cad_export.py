@@ -42,7 +42,6 @@ from .cad.constants import (  # noqa: F401
     _CN_NUM,
     _DASH_LTSCALE,
     _DEFECT_PHOTO_KW,
-    _STANDARD_GENERAL_NOTE,
 )
 from .cad.primitives import (  # noqa: F401
     _add_mtext,
@@ -73,28 +72,15 @@ from .cad.primitives import (  # noqa: F401
     frame_slot,
     frame_slot_text,
 )
-from .cad.callouts import (  # noqa: F401
-    CALLOUT_W_M,
-    _ann_key,
-    _draw_annotations_in_view,
-    _draw_callout_groups,
-    format_group_callout,
-    format_rebar_callout_mtext,
-    group_quantity_formula,
+from .cad.callouts import _draw_annotations_in_view, _draw_callout_groups, CALLOUT_W_M  # noqa: F401
+from .cad.callout_text import _ann_key, format_group_callout, format_rebar_callout_mtext, group_quantity_formula  # noqa: F401
+from .cad.view_section import (  # noqa: F401
+    _draw_abutment_section_dxf, _draw_cross_section, _draw_one_girder_dxf, _draw_section_detail, _pci_points_m,
+    detail_section_height, section_detail_cut_x,
 )
-from .cad.views import (  # noqa: F401
-    _draw_abutment_section_dxf,
-    _draw_cross_section,
-    _draw_deck_plan,
-    _draw_deck_plan_upper,
-    _draw_one_girder_dxf,
-    _draw_pier_elevation,
-    _draw_section_detail,
-    _draw_side_elevation,
-    _pci_points_m,
-    detail_section_height,
-    section_detail_cut_x,
-)
+from .cad.view_plan import _draw_deck_plan, _draw_deck_plan_upper  # noqa: F401
+from .cad.view_supports import _draw_pier_elevation  # noqa: F401
+from .cad.view_side import _draw_side_elevation  # noqa: F401
 from .cad.sheet import (  # noqa: F401
     _build_dxf_document,
     _embed_image,
@@ -108,7 +94,6 @@ from .cad.package import (  # noqa: F401
     PageCheck,
     _image_fix_lisp,
     _mtext_box_model,
-    _scr_path,
     _write_scr_text,
     audit_dxf_page_overflows,
     check_pages,

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from .test_v480 import _dialog, _plan, _side, sd  # noqa: F401
 
-from bridgerepair.core.annotations import side_notes_for_plan
+from bridgerepair.core.annotation_wraps import side_notes_for_plan
 from bridgerepair.core.cad_export import format_group_callout
 
 

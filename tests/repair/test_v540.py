@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation
 
 BRIDGE = {'spans': '3', 'length': '60', 'distribution': '3@20', 'full_width': '9', 'width_min': '8', 'girder_type': 'T型梁', 'girder_count': '4',
@@ -31,7 +32,7 @@ ANNS = [_side('a', '3G1'), _side('b', '3G2', x=8.0), _side('c', '3G3', '主梁',
 
 
 def _tags(*groups):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.blocks = [sl.LayoutBlock(id=f'x{g}', kind=sl.BLOCK_SIDE_LEFT, label='t', x=5, y=5 + 12 * i, ref=3, group=g) for i, g in enumerate(groups)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=ANNS, layout_plan=lay)
     texts = [e.dxf.text for e in doc.modelspace().query('TEXT')]
@@ -46,10 +47,10 @@ def test_span_side_view_only_shows_outer_girder():
 
 
 def test_each_girder_gets_its_own_drawing():
-    groups = sl.output_groups_of(ANNS)
+    groups = layout_catalog.output_groups_of(ANNS)
     sides = {(r, g) for k, r, g in groups if k == sl.BLOCK_SIDE_LEFT}
     assert {(3, '3G1'), (3, '3G2'), (3, '3G3')} <= sides and (3, '主梁') not in sides
-    assert sl.group_drawing_title(sl.BLOCK_SIDE_RIGHT, 3, '3G2', 3) == '3G2修復右側視示意圖'
+    assert layout_catalog.group_drawing_title(sl.BLOCK_SIDE_RIGHT, 3, '3G2', 3) == '3G2修復右側視示意圖'
     old = sl.LayoutBlock.from_dict({'kind': 'side_left', 'ref': 3, 'group': '3G2', 'label': '🔁 S33G2修復左側視示意圖'})
     assert old.label == '🔁 3G2修復左側視示意圖'
 

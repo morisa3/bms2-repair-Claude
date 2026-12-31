@@ -16,6 +16,7 @@ from .test_v740 import CTX
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.drawing_marks import drawing_marks, numbers_text
 from bridgerepair.core.export_check import missing_annotations
 
@@ -32,10 +33,10 @@ def _anns():
 
 
 def _setup(anns):
-    plan = sl.build_initial_layout(**CTX)
+    plan = layout_catalog.build_initial_layout(**CTX)
     for b in plan.blocks:
         b.visible = False
-    return plan, sl.drawing_catalog(3, groups=sl.output_groups_of(anns), plan_parts=PARTS)
+    return plan, layout_catalog.drawing_catalog(3, groups=layout_catalog.output_groups_of(anns), plan_parts=PARTS)
 
 
 def _item(cat, kind, ref=0, group=''):
@@ -68,7 +69,7 @@ def test_marks_agree_with_exported_drawing(chosen):
     anns = _anns()
     plan, cat = _setup(anns)
     for i, c in enumerate(chosen):
-        sl.place_drawing(plan, _item(cat, *c), i, context=CTX)
+        layout_catalog.place_drawing(plan, _item(cat, *c), i, context=CTX)
     m = drawing_marks(cat, plan, anns, span_count=3, parts=PARTS)
     cad_export.build_preview_dxf_doc(None, '橋', {**BRIDGE, 'spans': '3'}, annotations=anns, layout_plan=plan)
     assert {a.id for v in m.values() for a in v.missing} == {a.id for a, _why in missing_annotations(anns)}
@@ -78,8 +79,8 @@ def test_hidden_block_reserves_callout_width():
     anns = _anns()
     plan, cat = _setup(anns)
     it = _item(cat, sl.BLOCK_PLAN_LOWER, 1)
-    w0 = sl.find_block(plan, it.kind, it.ref).width
-    b = sl.place_drawing(plan, it, 0, context={**CTX, 'callout_kinds': sl.callout_block_kinds(anns)})
+    w0 = layout_catalog.find_block(plan, it.kind, it.ref).width
+    b = layout_catalog.place_drawing(plan, it, 0, context={**CTX, 'callout_kinds': sl.callout_block_kinds(anns)})
     assert b.width == pytest.approx(w0 + sl.CALLOUT_RESERVE_W_M, abs=0.02)
 
 
@@ -97,7 +98,7 @@ def test_list_and_place_missing():
     plan, _cat = _setup(anns)
     c = SheetLayoutComposer()
     c.set_bridge_context(bridge_name='橋', photos=[], saved_plan=plan, **{k: v for k, v in CTX.items()})
-    c._plan_parts, c._out_groups = list(PARTS), sl.output_groups_of(anns)
+    c._plan_parts, c._out_groups = list(PARTS), layout_catalog.output_groups_of(anns)
     c.set_cad_preview_source(data=None, excel_values={**BRIDGE, 'spans': '3'}, annotations=anns)
 
     def rows():

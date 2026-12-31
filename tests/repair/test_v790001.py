@@ -13,8 +13,9 @@ from .test_v480 import BRIDGE, _plan
 
 from bridgerepair.core import cad_export
 from bridgerepair.core import sheet_layout as sl
+from bridgerepair.core import layout_catalog
 from bridgerepair.core.annotations import DefectAnnotation, trim_location
-from bridgerepair.core.cad.callouts import format_group_callout, format_rebar_callout_mtext
+from bridgerepair.core.cad.callout_text import format_group_callout, format_rebar_callout_mtext
 from bridgerepair.ui.annotation_note_dialog import AnnotationNoteDialog
 
 
@@ -36,7 +37,7 @@ def _dlg(anns):
 
 
 def _exported(anns):
-    lay = sl.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
+    lay = layout_catalog.build_default_layout(full_width_m=9, span_length_m=20, span_count=3, scale=100)
     lay.blocks = [sl.LayoutBlock(id='p', kind=sl.BLOCK_PLAN_LOWER, label='', x=5, y=12, width=25.6, height=25.8, ref=3)]
     doc, _ = cad_export.build_preview_dxf_doc(None, '橋', BRIDGE, scale=100, annotations=anns, layout_plan=lay)
     return next(e.plain_text() for e in doc.modelspace().query('MTEXT') if e.plain_text().startswith('No.1'))

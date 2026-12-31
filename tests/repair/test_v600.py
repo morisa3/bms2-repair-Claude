@@ -81,7 +81,7 @@ def test_existing_name_is_unchanged_until_edited(folder):
 
 
 def test_batch_dialog_and_rename(folder):
-    from bridgerepair.ui.photo_viewer import batch_rename_photo_files
+    from bridgerepair.ui.photo_files import batch_rename_photo_files
     d = _dialog(folder, 'DSCN0001', 'DSCN0002')
     d.tag_btns['構件', '橋面板'].click()
     d.tag_btns['劣化', '鋼筋外露'].click()

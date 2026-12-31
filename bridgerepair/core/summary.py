@@ -23,8 +23,11 @@ from bridgefill.site.pages import RepairRecord, cad_summary, with_bridge_labels
 from .diaphragm import compute_deck_plan_model
 from .abutment import compute_abutment_model, plan_support_kwargs
 from .pier import compute_pier_model, parse_clearance_m
-from .section import (RAILING_BLOCK_SPACED, RAILING_OPEN_OLD, compute_section_model, hidden_section_fields, is_box_culvert, is_solid_slab,
-                      parse_span_distribution, railing_spec_dict)
+from .section import (
+    compute_section_model, hidden_section_fields, is_box_culvert, parse_span_distribution, RAILING_BLOCK_SPACED,
+    RAILING_OPEN_OLD, railing_spec_dict,
+)
+from .widened_spec import is_solid_slab
 from .wording import (NEW_BRIDGE_TEXT, NO_NEW_DEFECT_TEXT, defect_lines, entry_of, height_placeholder,
                       heights_value, member_lines, railing_height, reappeared, repair_text, repaired_mark, repaired_note,
                       roc_year, uninspected_lines, with_uninspected)

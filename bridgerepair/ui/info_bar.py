@@ -107,9 +107,6 @@ class InfoBar(QFrame):
         for w in widgets:
             self._lay.addWidget(uniform(w), stretch)
 
-    def insert_first(self, widget: QWidget):
-        self._lay.insertWidget(0, uniform(widget))
-
 
 def uniform(w: QWidget) -> QWidget:
     """把選項元件調成同一高度與外框（數值框原本沒有套用全域外框樣式）。"""

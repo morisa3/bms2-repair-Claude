@@ -17,9 +17,10 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .section import (
-    KIND_PCI, KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel, fmt_num, pci_face_width_m, to_float,
-)
+from .section import KIND_PCI, KIND_SOLID_SLAB, KIND_T_GIRDER, SectionModel
+from .girder_specs import fmt_num
+from .section_outline import pci_face_width_m
+from .widened_spec import to_float
 
 MIN_DIAPHRAGM_ROWS = 1
 MAX_DIAPHRAGM_ROWS = 15
@@ -363,6 +364,20 @@ def _extract_plan_girders(sec: SectionModel, span_index: int, *, pci_flange: str
     return out
 
 
+def _inner_bay(idx: int, g_l, g_r) -> BayDescriptor:
+    """兩支主梁之間的格位。"""
+    return BayDescriptor(
+        bay_id=str(idx),
+        label=f'{g_l.raw_label}–{g_r.raw_label}',
+        x0=g_l.x_right,
+        x1=max(g_l.x_right, g_r.x_left),
+        is_cantilever=False,
+        is_joint_gap=False,
+        bay_index=idx,
+        segment_kind=g_l.kind,
+    )
+
+
 def bay_descriptors_from_section(
     sec: SectionModel,
     span_index: int = 1,
@@ -426,16 +441,7 @@ def bay_descriptors_from_section(
             for i in range(len(sg) - 1):
                 g_l, g_r = sg[i], sg[i + 1]
                 bay_idx += 1
-                bays.append(BayDescriptor(
-                    bay_id=str(bay_idx),
-                    label=f'{g_l.raw_label}–{g_r.raw_label}',
-                    x0=g_l.x_right,
-                    x1=max(g_l.x_right, g_r.x_left),
-                    is_cantilever=False,
-                    is_joint_gap=False,
-                    bay_index=bay_idx,
-                    segment_kind=g_l.kind,
-                ))
+                bays.append(_inner_bay(bay_idx, g_l, g_r))
 
             # 本段右懸臂（末段為全橋右懸臂 'R'；其餘段為分離縫左側獨立懸臂 's{seg}R'）
             if seg_r - sg[-1].x_right > 0.02:
@@ -480,16 +486,7 @@ def bay_descriptors_from_section(
         g_l = girders[i]
         g_r = girders[i + 1]
         bay_idx += 1
-        bays.append(BayDescriptor(
-            bay_id=str(bay_idx),
-            label=f'{g_l.raw_label}–{g_r.raw_label}',
-            x0=g_l.x_right,
-            x1=max(g_l.x_right, g_r.x_left),
-            is_cantilever=False,
-            is_joint_gap=False,
-            bay_index=bay_idx,
-            segment_kind=g_l.kind,
-        ))
+        bays.append(_inner_bay(bay_idx, g_l, g_r))
     if full_w - girders[-1].x_right > 0.02:
         bays.append(BayDescriptor(
             bay_id='R',
