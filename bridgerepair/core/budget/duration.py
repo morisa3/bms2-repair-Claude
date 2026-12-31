@@ -139,13 +139,16 @@ def split_boats(project: Project, budgets: list[BridgeBudget]):
 
 def work_of(b: BridgeBudget, vendor: str) -> Work:
     """由工項表帶出面積與施工方式；其他天數（與工項表看不出的護欄長度）用上次填的值。"""
-    w, where, draw = Work(), '', ''
+    w, where, draw, headed = Work(), '', '', False
     for r in b.direct:
         if r.component.strip() or r.no.strip():
-            where, draw = r.component, r.drawing.strip()
-        if r.unit:                                  # 拆項工法的標題列，數量由下方工項計
-            continue
+            where, draw, headed = r.component, r.drawing.strip(), False
         k, q = name_key(r.item), r.qty(b.days) or 0
+        if r.unit:                                  # 拆項工法的標題列：護欄重作直接取長度，其他由下方工項計
+            if r.unit.upper() == 'M' and q and '護欄' in k and re.search('重作|重做|重建|施作|新作|新設|改建', k):
+                w.barrier += q
+                headed = True
+            continue
         if '鋼筋裸露' in k and '修補' in k:
             if only_railing(where):
                 w.railing += q
@@ -153,7 +156,9 @@ def work_of(b: BridgeBudget, vendor: str) -> Work:
                 w.uhpc += q
             else:
                 w.normal += q
-        elif draw == DRAWING and '植筋' in k:     # 紐澤西護欄重作：由植筋孔數反算長度
+        elif headed:                              # 長度已由標題列計入
+            continue
+        elif draw == DRAWING and '植筋' in k:     # 沒有標題列的紐澤西護欄重作：由植筋孔數反算長度
             w.barrier += q / HOLES
         elif draw != DRAWING and '金屬橋欄杆' in k:
             w.barrier += q

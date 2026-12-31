@@ -407,7 +407,7 @@ class BudgetPanel(QWidget):
         self.direct_table.horizontalHeaderItem([c[0] for c in DIRECT_COLS].index('drawing')).setToolTip('填標準圖的原圖號；圖面與匯出的一覽表自動換成圖目錄（A-1）重編後的圖號')
         self._active = self.direct_table
         for title, table, extra in (
-                ('一、維修工項', self.direct_table, (_btn('護欄重作…', self.add_barrier, '紐澤西式護欄 TYPE-A／TYPE-B，依標準圖 ST-1 每公尺數量表展開工項'), _btn('帶入圖面標註', self.bring_annotations, '把本橋圖面上的缺失與數量加到表格最後，契約工項可再修改'),)),
+                ('一、維修工項', self.direct_table, (_btn('工法拆項…', self.add_barrier, '紐澤西護欄重作（標準圖 ST-1）等工法，填長度後依範本展開成契約工項'), _btn('拆項範本…', self.edit_breakdowns, '編輯各工法要列哪些契約工項、每單位數量多少；所有工作表通用'), _btn('帶入圖面標註', self.bring_annotations, '把本橋圖面上的缺失與數量加到表格最後，契約工項可再修改'),)),
                 ('二、假設工程', self.assumed_table, (_btn('補上常用工項', self.apply_common, '依過去編法與施工方式，加入表格還沒有的假設工程'), _btn('存為常用組合', self.save_common, '之後各橋套用時使用目前這張表')))):
             w = QWidget()
             lay = QVBoxLayout(w)
@@ -597,12 +597,25 @@ class BudgetPanel(QWidget):
 
     def add_barrier(self):
         if not self.project.contract.items:
-            QMessageBox.information(self, '護欄重作', '請先匯入契約。')
+            QMessageBox.information(self, '工法拆項', '請先匯入契約。')
             return
         dlg = BarrierDialog(self.project.contract, self._env(), self)
         if dlg.exec():
             self.direct_table.add_rows(dlg.rows)
             self._refill_assumed()
+
+    def edit_breakdowns(self):
+        from .repair_type_dialog import edit_breakdowns
+        edit_breakdowns(self.project.contract, parent=self)
+
+    def refresh_breakdowns(self):
+        """工法拆項範本變動：由圖面帶入且沒改過的橋依新範本更新。"""
+        before, stale = self._snapshot(), set(self._stale)
+        self._bring_all()
+        if self._snapshot() != before or self._stale != stale:
+            self._fill_bridges()
+            self._load_safety()
+            self._show_bridge(self._row)
 
     def _drawn_rows(self, b: BudgetBridge) -> list[model.Row]:
         return model.rows_from_annotations(load_annotations(b.folder), self.project.contract, self._env())

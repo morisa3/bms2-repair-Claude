@@ -1,4 +1,4 @@
-"""缺失樣態與維修工法的獨立設定檔（user_data\\repair_types.json）；匯出、匯入使用相同格式。"""
+"""缺失樣態、維修工法與工法拆項範本的獨立設定檔（user_data\\repair_types.json）；匯出、匯入使用相同格式。"""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 from bridgefill.core.local_files import USER_DATA_DIR
 
 from .annotations import BUILTIN_REPAIR_TYPES, VALID_UNITS
+from .budget import breakdown
 from .folders import atomic_write_json
 
 OPTIONS_FILE = USER_DATA_DIR / 'repair_types.json'
@@ -15,9 +16,11 @@ SCHEMA = 'repair_types/1'
 _TEXT_KEYS = ('deterioration_options', 'method_options')
 
 
-def write_options(path: Path | str, types: list, deteriorations: dict, methods: dict) -> Path:
+def write_options(path: Path | str, types: list, deteriorations: dict, methods: dict, breakdowns: list | None = None) -> Path:
+    """breakdowns＝工法拆項範本；None＝目前使用中的範本。"""
     return atomic_write_json(path, {'schema': SCHEMA, 'repair_types': list(types),
-                                    'deterioration_options': dict(deteriorations), 'method_options': dict(methods)})
+                                    'deterioration_options': dict(deteriorations), 'method_options': dict(methods),
+                                    'breakdowns': breakdown.user_data() if breakdowns is None else breakdown.to_data(breakdowns)})
 
 
 def read_options(path: Path | str) -> tuple[list[dict], dict[str, list[str]], dict[str, list[str]]]:
@@ -36,11 +39,16 @@ def read_options(path: Path | str) -> tuple[list[dict], dict[str, list[str]], di
     return types, {k: v for k, v in dets.items() if v}, {k: v for k, v in meths.items() if v}
 
 
-def save_options(types: list, deteriorations: dict, methods: dict) -> Path:
+def read_breakdowns(path: Path | str) -> list[breakdown.Template]:
+    """檔案內的工法拆項範本；舊版檔案沒有這一段時為空。"""
+    return breakdown.from_data(json.loads(Path(path).read_text(encoding='utf-8-sig')).get('breakdowns'))
+
+
+def save_options(types: list, deteriorations: dict, methods: dict, breakdowns: list | None = None) -> Path:
     """存到獨立設定檔；原檔已損壞時先另存一份，不直接蓋掉。"""
     if OPTIONS_FILE.exists():
         try:
             read_options(OPTIONS_FILE)
         except (OSError, ValueError):
             shutil.copy2(OPTIONS_FILE, OPTIONS_FILE.with_name(f'{OPTIONS_FILE.stem}.損壞{OPTIONS_FILE.suffix}'))
-    return write_options(OPTIONS_FILE, types, deteriorations, methods)
+    return write_options(OPTIONS_FILE, types, deteriorations, methods, breakdowns)

@@ -16,6 +16,8 @@ def _own_repair_types_file(tmp_path_factory, monkeypatch):
     """缺失樣態設定檔改用暫存位置，不讀寫使用者自己的 user_data。"""
     from bridgerepair.core import repair_type_store
     monkeypatch.setattr(repair_type_store, 'OPTIONS_FILE', tmp_path_factory.mktemp('types') / 'repair_types.json')
+    from bridgerepair.core.budget import breakdown
+    monkeypatch.setattr(breakdown, '_USER', [])
     from bridgerepair.core import title_frame                       # 不使用本機 cad\ 內的公司圖框，也不寫入快取
     monkeypatch.setattr(title_frame, 'FRAME_DIR', tmp_path_factory.mktemp('frames') / 'cad')
     monkeypatch.setattr(title_frame, 'CACHE', tmp_path_factory.mktemp('frames') / 'cache')

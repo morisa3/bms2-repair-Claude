@@ -18,6 +18,8 @@ from ..core.annotations import (
     BUILTIN_REPAIR_TYPES, UNIT_BRIDGE, UNIT_EACH, UNIT_LABELS, UNIT_M, UNIT_M2, UNIT_M3, builtin_deteriorations,
     builtin_method_options, deterioration_options, menu_repair_types, method_options, normalize_repair_type, set_user_repair_options,
 )
+from ..core.budget import breakdown
+from .breakdown_dialog import BreakdownDialog
 
 NEW_NAME = '新樣態'
 
@@ -45,10 +47,13 @@ def load_repair_options(settings) -> str:
     if repair_type_store.OPTIONS_FILE.exists():
         try:
             set_user_repair_options(*repair_type_store.read_options(repair_type_store.OPTIONS_FILE))
+            breakdown.set_user(repair_type_store.read_breakdowns(repair_type_store.OPTIONS_FILE))
             return ''
         except (OSError, ValueError) as err:
             set_user_repair_options([], {}, {})
+            breakdown.set_user([])
             return f'缺失樣態設定檔無法讀取，暫時使用內建樣態：{repair_type_store.OPTIONS_FILE}（{err}）'
+    breakdown.set_user([])
     clean = set_user_repair_options(*legacy)
     if any(clean):
         try:
@@ -60,13 +65,40 @@ def load_repair_options(settings) -> str:
     return ''
 
 
-def save_repair_options(types: list, deteriorations: dict, methods: dict) -> None:
-    """存到獨立設定檔並套用，更新畫面上的樣態選單。"""
-    repair_type_store.save_options(types, deteriorations, methods)
+def save_repair_options(types: list, deteriorations: dict, methods: dict, breakdowns: list | None = None) -> None:
+    """存到獨立設定檔並套用，更新畫面上的樣態選單；breakdowns 有給時一併更新工法拆項範本與預算書。"""
+    repair_type_store.save_options(types, deteriorations, methods, breakdowns)
     set_user_repair_options(types, deteriorations, methods)
     for w in QApplication.allWidgets():
         if hasattr(w, 'refresh_repair_types'):
             w.refresh_repair_types()
+    if breakdowns is not None:
+        _use_breakdowns(breakdowns)
+
+
+def _use_breakdowns(items: list) -> None:
+    breakdown.set_user(items)
+    for w in QApplication.allWidgets():
+        if hasattr(w, 'refresh_breakdowns'):
+            w.refresh_breakdowns()
+
+
+def edit_breakdowns(contract=None, name: str = '', parent=None) -> bool:
+    """直接開啟工法拆項範本；按儲存並已套用時回傳 True。樣態與工法文字不變。"""
+    dlg = BreakdownDialog(breakdown.templates(), contract, name, parent)
+    if not dlg.exec():
+        return False
+    try:
+        kept = repair_type_store.read_options(repair_type_store.OPTIONS_FILE)
+    except (OSError, ValueError):                   # 還沒有設定檔，或已損壞（存檔時會另留一份）
+        kept = [], {}, {}
+    try:
+        repair_type_store.save_options(*kept, dlg.items)
+    except OSError as err:
+        QMessageBox.warning(parent, '工法拆項範本', f'無法存檔，修改沒有套用：{err}')
+        return False
+    _use_breakdowns(dlg.items)
+    return True
 
 
 def edit_repair_types(repair_type: str = '', parent=None) -> bool:
@@ -75,7 +107,7 @@ def edit_repair_types(repair_type: str = '', parent=None) -> bool:
     if not dlg.exec():
         return False
     try:
-        save_repair_options(*dlg.result_options())
+        save_repair_options(*dlg.result_options(), dlg.breakdowns)
     except OSError as err:
         QMessageBox.warning(parent, '缺失樣態與維修工法', f'無法存檔，修改沒有套用：{err}')
         return False
@@ -96,6 +128,7 @@ class RepairTypeDialog(QDialog):
                 det = ()                     # 自訂樣態沒填劣化類型＝沿用名稱，改名時跟著變
             self._entries.append(_Entry(k, short, unit, '\n'.join(det), '\n'.join(method_options(k) or builtin_method_options(k))))
         self._row = -1
+        self.breakdowns = None               # 改過的工法拆項範本；None＝沒有變動
 
         lay = QVBoxLayout(self)
         body = QHBoxLayout()
@@ -149,13 +182,16 @@ class RepairTypeDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.button(QDialogButtonBox.StandardButton.Save).setText('儲存')
         bb.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        self.parts_btn = bb.addButton('工法拆項…', QDialogButtonBox.ButtonRole.ResetRole)
+        self.parts_btn.setToolTip('設定維修工法在預算書要拆成哪些契約工項、每單位數量多少（例如紐澤西護欄重作）；按「儲存」才生效')
+        self.parts_btn.clicked.connect(self.edit_breakdowns)
         self.import_btn = bb.addButton('匯入…', QDialogButtonBox.ButtonRole.ResetRole)
         self.import_btn.setToolTip('讀入其他電腦匯出的樣態檔，併入目前清單；同一樣態以匯入的內容為準，按「儲存」才生效')
         self.import_btn.clicked.connect(self._pick_import)
         self.export_btn = bb.addButton('匯出…', QDialogButtonBox.ButtonRole.ResetRole)
         self.export_btn.setToolTip('把目前清單另存成一個檔案，供其他電腦匯入')
         self.export_btn.clicked.connect(self._pick_export)
-        for b in (self.import_btn, self.export_btn):
+        for b in (self.parts_btn, self.import_btn, self.export_btn):
             b.setAutoDefault(False)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -164,6 +200,11 @@ class RepairTypeDialog(QDialog):
         self.list.addItems([e.name for e in self._entries])
         self.list.currentRowChanged.connect(self._on_row_changed)
         self.select_type(repair_type)
+
+    def edit_breakdowns(self):
+        dlg = BreakdownDialog(breakdown.templates() if self.breakdowns is None else self.breakdowns, parent=self)
+        if dlg.exec():
+            self.breakdowns = dlg.items
 
     def select_type(self, repair_type: str):
         key = normalize_repair_type(repair_type) if repair_type else ''
@@ -252,7 +293,7 @@ class RepairTypeDialog(QDialog):
         if not path:
             return
         try:
-            repair_type_store.write_options(path, *self.result_options())
+            repair_type_store.write_options(path, *self.result_options(), self.breakdowns)
         except OSError as err:
             QMessageBox.warning(self, '匯出', f'無法寫入：{err}')
 
@@ -262,10 +303,18 @@ class RepairTypeDialog(QDialog):
             return
         try:
             new, changed = self.import_file(path)
+            parts = self.import_breakdowns(path)
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, '匯入', f'無法匯入「{Path(path).name}」：{err}')
             return
-        QMessageBox.information(self, '匯入', f'新增 {new} 種樣態，更新 {changed} 種。確認內容後按「儲存」才會生效。')
+        QMessageBox.information(self, '匯入', f'新增 {new} 種樣態，更新 {changed} 種{f"；工法拆項範本新增或更新 {parts} 個" if parts else ""}。確認內容後按「儲存」才會生效。')
+
+    def import_breakdowns(self, path) -> int:
+        """併入檔案內的工法拆項範本，回傳新增或更新的數量。"""
+        items, count = breakdown.merge(breakdown.templates() if self.breakdowns is None else self.breakdowns, repair_type_store.read_breakdowns(path))
+        if count:
+            self.breakdowns = items
+        return count
 
     def import_file(self, path) -> tuple[int, int]:
         """併入樣態檔 (新增數, 更新數)：鍵或名稱相同者以檔案內容取代，其餘保留。"""

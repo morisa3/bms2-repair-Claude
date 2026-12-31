@@ -450,21 +450,23 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
 
     同工法但計價單位不同時分列。契約單位與標註單位不同（例如以座計價）時數量留白；契約沒有的工法照寫原文字，由表格標紅提醒。
     一處標註寫了多個工法時，每個工法各成一列；和上一列是同一批缺失的，編號、構件、劣化說明留空（延續上一列）。
-    紐澤西護欄重作以長度計時，第一列寫工法與長度（不計價），下方依 ST-1 數量表列出工項。
+    有拆項範本的工法（紐澤西護欄重作、自訂工法）單位相符時，第一列寫工法與數量（不計價），下方依範本列出工項。
     """
     from ..annotations import UNIT_BRIDGE, UNIT_EACH, UNIT_M, UNIT_M2, UNIT_M3, unit_of
     from ..qty_table import clean_method_label, split_methods
     from ..std_numbers import ref_codes
-    from . import barrier, components
+    from . import barrier, breakdown, components
     units = {UNIT_M2: 'M2', UNIT_M3: 'M3', UNIT_M: 'M', UNIT_EACH: '處', UNIT_BRIDGE: '座'}
     number = lambda a: re.sub(r'^No\.?\s*', '', str(a.target_no or '').strip(), flags=re.I) or a.id  # noqa: E731
     groups: dict[tuple, list] = {}
     names = [i.name for i in contract.items]
     for a in sorted(anns, key=lambda a: _no_key(number(a))):
         for method in split_methods(a.texts()[1], names):
-            item = None if barrier.kind_of(method) else match_item(contract, method)
+            unit = units.get(a.unit or unit_of(a.repair_type), '')
+            t = breakdown.template_for(method)
+            item = None if barrier.kind_of(method) or t is not None and t.unit == unit else match_item(contract, method)
             same = item.no if item is not None else key(clean_method_label(method))        # 附註或斜線寫法不同仍是同一工法
-            hits = groups.setdefault((same, units.get(a.unit or unit_of(a.repair_type), '')), [])
+            hits = groups.setdefault((same, unit), [])
             if not hits or hits[-1][0] is not a:            # 同一處的兩個寫法都對到同一工項時只算一次
                 hits.append((a, method))
     rows, above = [], None
@@ -475,10 +477,15 @@ def rows_from_annotations(anns: list, contract: Contract, env: str = '') -> list
         refs = dict.fromkeys(c for _a, t in hits for c in ref_codes(t))
         r = Row(item.name if item is not None else clean_method_label(method), expr, _no_text(number(a) for a in found), components.label([p for a in found for p in components.places(a)]),
                 '、'.join(dict.fromkeys(re.sub(r'\s+', '', a.texts()[0]) for a in found)), '、'.join(refs))
-        if barrier.kind_of(method) and unit == 'M':
-            rows += barrier.rows(contract, barrier.kind_of(method), env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration, title=re.sub(r'(?i)tpye', 'Type', clean_method_label(method)))
-            if (extra := _pipe_item(contract, method)) is not None:
-                rows.append(Row(extra.name, expr, drawing='、'.join(c for c in refs if c != barrier.DRAWING)))
+        t = breakdown.template_for(method)
+        if t is not None and t.unit == unit:
+            expr = _annotation_exprs(found, unit)
+            new = breakdown.rows(t, contract, env or barrier.GENERAL, expr, no=r.no, component=r.component, deterioration=r.deterioration,
+                                 title=re.sub(r'(?i)tpye', 'Type', clean_method_label(method)), drawing=r.drawing)
+            extra = _pipe_item(contract, method) if t.builtin or re.search('[+＋]', method) else None       # 「護欄重作＋鋼管加高」的鋼管
+            if extra is not None and all(x.item != extra.name for x in new):
+                new.append(Row(extra.name, expr, drawing='、'.join(c for c in refs if c != t.drawing) if t.drawing else ''))
+            rows += new
             above = None
         else:
             rows.append(replace(r, no='', component='', deterioration='') if found == above else r)
