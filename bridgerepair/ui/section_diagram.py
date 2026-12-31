@@ -117,6 +117,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
         self._build_abut_tab()
         self._build_layout_tab()
         self.cover_composer = CoverComposer()
+        self.layout_composer.attach_std(self.cover_composer)
         self.diagram_tabs.addTab(self.cover_composer, '📋 封面與目錄排版預覽')
         self.diagram_tabs.tabBar().setFixedHeight(34)        # 選到的分頁為粗體，不固定高度時切換分頁圖面會上下跳動
         self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
@@ -1725,6 +1726,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, QWidget):
             p.end()
         elif tab_idx == TAB_COVER:
             pix = QPixmap.fromImage(self.cover_composer.page_image(1600))
+        elif tab_idx == TAB_LAYOUT and self.layout_composer.std_view.scene is not None:
+            pix = QPixmap.fromImage(self.layout_composer.std_view.scene.render(1600, round(1600 * self.layout_composer.std_view.sheets.sheet_height_m / self.layout_composer.std_view.sheets.sheet_width_m)))
         elif tab_idx == TAB_LAYOUT:
             pix = QPixmap(1280, 900)
             pix.fill(_BG)

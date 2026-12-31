@@ -172,3 +172,87 @@ def test_composer_previews_and_exports_standard_sheets(tmp_path, monkeypatch):
     (path, n), = c.export_std()
     assert n == 3 and path.parent == tmp_path / 'out' / '標準圖'
     c.close()
+
+
+# ------------------------------------------------------------ 11.91：出圖排版預覽也可檢視標準圖；字型、換行與箭頭依 CAD
+def test_layout_tab_lists_and_previews_standard_sheets(tmp_path):
+    pytest.importorskip('PySide6')
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from bridgerepair.ui.cover_composer import PAGE_ROLE, CoverComposer, CoverSource
+    from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
+    app = QApplication.instance() or QApplication([])
+    cover, c, rows = CoverComposer(), SheetLayoutComposer(), _rows(2)
+    cover.source = lambda: CoverSource(rows, cs.load_state(tmp_path), tmp_path, tmp_path / 'out' / '封面', '測試')
+    c.attach_std(cover)
+    c.resize(1300, 900)
+    c.show()
+    app.processEvents()
+    lst = c.std_panel.list
+
+    def item(code):
+        return next(i for i in map(lst.item, range(lst.count())) if i.data(PAGE_ROLE)[1] == code)
+    c.std_panel._on_clicked(item('ST-6'))
+    assert not c.std_zoom.isHidden() and '尚未匯入' in c.std_view.message
+    cover.import_std_files([str(_std_file(tmp_path / 'a.dxf', ST))])
+    assert c.std_view.scene is not None and c.std_view.sheets.codes == ('ST-6',) and c.canvas_zoom.isHidden()
+    assert 'ST-6' in c.status_lbl.text() and c.page_list.currentRow() == -1
+    item('ST-2').setCheckState(Qt.CheckState.Unchecked)
+    app.processEvents()
+    assert c.std_view.sheets.codes == ('ST-5',) and cs.load_state(tmp_path).marks == {'ST-2': False}
+    cover.show()                                                # 封面分頁讀到同一份勾選
+    app.processEvents()
+    assert '—（原 ST-2）' in ' '.join(cover.std_list.item(i).text() for i in range(cover.std_list.count()))
+    c._on_page_clicked(c.page_list.item(0))
+    assert not c.canvas_zoom.isHidden() and c.std_zoom.isHidden() and not c.std_code() and c.std_view.scene is None
+    c.close()
+    cover.close()
+
+
+def _layout(text, width=0.0):
+    pytest.importorskip('PySide6')
+    from ezdxf.addons.drawing import Frontend, RenderContext
+    from ezdxf.addons.drawing.recorder import Recorder
+
+    from bridgerepair.ui import cad_text as ct
+    doc = ezdxf.new('R2018')
+    m = doc.modelspace().add_mtext(text, dxfattribs={'char_height': 1.0, 'width': width})
+    ctx = RenderContext(doc)
+    ct.setup_context(ctx, doc)
+    f = ct.CadFrontend(ctx, Recorder())
+    assert isinstance(f, Frontend)
+    return ct.CadMText(ctx, f.pipeline, ctx.resolve_all(m)).layout_engine(m)
+
+
+def test_chinese_text_wraps_like_cad():
+    from bridgerepair.ui import cad_text as ct
+    one = _layout('一二三四五六七八九十').total_height
+    assert _layout('一二三四五六七八九十', 10 * ct.KAI_EM).total_height == pytest.approx(one)            # 剛好放得下
+    assert _layout('一二三四五六七八九十', 6 * ct.KAI_EM).total_height > one * 2                          # 沒有空白也換行
+    assert ct._units('ASTM A36鋼料，（含）100mm') == ['ASTM A36', '鋼', '料，', '（含）', '100mm']
+
+
+def test_missing_fonts_use_kaiu():
+    pytest.importorskip('PySide6')
+    from bridgerepair.ui import cad_text as ct
+    assert {ct.family_font(n) for n in ('標楷體', '@標楷體', 'DFKai-SB', '', '沒有這個字型', 'NoSuchFont')} == {ct.KAI}
+    assert ct.family_font('rs.shx,dayukp.shx') == ct.SHX
+    doc = ezdxf.new()
+    assert ct.style_font(doc.styles.add('A', font=r'c:\r12c\fonts\simplex')) == ct.SHX
+    assert ct.style_font(doc.styles.add('B', font='kaiu.ttf')) == ct.KAI
+
+
+@pytest.mark.parametrize('size, seg, arrow', ((3.0, 2.0, False), (0.2, 2.0, True), (None, 2.0, True), (None, 0.3, False)))
+def test_leader_arrow_follows_cad_rule(size, seg, arrow):
+    pytest.importorskip('PySide6')
+    from ezdxf import bbox
+
+    from bridgerepair.ui import cad_text as ct
+    doc = ezdxf.new()
+    e = doc.modelspace().add_leader([(0, 0), (seg, 0), (seg + 3, 0)], override={'dimasz': size} if size else {})
+    if size is None:
+        doc.dimstyles.get('Standard').dxf.discard('dimasz')
+    parts = ct.leader_parts(e)
+    height = bbox.extents(parts).size.y
+    assert (len(parts) > 2) is arrow and height < 0.1 and e.dxf.has_arrowhead

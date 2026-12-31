@@ -204,11 +204,41 @@ def _std_text(code: str, new: str, name: str) -> str:
     return f'{new or "—"}' + (f'（原 {code}）' if new != code else '') + f'　{name}'
 
 
+def fill_std_list(lst: QListWidget, state: cs.CoverState | None, rows: list[cs.CoverRow], current: str = ''):
+    """標準圖清單：分類一列（可整類勾選），下面逐張列出；封面與出圖排版兩個分頁共用。"""
+    at = lst.verticalScrollBar().value()
+    lst.clear()
+    codes = cs.std_codes(state, rows) if state is not None and rows else {}
+    for key in cs.STD_KEYS if codes else ():
+        items = cs.std_entries(state, key, rows)
+        if not items:
+            continue
+        n = sum(on for _n, _t, on in items)
+        tick = Qt.CheckState.Checked if n == len(items) else Qt.CheckState.Unchecked if not n else Qt.CheckState.PartiallyChecked
+        for code, text, check in (('', f'{state.heading(key)}（{n}/{len(items)}）', tick),
+                                  *((c, _std_text(c, codes[c.upper()], t), Qt.CheckState.Checked if on else Qt.CheckState.Unchecked) for c, t, on in items)):
+            it = QListWidgetItem(text)
+            it.setData(PAGE_ROLE, (key, code))
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+            it.setCheckState(check)
+            if not code:
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+            elif code in state.marks:
+                it.setToolTip('自行勾選')
+            lst.addItem(it)
+            if code and code == current:
+                lst.setCurrentItem(it)
+    lst.verticalScrollBar().setValue(at)
+
+
 class CoverComposer(QWidget):
     """左側：匯出、圖頁清單、標準圖、列入的橋；右側：實圖與選取物件的位置、比例。"""
 
     export_requested = Signal()
     std_export_requested = Signal()
+    std_changed = Signal()                      # 標準圖的勾選、圖檔或圖號有變動
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -436,35 +466,10 @@ class CoverComposer(QWidget):
         self._syncing = False
 
     def _fill_std(self, rows: list[cs.CoverRow]):
-        """標準圖清單：分類一列（可整類勾選），下面逐張列出。"""
-        at = self.std_list.verticalScrollBar().value()
         self._syncing = True
-        self.std_list.clear()
-        self.std_auto_btn.setVisible(self.data is not None and bool(self.data.state.marks))
-        codes = cs.std_codes(self.data.state, rows) if self.data is not None and rows else {}
-        for key in cs.STD_KEYS if codes else ():
-            items = cs.std_entries(self.data.state, key, rows)
-            if not items:
-                continue
-            n = sum(on for _n, _t, on in items)
-            state = Qt.CheckState.Checked if n == len(items) else Qt.CheckState.Unchecked if not n else Qt.CheckState.PartiallyChecked
-            for code, text, check in (('', f'{self.data.state.heading(key)}（{n}/{len(items)}）', state),
-                                      *((c, _std_text(c, codes[c.upper()], t), Qt.CheckState.Checked if on else Qt.CheckState.Unchecked) for c, t, on in items)):
-                it = QListWidgetItem(text)
-                it.setData(PAGE_ROLE, (key, code))
-                it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
-                it.setCheckState(check)
-                if not code:
-                    f = it.font()
-                    f.setBold(True)
-                    it.setFont(f)
-                elif code in self.data.state.marks:
-                    it.setToolTip('自行勾選')
-                self.std_list.addItem(it)
-                if code and code == self._std:
-                    self.std_list.setCurrentItem(it)
+        fill_std_list(self.std_list, self.data.state if self.data is not None else None, rows, self._std)
         self._syncing = False
-        self.std_list.verticalScrollBar().setValue(at)
+        self.std_auto_btn.setVisible(self.data is not None and bool(self.data.state.marks))
         self._sync_std_buttons()
 
     def _sync_std_buttons(self):
@@ -481,9 +486,28 @@ class CoverComposer(QWidget):
         if self._syncing:
             return
         self._ticked = True                                     # 只改勾選：維持目前的預覽
+        marks = self.std_marks(it)
+        QTimer.singleShot(0, lambda: self._commit(marks=marks))
+
+    def std_marks(self, it: QListWidgetItem) -> dict:
+        """清單的一列勾選或取消後的設定；分類列＝整類。"""
         (key, code), on = it.data(PAGE_ROLE), it.checkState() == Qt.CheckState.Checked
         codes = [code] if code else [n for n, _t, _on in cs.std_entries(self.data.state, key, self.chosen())]
-        QTimer.singleShot(0, lambda: self._commit(marks={**self.data.state.marks, **dict.fromkeys(codes, on)}))
+        return {**self.data.state.marks, **dict.fromkeys(codes, on)}
+
+    def load_data(self):
+        """只重讀工作表的橋梁與設定，不重畫封面（供出圖排版預覽的標準圖清單使用）。"""
+        if not self.isVisible():
+            self.data = self.source() if self.source is not None else None
+
+    def set_marks(self, marks: dict):
+        """由出圖排版預覽更改勾選：封面分頁沒有顯示時只存檔，切換過去時再重畫。"""
+        if self.isVisible():
+            self._commit(marks=marks)
+        elif self.data is not None and self.data.state.marks != marks:
+            self.data.state.marks = marks
+            self._save()
+            self.std_changed.emit()
 
     # ------------------------------------------------------------ 標準圖預覽、匯入與匯出
     def _on_std_clicked(self, it: QListWidgetItem):
@@ -503,32 +527,29 @@ class CoverComposer(QWidget):
         if first:                                               # 圖檔剛讀入：提醒加上圖檔與圖目錄不一致的項目
             self.redraw()
 
-    def _show_std(self):
-        code, rows, st = self._std, self.chosen(), self.data.state
+    def std_view(self, code: str) -> tuple:
+        """一張標準圖的（圖頁, 實圖, 無法預覽的原因）。"""
+        rows, st = self.chosen(), self.data.state
         name = next((t for k in cs.STD_KEYS for n, t in cs._entries(st.catalog[k]) if n == code), '')
         kind = code.split('-')[0]
         if not any(kind in ss.kinds_of(p) for p in ss.stored(st.county)):
-            self.canvas.message = f'{code}　{name}\n\n{st.county}尚未匯入 {kind} 標準圖檔，請按左側「📥 匯入圖檔…」選擇公司標準圖 DXF。'
-            return None, None
+            return None, None, f'{code}　{name}\n\n{st.county}尚未匯入 {kind} 標準圖檔，請按左側「📥 匯入圖檔…」選擇公司標準圖 DXF。'
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)       # 第一次讀取圖檔要幾秒
         try:
             files = ss.load(st.county, kind)
             f, put = next(((f, p) for f in files for p in ss.plan(f, st, rows) if p.page.code.upper() == code.upper()), (None, None))
             if put is None:
-                self.canvas.message = f'{code}　{name}\n\n標準圖檔內沒有這張圖。' if files else '標準圖檔無法讀取，請重新匯入。'
-                return None, None
+                return None, None, f'{code}　{name}\n\n標準圖檔內沒有這張圖。' if files else '標準圖檔無法讀取，請重新匯入。'
             if not put.code:                                            # 沒有列入目錄：仍可預覽，圖號照原圖
                 put = ss.Placed(put.page, code, name)
             view = ss.Preview(f, put, st, rows, self.data.frame)
             try:
-                scene = build_page_scene(f.doc, view.sheets, 0, dark=theme.is_dark(), only=lambda e: e.dxf.handle in view.handles, photos=view.photos)
+                scene = build_page_scene(f.doc, view.sheets, 0, dark=theme.is_dark(), only=lambda e: e.dxf.handle in view.handles, photos=view.photos, cad_text=True)
             finally:
                 view.close()
         finally:
             QApplication.restoreOverrideCursor()
-        if scene is None:
-            self.canvas.message = '無法產生預覽，仍可直接匯出 DXF。'
-        return view.sheets, scene
+        return view.sheets, scene, '' if scene is not None else '無法產生預覽，仍可直接匯出 DXF。'
 
     def import_std(self):
         if self.data is None:
@@ -557,6 +578,7 @@ class CoverComposer(QWidget):
                 self._std = next((n for n, _t in cs._entries(self.data.state.catalog[kinds[0]])), '')
             theme.show_toast(self.window(), f'✓ 已匯入{county} {"、".join(kinds)} 標準圖', kind='success')
         self.redraw()
+        self.std_changed.emit()
         return kinds
 
     def export_std(self) -> list[tuple[Path, int]]:
@@ -615,7 +637,7 @@ class CoverComposer(QWidget):
 
     def _show_page(self):
         if self._std and self.data is not None and self._sheets is not None:
-            sheets, scene = self._show_std()
+            sheets, scene, self.canvas.message = self.std_view(self._std)
             self.canvas.set_page(sheets, 0, scene)
             self._sync_item()
             return
@@ -698,6 +720,7 @@ class CoverComposer(QWidget):
             setattr(self.data.state, k, v)
         self._save()
         self.redraw()
+        self.std_changed.emit()
 
     def _tweaked(self, key: str, dx: float, dy: float, scale: float) -> dict:
         st = copy.copy(self.data.state)

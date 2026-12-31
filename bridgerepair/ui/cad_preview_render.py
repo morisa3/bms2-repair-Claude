@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene
 from ..core.sheet_layout import SheetLayoutPlan
 from . import cad_fonts
 
+log = logging.getLogger(__name__)
 _TEXT_TYPES = ('TEXT', 'MTEXT', 'ATTRIB', 'ATTDEF')
 
 
@@ -129,8 +131,8 @@ class PageScene:
         return img
 
 
-def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool = False, only=None, photos=None) -> PageScene | None:
-    """建立指定圖頁的向量圖面（失敗時回傳 None）。only＝篩選函式，略過其他圖頁的圖元以加快速度；photos＝cad_export.page_photos()。"""
+def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool = False, only=None, photos=None, cad_text: bool = False) -> PageScene | None:
+    """建立指定圖頁的向量圖面（失敗時回傳 None）。only＝篩選函式，略過其他圖頁的圖元以加快速度；photos＝cad_export.page_photos()；cad_text＝公司既有圖檔，字型、換行與箭頭另依 CAD 規則處理（見 cad_text.py）。"""
     try:
         from ezdxf.addons.drawing import Frontend, RenderContext
         from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
@@ -163,6 +165,11 @@ def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool
             min_lineweight=0.14,
         )
         cad_fonts.install()
+        frontend = Frontend
+        if cad_text:
+            from . import cad_text as ct
+            ct.setup_context(ctx, doc)
+            frontend = ct.CadFrontend
 
         class _Backend(PyQtBackend):
             def set_item_data(self, item, entity_handle):
@@ -177,13 +184,14 @@ def build_page_scene(doc, layout_plan: SheetLayoutPlan, page: int, *, dark: bool
 
         scene = QGraphicsScene()
         backend = _Backend(scene=scene)
-        Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace(), filter_func=only)
+        frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace(), filter_func=only)
         scene.setBackgroundBrush(QBrush(Qt.BrushStyle.NoBrush))         # 底色與照片由 PageScene.render 先畫
 
         pox, poy = layout_plan.model_origin_of_page(page)
         return PageScene(scene, QRectF(pox, poy, max(1.0, float(layout_plan.sheet_width_m)), max(1.0, float(layout_plan.sheet_height_m))), bg_hex,
                          _load_photos(photos))
-    except Exception:
+    except Exception:  # noqa: BLE001  預覽失敗不影響匯出
+        log.exception('圖頁預覽繪製失敗')
         return None
 
 

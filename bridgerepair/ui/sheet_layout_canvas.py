@@ -1198,6 +1198,7 @@ class SheetLayoutComposer(QWidget):
         self.page_list.setMinimumHeight(116)
         self.page_list.setMaximumHeight(240)
         self.page_list.currentRowChanged.connect(self._on_page_row_changed)
+        self.page_list.itemClicked.connect(self._on_page_clicked)
         sl.addWidget(self.page_list, 1)
         pr = QHBoxLayout()
         pr.setSpacing(4)
@@ -1213,6 +1214,8 @@ class SheetLayoutComposer(QWidget):
         pr.addWidget(self.remove_page_btn)
         pr.addStretch(1)
         sl.addLayout(pr)
+        self._steps_layout, self.std_panel = sl, None           # 標準圖清單由 attach_std 加入
+        self._std_at = sl.count()
 
         self.step2_lbl = _head('② 選擇要插入的圖面')
         s2 = QHBoxLayout()
@@ -1334,7 +1337,13 @@ class SheetLayoutComposer(QWidget):
         self.list_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
         self.list_zoom.hide()
         right.addWidget(self.list_zoom, 1)
-        area = lambda: self.list_zoom if self._list_at >= 0 else self.canvas_zoom  # noqa: E731
+        from .cover_composer import CoverCanvas
+        self.std_view = CoverCanvas()           # 標準圖預覽（唯讀，沒有可拖曳的物件）
+        self.std_zoom = ZoomArea(self.std_view)
+        self.std_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
+        self.std_zoom.hide()
+        right.addWidget(self.std_zoom, 1)
+        area = self._zoom_area
         self.zoom_out_btn.clicked.connect(lambda: area().zoom_out())
         self.zoom_in_btn.clicked.connect(lambda: area().zoom_in())
         self.zoom_lbl.clicked.connect(lambda: area().reset_zoom())
@@ -1457,12 +1466,15 @@ class SheetLayoutComposer(QWidget):
     def refresh_theme(self):
         self.quick_scale_bar.setStyleSheet(bar_css())
         self.canvas.update()
+        self._draw_std()
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
             self._schedule_cad_preview(delay_ms=30, changed=False)
 
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh_list_pages()               # 預算書可能剛改過
+        if self.std_panel is not None:
+            self.std_panel.refresh()
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
             self._schedule_cad_preview(delay_ms=40, changed=self._checks is None)
 
@@ -1582,6 +1594,8 @@ class SheetLayoutComposer(QWidget):
     def _on_frame_changed(self):
         """換圖框後重畫示意圖與維修一覽表圖頁。"""
         self.refresh_cad_preview()
+        if self.std_panel is not None:
+            self.std_panel.refresh()
         self._sync_list_view()
 
     def refresh_cad_preview(self) -> list[dict]:
@@ -1656,6 +1670,8 @@ class SheetLayoutComposer(QWidget):
             self.set_tweaking(False)
             self._list_table, self._list_pages = None, 0
             self._leave_list_page()
+            if self.std_panel is not None and self.isVisible():
+                QTimer.singleShot(0, self.std_panel.refresh)
         self._bridge_name = bridge_name
         photo_list = list(photos) if photos is not None else [
             {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
@@ -2311,7 +2327,7 @@ class SheetLayoutComposer(QWidget):
 
     def focus_issue(self, page: int, issue: dict):
         """前往問題所在的圖頁，選取相關圖塊並框出位置。"""
-        if page != self._page or self._list_at >= 0:
+        if page != self._page or self._list_at >= 0 or self.std_code():
             self._select_page(page)
         bid = next((b for b in issue.get('blocks') or () if any(x.id == b for x in self._plan.blocks)), '')
         if bid:
@@ -2344,9 +2360,11 @@ class SheetLayoutComposer(QWidget):
         for i in range(self._list_pages):               # 維修一覽表接在圖面之後，增減圖頁時頁碼自動順延
             self.page_list.addItem(QListWidgetItem(page_code(max(1, self._plan.page_count) + i)))
         self.page_list.setCurrentRow(max(1, self._plan.page_count) + self._list_at if self._list_at >= 0 else min(self._page, self._plan.page_count - 1))
+        if self.std_code():
+            self.page_list.setCurrentRow(-1)
         self.page_list.blockSignals(False)
         self._update_page_rows()
-        self.remove_page_btn.setEnabled(self._plan.page_count > 1 and self._list_at < 0)
+        self.remove_page_btn.setEnabled(self._plan.page_count > 1 and self._list_at < 0 and not self.std_code())
         box = self.block_page_box
         box.blockSignals(True)
         box.clear()
@@ -2404,26 +2422,73 @@ class SheetLayoutComposer(QWidget):
         it.setToolTip(('一覽表與上次匯出的 DXF 不同，需重新匯出\n' if changed else '') + '依預算書自動產生，接在圖面最後一頁之後；新增圖頁時頁碼自動順延')
 
     def _sync_list_view(self):
-        """在排版畫布與一覽表圖頁之間切換；檢視一覽表時停用只對圖面有效的按鈕。"""
-        on = self._list_at >= 0
-        if on:
+        """在排版畫布、一覽表圖頁與標準圖之間切換；檢視後兩者時停用只對圖面有效的按鈕。"""
+        std, on = bool(self.std_code()), self._list_at >= 0
+        if on or std:
             self.set_tweaking(False)
+        if on:
             from ..core.cad.primitives import default_sheet_no
             self.list_view.show_page(self._list_table, self._list_at, max(1, self._plan.page_count), default_sheet_no(self._folder()),
                                      title_frame.active(self._sheet_dir()))
-        self.canvas_zoom.setVisible(not on)
-        self.list_zoom.setVisible(on)
+        self.canvas_zoom.setVisible(not on and not std)
+        self.list_zoom.setVisible(on and not std)
+        self.std_zoom.setVisible(std)
+        on = on or std
         self.quick_scale_bar.setVisible(not on)
         self.inspector.setVisible(not on)
         for w in (self.drawing_list, self.place_missing_btn):
             w.setEnabled(not on)
         self.remove_page_btn.setEnabled(self._plan.page_count > 1 and not on)
-        self.zoom_lbl.setText(f'{int(round((self.list_zoom if on else self.canvas_zoom).zoom() * 100))}%')
+        self.zoom_lbl.setText(f'{int(round(self._zoom_area().zoom() * 100))}%')
+
+    def _zoom_area(self) -> ZoomArea:
+        return self.std_zoom if self.std_code() else self.list_zoom if self._list_at >= 0 else self.canvas_zoom
 
     def _leave_list_page(self):
-        if self._list_at >= 0:
+        """回到圖面圖頁（離開一覽表或標準圖）。"""
+        std = bool(self.std_code())
+        if std:
+            self.std_panel.leave()
+            self.std_view.set_page(None, 0, None)
+        if self._list_at >= 0 or std:
             self._list_at = -1
             self._sync_list_view()
+
+    # ------------------------------------------------------------ 標準圖（ST、T、M；整份工作表共用）
+    def attach_std(self, cover):
+        """加入標準圖清單，勾選與圖檔和封面分頁共用。"""
+        from .std_sheet_panel import StdSheetPanel
+        self.std_panel = StdSheetPanel(cover)
+        self.std_panel.view_requested.connect(self.show_std)
+        self.std_panel.refreshed.connect(self._draw_std)
+        self._steps_layout.insertWidget(self._std_at, self.std_panel, 2)
+
+    def std_code(self) -> str:
+        """正在預覽的標準圖（原圖號）；空白＝沒有。"""
+        return self.std_panel.current if self.std_panel is not None else ''
+
+    def show_std(self, code: str):
+        self.std_panel.current = code
+        self._list_at = -1
+        self.page_list.blockSignals(True)
+        self.page_list.setCurrentRow(-1)
+        self.page_list.blockSignals(False)
+        self._draw_std()
+        self._sync_list_view()
+        self._refresh_status()
+
+    def _draw_std(self):
+        if code := self.std_code():
+            if self.std_panel.cover.data is None:
+                self._select_page(self._page)
+                return
+            sheets, scene, self.std_view.message = self.std_panel.cover.std_view(code)
+            self.std_view.set_page(sheets, 0, scene)
+            self._refresh_status()
+
+    def _on_page_clicked(self, it):
+        if self.std_code():                     # 清單的選取可能沒有改變，仍要回到圖頁
+            self._on_page_row_changed(self.page_list.row(it))
 
     def _select_page(self, page: int):
         self._leave_list_page()
@@ -2449,6 +2514,7 @@ class SheetLayoutComposer(QWidget):
         if self._syncing or row < 0:
             return
         if row >= max(1, self._plan.page_count):
+            self._leave_list_page()
             self._list_at = row - max(1, self._plan.page_count)
             self._sync_list_view()
             self._refresh_status()
@@ -2571,7 +2637,12 @@ class SheetLayoutComposer(QWidget):
             self.photo_links_btn.setStyleSheet(self.photo_links_btn.styleSheet() + 'QPushButton{color:#b91c1c; font-weight:bold;}')
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
         self.status_lbl.setToolTip(self._cad_error)
-        if self._list_at >= 0:
+        if self.std_code():
+            sheets = self.std_view.sheets
+            self.status_frame.set_state('info')
+            self.status_lbl.setText(f'標準圖 {escape(sheets.codes[0])}　{escape(sheets.names[0])}：整份工作表共用，圖號與圖名依圖目錄；請用左側「匯出標準圖」輸出，不隨各橋圖面匯出'
+                                    if sheets is not None else '標準圖：尚無法預覽')
+        elif self._list_at >= 0:
             tag = page_code(max(1, self._plan.page_count) + self._list_at)
             tail = '。<b>圖面沒有問題</b>，只是一覽表在上次匯出後有更新，重新匯出 DXF 即可' if self._list_changed else ''
             self.status_frame.set_state('info')
