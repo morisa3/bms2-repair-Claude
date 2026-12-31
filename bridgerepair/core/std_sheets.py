@@ -19,7 +19,7 @@ from ezdxf.lldxf.types import DXFTag
 
 from bridgefill.core.local_files import USER_DATA_DIR
 
-from . import cover_sheet as cs, std_numbers, title_frame
+from . import cover_sheet as cs, dxf_keep, std_numbers, title_frame
 from .cad.constants import FRAME_LAYER, IMAGE_SUBDIR, TEXT_STYLE
 from .cad.package import _image_fix_lisp, _write_scr_text
 from .cad.primitives import _lisp_str, _rect, _wc_escape
@@ -520,12 +520,13 @@ def export(county: str, st: cs.CoverState, rows, out_dir: Path | str, *, frame=N
     for cached in load(county):
         f = read(cached.path)                                           # 重新讀入：輸出會改動內容，不能用預覽的快取
         f.pages = [p for p in f.pages if p.kind in cached.kinds]
+        base = dxf_keep.dump(f.doc)
         puts = plan(f, st, rows)
         tag = '_'.join(f.kinds)
         path = out / f'標準圖_{tag}.dxf'
         script = _script(f, puts, path)
         _apply(f, puts, num, frame, out)
-        f.doc.saveas(str(path))
+        dxf_keep.save(f.doc, cached.path, base, path)                   # 沒改到的圖元沿用原檔文字，AutoCAD 才開得起來
         _write_scr_text(out / f'載入標準圖_{tag}.scr', script)
         done.append((path, sum(bool(p.code) for p in puts)))
     return done

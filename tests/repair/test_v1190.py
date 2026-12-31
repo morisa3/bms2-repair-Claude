@@ -101,6 +101,31 @@ def test_drawings_with_ole_stay_in_place(tmp_path):
     assert sum('INSERT,OLE2FRAME' in ln for ln in lines) == 1
 
 
+def test_export_keeps_the_original_text(tmp_path):
+    """沒改的圖元沿用原檔文字，有改的只換值；不留指向已刪圖元的參照。"""
+    from bridgerepair.core import dxf_keep as dk
+    doc = ezdxf.new('R2018')
+    msp = doc.modelspace()
+    a, b, c = msp.add_line((0, 0), (1, 1)), msp.add_text('舊'), msp.add_line((5, 5), (6, 6))
+    a.append_reactor_handle(c.dxf.handle)
+    src = tmp_path / 's.dxf'
+    # 模擬 AutoCAD 寫法：群組碼 72 補空白、欄位順序不同、ezdxf 不會寫的欄位
+    text = dk.dump(doc).replace('100\nAcDbLine\n', '100\nAcDbLine\n 39\n0.0\n')
+    src.write_bytes(text.replace('\n', '\r\n').encode('utf-8'))
+    doc = ezdxf.readfile(src)
+    base = dk.dump(doc)
+    blk = doc.blocks.new('X')
+    doc.entitydb[b.dxf.handle].dxf.text = '新'
+    doc.modelspace().move_to_layout(doc.entitydb[a.dxf.handle], blk)
+    doc.modelspace().delete_entity(doc.entitydb[c.dxf.handle])
+    assert dk.save(doc, src, base, tmp_path / 'o.dxf')
+    out = {h: (s, u) for s, h, u in dk._units((tmp_path / 'o.dxf').read_bytes().decode('utf-8'))}
+    s, line = out[a.dxf.handle]
+    assert s == 'BLOCKS' and (39, '0.0') in line and (330, blk.block_record_handle) in line and (102, '{ACAD_REACTORS') not in line
+    assert (1, '新') in out[b.dxf.handle][1] and c.dxf.handle not in out
+    assert not ezdxf.readfile(tmp_path / 'o.dxf').audit().errors
+
+
 def test_sheets_of_other_projects_are_left_alone(tmp_path):
     """圖目錄沒有的圖（別案留下的）：不輸出、不清除，含 OLE 也不影響其他圖遞補。"""
     f = ss.read(_std_file(tmp_path / 'm.dxf', [('M-1', 'a'), ('M-2', 'b'), ('M-9', '別案'), ('M-9', '別案')]))
