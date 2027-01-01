@@ -20,7 +20,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QFileDialog,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-    QSplitter, QTabWidget, QToolButton,
+    QSplitter, QStackedWidget, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -35,10 +35,10 @@ from ..core.photo_naming import position_tags
 from ..core.repair_list import BridgeRow, RepairListError
 from ..version import VERSION
 from . import icons
+from .action_bar import ActionBar
 from .budget_page import BudgetPage
 from .compare_view import CompareView
 from .detach_actions import TRACKS, DetachMixin
-from .info_bar import InfoLabel
 from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
 from .photo_viewer import ShortcutPhotoExplorer
@@ -143,6 +143,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self._build_compare_tab()
         self._build_own_photos_tab()
         self._build_budget_tab()
+        self._sync_actions()
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.site)
@@ -191,7 +192,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self._apply_site_splitter_sizes()
 
     def _build_top_rows(self) -> tuple[QHBoxLayout, QHBoxLayout]:
-        """第一排：程式名稱、功能滑軌、獨立視窗、主題與設定；第二排：總表選單、選橋、提示、連網工具與模式切換。"""
+        """第一排：程式名稱、功能滑軌、獨立視窗、主題與設定；第二排：總表選單、選橋、目前功能的按鈕、連網工具與模式切換。"""
         nav_row, bridge_row = QHBoxLayout(), QHBoxLayout()
         nav_row.setSpacing(6)
         bridge_row.setSpacing(6)
@@ -215,8 +216,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         list_menu.addAction('✕ 取消本橋維修資料夾', self.clear_repair_folder)
         list_btn.setMenu(list_menu)
 
-        self.summary = InfoLabel(lines=1)              # 總表檔名與目前功能的說明；寬度不足時自動省略，不推擠兩側按鈕
-        self.summary.setObjectName('SummaryBar')
+        self.action_slot = QStackedWidget()     # 目前功能的按鈕列（各頁的 action_bar）
+        self.action_slot.setFixedHeight(TOP_BTN_H)
 
         prev_b, next_b = QPushButton('◀'), QPushButton('▶')
         self._prev_bridge_btn, self._next_bridge_btn = prev_b, next_b
@@ -318,10 +319,11 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         nav_row.addStretch(1)
         for w in (self._build_detach_button(), self.theme_toggle, settings_btn):
             nav_row.addWidget(w)
-        for w in (list_btn, prev_b, self.bridge_box, next_b, self.dxf_btn):
+        for w in (list_btn, prev_b, self.bridge_box, next_b):
             bridge_row.addWidget(w)
-        bridge_row.addWidget(self.summary, 1)
-        for w in (self.online_tools_btn, mode_wrap):        # 模式切換固定在最右，連網工具隱藏時不移動
+        bridge_row.addSpacing(6)
+        bridge_row.addWidget(self.action_slot, 1)
+        for w in (self.dxf_btn, self.online_tools_btn, mode_wrap):      # 模式切換固定在最右；左邊的按鈕出現或隱藏時不移動
             bridge_row.addWidget(w)
         return nav_row, bridge_row
 
@@ -541,8 +543,6 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
             btn.setFixedHeight(TOP_BTN_H)
         for wrap in self._segment_wraps:
             wrap.setStyleSheet(f'QFrame{{background:{t["nav_track"]}; border:1px solid {t["topbar_bd"]}; border-radius:6px;}}')
-        self.summary.setStyleSheet(f'QLabel{{background:{t["accent_soft"]}; color:{t["text_muted"]}; border:1px solid {t["topbar_bd"]}; border-radius:6px; padding:0 10px;}}')
-        self.summary.setFixedHeight(TOP_BTN_H)
         base += f' {size(TOP_BTN_H - 6)} padding:0 10px; border:none; border-radius:5px;'
         act = f'QPushButton{{{base} background:{t["accent"]}; color:#ffffff; font-weight:bold;}}'
         idle = (f'QPushButton{{{base} background:transparent; color:{t["text_muted"]};}}'
@@ -585,14 +585,26 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
             self.tabs.setCurrentWidget(self._own_dock_page)
         elif track == 'budget':
             self.tabs.setCurrentWidget(self._budget_dock)
-        self._sync_summary()
+        self._sync_actions()
         self._sync_dxf_button()
         self._apply_top_styles()
 
-    def _sync_summary(self):
-        path = self.settings.list_path
-        self.summary.setText(f'{Path(path).name if path else "尚未選擇總表，請按左側「總表」新建或開啟"}｜{TRACK_TIPS[self._active_track]}')
-        self.summary.setToolTip(path or '')
+    def action_bar_of(self, track: str) -> ActionBar:
+        return {'basic': self.overview_panel, 'draw': self.overview_panel.section_diagram, 'compare': self.compare,
+                'photos': self.own_explorer, 'budget': self.budget_page}[track].action_bar
+
+    def _sync_actions(self):
+        """第二排換成目前功能的按鈕；在獨立視窗的功能，按鈕放回該頁上方。"""
+        for key in TRACKS:
+            bar = self.action_bar_of(key)
+            inside = self.action_slot.indexOf(bar) >= 0
+            if self.is_detached(key):
+                if inside:
+                    self.action_slot.removeWidget(bar)
+                    bar.go_home()
+            elif not inside:
+                self.action_slot.addWidget(bar)
+        self.action_slot.setCurrentWidget(self.action_bar_of(self._active_track))
 
     def _apply_site_splitter_sizes(self):
         if not self.site.isVisible():
@@ -728,7 +740,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
     # ================================================================ 路徑與總表
     def update_paths(self):
         s = self.settings
-        self._sync_summary()
+        self.setWindowTitle(f'{APP_TITLE} v{VERSION}' + (f' — {Path(s.list_path).name}' if s.list_path else ''))
         self.list_btn.setToolTip(s.list_path)
 
     def new_list(self):

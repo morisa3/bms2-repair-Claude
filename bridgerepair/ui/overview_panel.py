@@ -30,6 +30,7 @@ from ..core.layout_owner import owner_key
 from ..core.sheet_layout import callout_block_kinds
 from ..core.section import layout_girder_height, normalize_railing_type, SectionModel
 from ..core.summary import site_cad
+from .action_bar import ActionBar
 from .diaphragm_editor import DiaphragmEditor
 from .abutment_editor import AbutmentEditor
 from .page_stack import CurrentPageStack
@@ -241,37 +242,19 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         outer.setContentsMargins(6, 4, 6, 6)
         outer.setSpacing(5)
 
+        self._build_actions(outer)
+
         # ── 工作表切換列（左側附一鍵收合橋名清單鈕 Ctrl+B）──
         self._build_sheet_row(outer)
 
         # ── 左欄：可收合的純橋名清單 ＋ 狀態快篩膠囊 ──
         self._build_left_pane()
 
-        # ── 右側大區（精簡 2 排共用標頭 ＋ 下方左右切分：中欄可折疊表單 ｜ 右欄即時製圖區）──
+        # ── 右側大區（左右切分：中欄可折疊表單 ｜ 右欄即時製圖區）──
         detail_area = QWidget()
         da_lay = QVBoxLayout(detail_area)
         da_lay.setContentsMargins(0, 0, 0, 0)
         da_lay.setSpacing(5)
-
-        self.header_card = QFrame()
-        self.header_card.setObjectName('BasicBar')
-        self._header_layout = QVBoxLayout(self.header_card)
-        self._header_layout.setContentsMargins(8, 5, 8, 5)
-        self._header_layout.setSpacing(4)
-        hl = self._header_layout
-
-        # 標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換
-        title_row = self._build_title_row()
-
-        # 標頭第 2 排：高頻動作按鈕（低頻動作收進「⋯ 更多」選單，減少視覺雜訊）
-        actions_row = self._build_actions_row()
-
-        hl.addLayout(title_row)
-        # 第 2 排包成元件：收合基本資料時整排隱藏（建檔用按鈕），匯出／更多移到第 1 排
-        self.actions_bar = QWidget()
-        self.actions_bar.setLayout(actions_row)
-        hl.addWidget(self.actions_bar)
-        da_lay.addWidget(self.header_card)
 
         # 中欄：緊湊總表欄位編輯區
         self._build_form_scroll()
@@ -325,6 +308,9 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         self.sheet_bar.currentChanged.connect(self._on_sheet_tab_changed)
         sheet_row.addWidget(self.list_toggle_btn)
         sheet_row.addWidget(self.sheet_bar, 1)
+        sheet_row.addWidget(self.detail_title)
+        sheet_row.addWidget(self.detail_meta)
+        sheet_row.addSpacing(10)
         self.sheet_summary = QLabel('')
         self.sheet_summary.setStyleSheet('color:#57606a; font-size:9pt;')
         sheet_row.addWidget(self.sheet_summary)
@@ -337,7 +323,6 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         is_draw = m == 'draw'
         self._sheet_row_wrap.setVisible(not is_draw)
         self._left_pane.setVisible((not is_draw) and self._list_visible)
-        self.header_card.setVisible(not is_draw)
         self.scroll.setVisible((not is_draw) and self._form_visible)
         if hasattr(self, '_diagram_stack'):
             self._diagram_stack.setCurrentWidget(self.section_diagram if is_draw else self.basic_preview)
@@ -423,15 +408,13 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         ll.addWidget(self.bridge_list, 1)
         ll.addWidget(hint)
 
-    def _build_title_row(self):
-        """標頭第 1 排：橋名 ＋ 摘要資訊 ＋ 未儲存徽章 ＋ 斷面圖切換。"""
-        title_row = QHBoxLayout()
-        title_row.setSpacing(8)
+    def _build_actions(self, outer):
+        """功能按鈕列與橋名、建檔狀態（放在工作表切換列右側）。"""
         self.detail_title = QLabel('請從左側點選橋梁名稱')
-        self.detail_title.setStyleSheet('font-size:13.5pt; font-weight:bold;')
+        self.detail_title.setStyleSheet('font-size:12pt; font-weight:bold;')
         self.detail_meta = QLabel('')
         self.detail_meta.setStyleSheet('color:#64748b; font-size:9pt;')
-        self.detail_meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.detail_meta.setMinimumWidth(60)
         self.dirty_badge = QLabel('● 未儲存')
         self.dirty_badge.setStyleSheet('color:#b45309; font-weight:bold; font-size:9pt;')
         self.dirty_badge.hide()
@@ -448,18 +431,6 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         self.diagram_toggle_btn.setStyleSheet('QPushButton{padding:2px 8px; min-width:0px; font-size:9pt;}')
         self.diagram_toggle_btn.setToolTip('隱藏或顯示右側即時幾何預覽區，以騰出更多空間編輯欄位')
         self.diagram_toggle_btn.clicked.connect(self.toggle_diagram)
-        self._title_row = title_row
-        title_row.addWidget(self.detail_title)
-        title_row.addWidget(self.detail_meta, 1)
-        title_row.addWidget(self.dirty_badge)
-        title_row.addWidget(self.diagram_toggle_btn)
-        return title_row
-
-    def _build_actions_row(self):
-        """標頭第 2 排：攤平基本資料常用動作（取消「⋯ 更多」折疊與重複的開啟資料夾鈕）。"""
-        actions_row = QHBoxLayout()
-        actions_row.setContentsMargins(0, 0, 0, 0)
-        actions_row.setSpacing(5)
 
         self.save_btn = QPushButton('💾 儲存回總表')
         self.save_btn.setToolTip('將目前編輯的欄位值寫回 Excel 總表對應列，並同步更新 cad.json（Ctrl+S）')
@@ -500,31 +471,13 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         self.folder_btn.clicked.connect(self.open_folder_requested)
         self.folder_btn.hide()
 
-        actions_row.addWidget(self.save_btn)
-        actions_row.addWidget(self.location_btn)
-        actions_row.addWidget(self.cad_btn)
-        actions_row.addWidget(self.import_cad_btn)
-        actions_row.addWidget(self.revert_btn)
-        actions_row.addWidget(self.rewrite_btn)
-        actions_row.addStretch(1)
-        self._actions_row = actions_row
-        return actions_row
-
-    def _sync_header_compact(self, compact: bool):
-        """收合基本資料時隱藏標頭第 2 排並收緊邊距。"""
-        if not hasattr(self, 'actions_bar') or bool(compact) == getattr(self, '_header_compact', False):
-            return
-        self._header_compact = bool(compact)
-        if compact:
-            self.actions_bar.hide()
-            if hasattr(self, '_header_layout'):
-                self._header_layout.setContentsMargins(6, 2, 6, 2)
-                self._header_layout.setSpacing(2)
-        else:
-            self.actions_bar.show()
-            if hasattr(self, '_header_layout'):
-                self._header_layout.setContentsMargins(8, 5, 8, 5)
-                self._header_layout.setSpacing(4)
+        self._form_actions = (self.location_btn, self.cad_btn, self.import_cad_btn, self.revert_btn, self.rewrite_btn, self.save_btn)
+        bar = self.action_bar = ActionBar(outer)
+        for b, keep in zip(self._form_actions[:-1], (7, 5, 3, 6, 4)):
+            bar.add(b, keep=keep)
+        bar.add(self.diagram_toggle_btn, keep=2)
+        bar.add(self.dirty_badge, keep=8)
+        bar.add(self.save_btn, keep=9)
 
     def _build_form_scroll(self):
         """中欄：緊湊總表欄位編輯區（可捲動）。"""
@@ -592,7 +545,8 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
                 self._saved_detail_sizes = sizes
         self._form_visible = visible
         self.scroll.setVisible(visible)
-        self._sync_header_compact(not visible)
+        for b in self._form_actions:            # 收合基本資料時，建檔用的按鈕一起隱藏
+            b.setVisible(visible)
         if hasattr(self, 'form_toggle_btn'):
             self.form_toggle_btn.blockSignals(True)
             self.form_toggle_btn.setChecked(visible)
@@ -675,6 +629,7 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
     def set_workbook(self, bridges: list[BridgeRow], sheets: list[str], *, has_file: bool):
         self._bridges = list(bridges)
         self._sheets = list(sheets) or list(dict.fromkeys(b.sheet for b in self._bridges))
+        self.action_bar.setEnabled(bool(self._bridges))
         if not has_file:
             self._stack.setCurrentIndex(0)
             self._current_bridge = None
@@ -945,7 +900,7 @@ class OverviewPanel(OverviewFormMixin, OverviewSectionMixin, QWidget):
         """標頭：橋名、工作表／列號／ID／建檔狀態摘要，以及各動作鈕可用狀態。"""
         self.detail_title.setText(f'{bridge.name}')
         inv = (data.inventory_id if data else '') or bridge.inventory_id or '—'
-        status_parts = [f'{bridge.sheet}', f'第 {bridge.row} 列', f'ID：{inv}']
+        status_parts = [f'第 {bridge.row} 列', f'ID：{inv}']
         if data is not None:
             pic_cnt = sum(len(v) for v in data.photo_index().get('by_der', {}).values())
             status_parts.append(f'已建檔（劣化照片 {pic_cnt} 張）')

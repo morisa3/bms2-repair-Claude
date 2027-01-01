@@ -2060,10 +2060,10 @@ def test_v320_four_track_ui_local_detail_filter_collapsible_and_flow_drag(tmp_pa
     # 3. 四軌模式切換：'draw' 隱藏清單／工作表列／表單／標頭列，100% 給製圖區；'basic' 恢復三分切版
     panel.set_workspace_mode('draw')
     assert panel._sheet_row_wrap.isHidden() and panel._left_pane.isHidden()
-    assert panel.header_card.isHidden() and panel.scroll.isHidden()
+    assert panel.scroll.isHidden()
     assert not panel.section_diagram.isHidden()
     panel.set_workspace_mode('basic')
-    assert not panel._sheet_row_wrap.isHidden() and not panel.header_card.isHidden() and not panel.scroll.isHidden()
+    assert not panel._sheet_row_wrap.isHidden() and not panel.scroll.isHidden()
 
     # 4. _CollapsibleGroupBox 收合展開使用 _body 容器，不破壞子元件可見狀態
     from PySide6.QtWidgets import QLabel
@@ -2591,13 +2591,13 @@ def test_v226_side_girder_code_span_labels_layout_list_and_compact_header(tmp_pa
     # 4. 收合基本資料：第 2 排隱藏（v3.30 攤平更多選單並移除重複的匯出 ZWCAD／開啟資料夾按鈕）；展開後恢復
     panel.set_form_visible(False)
     pump(5)
-    assert panel.actions_bar.isHidden()
+    assert panel.save_btn.isHidden() and panel.location_btn.isHidden() and not panel.diagram_toggle_btn.isHidden()
     assert panel.export_zwcad_btn.isHidden() and panel.more_btn.isHidden()
     assert not panel.save_btn.isVisible()
     panel.set_form_visible(False)          # 重複呼叫不重複搬移
     panel.set_form_visible(True)
     pump(5)
-    assert not panel.actions_bar.isHidden()
+    assert not panel.location_btn.isHidden()
     assert panel.save_btn.isVisible() and panel.import_cad_btn.isVisible() and panel.revert_btn.isVisible()
     panel.deleteLater()
 

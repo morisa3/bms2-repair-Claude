@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
+    QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from bridgefill.core.local_files import LOG_DIR
@@ -23,6 +23,7 @@ from bridgefill.ui import theme
 
 from ..core import compare
 from .offline_photo_popup import OfflinePhotoPopupDialog
+from .action_bar import ActionBar
 from .wheel_guard import WheelSafeCombo
 
 _PHOTO_TAG_RE = re.compile(r'\s*\[(?:照片(?:\([^)]*\))?|詳情)\]\s*')
@@ -53,17 +54,9 @@ class CompareView(QWidget):
         root.setContentsMargins(6, 4, 6, 6)
         root.setSpacing(6)
 
-        # ── 頂部資訊與動作條（原 SideCompareWidget 版型）──
-        top_card = QFrame()
-        top_card.setObjectName('BasicBar')
-        top_lay = QHBoxLayout(top_card)
-        top_lay.setContentsMargins(10, 6, 10, 6)
-        top_lay.setSpacing(8)
-
         self.info_label = QLabel('')
         self.info_label.setWordWrap(True)
         self.info_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        top_lay.addWidget(self.info_label, 1)
 
         self.copy_sel_btn = QPushButton('📋 複製選取')
         self.copy_sel_btn.setToolTip('複製目前在比對表格中拖曳選取的文字說明（亦可直接按 Ctrl+C，或於儲存格按右鍵複製該格／該筆說明）')
@@ -83,9 +76,11 @@ class CompareView(QWidget):
         self.export_btn.clicked.connect(self.export_html)
 
 
-        for btn in (self.copy_sel_btn, self.download_button, self.folder_button, self.export_btn):
-            top_lay.addWidget(btn)
-        root.addWidget(top_card)
+        self.action_bar = ActionBar(root)
+        self.action_bar.add(self.copy_sel_btn, keep=3)
+        self.action_bar.add(self.download_button, keep=9)
+        self.action_bar.add(self.folder_button, keep=5)
+        self.action_bar.add(self.export_btn, keep=7)
 
         # ── 篩選、跳轉與選項列（原 SideCompareWidget 版型）──
         filter_row = QHBoxLayout()
@@ -141,7 +136,11 @@ class CompareView(QWidget):
         )
         self.legend_label.setWordWrap(True)
         self.legend_label.setStyleSheet('color:#475569; font-size:9pt;')
-        root.addWidget(self.legend_label)
+        info_row = QHBoxLayout()                # 橋梁統計在左、圖例在右
+        info_row.setSpacing(12)
+        info_row.addWidget(self.info_label, 3)
+        info_row.addWidget(self.legend_label, 2)
+        root.addLayout(info_row)
 
         # ── 主並排檢核檢視區（QTextBrowser，完全離線、支援自由選取與右鍵複製）──
         self.browser = QTextBrowser()
@@ -217,9 +216,9 @@ class CompareView(QWidget):
         inv_txt = f'（ID {m.inventory_id}）' if m.inventory_id else ''
         local_n = st.get('local_photos', 0)
         missing_n = st.get('missing_photos', 0)
-        photo_note = f'本機照片 {local_n} 張' + (f'（<span style="color:#b45309;">尚有 {missing_n} 張未下載</span>）' if missing_n else '（已齊全，可離線觀看）')
+        photo_note = f'本機照片 {local_n} 張' + (f'（<span style="color:#b45309;">尚有 {missing_n} 張未下載</span>）' if missing_n else '（已齊全）')
         self.info_label.setText(
-            f'<b>{m.bridge}</b>{inv_txt}　｜　{photo_note}<br>'
+            f'<b>{m.bridge}</b>{inv_txt}　｜　{photo_note}　｜　'
             f'構件 {st.get("sections", 0)} 項（異動 {st.get("diff_sections", 0)} 項）　｜　'
             f'前一期缺失 {st.get("prior_defects", 0)} 筆 → 最新期缺失 {st.get("current_defects", 0)} 筆　｜　'
             f'新增 {st.get("added", 0)}、變動 {st.get("changed", 0)}、已維修 {st.get("repaired", 0)}、前期獨有 {st.get("removed", 0)}'

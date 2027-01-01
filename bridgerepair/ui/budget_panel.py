@@ -106,16 +106,16 @@ class BudgetPanel(QWidget):
         self.export_list_btn = _btn('匯出假設工程 Excel', self.export_lists, '每座橋一張維修一覽表，可交承包商核對')
         self.import_list_btn = _btn('讀回假設工程 Excel…', self.import_lists, '承包商核對修改後，把數量讀回來')
         self.export_budget_btn = _btn('匯出預算書 Excel', self.export_budget)
-        self.save_btn = _btn('💾 儲存', self._save_clicked)
+        self.save_btn = _btn('💾 儲存', self._save_clicked, '離開這一頁或切換工作表時也會自動儲存')
         theme.primary(self.export_budget_btn)
-        for b in (self.export_list_btn, self.import_list_btn, self.export_budget_btn):
-            bar.addWidget(b)
-        bar.addStretch(1)
         self.sum_lbl = QLabel()
         bar.addWidget(self.sum_lbl)
         self.revert_btn = _btn('↺ 放棄修改', self._revert, '回到上次儲存的內容')
-        bar.addWidget(self.revert_btn)
-        bar.addWidget(self.save_btn)
+        # （按鈕, 重要程度）：在預算書編制頁由上方的功能按鈕列取用
+        self.actions = ((self.export_list_btn, 5), (self.import_list_btn, 3), (self.revert_btn, 4), (self.save_btn, 9), (self.export_budget_btn, 8))
+        bar.addStretch(1)
+        for b, _keep in self.actions:
+            bar.addWidget(b)
         root.addLayout(bar)
         self._bring_all()
         self._fill_contract()

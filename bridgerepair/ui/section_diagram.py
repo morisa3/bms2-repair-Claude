@@ -10,7 +10,7 @@ import copy
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QFileDialog, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..core.annotations import (
@@ -31,12 +31,13 @@ from ..core.sheet_layout import DEFAULT_SIDE_BREAK_M, normalize_side_break_m, Sh
 from ..core.layout_catalog import output_groups_of
 from .annotation_overlay import InteractiveAnnotationOverlay
 from .zoom_area import ZoomArea
-from .info_bar import break_spin, InfoBar, uniform
+from .info_bar import break_spin, InfoBar
 from ..core.local_detail import DEFAULT_BEND_CM, KEY_GIRDER, KEY_SLAB
 from .side_view_canvas import SideElevationCanvas
 from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
 from .cover_composer import CoverComposer
+from .action_bar import ActionBar
 from .std_sheet_page import StdSheetPage
 from .section_style import _BG
 from .cross_section_canvas import _BridgeCrossSectionCanvas
@@ -128,11 +129,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, LocalDetailMixin, FlowDirecti
         self._on_tab_changed(0)
 
     def _build_top_bar(self, root: QVBoxLayout):
-        """頂部工具條：跨號、水流方向、缺失標註、縮放、歷史操作紀錄與匯出 PNG；各分頁專用的選項放在該頁的藍色資訊列。"""
-        bar = QHBoxLayout()
-        bar.setSpacing(5)
-        self.title_lbl = QLabel('📐 即時工程製圖區')
-        self.title_lbl.setStyleSheet('font-weight:bold;')
+        """功能按鈕列：跨號、水流方向、缺失標註、縮放、歷史操作紀錄與匯出 PNG；各分頁專用的選項放在該頁的藍色資訊列。"""
         self.view_box = WheelSafeCombo()
         self.view_box.addItems(['上下雙圖並覽', '只看全橋橫斷面', '只看單支大梁詳圖'])
         self.view_box.setCurrentIndex(1)   # v3.00：橫斷面預設只顯示整體（全橋斷面）
@@ -171,28 +168,24 @@ class SectionDiagramWidget(AnnotationActionsMixin, LocalDetailMixin, FlowDirecti
         self.export_btn = QPushButton('📤 匯出PNG')
         self.export_btn.setToolTip('將目前分頁所顯示的工程圖存成 PNG 檔供檢視')
         self.export_btn.clicked.connect(self.export_png)
-        bar.addWidget(self.title_lbl, 1)
-        bar.addWidget(self.span_box)
-        bar.addWidget(self.flow_dir_box)
-        bar.addWidget(self.annotate_btn)
         self.zoom_out_btn = QPushButton('－')
         self.zoom_lbl = QPushButton('100%')
         self.zoom_in_btn = QPushButton('＋')
         for b_, tip_ in ((self.zoom_out_btn, '縮小圖面'), (self.zoom_lbl, '恢復 100%（填滿視窗）'),
                          (self.zoom_in_btn, '放大圖面（亦可在圖上 Ctrl＋滾輪；方向鍵微調標註）')):
             b_.setToolTip(tip_)
-            bar.addWidget(b_)
         self.zoom_out_btn.clicked.connect(lambda: self._zoom_current('out'))
         self.zoom_in_btn.clicked.connect(lambda: self._zoom_current('in'))
         self.zoom_lbl.clicked.connect(lambda: self._zoom_current('reset'))
         self.history_btn = QPushButton('📜 歷史操作紀錄')
         self.history_btn.setToolTip('修改前自動備份的標註與出圖排版，可選時間點還原（誤刪標註、排版改壞時使用），也可以清除紀錄')
         self.history_btn.clicked.connect(self.history_requested)
-        bar.addWidget(self.history_btn)
-        bar.addWidget(self.export_btn)
-        for w in (self.span_box, self.flow_dir_box, self.annotate_btn, self.zoom_out_btn, self.zoom_lbl, self.zoom_in_btn, self.history_btn, self.export_btn):
-            uniform(w)
-        root.addLayout(bar)
+        bar = self.action_bar = ActionBar(root)
+        bar.add(self.span_box, self.flow_dir_box, keep=6)
+        bar.add(self.annotate_btn, keep=9)
+        bar.add(self.zoom_out_btn, self.zoom_lbl, self.zoom_in_btn, keep=4)     # 也可以用 Ctrl＋滾輪
+        bar.add(self.history_btn, keep=3)
+        bar.add(self.export_btn, keep=5)
 
     def _make_save_btn(self) -> QPushButton:
         """v3.30：製圖區異動已即時同步排版與狀態，隱藏多餘的「💾 儲存當前」按鈕（保留物件相容）。"""

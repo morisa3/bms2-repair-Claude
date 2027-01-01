@@ -4,12 +4,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ..core import workspace
 from ..core.budget import model
 from ..core.repair_list import BridgeRow
 from . import icons
+from .action_bar import ActionBar
 from .budget_panel import BudgetBridge, BudgetPanel
 from .wheel_guard import WheelSafeCombo
 
@@ -28,18 +29,11 @@ class BudgetPage(QWidget):
         self.panel: BudgetPanel | None = None
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(4, 4, 4, 0)
-        row = QHBoxLayout()
-        row.addWidget(QLabel('工作表：'))
         self.sheet_box = WheelSafeCombo()
-        self.sheet_box.setMinimumWidth(220)
         self.sheet_box.setToolTip('契約、費率與歷次派工依工作表各存一份')
         self.sheet_box.activated.connect(lambda _i: self._pick_sheet())
-        row.addWidget(self.sheet_box)
-        hint = QLabel('離開這一頁或切換工作表時會自動儲存')
-        hint.setStyleSheet('color:#64748b;')
-        row.addWidget(hint)
-        row.addStretch(1)
-        self._lay.addLayout(row)
+        self.action_bar = ActionBar(self._lay)
+        self.action_bar.add(self.sheet_box, keep=6)
         self.message = QLabel()
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.message.setWordWrap(True)
@@ -85,7 +79,10 @@ class BudgetPage(QWidget):
             self.panel.tabs.setCurrentIndex(tab)
         self.message.hide()
         self._lay.addWidget(self.panel, 1)
+        for b, keep in self.panel.actions:
+            self.action_bar.add(b, keep=keep)
         icons.iconize_tree(self.panel)
+        icons.iconize_tree(self.action_bar)
 
     @staticmethod
     def _key(b: BridgeRow) -> str:
@@ -98,6 +95,7 @@ class BudgetPage(QWidget):
     def _drop_panel(self):
         self._rows = {}
         if self.panel is not None:
+            self.action_bar.drop(*(b for b, _keep in self.panel.actions))
             self._lay.removeWidget(self.panel)
             self.panel.hide()
             self.panel.deleteLater()

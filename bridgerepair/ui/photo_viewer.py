@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ..core import cad_photos, photo_roots
 from ..core.folders import BASIC
+from .action_bar import ActionBar, labelled
 from .photo_rename_dialog import PhotoRenameDialog
 from .photo_files import (
     _cache_get, _cache_remove_path, _is_within_dir, batch_rename_photo_files, delete_other_pic_file, read_image,
@@ -290,10 +291,13 @@ class ShortcutPhotoExplorer(QWidget):
         self._init_state()
 
         # ── 上方導覽工具列 ──
-        bar = self._build_nav_toolbar(copy_label)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 6)
+        layout.setSpacing(4)
+        self._build_nav_toolbar(copy_label, layout)
 
-        # ── 本橋列（同步鎖定）＋路徑與狀態列 ──
-        bridge_row, status_row = self._build_status_rows()
+        # ── 本橋、路徑與狀態 ──
+        layout.addLayout(self._build_status_row())
 
         # ── 左：資料夾樹狀目錄；中：檔案總管格狀檢視 ──
         self._build_tree_and_list()
@@ -303,12 +307,6 @@ class ShortcutPhotoExplorer(QWidget):
 
         self._build_splitter(right)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 4, 6, 6)
-        layout.setSpacing(4)
-        layout.addLayout(bar)
-        layout.addLayout(bridge_row)
-        layout.addLayout(status_row)
         layout.addWidget(self.splitter, 1)
 
         self._install_shortcuts()
@@ -352,8 +350,8 @@ class ShortcutPhotoExplorer(QWidget):
         self._scroll_timer = QTimer(self, singleShot=True, interval=40)
         self._scroll_timer.timeout.connect(self._schedule_visible_thumbs)
 
-    def _build_nav_toolbar(self, copy_label):
-        """上方導覽工具列：捷徑資料夾、返回／上一層／根目錄／重新整理、定位本橋、縮圖大小、複製、開啟資料夾。"""
+    def _build_nav_toolbar(self, copy_label, layout):
+        """功能按鈕列：捷徑資料夾、返回／上一層／根目錄／重新整理、定位本橋、縮圖大小、複製、開啟資料夾。"""
         self.pick_root_btn = QPushButton('📁 捷徑資料夾（0）…')
         self.pick_root_btn.setToolTip('設定存放自行拍攝照片捷徑的資料夾（可加入多個，並標記本期／前期）')
         self.pick_root_btn.clicked.connect(self.edit_roots)
@@ -397,34 +395,30 @@ class ShortcutPhotoExplorer(QWidget):
         self.open_folder_button.setToolTip('在 Windows 檔案總管開啟目前位置')
         self.open_folder_button.clicked.connect(self.open_current_folder)
 
+        bar = self.action_bar = ActionBar(layout)
+        bar.add(self.back_btn, self.up_btn, keep=7)
+        bar.add(self.home_btn, self.refresh_btn, keep=3)
+        bar.add(self.jump_btn, keep=8)
+        bar.add(self.sync_cb, keep=5)
+        bar.add(labelled('縮圖', self.size_slider), keep=10)
+        bar.add(self.open_folder_button, keep=2)
+        bar.add(self.pick_root_btn, keep=4)
+        bar.add(self.copy_button, keep=9)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(5)
-        for w in (self.pick_root_btn, self.back_btn, self.up_btn, self.home_btn, self.refresh_btn, self.jump_btn):
-            bar.addWidget(w)
-        bar.addStretch()
-        bar.addWidget(QLabel('縮圖'))
-        bar.addWidget(self.size_slider)
-        bar.addWidget(self.copy_button)
-        bar.addWidget(self.open_folder_button)
-        return bar
-
-    def _build_status_rows(self):
-        """本橋列（同步鎖定）＋路徑與狀態列。"""
-        bridge_row = QHBoxLayout()
-        bridge_row.setSpacing(8)
-        bridge_row.addWidget(self.bridge_label, 1)
-        bridge_row.addWidget(self.sync_cb)
-        self.path_label = QLabel('尚未設定照片捷徑資料夾，請按左上「📁 捷徑資料夾…」加入（可多個）。')
+    def _build_status_row(self):
+        """本橋、目前路徑與狀態。"""
+        self.path_label = QLabel('尚未設定照片捷徑資料夾，請按上方「捷徑資料夾…」加入（可多個）。')
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.path_label.setMinimumWidth(120)
         self._style_path_label('')
         self.info_label = QLabel('')
         self.info_label.setStyleSheet('color:#555; font-size:9pt;')
-
-        status_row = QHBoxLayout()
-        status_row.addWidget(self.path_label, 1)
-        status_row.addWidget(self.info_label)
-        return bridge_row, status_row
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.bridge_label)
+        row.addWidget(self.path_label, 1)
+        row.addWidget(self.info_label)
+        return row
 
     def _build_tree_and_list(self):
         """左：資料夾樹狀目錄；中：檔案總管格狀檢視（資料夾＋捷徑＋照片）。"""
@@ -568,7 +562,7 @@ class ShortcutPhotoExplorer(QWidget):
             self.caption.setText('')
             self.path_label.setText(
                 f'找不到資料夾：{"；".join(self._roots)}' if self._roots
-                else '尚未設定照片捷徑資料夾，請按左上「📁 捷徑資料夾…」加入（可多個）。'
+                else '尚未設定照片捷徑資料夾，請按上方「捷徑資料夾…」加入（可多個）。'
             )
             self._style_path_label('')
             self.info_label.setText('')
