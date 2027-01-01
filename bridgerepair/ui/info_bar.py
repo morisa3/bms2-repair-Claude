@@ -18,10 +18,11 @@ def bar_css(selector: str = 'QFrame') -> str:
 
 
 class InfoLabel(QLabel):
-    """最多兩行的說明文字，放不下時結尾以「…」表示並可用滑鼠停留看全文；含連結的內容照一般文字顯示。"""
+    """最多兩行（可指定 lines）的說明文字，放不下時結尾以「…」表示並可用滑鼠停留看全文；含連結的內容照一般文字顯示。"""
 
-    def __init__(self, text: str = '', parent: QWidget | None = None):
+    def __init__(self, text: str = '', parent: QWidget | None = None, *, lines: int = 2):
         super().__init__(parent)
+        self._max_lines = lines
         self.setWordWrap(True)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setMinimumWidth(80)
@@ -55,8 +56,8 @@ class InfoLabel(QLabel):
             starts.append(line.textStart())
         layout.endLayout()
         lines = [text[a:b] for a, b in zip(starts, starts[1:] + [len(text)])]
-        if len(lines) > 2:
-            lines = [lines[0], fm.elidedText(text[starts[1]:], Qt.TextElideMode.ElideRight, rect.width())]
+        if len(lines) > (n := self._max_lines):
+            lines = [*lines[:n - 1], fm.elidedText(text[starts[n - 1]:], Qt.TextElideMode.ElideRight, rect.width())]
         p = QPainter(self)
         p.setPen(self.palette().color(self.foregroundRole()))
         y = rect.top() + (rect.height() - fm.height() * len(lines)) / 2.0 + fm.ascent()

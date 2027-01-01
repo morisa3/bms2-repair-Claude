@@ -1,4 +1,4 @@
-"""出圖排版的圖頁：燈號與問題檢查、頁次切換、維修一覽表與標準圖頁。"""
+"""出圖排版的圖頁：燈號與問題檢查、頁次切換與維修一覽表圖頁。"""
 from __future__ import annotations
 
 import logging
@@ -88,7 +88,7 @@ class LayoutPagesMixin:
 
     def focus_issue(self, page: int, issue: dict):
         """前往問題所在的圖頁，選取相關圖塊並框出位置。"""
-        if page != self._page or self._list_at >= 0 or self.std_code():
+        if page != self._page or self._list_at >= 0:
             self._select_page(page)
         bid = next((b for b in issue.get('blocks') or () if any(x.id == b for x in self._plan.blocks)), '')
         if bid:
@@ -121,11 +121,9 @@ class LayoutPagesMixin:
         for i in range(self._list_pages):               # 維修一覽表接在圖面之後，增減圖頁時頁碼自動順延
             self.page_list.addItem(QListWidgetItem(page_code(max(1, self._plan.page_count) + i)))
         self.page_list.setCurrentRow(max(1, self._plan.page_count) + self._list_at if self._list_at >= 0 else min(self._page, self._plan.page_count - 1))
-        if self.std_code():
-            self.page_list.setCurrentRow(-1)
         self.page_list.blockSignals(False)
         self._update_page_rows()
-        self.remove_page_btn.setEnabled(self._plan.page_count > 1 and self._list_at < 0 and not self.std_code())
+        self.remove_page_btn.setEnabled(self._plan.page_count > 1 and self._list_at < 0)
         box = self.block_page_box
         box.blockSignals(True)
         box.clear()
@@ -183,18 +181,15 @@ class LayoutPagesMixin:
         it.setToolTip(('一覽表與上次匯出的 DXF 不同，需重新匯出\n' if changed else '') + '依預算書自動產生，接在圖面最後一頁之後；新增圖頁時頁碼自動順延')
 
     def _sync_list_view(self):
-        """在排版畫布、一覽表圖頁與標準圖之間切換；檢視後兩者時停用只對圖面有效的按鈕。"""
-        std, on = bool(self.std_code()), self._list_at >= 0
-        if on or std:
-            self.set_tweaking(False)
+        """在排版畫布與一覽表圖頁之間切換；檢視一覽表時停用只對圖面有效的按鈕。"""
+        on = self._list_at >= 0
         if on:
+            self.set_tweaking(False)
             from ..core.cad.primitives import default_sheet_no
             self.list_view.show_page(self._list_table, self._list_at, max(1, self._plan.page_count), default_sheet_no(self._folder()),
                                      title_frame.active(self._sheet_dir()))
-        self.canvas_zoom.setVisible(not on and not std)
-        self.list_zoom.setVisible(on and not std)
-        self.std_zoom.setVisible(std)
-        on = on or std
+        self.canvas_zoom.setVisible(not on)
+        self.list_zoom.setVisible(on)
         self.quick_scale_bar.setVisible(not on)
         self.inspector.setVisible(not on)
         for w in (self.drawing_list, self.place_missing_btn):
@@ -203,53 +198,13 @@ class LayoutPagesMixin:
         self.zoom_lbl.setText(f'{int(round(self._zoom_area().zoom() * 100))}%')
 
     def _zoom_area(self) -> ZoomArea:
-        return self.std_zoom if self.std_code() else self.list_zoom if self._list_at >= 0 else self.canvas_zoom
+        return self.list_zoom if self._list_at >= 0 else self.canvas_zoom
 
     def _leave_list_page(self):
-        """回到圖面圖頁（離開一覽表或標準圖）。"""
-        std = bool(self.std_code())
-        if std:
-            self.std_panel.leave()
-            self.std_view.set_page(None, 0, None)
-        if self._list_at >= 0 or std:
+        """回到圖面圖頁（離開一覽表）。"""
+        if self._list_at >= 0:
             self._list_at = -1
             self._sync_list_view()
-
-    # ------------------------------------------------------------ 標準圖（ST、T、M；整份工作表共用）
-    def attach_std(self, cover):
-        """加入標準圖清單，勾選與圖檔和封面分頁共用。"""
-        from .std_sheet_panel import StdSheetPanel
-        self.std_panel = StdSheetPanel(cover)
-        self.std_panel.view_requested.connect(self.show_std)
-        self.std_panel.refreshed.connect(self._draw_std)
-        self._steps_layout.insertWidget(self._std_at, self.std_panel, 2)
-
-    def std_code(self) -> str:
-        """正在預覽的標準圖（原圖號）；空白＝沒有。"""
-        return self.std_panel.current if self.std_panel is not None else ''
-
-    def show_std(self, code: str):
-        self.std_panel.current = code
-        self._list_at = -1
-        self.page_list.blockSignals(True)
-        self.page_list.setCurrentRow(-1)
-        self.page_list.blockSignals(False)
-        self._draw_std()
-        self._sync_list_view()
-        self._refresh_status()
-
-    def _draw_std(self):
-        if code := self.std_code():
-            if self.std_panel.cover.data is None:
-                self._select_page(self._page)
-                return
-            sheets, scene, self.std_view.message = self.std_panel.cover.std_view(code)
-            self.std_view.set_page(sheets, 0, scene)
-            self._refresh_status()
-
-    def _on_page_clicked(self, it):
-        if self.std_code():                     # 清單的選取可能沒有改變，仍要回到圖頁
-            self._on_page_row_changed(self.page_list.row(it))
 
     def _select_page(self, page: int):
         self._leave_list_page()

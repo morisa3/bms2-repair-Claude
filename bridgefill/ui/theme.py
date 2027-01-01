@@ -17,6 +17,9 @@ THEMES = {
     'light': {
         'mode': 'light',
         'bg': '#f3f5f8',
+        'topbar': '#e8f1f9',
+        'topbar_bd': '#bcd6ee',
+        'nav_track': '#d3e4f4',
         'surface': '#ffffff',
         'surface_alt': '#fafbfd',
         'surface_subtle': '#f5f8fc',
@@ -80,6 +83,9 @@ THEMES = {
     'dark': {
         'mode': 'dark',
         'bg': '#0f172a',
+        'topbar': '#0b1220',
+        'topbar_bd': '#334155',
+        'nav_track': '#1e293b',
         'surface': '#1e293b',
         'surface_alt': '#172033',
         'surface_subtle': '#162032',
@@ -551,6 +557,9 @@ QFrame#AnchorCard {{ background: {t['anchor_bg']}; border: 1.5px solid {t['ancho
 QFrame#BasicBar {{ background: {t['basic_bg']}; border: 1px solid {t['border']}; border-radius: 6px; }}
 QFrame#ChoiceCard {{ background: {t['choice_bg']}; border: 1.5px solid {t['choice_bd']}; border-radius: 8px; }}
 QFrame#ExportCard {{ background: {t['export_bg']}; border: 1.5px solid {t['export_bd']}; border-radius: 8px; }}
+QFrame#TopBar {{ background: {t['topbar']}; border: none; border-bottom: 1px solid {t['topbar_bd']}; }}
+QFrame#BridgeBar {{ background: {t['surface']}; border: none; border-bottom: 1px solid {t['border']}; }}
+QLabel#AppTitle {{ color: {t['accent_fg']}; font-weight: bold; font-size: 11pt; }}
 QFrame#ToolbarGroup {{ background: {t['toolbar_bg']}; border: 1px solid {t['border']}; border-radius: 7px; }}
 """
 

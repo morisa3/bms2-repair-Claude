@@ -37,13 +37,14 @@ from .side_view_canvas import SideElevationCanvas
 from .sheet_layout_canvas import SheetLayoutComposer
 from .wheel_guard import WheelSafeCombo
 from .cover_composer import CoverComposer
+from .std_sheet_page import StdSheetPage
 from .section_style import _BG
 from .cross_section_canvas import _BridgeCrossSectionCanvas
 from .girder_detail_canvas import _GirderDetailCanvas
 from .annotation_actions import AnnotationActionsMixin
 from .diagram_tabs import (
     _NO_ANN_TABS, INNER_MODE, TAB_ABUT, TAB_COVER, TAB_GIRDER_SIDE, TAB_LAYOUT, TAB_PIER, TAB_PLAN, TAB_SECTION,
-    TAB_SIDE,
+    TAB_SIDE, TAB_STD,
 )
 from .local_detail_tab import LocalDetailMixin
 from .diagram_flow import FlowDirectionMixin
@@ -110,8 +111,9 @@ class SectionDiagramWidget(AnnotationActionsMixin, LocalDetailMixin, FlowDirecti
         self._build_abut_tab()
         self._build_layout_tab()
         self.cover_composer = CoverComposer()
-        self.layout_composer.attach_std(self.cover_composer)
         self.diagram_tabs.addTab(self.cover_composer, '📋 封面與目錄排版預覽')
+        self.std_page = StdSheetPage(self.cover_composer)
+        self.diagram_tabs.addTab(self.std_page, '📐 標準圖（ST、T、M）')
         self.diagram_tabs.tabBar().setFixedHeight(34)        # 選到的分頁為粗體，不固定高度時切換分頁圖面會上下跳動
         self.diagram_tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self.diagram_tabs, 1)
@@ -741,6 +743,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, LocalDetailMixin, FlowDirecti
             TAB_ABUT: '局部斷面圖',
             TAB_LAYOUT: '出圖排版預覽',
             TAB_COVER: '封面與目錄',
+            TAB_STD: self.std_page.current or '標準圖',
         }.get(tab_idx, '工程圖')
         default_name = f'{self._bridge_name or "橋梁"}_{suffix}.png'
         target, _ = QFileDialog.getSaveFileName(self, f'匯出{suffix}', default_name, 'PNG 圖片 (*.png)')
@@ -786,8 +789,8 @@ class SectionDiagramWidget(AnnotationActionsMixin, LocalDetailMixin, FlowDirecti
             p.end()
         elif tab_idx == TAB_COVER:
             pix = QPixmap.fromImage(self.cover_composer.page_image(1600))
-        elif tab_idx == TAB_LAYOUT and self.layout_composer.std_view.scene is not None:
-            pix = QPixmap.fromImage(self.layout_composer.std_view.scene.render(1600, round(1600 * self.layout_composer.std_view.sheets.sheet_height_m / self.layout_composer.std_view.sheets.sheet_width_m)))
+        elif tab_idx == TAB_STD:
+            pix = QPixmap.fromImage(self.std_page.page_image(1600))
         elif tab_idx == TAB_LAYOUT:
             pix = QPixmap(1280, 900)
             pix.fill(_BG)
@@ -887,6 +890,7 @@ class SectionDiagramWidget(AnnotationActionsMixin, LocalDetailMixin, FlowDirecti
             canvas.update()
         self.layout_composer.refresh_theme()
         self.cover_composer.refresh_theme()
+        self.std_page.refresh_theme()
         self.update()
 
     # ------------------------------------------------------------ 即時缺失位置標註（鋼筋外露 m²）

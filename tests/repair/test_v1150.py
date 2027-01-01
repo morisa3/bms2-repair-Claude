@@ -153,27 +153,30 @@ def test_composer_ticks_and_county(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from bridgerepair.ui.cover_composer import PAGE_ROLE, CoverComposer, CoverSource
+    from bridgerepair.ui.std_sheet_page import StdSheetPage
     app = QApplication.instance() or QApplication([])
     c, rows = CoverComposer(), _with('裂縫寬度大於0.3mm修補', n=2)
     c.source = lambda: CoverSource(rows, cs.load_state(tmp_path), tmp_path, tmp_path / 'out', '測試')
+    page = StdSheetPage(c)
     c.resize(1300, 800)
     c.show()
+    page.show()
     app.processEvents()
 
     def ticked():
-        return {it.data(PAGE_ROLE)[1] for it in map(c.std_list.item, range(c.std_list.count())) if it.checkState() == Qt.CheckState.Checked} - {''}
+        return {it.data(PAGE_ROLE)[1] for it in map(page.list.item, range(page.list.count())) if it.checkState() == Qt.CheckState.Checked} - {''}
 
     def tick(key, code, on):
-        it = next(i for i in map(c.std_list.item, range(c.std_list.count())) if i.data(PAGE_ROLE) in ((key, code), [key, code]))
+        it = next(i for i in map(page.list.item, range(page.list.count())) if i.data(PAGE_ROLE) in ((key, code), [key, code]))
         it.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
         app.processEvents()
-    assert ticked() == {'ST-11', 'T-1', 'T-2', *(f'M-{i}' for i in range(1, 9))} and c.std_auto_btn.isHidden()
+    assert ticked() == {'ST-11', 'T-1', 'T-2', *(f'M-{i}' for i in range(1, 9))} and not page.auto_btn.isEnabled()
     tick('ST', 'ST-7', True)
     tick('M', '', False)
-    assert ticked() == {'ST-11', 'ST-7', 'T-1', 'T-2'} and cs.load_state(tmp_path).marks['ST-7'] and not c.std_auto_btn.isHidden()
+    assert ticked() == {'ST-11', 'ST-7', 'T-1', 'T-2'} and cs.load_state(tmp_path).marks['ST-7'] and page.auto_btn.isEnabled()
     c.undo()
     assert 'M-1' in ticked()
-    c.std_auto_btn.click()
+    page.auto_btn.click()
     assert 'ST-7' not in ticked() and not c.data.state.marks
     # 縣市
     monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.StandardButton.Yes)
@@ -187,6 +190,7 @@ def test_composer_ticks_and_county(tmp_path, monkeypatch):
     assert [a.text() for a in c.county_btn.menu_for().actions() if a.isCheckable()] == ['雲林縣', '嘉義縣（自訂）']
     c.county_btn.delete('嘉義縣')
     assert c.data.state.county == '雲林縣' and 'T-9' in ticked()
+    page.close()
     c.close()
     c.deleteLater()
     app.processEvents()

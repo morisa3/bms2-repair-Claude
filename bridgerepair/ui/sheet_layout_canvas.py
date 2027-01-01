@@ -342,7 +342,6 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
         self.page_list.setMinimumHeight(116)
         self.page_list.setMaximumHeight(240)
         self.page_list.currentRowChanged.connect(self._on_page_row_changed)
-        self.page_list.itemClicked.connect(self._on_page_clicked)
         sl.addWidget(self.page_list, 1)
         pr = QHBoxLayout()
         pr.setSpacing(4)
@@ -358,10 +357,6 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
         pr.addWidget(self.remove_page_btn)
         pr.addStretch(1)
         sl.addLayout(pr)
-        self._steps_layout, self.std_panel = sl, None           # 標準圖清單由 attach_std 加入
-        self._std_timer = QTimer(self, singleShot=True, interval=300)       # 換橋時最後才更新，連續切換只更新一次
-        self._std_timer.timeout.connect(lambda: self.std_panel.refresh() if self.isVisible() else None)
-        self._std_at = sl.count()
 
         self.step2_lbl = _head('② 選擇要插入的圖面')
         s2 = QHBoxLayout()
@@ -483,12 +478,6 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
         self.list_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
         self.list_zoom.hide()
         right.addWidget(self.list_zoom, 1)
-        from .cover_composer import CoverCanvas
-        self.std_view = CoverCanvas()           # 標準圖預覽（唯讀，沒有可拖曳的物件）
-        self.std_zoom = ZoomArea(self.std_view)
-        self.std_zoom.zoom_changed.connect(lambda z: self.zoom_lbl.setText(f'{int(round(z * 100))}%'))
-        self.std_zoom.hide()
-        right.addWidget(self.std_zoom, 1)
         area = self._zoom_area
         self.zoom_out_btn.clicked.connect(lambda: area().zoom_out())
         self.zoom_in_btn.clicked.connect(lambda: area().zoom_in())
@@ -521,15 +510,12 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
     def refresh_theme(self):
         self.quick_scale_bar.setStyleSheet(bar_css())
         self.canvas.update()
-        self._draw_std()
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
             self._schedule_cad_preview(delay_ms=30, changed=False)
 
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh_list_pages()               # 預算書可能剛改過
-        if self.std_panel is not None:
-            self.std_panel.refresh()
         if self.live_cad_chk.isChecked() and self._cad_source is not None:
             self._schedule_cad_preview(delay_ms=40, changed=self._checks is None)
 
@@ -649,8 +635,6 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
     def _on_frame_changed(self):
         """換圖框後重畫示意圖與維修一覽表圖頁。"""
         self.refresh_cad_preview()
-        if self.std_panel is not None:
-            self.std_panel.refresh()
         self._sync_list_view()
 
     def refresh_cad_preview(self) -> list[dict]:
@@ -725,8 +709,6 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
             self.set_tweaking(False)
             self._list_table, self._list_pages = None, 0
             self._leave_list_page()
-            if self.std_panel is not None and self.isVisible():
-                self._std_timer.start()
         self._bridge_name = bridge_name
         photo_list = list(photos) if photos is not None else [
             {'filename': f'photo_{i + 1}.jpg', 'caption': f'現場照片({i + 1})'} for i in range(max(0, int(photo_count or 0)))
@@ -930,12 +912,7 @@ class SheetLayoutComposer(LayoutDrawingsMixin, LayoutPagesMixin, LayoutBlocksMix
             self.photo_links_btn.setStyleSheet(self.photo_links_btn.styleSheet() + 'QPushButton{color:#b91c1c; font-weight:bold;}')
         sw, sh = self._plan.sheet_width_m, self._plan.sheet_height_m
         self.status_lbl.setToolTip(self._cad_error)
-        if self.std_code():
-            sheets = self.std_view.sheets
-            self.status_frame.set_state('info')
-            self.status_lbl.setText(f'標準圖 {escape(sheets.codes[0])}　{escape(sheets.names[0])}：整份工作表共用，圖號與圖名依圖目錄；請用左側「匯出標準圖」輸出，不隨各橋圖面匯出'
-                                    if sheets is not None else '標準圖：尚無法預覽')
-        elif self._list_at >= 0:
+        if self._list_at >= 0:
             tag = page_code(max(1, self._plan.page_count) + self._list_at)
             tail = '。<b>圖面沒有問題</b>，只是一覽表在上次匯出後有更新，重新匯出 DXF 即可' if self._list_changed else ''
             self.status_frame.set_state('info')

@@ -43,7 +43,7 @@ def test_choose_main_track(window):
     acts[1].trigger()                                                           # 繪圖工作
     others = set(TRACKS) - {'draw'}
     assert window._active_track == 'draw' and set(window._detached) == others and window.settings.saved == ['draw']
-    assert window._second_win.current_key() == 'compare' and not window._bridge_nav_wrap.isHidden()
+    assert window._second_win.current_key() == 'compare'
     window.step_bridge(1)                                                       # 主視窗換橋，獨立視窗跟著換
     assert window.current.name in window._second_win.windowTitle()
     menu, acts = _choices(window)

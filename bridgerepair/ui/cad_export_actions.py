@@ -206,7 +206,7 @@ class CadExportActionsMixin:
 
     def _sync_dxf_button(self):
         st = self.overview_panel.dxf_status_of(self.current)
-        self.dxf_btn.setVisible(st is not None)
+        self.dxf_btn.setVisible(st is not None and self._active_track != 'budget')       # 預算書正在填的橋不一定是目前橋梁
         if st is not None:
             self.dxf_btn.setText('⚠ 一覽表已更新，需重新匯出' if st.list_only else '⚠ DXF 需重新匯出' if st.stale else 'DXF 待確認')
             self.dxf_btn.setToolTip(f'{st.reason}\n點一下開啟匯出視窗')
@@ -424,11 +424,11 @@ class CadExportActionsMixin:
 
     def export_std_sheets(self):
         """匯出圖目錄列入的 ST、T、M 標準圖。"""
-        composer = self.overview_panel.section_diagram.cover_composer
+        page = self.overview_panel.section_diagram.std_page
         if not self.overview_panel._confirm_discard_if_dirty():
             return
-        composer.reload()
-        done = composer.export_std()
+        page.refresh()
+        done = page.export()
         if done:
             for path, n in done:
                 self.log(f'已匯出標準圖 {n} 張 → {path}')

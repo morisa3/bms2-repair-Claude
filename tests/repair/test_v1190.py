@@ -174,75 +174,64 @@ def test_preview_leaves_source_unchanged(tmp_path):
     assert _texts(f.doc) == before
 
 
-def test_composer_previews_and_exports_standard_sheets(tmp_path, monkeypatch):
+def test_std_page_previews_and_exports(tmp_path):
+    """11.94：標準圖獨立一個分頁，勾選與封面分頁共用同一份設定。"""
     pytest.importorskip('PySide6')
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
     from bridgerepair.ui.cover_composer import PAGE_ROLE, CoverComposer, CoverSource
+    from bridgerepair.ui.std_sheet_page import StdSheetPage
     app = QApplication.instance() or QApplication([])
-    c, rows = CoverComposer(), _rows(2)
-    c.source = lambda: CoverSource(rows, cs.load_state(tmp_path), tmp_path, tmp_path / 'out' / '封面', '測試')
+    cover, rows = CoverComposer(), _rows(2)
+    cover.source = lambda: CoverSource(rows, cs.load_state(tmp_path), tmp_path, tmp_path / 'out' / '封面', '測試')
+    c = StdSheetPage(cover)
     c.resize(1300, 800)
     c.show()
     app.processEvents()
 
     def item(code):
-        return next(i for i in map(c.std_list.item, range(c.std_list.count())) if i.data(PAGE_ROLE)[1] == code)
-    assert not c.std_export_btn.isEnabled()
-    c.show_std('ST-1')
-    assert c.canvas.scene is None and '尚未匯入' in c.canvas.message
-    assert c.import_std_files([str(_std_file(tmp_path / 'a.dxf', ST))]) == ['ST'] and c.std_export_btn.isEnabled()
+        return next(i for i in map(c.list.item, range(c.list.count())) if i.data(PAGE_ROLE)[1] == code)
+    assert not c.export_btn.isEnabled() and not c.auto_btn.isEnabled() and '點左側圖名' in c.canvas.message
+    c.show_sheet('ST-1')
+    assert c.canvas.scene is None and '尚未匯入' in c.canvas.message and c.page_image(400).isNull()
+    assert c.import_files([str(_std_file(tmp_path / 'a.dxf', ST))]) == ['ST'] and c.export_btn.isEnabled()
     assert c.canvas.scene is not None and c.canvas.sheets.codes == ('ST-1',) and '圖名不同' in c.warn_lbl.text()
-    c._on_std_clicked(item('ST-6'))
+    c._on_clicked(item('ST-6'))
     assert c.canvas.sheets.codes == ('ST-6',) and c.page_image(400).width() == 400
     item('ST-2').setCheckState(Qt.CheckState.Unchecked)         # 取消前面的圖：預覽的圖號跟著遞補
-    c._on_std_clicked(item('ST-2'))                             # 點勾選框不切換預覽
+    c._on_clicked(item('ST-2'))                                 # 點勾選框不切換預覽
     app.processEvents()
-    assert c.canvas.sheets.codes == ('ST-5',)
-    c._on_std_clicked(item('ST-3'))
+    assert c.canvas.sheets.codes == ('ST-5',) and cs.load_state(tmp_path).marks == {'ST-2': False} and '—（原 ST-2）' in item('ST-2').text()
+    c._on_clicked(item('ST-3'))
     assert c.canvas.scene is None and '沒有這張圖' in c.canvas.message
-    c._on_page_clicked(None)
-    assert c.canvas.sheets is c._sheets
-    (path, n), = c.export_std()
+    (path, n), = c.export()
     assert n == 3 and path.parent == tmp_path / 'out' / '標準圖'
+    c.hide()
+    cover.show()                                                # 封面分頁讀到同一份勾選，也可以復原
+    app.processEvents()
+    assert cover.data.state.marks == {'ST-2': False} and cover.undo_btn.isEnabled()
+    cover.undo()
+    assert cs.load_state(tmp_path).marks == {}
+    cover.close()
     c.close()
 
 
-# ------------------------------------------------------------ 11.91：出圖排版預覽也可檢視標準圖；字型、換行與箭頭依 CAD
-def test_layout_tab_lists_and_previews_standard_sheets(tmp_path):
+def test_side_panels_have_no_standard_sheets():
     pytest.importorskip('PySide6')
-    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from bridgerepair.ui.cover_composer import PAGE_ROLE, CoverComposer, CoverSource
-    from bridgerepair.ui.sheet_layout_canvas import SheetLayoutComposer
+    from bridgerepair.ui.diagram_tabs import TAB_COVER, TAB_LAYOUT, TAB_STD
+    from bridgerepair.ui.section_diagram import SectionDiagramWidget
     app = QApplication.instance() or QApplication([])
-    cover, c, rows = CoverComposer(), SheetLayoutComposer(), _rows(2)
-    cover.source = lambda: CoverSource(rows, cs.load_state(tmp_path), tmp_path, tmp_path / 'out' / '封面', '測試')
-    c.attach_std(cover)
-    c.resize(1300, 900)
-    c.show()
+    sd = SectionDiagramWidget()
+    tabs = sd.diagram_tabs
+    assert tabs.widget(TAB_STD) is sd.std_page and '標準圖' in tabs.tabText(TAB_STD)
+    from PySide6.QtWidgets import QPushButton
+    for at in (TAB_LAYOUT, TAB_COVER):
+        assert not [b.text() for b in tabs.widget(at).findChildren(QPushButton) if '標準圖' in b.text() or '匯入圖檔' in b.text()]
+    sd.close()
     app.processEvents()
-    lst = c.std_panel.list
-
-    def item(code):
-        return next(i for i in map(lst.item, range(lst.count())) if i.data(PAGE_ROLE)[1] == code)
-    c.std_panel._on_clicked(item('ST-6'))
-    assert not c.std_zoom.isHidden() and '尚未匯入' in c.std_view.message
-    cover.import_std_files([str(_std_file(tmp_path / 'a.dxf', ST))])
-    assert c.std_view.scene is not None and c.std_view.sheets.codes == ('ST-6',) and c.canvas_zoom.isHidden()
-    assert 'ST-6' in c.status_lbl.text() and c.page_list.currentRow() == -1
-    item('ST-2').setCheckState(Qt.CheckState.Unchecked)
-    app.processEvents()
-    assert c.std_view.sheets.codes == ('ST-5',) and cs.load_state(tmp_path).marks == {'ST-2': False}
-    cover.show()                                                # 封面分頁讀到同一份勾選
-    app.processEvents()
-    assert '—（原 ST-2）' in ' '.join(cover.std_list.item(i).text() for i in range(cover.std_list.count()))
-    c._on_page_clicked(c.page_list.item(0))
-    assert not c.canvas_zoom.isHidden() and c.std_zoom.isHidden() and not c.std_code() and c.std_view.scene is None
-    c.close()
-    cover.close()
 
 
 def _layout(text, width=0.0):

@@ -643,7 +643,7 @@ def test_overview_diaphragm_and_pier_editors_and_canvases(tmp_path):
 
     assert not panel._dirty
     assert panel._diaphragm_editor is not None and panel._pier_editor is not None
-    assert panel.section_diagram.diagram_tabs.count() == 8
+    assert panel.section_diagram.diagram_tabs.count() == 9
 
     # 1. T 型梁橫隔梁預設勾選兩端懸臂＋梁間，最左懸臂編碼為 1D1-1；取消跨中左懸臂格位應立即同步並標記已修改
     de = panel._diaphragm_editor
@@ -1064,7 +1064,7 @@ def test_sheet_layout_composer_v112(tmp_path):
     panel.show_bridge_detail(bridges[0], None)
 
     sd = panel.section_diagram
-    assert sd.diagram_tabs.count() == 8
+    assert sd.diagram_tabs.count() == 9
 
     # 測試平面圖上構/下構切換與繪製
     from bridgerepair.ui.diagram_tabs import TAB_LAYOUT, TAB_PLAN, TAB_SIDE

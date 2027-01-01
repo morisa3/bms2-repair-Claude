@@ -38,6 +38,7 @@ from . import icons
 from .budget_page import BudgetPage
 from .compare_view import CompareView
 from .detach_actions import TRACKS, DetachMixin
+from .info_bar import InfoLabel
 from .new_list_dialog import NewListDialog
 from .overview_panel import OverviewPanel
 from .photo_viewer import ShortcutPhotoExplorer
@@ -64,6 +65,13 @@ def _same_dir(a: Path, b: Path) -> bool:
     except OSError:
         return False
 TOP_BTN_H = 30          # 頂列兩排按鈕的高度
+TRACK_TIPS = {
+    'basic': '左側選橋，中間填寫基本資料，右側即時預覽圖面',
+    'draw': '繪製各圖面並標註缺失，再到「出圖排版預覽」排版匯出',
+    'compare': '比對最近兩期劣化紀錄與照片（離線）',
+    'photos': '瀏覽自行拍攝的照片，挑選到 05.otherPic',
+    'budget': '匯入契約單價、填寫各橋工項，匯出預算書與假設工程 Excel；離開時自動儲存',
+}
 
 
 class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWindow):
@@ -107,18 +115,19 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
 
     # ================================================================ 版面
     def build_ui(self):
-        # ── 精簡響應式頂部工具條（FlowLayout，絕不爆版或切字）──
-        top_card = QFrame()
-        top_card.setObjectName('BasicBar')
-        top_outer = QVBoxLayout(top_card)
-        top_outer.setContentsMargins(8, 5, 8, 5)
-        top_outer.setSpacing(5)
-
-        row1 = self._build_top_row()
+        # ── 上方兩排：第一排切換功能與共用按鈕，第二排總表、橋梁與網站；每個功能的位置都相同（與填報助手一致）──
+        nav_row, bridge_row = self._build_top_rows()
         self._build_online_bar()
-
-        top_outer.addLayout(row1)
-        top_outer.addWidget(self._online_bar)
+        top_bar, bridge_bar = QFrame(), QFrame()
+        top_bar.setObjectName('TopBar')
+        bridge_bar.setObjectName('BridgeBar')
+        nav_row.setContentsMargins(12, 5, 12, 5)
+        top_bar.setLayout(nav_row)
+        bridge_lay = QVBoxLayout(bridge_bar)
+        bridge_lay.setContentsMargins(12, 5, 12, 5)
+        bridge_lay.setSpacing(5)
+        bridge_lay.addLayout(bridge_row)
+        bridge_lay.addWidget(self._online_bar)
 
         # ── 左：內嵌網站（可隱藏）；右：三個精簡主分頁（已移除「基本資料／位置圖」）──
         self.site = SiteView(self.profile, self)
@@ -161,10 +170,14 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
 
         central = QWidget()
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(6, 6, 6, 4)
-        layout.setSpacing(6)
-        layout.addWidget(top_card)
-        layout.addWidget(self.vsplitter, 1)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(top_bar)
+        layout.addWidget(bridge_bar)
+        body = QVBoxLayout()
+        body.setContentsMargins(6, 6, 6, 4)
+        body.addWidget(self.vsplitter)
+        layout.addLayout(body, 1)
         # 明確下限：內容再寬也不得把（最大化的）視窗撐出螢幕外，否則右側會被切掉
         central.setMinimumSize(*MIN_CENTRAL_SIZE)
         self.setCentralWidget(central)
@@ -177,10 +190,13 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self.resize(1520, 920)
         self._apply_site_splitter_sizes()
 
-    def _build_top_row(self) -> QHBoxLayout:
-        """工具條第一層：總表選單、上一座／下一座、橋梁選單與搜尋、連網／離線模式切換、連網工具、主題與設定。"""
-        row1 = QHBoxLayout()
-        row1.setSpacing(6)
+    def _build_top_rows(self) -> tuple[QHBoxLayout, QHBoxLayout]:
+        """第一排：程式名稱、功能滑軌、獨立視窗、主題與設定；第二排：總表選單、選橋、提示、連網工具與模式切換。"""
+        nav_row, bridge_row = QHBoxLayout(), QHBoxLayout()
+        nav_row.setSpacing(6)
+        bridge_row.setSpacing(6)
+        self.app_title = QLabel(APP_TITLE)
+        self.app_title.setObjectName('AppTitle')
 
         list_btn = self.list_btn = QToolButton()
         list_btn.setText('📁 總表')
@@ -199,9 +215,8 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         list_menu.addAction('✕ 取消本橋維修資料夾', self.clear_repair_folder)
         list_btn.setMenu(list_menu)
 
-        self.list_label = QLabel()
-        self.list_label.setStyleSheet('font-weight:bold;')
-        self.list_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.summary = InfoLabel(lines=1)              # 總表檔名與目前功能的說明；寬度不足時自動省略，不推擠兩側按鈕
+        self.summary.setObjectName('SummaryBar')
 
         prev_b, next_b = QPushButton('◀'), QPushButton('▶')
         self._prev_bridge_btn, self._next_bridge_btn = prev_b, next_b
@@ -215,10 +230,9 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         QShortcut(QKeySequence('Ctrl+Right'), self, lambda: self.step_bridge(1))
 
         self.bridge_box = WheelSafeCombo()
-        self.bridge_box.setMinimumWidth(200)
-        self.bridge_box.setMaximumWidth(310)
+        self.bridge_box.setFixedWidth(270)
         self.bridge_box.setMaxVisibleItems(30)
-        self.bridge_box.currentIndexChanged.connect(self.bridge_changed)
+        self.bridge_box.currentIndexChanged.connect(self._on_bridge_picked)
 
         self.search_box = QLineEdit()
         self.search_box.setPlaceholderText('搜尋橋名／ID（Enter 跳轉・Ctrl+K 快速選橋）')
@@ -236,13 +250,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         rail_lay.setContentsMargins(2, 2, 2, 2)
         rail_lay.setSpacing(2)
         self.rail_btns: dict[str, QPushButton] = {}
-        for rk, rtip in (
-            ('basic', '三分切版：左側清單＋中間基本資料表單＋右側橫斷面／平面即時預覽'),
-            ('draw', '全畫面最大化製圖區（隱藏清單、表單與重複標頭列）'),
-            ('compare', '前後期劣化比對模式（離線）'),
-            ('photos', '自行拍攝照片瀏覽與挑選至 05.otherPic'),
-            ('budget', '匯入契約單價、填寫各橋維修工項與假設工程，匯出預算書與假設工程 Excel'),
-        ):
+        for rk, rtip in TRACK_TIPS.items():
             rb = QPushButton(TRACKS[rk])
             rb.setCheckable(True)
             rb.setChecked(rk == 'basic')
@@ -301,34 +309,24 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         settings_btn.setToolTip('設定工作資料夾、照片捷徑資料夾、GIS 截圖參數，以及缺失樣態與維修工法')
         settings_btn.clicked.connect(self.edit_settings)
 
-        row1.addWidget(list_btn)
-        row1.addWidget(self.list_label)
-        row1.addSpacing(4)
-        self._bridge_nav_wrap = QWidget()
-        nav_lay = QHBoxLayout(self._bridge_nav_wrap)
-        nav_lay.setContentsMargins(0, 0, 0, 0)
-        nav_lay.setSpacing(4)
-        nav_lay.addWidget(prev_b)
-        nav_lay.addWidget(self.bridge_box)
-        nav_lay.addWidget(next_b)
-        self.dxf_btn = QPushButton()            # 目前橋梁的 DXF 需重新匯出（繪圖、比對、照片軌看不到左側清單）
+        self.dxf_btn = QPushButton()            # 目前橋梁的 DXF 需重新匯出
         self.dxf_btn.clicked.connect(self.export_zwcad_dialog)
         self.dxf_btn.hide()
-        nav_lay.addWidget(self.dxf_btn)
-        self._bridge_nav_wrap.hide()  # v3.30 方案A：基本資料軌使用左側工作表分頁清單，隱藏重複的頂部選橋器
-        row1.addWidget(self._bridge_nav_wrap)
-        row1.addSpacing(6)
-        row1.addWidget(rail_wrap)
-        row1.addStretch(1)
-        row1.addWidget(self._build_detach_button())
-        row1.addWidget(mode_wrap)
-        row1.addWidget(self.online_tools_btn)
-        row1.addWidget(self.theme_toggle)
-        row1.addWidget(settings_btn)
-        return row1
+        nav_row.addWidget(self.app_title)
+        nav_row.addStretch(1)
+        nav_row.addWidget(rail_wrap)
+        nav_row.addStretch(1)
+        for w in (self._build_detach_button(), self.theme_toggle, settings_btn):
+            nav_row.addWidget(w)
+        for w in (list_btn, prev_b, self.bridge_box, next_b, self.dxf_btn):
+            bridge_row.addWidget(w)
+        bridge_row.addWidget(self.summary, 1)
+        for w in (self.online_tools_btn, mode_wrap):        # 模式切換固定在最右，連網工具隱藏時不移動
+            bridge_row.addWidget(w)
+        return nav_row, bridge_row
 
     def _build_online_bar(self):
-        """工具條第二層：連網建檔流程（① 建立總表資料 › ② 下載系統照片 › ③ GIS 位置圖、查詢網站、切換帳號、登出、停止）；離線設計模式自動收折。"""
+        """第二排下方：連網建檔流程（① 建立總表資料 › ② 下載系統照片 › ③ GIS 位置圖、查詢網站、切換帳號、登出、停止）；離線設計模式自動收折。"""
         self._online_bar = QWidget()
         self._online_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         row2 = theme.FlowLayout(self._online_bar, hspacing=6, vspacing=4)
@@ -444,7 +442,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         cover = self.overview_panel.section_diagram.cover_composer
         cover.source = self.cover_source
         cover.export_requested.connect(self.export_cover_sheets)
-        cover.std_export_requested.connect(self.export_std_sheets)
+        self.overview_panel.section_diagram.std_page.export_requested.connect(self.export_std_sheets)
         self.overview_panel.set_diagram_visible(self.settings.diagram_visible)
         self.overview_panel.set_form_visible(self.settings.form_visible)
         self.overview_panel.set_list_visible(self.settings.list_visible)
@@ -542,7 +540,9 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
                     self._prev_bridge_btn, self._next_bridge_btn, self.theme_toggle, self.settings_btn, self.bridge_box, *self._segment_wraps):
             btn.setFixedHeight(TOP_BTN_H)
         for wrap in self._segment_wraps:
-            wrap.setStyleSheet(f'QFrame{{background:{t["surface_pressed"]}; border:1px solid {t["border"]}; border-radius:6px;}}')
+            wrap.setStyleSheet(f'QFrame{{background:{t["nav_track"]}; border:1px solid {t["topbar_bd"]}; border-radius:6px;}}')
+        self.summary.setStyleSheet(f'QLabel{{background:{t["accent_soft"]}; color:{t["text_muted"]}; border:1px solid {t["topbar_bd"]}; border-radius:6px; padding:0 10px;}}')
+        self.summary.setFixedHeight(TOP_BTN_H)
         base += f' {size(TOP_BTN_H - 6)} padding:0 10px; border:none; border-radius:5px;'
         act = f'QPushButton{{{base} background:{t["accent"]}; color:#ffffff; font-weight:bold;}}'
         idle = (f'QPushButton{{{base} background:transparent; color:{t["text_muted"]};}}'
@@ -551,7 +551,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         for btn, on in (*((b, k == self._active_track) for k, b in self.rail_btns.items()), (self.mode_online_btn, online), (self.mode_offline_btn, not online)):
             btn.setFixedHeight(TOP_BTN_H - 6)
             btn.setChecked(on)
-            btn.setStyleSheet(act if on else idle)
+            btn.setStyleSheet(act)              # 以選中時的粗體字寬固定寬度，切換時兩旁按鈕不移動
+            btn.ensurePolished()
+            wide = f'QPushButton{{min-width:{btn.sizeHint().width() - 20}px;}}'          # 扣掉左右內距各 10px
+            btn.setStyleSheet((act if on else idle) + wide)
 
     def switch_workspace_track(self, track: str):
         """滑軌切換：'basic'（基本資料）／'draw'（繪圖工作）／'compare'（比對資料）／'photos'（照片挑選）／'budget'（預算書編制）。"""
@@ -567,13 +570,10 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self._show_track(track)
         if track == 'budget' != was:
             self._open_budget_page()
+            self._on_budget_bridge()
 
     def _show_track(self, track: str):
         self._active_track = track
-        # v3.30 方案A：基本資料軌保留左側清單、隱藏頂部選橋器；其餘各軌隱藏清單、顯示頂部選橋器（預算書頁有自己的橋梁清單）
-        if hasattr(self, '_bridge_nav_wrap'):
-            self._bridge_nav_wrap.setVisible(track not in ('basic', 'budget'))
-            self.list_label.setVisible(track in ('basic', 'budget'))    # 顯示選橋器時讓出寬度，總表檔名看「總表」按鈕的提示
         if track == 'draw' and self.is_detached('basic'):
             self.tabs.setCurrentWidget(self.overview_panel.section_diagram)
         elif track in ('basic', 'draw'):
@@ -585,7 +585,14 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
             self.tabs.setCurrentWidget(self._own_dock_page)
         elif track == 'budget':
             self.tabs.setCurrentWidget(self._budget_dock)
+        self._sync_summary()
+        self._sync_dxf_button()
         self._apply_top_styles()
+
+    def _sync_summary(self):
+        path = self.settings.list_path
+        self.summary.setText(f'{Path(path).name if path else "尚未選擇總表，請按左側「總表」新建或開啟"}｜{TRACK_TIPS[self._active_track]}')
+        self.summary.setToolTip(path or '')
 
     def _apply_site_splitter_sizes(self):
         if not self.site.isVisible():
@@ -721,8 +728,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
     # ================================================================ 路徑與總表
     def update_paths(self):
         s = self.settings
-        self.list_label.setText(Path(s.list_path).name if s.list_path else '（尚未選擇總表）')
-        self.list_label.setToolTip(s.list_path or '按左側「📁 總表」新建或開啟 Excel 總表')
+        self._sync_summary()
         self.list_btn.setToolTip(s.list_path)
 
     def new_list(self):
@@ -846,10 +852,27 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         if bridge is None or bridge not in self.bridges:
             return
         index = self.bridges.index(bridge)
-        if self.bridge_box.currentIndex() != index:
-            self.bridge_box.setCurrentIndex(index)       # 觸發 bridge_changed
-        else:
+        self._show_in_box(index)
+        self.bridge_changed(index)
+
+    def _show_in_box(self, index: int):
+        """只更新上方選橋器的顯示，不換橋。"""
+        self.bridge_box.blockSignals(True)
+        self.bridge_box.setCurrentIndex(index)
+        self.bridge_box.blockSignals(False)
+
+    def _on_bridge_picked(self, index: int):
+        """從上方選橋器換橋：表單有未儲存的修改先詢問；預算書換到另一張工作表時先存檔。不能換時恢復原本的顯示。"""
+        new = self.bridges[index] if 0 <= index < len(self.bridges) else None
+        in_budget = self._active_track == 'budget'
+        here = self.budget_page.current_row() if in_budget else self.current
+        ok = (new is None or self.current is None or new.key == self.current.key or self.overview_panel._confirm_discard_if_dirty())
+        if ok and in_budget and new is not None and new.sheet != self.budget_page.sheet:
+            ok = self.budget_page.save()
+        if ok:
             self.bridge_changed(index)
+        elif here is not None:
+            self._show_in_box(next((i for i, b in enumerate(self.bridges) if b.key == here.key), -1))
 
     def bridge_changed(self, index):
         self.current = self.bridges[index] if 0 <= index < len(self.bridges) else None
@@ -860,7 +883,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
             self.overview_panel.select_bridge_silently(self.current)
         self.show_bridge()
         if self._active_track == 'budget':
-            self.budget_page.select(self.current)
+            self.budget_page.follow(self.bridges, self.current)
         elif self.is_detached('budget'):
             self.budget_page.follow(self.bridges, self.current)
 
@@ -931,6 +954,7 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
         self.compare.set_data(self.data, title, later=True)
         self.update_explorer_bridge_context()
         self.overview_panel.section_diagram.cover_composer.refresh_if_shown()
+        self.overview_panel.section_diagram.std_page.refresh_if_shown()
         self._refresh_steps()
         self._sync_dxf_button()
         self.schedule_dxf_check()
@@ -965,7 +989,11 @@ class RepairWindow(CadExportActionsMixin, SiteBuildMixin, DetachMixin, QMainWind
 
     def _on_budget_bridge(self):
         """在獨立視窗的預算書改選橋梁：主視窗跟著換，方便對照圖面。"""
-        row = self.budget_page.current_row() if self.is_detached('budget') else None
+        row = self.budget_page.current_row()
+        if not self.is_detached('budget'):      # 在主視窗：只更新上方選橋器的顯示，離開預算書時才換橋
+            if self._active_track == 'budget' and row is not None:
+                self._show_in_box(next((i for i, b in enumerate(self.bridges) if b.key == row.key), -1))
+            return
         if row is None or self.current is not None and row.key == self.current.key:
             return
         if self.overview_panel._confirm_discard_if_dirty():

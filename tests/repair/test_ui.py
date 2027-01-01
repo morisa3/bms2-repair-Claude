@@ -711,10 +711,11 @@ def test_budget_track_page(tmp_path, profile, monkeypatch):
         window.select_bridge(same[0])
         window.rail_btns['budget'].click()
         page = window.budget_page
-        assert window.tabs.currentWidget() is window._budget_dock and page.isVisible() and window._bridge_nav_wrap.isHidden() and window.rail_btns['budget'].isChecked()
+        assert window.tabs.currentWidget() is window._budget_dock and page.isVisible() and window.rail_btns['budget'].isChecked()
         assert page.sheet == sheet and page.current_row().key == same[0].key
         window.step_bridge(-1)
         at = page.current_row()
+        assert window.bridges[window.bridge_box.currentIndex()].key == at.key       # 上方選橋器跟著預算書目前的橋
         page.panel.days_spin.setValue(5)
         window.reload_list(quiet=True)                      # 重新載入總表：先儲存，停在同一座橋
         assert page.current_row().key == at.key and page.panel.budget.days == 5
@@ -727,6 +728,16 @@ def test_budget_track_page(tmp_path, profile, monkeypatch):
         assert window._active_track == 'draw' and window.current.key == at.key and m.load_bridge(window.folder_of(at)).days == 6
         window.switch_workspace_track('budget')
         assert window._active_track == 'budget'
+        page.panel.days_spin.setValue(7)
+        here, other = window.bridge_box.currentIndex(), next(i for i, b in enumerate(window.bridges) if b.sheet != sheet)
+        monkeypatch.setattr(page.panel, 'save', lambda: False)
+        window.bridge_box.setCurrentIndex(other)            # 從上方換到另一張工作表：存檔失敗不換
+        assert page.sheet == sheet and window.bridge_box.currentIndex() == here
+        monkeypatch.undo()
+        window.bridge_box.setCurrentIndex(other)
+        assert page.sheet == window.bridges[other].sheet and page.current_row().key == window.bridges[other].key and m.load_bridge(window.folder_of(at)).days == 7
+        window.bridge_box.setCurrentIndex(here)
+        assert page.current_row().key == at.key
         page.panel.days_spin.setValue(8)
     finally:
         window.close()
